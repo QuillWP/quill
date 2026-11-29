@@ -326,14 +326,37 @@ impl Writer<'_> {
                     chars::PAGE_BREAK => out.push_str("<br class=\"page-break\">"),
                     chars::OBJECT => {
                         if let Some(pic) = self.doc.picture(run.chp.object) {
+                            // The picture's own link, unless its run is
+                            // already inside one. It passes the same check
+                            // as a text link, so a document cannot put a
+                            // script link in the page.
+                            let own =
+                                !pic.link.is_empty() && run.chp.link == 0 && safe_href(&pic.link);
+                            if own {
+                                let _ = write!(out, "<a href=\"{}\">", escape(&pic.link));
+                            }
+                            let title = if pic.caption.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" title=\"{}\"", escape(&pic.caption))
+                            };
+                            let decorative = if pic.decorative {
+                                " role=\"presentation\""
+                            } else {
+                                ""
+                            };
                             let _ = write!(
                                 out,
-                                "<img alt=\"\" src=\"data:{};base64,{}\" style=\"width:{}pt;height:{}pt;max-width:100%;\">",
+                                "<img alt=\"{}\"{title}{decorative} src=\"data:{};base64,{}\" style=\"width:{}pt;height:{}pt;max-width:100%;\">",
+                                escape(&pic.description),
                                 pic.format.mime(),
                                 base64(&pic.data),
                                 points(pic.size.0),
                                 points(pic.size.1)
                             );
+                            if own {
+                                out.push_str("</a>");
+                            }
                         }
                     }
                     chars::FOOTNOTE if !note => {
@@ -421,10 +444,13 @@ impl Writer<'_> {
                                 quill_core::props::VAlign::Bottom => ";vertical-align:bottom",
                             };
                             let padding = if self.inline {
+                                let pad = props.padding_wanted(i);
                                 format!(
-                                    ";padding:0pt {}pt 0pt {}pt",
-                                    points(props.gap / 2),
-                                    points(props.gap / 2)
+                                    ";padding:{}pt {}pt {}pt {}pt",
+                                    points(pad.top),
+                                    points(pad.right),
+                                    points(pad.bottom),
+                                    points(pad.left)
                                 )
                             } else {
                                 String::new()

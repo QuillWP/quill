@@ -1,9 +1,8 @@
 {
   "Darwin-arm64": {
-    "binary": 4916000,
+    "binary": 5499472,
     "data": 1429371,
-    "memory": 30900224,
-    "package": 5235338
+    "package": 5792041
   },
   "Linux-x86_64": {
     "binary": 7205136,

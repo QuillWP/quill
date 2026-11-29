@@ -34,7 +34,7 @@ use quill_core::document::{
 use quill_core::notes::AnnotationInfo;
 use quill_core::props::{
     BorderLine, BorderStyle, Borders, CellProps, Frame, FrameH, FrameRel, FrameV, RowHeight,
-    RowProps, Script, TabLeader, VAlign, VMerge,
+    RowProps, Script, TabLeader, TableSpacing, VAlign, VMerge,
 };
 use quill_core::{
     Align, CharProps, Crop, Document, ImageFormat, LineSpacing, Mark, Object, ParaProps, Paragraph,
@@ -452,6 +452,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
         in_table,
         nest,
         frame: fr,
+        list_back,
     } = p;
     o.uint(1, *style as u64);
     o.uint(2, align(*al));
@@ -515,6 +516,9 @@ fn pap(o: &mut Out, p: &ParaProps) {
     if let Some(f) = fr {
         o.nest(17, |o| frame(o, f));
     }
+    if *list_back != 0 {
+        o.uint(21, *list_back as u64);
+    }
 }
 
 fn row(o: &mut Out, r: &RowProps) {
@@ -524,6 +528,7 @@ fn row(o: &mut Out, r: &RowProps) {
         indent,
         height,
         align: al,
+        spacing,
     } = r;
     for c in cells {
         let CellProps {
@@ -532,6 +537,7 @@ fn row(o: &mut Out, r: &RowProps) {
             shading_color,
             valign,
             vmerge,
+            pad,
         } = c;
         o.nest(1, |o| {
             o.int(1, *width as i64);
@@ -550,6 +556,18 @@ fn row(o: &mut Out, r: &RowProps) {
                 VMerge::Restart => o.uint(6, 1),
                 VMerge::Continue => o.uint(6, 2),
             }
+            // A cell's own padding, side by side; a side left out is the
+            // table's.
+            for (tag, side) in [
+                (7, pad.left),
+                (8, pad.top),
+                (9, pad.right),
+                (10, pad.bottom),
+            ] {
+                if let Some(t) = side {
+                    o.int(tag, t as i64);
+                }
+            }
         });
     }
     o.int(2, *gap as i64);
@@ -560,6 +578,17 @@ fn row(o: &mut Out, r: &RowProps) {
         RowHeight::Exactly(t) => kind(o, 2, Some(t)),
     });
     o.uint(5, align(*al));
+    let TableSpacing {
+        pad_top,
+        pad_bottom,
+        before,
+        after,
+    } = spacing;
+    for (tag, t) in [(6, pad_top), (7, pad_bottom), (8, before), (9, after)] {
+        if *t != 0 {
+            o.int(tag, *t as i64);
+        }
+    }
 }
 
 fn section(o: &mut Out, s: &SectionProps) {
@@ -803,6 +832,10 @@ fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
         natural,
         size,
         crop,
+        description,
+        caption,
+        link,
+        decorative,
     } = p;
     o.uint(
         1,
@@ -832,6 +865,18 @@ fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
         o.text(13, file);
         o.uint(14, *w as u64);
         o.uint(15, *h as u64);
+    }
+    if !description.is_empty() {
+        o.text(16, description);
+    }
+    if !caption.is_empty() {
+        o.text(17, caption);
+    }
+    if !link.is_empty() {
+        o.text(18, link);
+    }
+    if *decorative {
+        o.uint(19, 1);
     }
 }
 
@@ -1161,6 +1206,7 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
             16 => p.in_table = flag(f)?,
             18 => p.nest = u16_of(f)?.min(quill_core::limits::MAX_TABLE_LEVEL as u16 - 1) as u8,
             17 => p.frame = Some(read_frame(f)?),
+            21 => p.list_back = u16_of(f)?,
             _ => {}
         }
     }
@@ -1174,6 +1220,7 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
         indent: 0,
         height: RowHeight::Auto,
         align: Align::Left,
+        spacing: Default::default(),
     };
     for (tag, f) in fields(b)? {
         match tag {
@@ -1198,6 +1245,10 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
                                 _ => VMerge::None,
                             }
                         }
+                        7 => c.pad.left = Some(i32_of(f)?),
+                        8 => c.pad.top = Some(i32_of(f)?),
+                        9 => c.pad.right = Some(i32_of(f)?),
+                        10 => c.pad.bottom = Some(i32_of(f)?),
                         _ => {}
                     }
                 }
@@ -1213,6 +1264,10 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
                 }
             }
             5 => r.align = read_align(f)?,
+            6 => r.spacing.pad_top = i32_of(f)?,
+            7 => r.spacing.pad_bottom = i32_of(f)?,
+            8 => r.spacing.before = i32_of(f)?,
+            9 => r.spacing.after = i32_of(f)?,
             _ => {}
         }
     }
@@ -1638,6 +1693,10 @@ fn read_picture(
     let mut file = String::new();
     let mut preview_file = String::new();
     let mut preview_pixels = None;
+    let mut description = String::new();
+    let mut caption = String::new();
+    let mut link = String::new();
+    let mut decorative = false;
     for (tag, f) in fields(b)? {
         match tag {
             1 => {
@@ -1661,6 +1720,10 @@ fn read_picture(
             13 => preview_file = text(f),
             14 => preview_pixels.get_or_insert((0, 0)).0 = u32_of(f)?,
             15 => preview_pixels.get_or_insert((0, 0)).1 = u32_of(f)?,
+            16 => description = text(f),
+            17 => caption = text(f),
+            18 => link = text(f),
+            19 => decorative = uint(f)? != 0,
             _ => {}
         }
     }
@@ -1701,6 +1764,11 @@ fn read_picture(
         }
         Some(d)
     };
+    quill_core::limits::clip_picture_text(&mut description);
+    quill_core::limits::clip_picture_text(&mut caption);
+    if link.len() > quill_core::link::MAX_URL_BYTES {
+        link.clear();
+    }
     Ok(Object::Picture(Picture {
         data,
         preview,
@@ -1710,6 +1778,10 @@ fn read_picture(
         natural,
         size,
         crop,
+        description,
+        caption,
+        link,
+        decorative,
     }))
 }
 

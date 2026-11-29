@@ -23,6 +23,11 @@ impl WinState {
         let text = self
             .revision_hover
             .and_then(|i| self.revision_badges.get(i).map(|b| b.tip.clone()))
+            .or_else(|| self.tool_palette_tip())
+            .or_else(|| {
+                let item = self.toolbar_edit.as_ref()?.hover?;
+                Some(item.label()).filter(|name| !name.is_empty())
+            })
             .or_else(|| match (self.toolbar_hover, self.bar_hover) {
                 (Some(i), _) => toolbar::tip(i),
                 (None, Some(hit)) => bars::tip(hit),

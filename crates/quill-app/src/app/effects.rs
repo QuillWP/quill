@@ -33,6 +33,7 @@ impl App {
             Effect::About => about(),
             Effect::Licenses => licenses(),
             Effect::ReplaceFonts => self.replace_missing_fonts(id),
+            Effect::LocateFont => self.locate_font(id),
             Effect::OpenRecent(index) => {
                 if let Some(path) = self.recent.get(index).cloned() {
                     self.open_files(el, &[path]);
@@ -259,6 +260,7 @@ impl App {
                 // window closing quits.
                 let session = self.open_paths();
                 if self.close_window(id) && self.windows.is_empty() && !cfg!(target_os = "macos") {
+                    self.remember_palette_position();
                     crate::settings::update(|s| {
                         s.last_session = session;
                         s.quit_cleanly = true;
@@ -274,6 +276,7 @@ impl App {
                         return;
                     }
                 }
+                self.remember_palette_position();
                 crate::settings::update(|s| {
                     s.last_session = session;
                     s.quit_cleanly = true;

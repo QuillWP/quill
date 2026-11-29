@@ -20,6 +20,16 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// `escape` for an XML attribute value. A reader turns a newline, tab or
+/// return written as it is inside an attribute into a space, so they are
+/// written as character references, which it keeps.
+pub fn escape_attr(text: &str) -> String {
+    escape(text)
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
+}
+
 pub fn points(twips: i32) -> String {
     // Keep twips exact without locale-dependent formatting.
     let mut s = format!("{:.2}", twips as f64 / 20.);

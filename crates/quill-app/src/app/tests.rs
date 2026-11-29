@@ -1898,19 +1898,13 @@ fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
         d,
     ));
     let mut clip = Clipboard::without_system();
-    assert_eq!(state.dialogs[0].1.item_label("color0"), "#336699");
-    state.dialog_outcome(Outcome::Button("cbox0"), &mut clip);
-    state.dialog_outcome(
-        Outcome::Swatch {
-            id: "cus0",
-            double: false,
-        },
-        &mut clip,
-    );
-    state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
+    assert_eq!(state.dialogs[0].1.list_selected("saved_colors"), Some(0));
+    state.dialog_outcome(Outcome::Button("saved_color_remove"), &mut clip);
     assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(state.dialogs[0].1.item_label("color0"), "None");
-    // Like Clear, it is saved with Preferences, not before.
+    assert_eq!(state.dialogs[0].1.list_selected("saved_colors"), None);
+    assert!(!state.dialogs[0].1.is_enabled("saved_color_edit"));
+    assert!(!state.dialogs[0].1.is_enabled("saved_color_remove"));
+    // The removal is staged until Settings saves it.
     assert_eq!(crate::settings::with(|s| s.named_colors.len()), 1);
     state.dialog_outcome(Outcome::Button("save"), &mut clip);
     let saved = crate::settings::with(|s| s.named_colors.clone());
@@ -2010,108 +2004,269 @@ fn deleting_an_unused_or_saved_color() {
 fn font_sources_are_staged_until_preferences_save_and_cancel_discards_edits() {
     let before = crate::settings::get();
     let mut draft = before.clone();
-    draft.font_folders.clear();
+    draft.font_folders = vec![crate::settings::FontFolder {
+        path: "/Fonts/Test".into(),
+        enabled: true,
+    }];
+    let panel = crate::prefs_dialog::FONT_SOURCES_PANEL;
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
     state.dialogs.push((
         Which::Preferences {
-            panel: crate::prefs_dialog::DEFAULT_FONT_PANEL,
+            panel,
             families: Vec::new(),
             original: Box::new(before.clone()),
             draft: Box::new(draft.clone()),
         },
-        crate::prefs_dialog::preferences_with(crate::prefs_dialog::DEFAULT_FONT_PANEL, &[], &draft),
+        crate::prefs_dialog::preferences_with(panel, &[], &draft),
     ));
     let mut clip = Clipboard::without_system();
-    state.dialog_outcome(Outcome::Button("font_sources"), &mut clip);
-    assert_eq!(state.dialogs.len(), 2);
-    if let Which::FontSources(sources) = &mut state.dialogs.last_mut().unwrap().0 {
-        sources.font_folders[0] = crate::settings::FontFolder {
-            path: "/Fonts/Test".into(),
-            enabled: true,
-        };
-    } else {
-        panic!("expected font sources");
-    }
+    // Switching the only source off is staged in the draft.
+    state
+        .dialogs
+        .last_mut()
+        .unwrap()
+        .1
+        .set_on("source_on", false);
+    state.dialog_outcome(Outcome::Changed("source_on"), &mut clip);
     state
         .dialogs
         .last_mut()
         .unwrap()
         .1
         .set_field("font_levels", "6");
-    state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(crate::settings::get().font_folders, before.font_folders);
-    state.dialog_outcome(Outcome::Button("font_sources"), &mut clip);
-    state.dialog_outcome(Outcome::Button("fclear0"), &mut clip);
-    state.dialog_outcome(Outcome::Cancel, &mut clip);
-    if let Which::Preferences { draft, .. } = &state.dialogs[0].0 {
-        assert_eq!(draft.font_folders.len(), 1);
-        assert_eq!(draft.font_folder_levels, 6);
-    } else {
-        panic!("expected preferences");
-    }
     state.dialog_outcome(Outcome::Button("save"), &mut clip);
-    assert_eq!(
-        crate::settings::get().font_folders[0].path,
-        std::path::Path::new("/Fonts/Test")
-    );
-    assert_eq!(crate::settings::get().font_folder_levels, 6);
-    state.dialog_outcome(Outcome::Button("font_sources"), &mut clip);
-    state.dialog_outcome(Outcome::Button("fclear0"), &mut clip);
-    state.dialog_outcome(Outcome::Button("source_add"), &mut clip);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
+    let saved = crate::settings::get();
+    assert_eq!(saved.font_folders.len(), 1);
+    assert!(!saved.font_folders[0].enabled);
+    assert_eq!(saved.font_folder_levels, 6);
+    // Remove, then Cancel, leaves the saved source in place.
+    state.dialog_outcome(Outcome::Button("source_remove"), &mut clip);
     if let Which::Preferences { draft, .. } = &state.dialogs[0].0 {
-        assert!(draft.font_folders.is_empty(), "empty rows are discarded");
+        assert!(draft.font_folders.is_empty(), "Remove takes the source out");
     }
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert_eq!(crate::settings::get().font_folders.len(), 1);
     crate::settings::update(|s| *s = before);
 }
 
-#[test]
-fn preferences_colors_are_chosen_from_the_palette() {
-    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let d = crate::prefs_dialog::preferences(crate::prefs_dialog::COLORS_PANEL, &[]);
+/// A window with Settings open on Colors, as `blue_words` has it: blue text
+/// and the Character dialog under Settings.
+fn settings_over_blue_words() -> WinState {
+    let mut state = blue_words();
+    let panel = crate::prefs_dialog::COLORS_PANEL;
+    let d = crate::prefs_dialog::preferences(panel, &[]);
     state.dialogs.push((
         Which::Preferences {
-            panel: crate::prefs_dialog::COLORS_PANEL,
+            panel,
             families: Vec::new(),
             original: Box::new(crate::settings::get()),
             draft: Box::new(crate::settings::get()),
         },
         d,
     ));
+    state
+}
+
+/// Add a color in Settings > Colors with the Add Color dialog.
+fn add_saved_color(state: &mut WinState, clip: &mut Clipboard, hex: &str, name: &str) {
+    state.dialog_outcome(Outcome::Button("saved_color_add"), clip);
+    assert!(matches!(
+        state.dialogs.last().unwrap().0,
+        Which::SavedColor(None)
+    ));
+    state.dialogs.last_mut().unwrap().1.set_field("hex", hex);
+    state.dialogs.last_mut().unwrap().1.set_field("name", name);
+    state.dialog_outcome(Outcome::Ok, clip);
+}
+
+#[test]
+fn colors_saved_in_settings_reach_every_color_palette() {
+    crate::settings::update(|s| s.named_colors.clear());
+    let mut state = settings_over_blue_words();
     let mut clip = Clipboard::without_system();
-    state.dialog_outcome(Outcome::Button("cbox1"), &mut clip);
-    let pop = state.dialogs[0].1.popout.clone().unwrap();
-    assert_eq!(pop.anchor, "cbox1");
-    // Every color palette has Delete.
-    assert!(pop.items.iter().any(|i| i.id == "delete_color"));
+    add_saved_color(&mut state, &mut clip, "#C04000", "Brick");
+    add_saved_color(&mut state, &mut clip, "0A8", "");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(
+        crate::settings::get().named_colors,
+        [(0xC04000, "Brick".into()), (0x00AA88, String::new())]
+    );
+    assert!(matches!(
+        state.dialogs.last().unwrap().0,
+        Which::Character(_)
+    ));
+
+    // The pop-out beside a dialog's color box: saved colors lead the
+    // custom row in their Settings order, then the document's own blue.
+    state.dialog_outcome(Outcome::Button("color"), &mut clip);
+    assert_eq!(pop_item(&state, "cus0").rgb, Some(0xC04000));
+    assert_eq!(pop_item(&state, "cus0").tip.as_deref(), Some("Brick"));
+    assert_eq!(pop_item(&state, "cus1").rgb, Some(0x00AA88));
+    // An unnamed color shows its HTML code.
+    assert_eq!(pop_item(&state, "cus1").tip.as_deref(), Some("#00AA88"));
+    assert_eq!(pop_item(&state, "cus2").rgb, Some(0x336699));
+    // Choosing one puts it in the dialog's color box.
     state.dialog_outcome(
         Outcome::Swatch {
-            id: "std5",
+            id: "cus0",
             double: false,
         },
         &mut clip,
     );
-    assert_eq!(state.dialogs[0].1.item_label("color1"), "#FF0000");
-    assert_eq!(state.dialogs[0].1.swatch_rgb("cbox1"), Some(0xFF0000));
-    // Another box: the pop-out moves to it.
-    state.dialog_outcome(Outcome::Button("cbox2"), &mut clip);
-    assert_eq!(state.dialogs[0].1.popout.as_ref().unwrap().anchor, "cbox2");
-    state.dialog_outcome(Outcome::Button("edit"), &mut clip);
-    state.dialogs[1].1.set_field("hex", "#0A0B0C");
-    state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs[0].1.item_label("color2"), "#0A0B0C");
-    state.dialogs[0].1.set_field("cname1", "Red");
-    state.dialogs[0].1.set_field("cname2", "Ink");
-    state.dialog_outcome(Outcome::Button("cclear2"), &mut clip);
-    assert_eq!(state.dialogs[0].1.item_label("color2"), "None");
-    state.dialog_outcome(Outcome::Button("save"), &mut clip);
-    let saved = crate::settings::with(|s| s.named_colors.clone());
+    assert_eq!(state.dialogs[0].1.swatch_rgb("color"), Some(0xC04000));
+
+    // The standalone Color dialog.
+    let (_, st) = crate::palette::palette(None, &state.view.doc);
+    assert_eq!(
+        st.custom[..3],
+        [Rgb(0xC04000), Rgb(0x00AA88), Rgb(0x336699)]
+    );
+
+    // The toolbar's Font Color.
+    state.dialogs.clear();
+    state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
+    let tool = state.tool_pal.as_ref().expect("the palette opens");
+    let cus0 = tool.pop.items.iter().find(|i| i.id == "cus0").unwrap();
+    assert_eq!(cus0.rgb, Some(0xC04000));
+    assert_eq!(cus0.tip.as_deref(), Some("Brick"));
     crate::settings::update(|s| s.named_colors.clear());
-    assert_eq!(saved, [(0xFF0000, "Red".to_string())]);
+}
+
+#[test]
+fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
+    // As many colors as Settings allows, all different.
+    let most = crate::settings::MAX_NAMED_COLORS;
+    let saved: Vec<(u32, String)> = (0..most as u32)
+        .map(|i| (0x100000 + i * 0x101, format!("Color {i}")))
+        .collect();
+    crate::settings::update(|s| s.named_colors = saved.clone());
+    let mut state = blue_words();
+    let mut clip = Clipboard::without_system();
+    state.dialog_outcome(Outcome::Button("color"), &mut clip);
+    // The pop-out beside the Character dialog's color box.
+    let last = format!("cus{}", most - 1);
+    assert_eq!(pop_item(&state, "cus0").rgb, Some(saved[0].0));
+    assert_eq!(pop_item(&state, &last).rgb, Some(saved[most - 1].0));
+    assert_eq!(
+        pop_item(&state, &last).tip.as_deref(),
+        Some(format!("Color {}", most - 1).as_str())
+    );
+    // The document's blue still shows, after the saved ones.
+    let own = format!("cus{most}");
+    assert_eq!(pop_item(&state, &own).rgb, Some(0x336699));
+    assert!(pop_item(&state, &own).selected);
+    // Choosing the last saved color fills the dialog's color box.
+    let id = crate::palette::popout(
+        &crate::palette::PaletteState::new(None, &state.view.doc),
+        "color",
+    )
+    .items
+    .iter()
+    .find(|i| i.id == last)
+    .unwrap()
+    .id;
+    state.dialog_outcome(Outcome::Swatch { id, double: false }, &mut clip);
+    assert_eq!(
+        state.dialogs[0].1.swatch_rgb("color"),
+        Some(saved[most - 1].0)
+    );
+
+    // The standalone Color dialog and the toolbar's Font Color.
+    let (_, st) = crate::palette::palette(None, &state.view.doc);
+    assert_eq!(st.custom.len(), most + 1);
+    state.dialogs.clear();
+    state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
+    let tool = state.tool_pal.as_ref().expect("the palette opens");
+    assert!(
+        tool.pop
+            .items
+            .iter()
+            .any(|i| i.id == last && i.rgb == Some(saved[most - 1].0))
+    );
+    crate::settings::update(|s| s.named_colors.clear());
+}
+
+#[test]
+fn colors_added_in_settings_reach_no_palette_until_saved() {
+    crate::settings::update(|s| s.named_colors.clear());
+    let mut state = settings_over_blue_words();
+    let mut clip = Clipboard::without_system();
+    add_saved_color(&mut state, &mut clip, "#C04000", "Brick");
+    // Still a draft: no palette has it yet.
+    let (_, st) = crate::palette::palette(None, &state.view.doc);
+    assert!(!st.custom.contains(&Rgb(0xC04000)));
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert!(crate::settings::get().named_colors.is_empty());
+    state.dialog_outcome(Outcome::Button("color"), &mut clip);
+    assert_eq!(pop_item(&state, "cus0").rgb, Some(0x336699));
+}
+
+#[test]
+fn a_color_renamed_or_changed_in_settings_shows_that_way_in_the_palette() {
+    crate::settings::update(|s| s.named_colors = vec![(0x112233, "Old".into())]);
+    let mut state = settings_over_blue_words();
+    let mut clip = Clipboard::without_system();
+    state.dialog_outcome(Outcome::Button("saved_color_edit"), &mut clip);
+    let editor = &mut state.dialogs.last_mut().unwrap().1;
+    assert_eq!(editor.field_text("hex"), "#112233");
+    editor.set_field("hex", "#445566");
+    editor.set_field("name", "New");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    state.dialog_outcome(Outcome::Button("color"), &mut clip);
+    assert_eq!(pop_item(&state, "cus0").rgb, Some(0x445566));
+    assert_eq!(pop_item(&state, "cus0").tip.as_deref(), Some("New"));
+    // The old color is gone from the row; the text never used it.
+    assert!(
+        (0..crate::palette::SLOTS)
+            .all(|i| pop_item(&state, &format!("cus{i}")).rgb != Some(0x112233))
+    );
+    crate::settings::update(|s| s.named_colors.clear());
+}
+
+#[test]
+fn preferences_colors_add_edit_and_remove_in_the_draft() {
+    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
+    let before = crate::settings::get();
+    let draft = crate::settings::Settings {
+        named_colors: vec![(0x010203, "Existing".into())],
+        ..before.clone()
+    };
+    let panel = crate::prefs_dialog::COLORS_PANEL;
+    let d = crate::prefs_dialog::preferences_with(panel, &[], &draft);
+    state.dialogs.push((
+        Which::Preferences {
+            panel,
+            families: Vec::new(),
+            original: Box::new(before.clone()),
+            draft: Box::new(draft),
+        },
+        d,
+    ));
+    let mut clip = Clipboard::without_system();
+    state.dialog_outcome(Outcome::Button("saved_color_add"), &mut clip);
+    state.dialogs[1].1.set_field("hex", "invalid");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 2);
+    state.dialogs[1].1.set_field("hex", "#0A0B0C");
+    state.dialogs[1].1.set_field("name", "Ink");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs[0].1.list_selected("saved_colors"), Some(1));
+
+    state.dialog_outcome(Outcome::Button("saved_color_edit"), &mut clip);
+    assert_eq!(state.dialogs[1].1.field_text("name"), "Ink");
+    state.dialogs[1].1.set_field("hex", "#112233");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+
+    state.dialogs[0].1.select_row("saved_colors", 0);
+    state.dialog_outcome(Outcome::Button("saved_color_remove"), &mut clip);
+    let Which::Preferences { draft, .. } = &state.dialogs[0].0 else {
+        panic!("Settings should still be open");
+    };
+    assert_eq!(draft.named_colors, [(0x112233, "Ink".into())]);
+    assert_eq!(crate::settings::get().named_colors, before.named_colors);
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert_eq!(crate::settings::get().named_colors, before.named_colors);
 }
 
 #[test]
@@ -2588,8 +2743,23 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
         .find(|i| i.rgb == Some(0xFF0000))
         .unwrap();
     let (x, y) = (t.panel.x + red.rect.x + 2.0, t.panel.y + red.rect.y + 2.0);
+    // The red box has the color's name for a tooltip.
+    assert_eq!(state.tool_palette_item_at(x, y), Some(red.id));
+    assert!(red.tip.is_some());
+    // Pressing it only marks it: the palette stays and the text is as it was.
     state.tool_palette_down(x, y);
-    assert!(state.tool_pal.is_none(), "choosing puts it away");
+    assert!(state.tool_pal.is_some(), "choosing only marks the box");
+    assert_eq!(
+        state.view.doc.main.paras[0].chp_of_char(0).color,
+        Rgb(0x336699)
+    );
+    // OK colors the text and puts the palette away.
+    let t = state.tool_pal.as_ref().unwrap();
+    let ok = t.pop.items.iter().find(|i| i.id == "ok").unwrap();
+    let (x, y) = (t.panel.x + ok.rect.x + 2.0, t.panel.y + ok.rect.y + 2.0);
+    assert_eq!(state.tool_palette_item_at(x, y), Some("ok"));
+    state.tool_palette_down(x, y);
+    assert!(state.tool_pal.is_none(), "OK puts it away");
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0xFF0000)
@@ -2695,6 +2865,17 @@ fn right_clicking_a_tables_handle_selects_the_table_not_the_line_above() {
     assert_eq!(ts.rows.len(), 2, "the whole table is selected");
     assert_eq!((ts.from, ts.to), (0, 1));
     assert!(state.view.sel.start().para >= first_table_para);
+    // While the toolbar is edited the document is off: the same right-click
+    // opens no menu and leaves the selection where it was.
+    state.begin_toolbar_edit();
+    state.view.sel = Selection::caret(Position::new(0, 0));
+    assert!(
+        state
+            .context_menu_at((r.x + r.w / 2.0) * z, (r.y + r.h / 2.0) * z, &mut clip)
+            .is_none()
+    );
+    assert_eq!(state.view.sel, Selection::caret(Position::new(0, 0)));
+    state.end_toolbar_edit(false);
 }
 
 /// The choices, the enabled state and the labels of the front dialog.
@@ -2766,4 +2947,249 @@ fn an_empty_clipboard_says_so_and_cannot_paste() {
     assert!(items.iter().any(|(l, _)| l == "The Clipboard is empty."));
     let (_, d) = state.dialogs.last().unwrap();
     assert!(!d.is_enabled("ok"));
+}
+
+#[test]
+fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
+    use quill_core::props::Rgb;
+    let before = crate::settings::with(|s| s.named_colors.clone());
+    crate::settings::update(|s| s.named_colors.clear());
+    let mut doc = quill_core::text::from_plain_text("Some text");
+    doc.main.paras[0].format_range(0, 9, &mut |c| c.color = Rgb(0x336699));
+    let mut state = WinState::new(DocView::new(doc, "Doc".into()));
+    state.width = 900.0;
+    state.height = 700.0;
+    state.open_tool_palette(Rect::new(100.0, 40.0, 30.0, 20.0));
+    let t = state.tool_pal.as_ref().unwrap();
+    let new = t.pop.items.iter().find(|i| i.id == "new_color").unwrap();
+    let (x, y) = (t.panel.x + new.rect.x + 2.0, t.panel.y + new.rect.y + 2.0);
+    state.tool_palette_down(x, y);
+    assert!(state.tool_pal.is_none() && state.tool_return);
+    // The editor hands the color back.
+    state.color_edited(crate::palette::Target::Text, Rgb(0x123456));
+    let t = state.tool_pal.as_ref().expect("the palette comes back");
+    let chip = t.pop.items.iter().find(|i| i.rgb == Some(0x123456));
+    assert!(
+        chip.is_some_and(|i| i.selected),
+        "the new color is a marked chip"
+    );
+    assert!(crate::settings::with(|s| s
+        .named_colors
+        .iter()
+        .any(|(c, _)| *c == 0x123456)));
+    // The text is not colored until OK.
+    assert_eq!(
+        state.view.doc.main.paras[0].chp_of_char(0).color,
+        Rgb(0x336699)
+    );
+    crate::settings::update(|s| s.named_colors = before);
+}
+
+#[test]
+fn picture_metadata_asks_before_decorative_removes_the_description() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&72u32.to_be_bytes());
+    png.extend_from_slice(&72u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut pic = quill_core::Picture::from_bytes(png).unwrap();
+    pic.description = "A red dot".into();
+    let mut view = DocView::new(Document::new(), "Pictures".into());
+    view.insert_picture(pic);
+    let object = quill_core::para::chars::OBJECT.len_utf8();
+    view.sel = Selection::new(Position::new(0, 0), Position::new(0, object));
+    let mut state = WinState::new(view);
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut clip = Clipboard::without_system();
+    let description = |s: &WinState| s.view.selected_picture_copy().unwrap().1.description;
+    state.open_dialog(DialogId::PictureMetadata, &env);
+    assert!(matches!(state.dialogs[0].0, Which::PictureText(_)));
+    state.dialogs[0].1.set_on("decorative", true);
+    state.dialog_outcome(Outcome::Changed("decorative"), &mut clip);
+    // OK asks first; Cancel goes back to the dialog with nothing changed.
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 2);
+    assert!(matches!(
+        state.dialogs[1].0,
+        Which::Alert(format_dialogs::Alert::DropDescription(..))
+    ));
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert_eq!(state.dialogs.len(), 1);
+    assert_eq!(description(&state), "A red dot");
+    // OK to the question closes both and marks the picture.
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(state.dialogs.is_empty());
+    let (_, pic) = state.view.selected_picture_copy().unwrap();
+    assert!(pic.decorative && pic.description.is_empty());
+    // A description too long to keep is refused with a message, and the
+    // dialog stays open with the text as typed.
+    state.open_dialog(DialogId::PictureMetadata, &env);
+    state.dialogs[0].1.set_on("decorative", false);
+    state.dialog_outcome(Outcome::Changed("decorative"), &mut clip);
+    let long = "x".repeat(1_001);
+    state.dialogs[0].1.set_field("description", &long);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(matches!(
+        state.dialogs[1].0,
+        Which::Alert(format_dialogs::Alert::Info)
+    ));
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 1);
+    assert_eq!(state.dialogs[0].1.field_text("description"), long);
+    assert!(description(&state).is_empty());
+}
+
+#[test]
+fn table_cells_says_why_it_refuses_a_column_too_narrow() {
+    let mut doc = quill_core::text::from_plain_text("");
+    doc.begin("t", Default::default());
+    doc.insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+    doc.commit(Default::default());
+    let mut view = DocView::new(doc, "Table".into());
+    view.sel = Selection::caret(Position::new(0, 0));
+    let mut state = WinState::new(view);
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut clip = Clipboard::without_system();
+    state.open_dialog(DialogId::TableCells, &env);
+    assert!(matches!(state.dialogs[0].0, Which::TableCells(_)));
+    state.dialogs[0].1.set_field("width", "0.1 in");
+    for (name, outcome) in [("OK", Outcome::Ok), ("Apply", Outcome::Apply)] {
+        state.dialog_outcome(outcome, &mut clip);
+        assert_eq!(state.dialogs.len(), 2, "{name}");
+        assert!(matches!(
+            state.dialogs[1].0,
+            Which::Alert(format_dialogs::Alert::Info)
+        ));
+        state.dialog_outcome(Outcome::Ok, &mut clip);
+        assert_eq!(state.dialogs.len(), 1);
+    }
+}
+
+#[test]
+fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_controls() {
+    let mut state = WinState::new(DocView::new(Document::new(), "Short".into()));
+    state.width = 520.0;
+    state.height = 240.0;
+    state.begin_toolbar_edit();
+    assert!(crate::editable_toolbar::editing());
+    // Eight rows, as many as a toolbar can have.
+    let row = crate::editable_toolbar::defaults()[0].clone();
+    state.editable_toolbar = Some(vec![row; crate::editable_toolbar::MAX_ROWS]);
+    let bottom = state.height - crate::chrome::BAR;
+    let card = state.edit_card();
+    let edit = state.toolbar_edit.as_ref().unwrap();
+    // Done, Cancel and the other buttons are in the window.
+    for (id, _, r) in edit.buttons(card) {
+        assert!(r.y >= 0.0 && r.bottom() <= bottom, "{id} at {r:?}");
+    }
+    assert!(card.bottom() <= bottom);
+    // Not every control fits, so the rest scroll into view.
+    let shown = edit.palette_tiles(card);
+    assert!(!shown.is_empty() && shown.len() < edit.catalog.len());
+    let first = shown[0].0;
+    let (x, y) = (card.x + card.w / 2.0, card.bottom() - 10.0);
+    assert!(state.toolbar_edit_wheel(x, y, -1000.0));
+    let edit = state.toolbar_edit.as_ref().unwrap();
+    let shown = edit.palette_tiles(card);
+    assert!(shown[0].0 > first);
+    assert_eq!(shown.last().unwrap().0, edit.catalog.len() - 1);
+    // Outside the card the wheel is not the editor's.
+    assert!(!state.toolbar_edit_wheel(x, card.y - 2.0, 10.0));
+    // In a window too narrow for the buttons side by side, they take two
+    // lines inside the card, Done and Cancel on the first.
+    state.width = 400.0;
+    let card = state.edit_card();
+    let buttons = state.toolbar_edit.as_ref().unwrap().buttons(card);
+    for (id, _, r) in &buttons {
+        assert!(r.x >= card.x && r.right() <= card.right(), "{id} at {r:?}");
+        assert!(r.bottom() <= bottom, "{id} at {r:?}");
+    }
+    let line = |id| buttons.iter().find(|b| b.0 == id).unwrap().2.y;
+    assert_eq!(line("done"), line("cancel"));
+    assert!(line("add_row") > line("done"));
+    state.width = 520.0;
+    // In a tall window everything fits and nothing scrolls.
+    state.height = 2000.0;
+    let card = state.edit_card();
+    let edit = state.toolbar_edit.as_ref().unwrap();
+    assert_eq!(edit.palette_tiles(card).len(), edit.catalog.len());
+    state.end_toolbar_edit(false);
+    assert!(!crate::editable_toolbar::editing());
+}
+
+#[test]
+fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut cache = GlyphCache::new();
+    let mut label = Label {
+        fonts: &mut fonts,
+        cache: &mut cache,
+    };
+    let mut state = WinState::new(DocView::new(Document::new(), "Short".into()));
+    state.width = 900.0;
+    state.height = 240.0;
+    state.begin_toolbar_edit();
+    // Eight rows, told apart by their lengths: row k has k + 1 controls.
+    let standard = crate::editable_toolbar::defaults()[0].clone();
+    let rows: Vec<Vec<_>> = (1..=crate::editable_toolbar::MAX_ROWS)
+        .map(|n| standard[..n].to_vec())
+        .collect();
+    state.editable_toolbar = Some(rows.clone());
+    let card = state.edit_card();
+    // Choose the first row, which is in view, by pressing in it.
+    let top = state.toolbar_top();
+    assert!(top + 5.0 < card.y, "the first row is above the card");
+    state.toolbar_edit_down(card.right() - 5.0, top + 5.0, &mut label);
+    assert_eq!(state.toolbar_edit.as_ref().unwrap().selected, 0);
+    // Delete Row sits over a row the card covers; it deletes the chosen one.
+    let (_, _, delete) = state
+        .toolbar_edit
+        .as_ref()
+        .unwrap()
+        .buttons(card)
+        .into_iter()
+        .find(|b| b.0 == "delete_row")
+        .unwrap();
+    let covered = crate::editable_toolbar::rows_height(&rows);
+    assert!(top + covered > delete.y, "rows lie under the button");
+    state.toolbar_edit_down(delete.x + 2.0, delete.y + 2.0, &mut label);
+    let left: Vec<usize> = state
+        .editable_toolbar
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(Vec::len)
+        .collect();
+    assert_eq!(left, [2, 3, 4, 5, 6, 7, 8]);
+    // A press on the card's background picks up nothing from a row under it.
+    state.toolbar_edit_down(card.x + 3.0, card.y + 3.0, &mut label);
+    assert!(state.toolbar_edit.as_ref().unwrap().drag.is_none());
+    // A control dropped on the card is out of the rows, not in one under it.
+    let item = standard[0];
+    state.toolbar_edit.as_mut().unwrap().drag = Some(crate::editable_toolbar::Drag {
+        item,
+        source: Some((0, 0)),
+    });
+    state.toolbar_edit_up(card.x + 3.0, card.y + 3.0);
+    let lens: Vec<usize> = state
+        .editable_toolbar
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(Vec::len)
+        .collect();
+    assert_eq!(lens, [1, 3, 4, 5, 6, 7, 8]);
+    state.end_toolbar_edit(false);
 }

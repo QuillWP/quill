@@ -46,7 +46,7 @@ pub use borders::BorderKind;
 pub use clipboard::{Clip, Clipboard};
 pub use comment_cards::{LINK, dotted_line};
 pub(crate) use drawing::{draw_border_box, paint_paragraph};
-pub use link::LinkTarget;
+pub use link::{LinkTarget, follow, is_file_link};
 pub use picture::Handle;
 
 const MAIN: StoryId = StoryId::Main;
@@ -92,6 +92,9 @@ pub enum Effect {
     Licenses,
     /// Edit > Missing Fonts > Replace Missing Fonts…, which needs the installed fonts.
     ReplaceFonts,
+    /// Replace Missing Fonts' Locate Font…: add a font source, then list
+    /// what is still missing.
+    LocateFont,
     OpenRecent(usize),
     RemoveRecent(usize),
     ClearRecent,
@@ -185,6 +188,8 @@ pub enum DialogId {
     DropCap,
     Hyperlink,
     Picture,
+    /// The description, caption and link of a picture on their own.
+    PictureMetadata,
     ReviewChanges,
 }
 
@@ -250,6 +255,12 @@ pub(crate) struct LineBox {
 
 pub struct DocView {
     pub(crate) doc: Document,
+    /// How picture captions are drawn: the Caption style as of the last
+    /// layout.
+    pub(crate) caption_look: drawing::CaptionLook,
+    /// How many lines each object's caption takes (none for no caption),
+    /// by id less one, as of the last layout.
+    pub(crate) caption_lines: Vec<usize>,
     /// Whole-document counts for the status bar, refreshed with main-text
     /// layout changes rather than recomputed on every repaint and scroll.
     pub(crate) status_count: quill_core::text::WordCount,
@@ -455,6 +466,8 @@ impl DocView {
             show_marks: false,
             show_changes: true,
             captions: false,
+            caption_look: Default::default(),
+            caption_lines: Vec::new(),
             comment_scale: 1.0,
             typing_chp: None,
             caret_formats: Vec::new(),
@@ -1129,6 +1142,11 @@ impl DocView {
             _ => 1,
         };
         self.last_click = Some((now, wx, wy, count));
+        // ⌘-click on a picture's own link follows it, as on linked text
+        // below; the picture is not selected.
+        if count == 1 && cmd && !shift && self.picture_link_click(wx, wy) {
+            return;
+        }
         if count == 1
             && (self.picture_mouse_down(wx, wy, cmd)
                 || self.table_mouse_down(wx, wy)

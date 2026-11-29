@@ -6,7 +6,7 @@
 //! keeps its mix in every property the dialog was not asked to touch.
 
 use crate::border_dialog::{self, BorderState};
-use crate::canvas::{Canvas, Label, Rect};
+use crate::canvas::{Canvas, Rect};
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use crate::page_dialogs;
@@ -22,6 +22,8 @@ pub enum Which {
     Palette(crate::palette::PaletteState),
     /// Its editor, for one color.
     EditColor(crate::palette::EditState),
+    /// Edit a Settings color by its index, or add one when None.
+    SavedColor(Option<usize>),
     /// Paste Special, and the forms it offers.
     PasteSpecial(Vec<crate::paste_special::Form>),
     Character(CharProps),
@@ -44,7 +46,8 @@ pub enum Which {
     },
     Border(BorderState),
     InsertTable(crate::table_dialogs::InsertState),
-    TableCells,
+    /// Why the last OK or Apply did nothing, to tell the person.
+    TableCells(Option<String>),
     TableLayout,
     PageSetup,
     Print,
@@ -69,7 +72,6 @@ pub enum Which {
         original: Box<crate::settings::Settings>,
         draft: Box<crate::settings::Settings>,
     },
-    FontSources(Box<crate::settings::Settings>),
     Find(crate::find_dialog::FindState),
     GoTo,
     Grep(crate::advanced_dialog::GrepState),
@@ -84,6 +86,8 @@ pub enum Which {
     Hyperlink(crate::link_dialog::LinkState),
     /// The picture's size and crop.
     Picture(crate::picture_dialog::PictureState),
+    /// The description, caption and link of the picture at a place.
+    PictureText((quill_core::Position, quill_core::Picture)),
     /// A page of Replace Missing Fonts.
     ReplaceFonts(crate::replace_fonts::ReplaceState),
     Renumber,
@@ -102,7 +106,6 @@ pub enum Which {
         quill_core::merge::AskRequest,
     ),
     MergeHelper(Vec<String>),
-    Customize(crate::customize::CustomizeState),
     Hyphenation(crate::lang_dialogs::HyphState),
     Thesaurus(crate::lang_dialogs::ThesState),
 }
@@ -117,6 +120,9 @@ pub enum Alert {
     /// Delete a color text uses: OK makes that text black, Choose Color…
     /// asks for another.
     DeleteColor(quill_core::props::Rgb, &'static str),
+    /// Picture Metadata's OK would take a description away (Decorative):
+    /// OK puts the picture at this position as it was edited.
+    DropDescription(quill_core::Position, Box<quill_core::Picture>),
 }
 
 /// Use As Default in the Document or Section dialog: make the dialog's
@@ -142,7 +148,7 @@ pub fn use_as_default(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> 
 }
 
 /// Draw a dialog's custom items.
-pub fn draw_custom(which: &Which, id: &str, r: Rect, c: &mut Canvas, _label: &mut Label) {
+pub fn draw_custom(which: &Which, id: &str, r: Rect, c: &mut Canvas) {
     if id == "alert_icon" {
         draw_note_icon(r, c);
         return;
@@ -200,15 +206,22 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
             draft,
             ..
         } => {
-            if id == "panel" {
+            if crate::prefs_dialog::is_source_item(id) {
+                // A row chosen or the checkbox in Font Sources.
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
-                let selected = d.selected("panel");
+                crate::prefs_dialog::font_sources_event(id, d, draft);
+            } else if id == "panel" {
+                crate::prefs_dialog::changed_in(*panel, d, id, draft);
+                let selected = d.list_selected("panel").unwrap_or(*panel);
                 if selected != *panel {
                     *panel = selected;
                     let origin = d.origin;
                     *d = crate::prefs_dialog::preferences_with(selected, families, draft);
                     d.origin = origin;
                 }
+            } else if id == "style" {
+                crate::prefs_dialog::changed_in(*panel, d, id, draft);
+                crate::prefs_dialog::style_changed(families, d, draft);
             } else if id == "font" {
                 // The Style pop-up lists the new family's faces.
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
@@ -399,28 +412,18 @@ fn build_character(
     let mut d = Dialog::new("Character", 384.0, 298.0);
     let current = view.doc.font_name(c.font).to_string();
     let mut families = font_families.to_vec();
-    if !families
-        .iter()
-        .any(|f| f.name.eq_ignore_ascii_case(&current))
-    {
-        families.insert(
-            0,
-            quill_layout::FontFamilyInfo {
-                name: current.clone(),
-                draws_name: false,
-                variants: vec![quill_layout::FontVariant {
-                    bold: false,
-                    italic: false,
-                }],
-            },
-        );
+    if !families.iter().any(|f| f.has_font(&current)) {
+        families.insert(0, quill_layout::FontFamilyInfo::missing(&current));
     }
+    // The family the font is, or has as one of its faces ("Avenir Light"
+    // is a face of Avenir); the pop-up reads as that face's font name.
     let sel = families
         .iter()
-        .position(|f| f.name.eq_ignore_ascii_case(&current))
+        .position(|f| f.has_font(&current))
         .unwrap_or(0);
     d.text("Font:", 12.0, 8.0);
     d.font_popup("font", &families, sel, 12.0, 26.0, 200.0);
+    d.set_font_name("font", sel, &current);
     d.text("Size:", 228.0, 8.0);
     d.field("size", &crate::bars::format_size(c.size), 228.0, 26.0, 52.0);
     d.text("Underline:", 12.0, 56.0);
@@ -894,7 +897,13 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::Document => page_dialogs::apply_document(d, view),
         Which::PageSetup => page_dialogs::apply_page_setup(d, view),
         Which::InsertTable(st) => crate::table_dialogs::insert_apply(st, d, view),
-        Which::TableCells => crate::table_dialogs::table_cells_apply(d, view),
+        Which::TableCells(refusal) => match crate::table_dialogs::table_cells_apply(d, view) {
+            Ok(()) => true,
+            Err(why) => {
+                *refusal = why;
+                false
+            }
+        },
         Which::TableLayout => true,
         // The window turns the dialog into a print job itself.
         Which::Print => true,
@@ -915,11 +924,10 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::Footnote
         | Which::Hyperlink(_)
         | Which::Picture(_)
+        | Which::PictureText(_)
         | Which::Spelling(_)
         | Which::PrintMerge
         | Which::PrintMergeAsk(..)
-        | Which::Customize(_)
-        | Which::FontSources(_)
         | Which::MergeHelper(_)
         | Which::Hyphenation(_)
         | Which::Thesaurus(_)
@@ -929,6 +937,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::Alert(_)
         | Which::Palette(_)
         | Which::EditColor(_)
+        | Which::SavedColor(_)
         | Which::Frame
         | Which::DropCap => true,
         Which::Section => page_dialogs::apply_section(d, view),

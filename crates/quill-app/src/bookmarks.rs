@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The most bookmarks kept. Each is about 1 KB, and Quill wants at most a
-/// hundred recent documents, ten font folders, fifty allowed folders and a
+/// hundred recent documents, eight font sources, fifty allowed folders and a
 /// dictionary.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MAX: usize = 300;

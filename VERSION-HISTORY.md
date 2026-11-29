@@ -6,6 +6,88 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.32.0 - 2026-11-29
+
+This beta adds in-window toolbar customization, individual font faces,
+picture captions and alt text, nested lists, and more control over tables.
+
+### Toolbar and Preferences
+
+- Edit > Customize Toolbar lets you drag commands, fields and spacers into
+  up to eight rows. Narrow rows have overflow menus. Done saves the layout
+  for every document, Cancel discards it, and closing a window during editing
+  asks what to do. The editor scrolls in short windows. Preferences > Toolbar
+  can restore the standard layout. The older Preferences customizer and its
+  settings have been removed.
+- Preferences uses a sidebar with nine categories and a consistent layout.
+  Visiting Colors keeps draft Fonts switches intact. Advanced > Reset Warnings
+  restores warnings that you dismissed permanently.
+- Preferences > Colors holds up to 256 saved colors. The palettes also show
+  up to 64 colors found in the document. The Mac toolbar uses a native Font
+  Color popover with Apply, Cancel and controls for managing colors.
+- The floating Stylesheets palette remembers its position when it is still
+  on a screen. Redo works in the dialog field currently being edited.
+
+### Fonts
+
+- Font Sources has its own Preferences panel. Add a font file, folder or
+  Mac app, and enable or disable each source independently. Up to eight
+  sources can be listed.
+- Replace Missing Fonts can locate a source. For six common missing fonts,
+  it can offer a substitute with compatible widths or take you to its Google
+  Fonts page after confirmation.
+- Font menus list and preview individual faces. The toolbar accepts family
+  and face names, including names with spaces. In dialogs, choosing a family
+  keeps the current Bold and Italic choices. Documents that name an installed
+  face such as Avenir Book or Calibri Light can resolve that face. Quill now
+  draws Avenir in bold by thickening Avenir Roman. This can change line wraps
+  in existing documents.
+
+### Pictures and links
+
+- Edit Metadata adds a caption, description (alt text), picture link or
+  Decorative flag. The Caption style controls captions. Descriptions keep
+  line breaks. The dialog reports overlong entries and asks before marking
+  a picture with a description as decorative.
+- Picture text and links travel in QWP, DOCX, ODT, RTF and HTML. The Decorative
+  flag is kept in QWP, DOCX and HTML. Markdown does not carry picture metadata.
+- Command-click can follow a picture's link. On the Mac, Control-click asks
+  before opening a web or mail link. A local file link can show the file in
+  Finder after confirmation. Quill does not launch the linked file.
+- Removing hyperlinks preserves formatting on unlinked text in the selection.
+  HTML export applies the same safe-scheme check to linked text and pictures.
+  Resampled pictures are cached for smoother redraws, with a memory limit.
+
+### Lists and tables
+
+- List Item is a built-in style. Typing a list marker can start a list, and
+  Quill renumbers numbered lists as items are added or removed. Tab and
+  Shift-Tab nest and unnest items, and Return on an empty nested item moves it
+  out a level. The context menu changes the list you click. QWP remembers the
+  style to return to when a list ends. Other formats may show the list as
+  indented paragraphs with typed markers.
+- List commands act on the full selection. Converting or renumbering a list
+  keeps the caret with its text, including text with multibyte characters.
+  List styles keep their return style when styles are deleted or text pasted.
+- Format > Table Cells sets per-cell padding and space above and below a table.
+  Applying changes preserves unedited widths and mixed row properties. Quill
+  limits narrow columns and padding that would leave too little room for text.
+- Padding travels through QWP, DOCX, RTF, ODT and HTML. Space around a table
+  has more limited interchange support. See the user guide for format details.
+
+### Reliability and compatibility
+
+- Opening a document or Print Merge input rejects non-regular files without
+  waiting for a named pipe. Offscreen snapshots validate their dimensions
+  before allocating a pixel buffer.
+- Opening a DOCX visits each section once to check for unsupported features.
+  PDF export avoids repeated allocations while processing pages.
+- Mac downloads are separate for Apple Silicon and Intel. Intel builds are
+  cross-compiled and have not been tested on Intel hardware. The debug downloads
+  are for diagnostics and run outside the App Sandbox. The disk images carry
+  ad hoc signed apps, without Apple notarization. Windows and Linux packages
+  are not included. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for other limitations.
+
 ## 0.31.0 - 2026-11-25
 
 A beta release with a redesigned Stylesheets palette, on/off switches in

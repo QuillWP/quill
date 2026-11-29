@@ -35,6 +35,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIRS = (".github", "assets", "crates", "data", "docs", "tests", "tools", "vendor")
 SOURCE_FILES = (
     "Cargo.toml", "Cargo.lock", ".gitignore", "README.md",
+    "BUILD_INSTRUCTIONS_MAC.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
+    "SECURITY.md", "VERSION-HISTORY.md",
     "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt",
 )
 # The notices a package carries, for the crates its own platform builds with.

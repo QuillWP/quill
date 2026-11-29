@@ -251,6 +251,10 @@ fn pruning_history_releases_its_unplaced_picture_data() {
         natural: (20, 20),
         size: (20, 20),
         crop: Crop::default(),
+        description: String::new(),
+        caption: String::new(),
+        link: String::new(),
+        decorative: false,
     };
     drop(data);
     drop(preview);
@@ -782,6 +786,56 @@ fn deleting_a_style_can_give_its_paragraphs_another_style() {
 }
 
 #[test]
+fn deleting_a_style_keeps_list_items_going_back_to_the_right_style() {
+    let mut d = doc_with(&["A", "B", "C"]);
+    let pap = d.main.paras[0].pap.clone();
+    let chp = d.main.paras[0].chp_at(0);
+    d.begin("Style", Selection::default());
+    let a = d.add_style("Alpha", 0, None, pap.clone(), chp);
+    let b = d.add_style("Beta", 0, None, pap.clone(), chp);
+    let c = d.add_style("Gamma", 0, None, pap, chp);
+    d.apply_style(MAIN, 0, 0, a);
+    d.apply_style(MAIN, 1, 1, c);
+    d.apply_style(MAIN, 2, 2, b);
+    d.commit(Selection::default());
+    // Each paragraph becomes a list item remembering the style it had.
+    d.begin("Bullet", Selection::default());
+    crate::tools::bullet(&mut d, MAIN, 0, 2);
+    d.commit(Selection::default());
+    let item = d.styles.find("List Item").unwrap();
+    let backs: Vec<_> = d.main.paras.iter().map(|p| p.pap.list_back).collect();
+    assert_eq!(backs, [a, c, b]);
+    assert!(d.main.paras.iter().all(|p| p.pap.style == item));
+    // Delete Alpha in favor of Gamma: Gamma and Beta move down a number.
+    d.begin("Delete Style", Selection::default());
+    d.delete_style_replacing(a, c);
+    d.commit(Selection::default());
+    let (beta, gamma) = (
+        d.styles.find("Beta").unwrap(),
+        d.styles.find("Gamma").unwrap(),
+    );
+    let backs: Vec<_> = d.main.paras.iter().map(|p| p.pap.list_back).collect();
+    assert_eq!(backs, [gamma, gamma, beta]);
+    // Ending the list gives each paragraph that style.
+    for i in 0..3 {
+        crate::tools::end_list(&mut d, MAIN, i);
+    }
+    let styles: Vec<_> = d.main.paras.iter().map(|p| p.pap.style).collect();
+    assert_eq!(styles, [gamma, gamma, beta]);
+    // A note set aside is renumbered too.
+    let mut d = doc_with(&["A"]);
+    d.begin("Style", Selection::default());
+    let a = d.add_style("Alpha", 0, None, d.main.paras[0].pap.clone(), chp);
+    let b = d.add_style("Beta", 0, None, d.main.paras[0].pap.clone(), chp);
+    d.commit(Selection::default());
+    let mut note = d.main.paras[0].clone();
+    note.pap.list_back = b;
+    d.note_bank.insert(1, vec![note]);
+    d.delete_style(a);
+    assert_eq!(d.note_bank[&1][0].pap.list_back, b - 1);
+}
+
+#[test]
 fn importing_a_story_maps_fonts_by_name() {
     let mut d = doc_with(&["Body"]);
     let mut other = d.clone();
@@ -984,6 +1038,12 @@ fn header_lookups_agree_for_every_section() {
                 .unwrap_or(&d.section)
         };
         assert!(std::ptr::eq(d.nth_section(k), want), "section {k}");
+    }
+    // The one-pass walk gives the same sections in the same order.
+    let all: Vec<_> = d.section_props_iter().collect();
+    assert_eq!(all.len(), ranges.len());
+    for (k, section) in all.into_iter().enumerate() {
+        assert!(std::ptr::eq(section, d.nth_section(k)), "section {k}");
     }
 }
 

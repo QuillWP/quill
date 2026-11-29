@@ -6,17 +6,12 @@
 //! using Quill's canvas until they receive a native replacement of their own.
 
 use crate::app::UserEvent;
-use crate::dialog::{Dialog, Kind, Outcome};
+use crate::dialog::{Dialog, Heading, Kind, Outcome};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_06::rc::Retained as Retained06;
-use objc2_app_kit_03::{NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask};
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
-use objc2_foundation_03::{
-    MainThreadMarker as MainThreadMarker03, NSAttributedString, NSDictionary,
-    NSString as NSString03,
-};
 use std::ffi::{CStr, CString, c_char};
 use std::sync::{Mutex, OnceLock};
 use winit::event_loop::EventLoopProxy;
@@ -35,11 +30,11 @@ fn byte_offset(text: &str, units: usize) -> usize {
     text.len()
 }
 
-const SCALE: f64 = 1.25;
+pub(crate) const SCALE: f64 = 1.25;
 
 /// Let font sources include application bundles without asking the user to
 /// reveal their contents in Finder first. Other folder pickers keep treating
-/// packages as files.
+/// packages as files. A single font file may be chosen too.
 pub fn pick_font_folder(directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     objc2::rc::autoreleasepool(|_| {
         // SAFETY: Preferences calls this on AppKit's main thread. The retained
@@ -49,10 +44,12 @@ pub fn pick_font_folder(directory: Option<&std::path::Path>) -> Option<std::path
             let raw: *mut AnyObject = msg_send![class!(NSOpenPanel), openPanel];
             let panel = Retained::retain(raw)?;
             let panel = &*panel;
-            let title = NSString::from_str("Choose a Font Folder or App");
+            let title = NSString::from_str("Choose a Font Folder, App or Font File");
             let _: () = msg_send![panel, setTitle: &*title];
             let _: () = msg_send![panel, setCanChooseDirectories: true];
-            let _: () = msg_send![panel, setCanChooseFiles: false];
+            // No file-type filter: with one, AppKit will not choose a folder
+            // or an app. A file that is not a font is refused after.
+            let _: () = msg_send![panel, setCanChooseFiles: true];
             let _: () = msg_send![panel, setAllowsMultipleSelection: false];
             let _: () = msg_send![panel, setTreatsFilePackagesAsDirectories: true];
             if let Some(directory) = directory {
@@ -132,7 +129,14 @@ static TABLES: OnceLock<Mutex<Vec<TableData>>> = OnceLock::new();
 struct TableData {
     table: usize,
     rows: Vec<String>,
+    /// Two lines a row with an icon column first; see `Kind::List`.
+    tall: bool,
+    swatches: bool,
+    icons: Vec<std::path::PathBuf>,
 }
+
+/// The identifier of a tall table's icon column.
+const ICON_COLUMN: &str = "quill-icon";
 
 #[derive(Clone, Copy)]
 struct ActionTarget {
@@ -246,7 +250,7 @@ fn dialog_panel_class() -> &'static AnyClass {
     AnyClass::get("QuillDialogPanel").expect("dialog panel class was registered")
 }
 
-/// Command-X, C, V, A and Z in a dialog's text field belong to the field.
+/// Command-X, C, V, A, Z and Shift-Z in a dialog's text field belong to the field.
 /// The menu bar would otherwise claim them for the document behind (or, for
 /// Cut, find its item disabled and do nothing).
 extern "C" fn dialog_key_equivalent(
@@ -256,16 +260,20 @@ extern "C" fn dialog_key_equivalent(
 ) -> bool {
     use crate::commands::Cmd;
     const COMMAND: usize = 1 << 20;
-    const SHIFT_CONTROL_OPTION: usize = (1 << 17) | (1 << 18) | (1 << 19);
+    const SHIFT: usize = 1 << 17;
+    const CONTROL_OPTION: usize = (1 << 18) | (1 << 19);
     let flags: usize = unsafe { msg_send![event, modifierFlags] };
-    if flags & COMMAND != 0 && flags & SHIFT_CONTROL_OPTION == 0 {
+    // Shift with Z is Redo; with anything else it is not ours.
+    if flags & COMMAND != 0 && flags & CONTROL_OPTION == 0 {
         let chars: *mut AnyObject = unsafe { msg_send![event, charactersIgnoringModifiers] };
-        let cmd = match unsafe { rust_string(chars) }.as_str() {
-            "x" => Some(Cmd::Cut),
-            "c" => Some(Cmd::Copy),
-            "v" => Some(Cmd::Paste),
-            "a" => Some(Cmd::SelectAll),
-            "z" => Some(Cmd::Undo),
+        let shift = flags & SHIFT != 0;
+        let cmd = match (unsafe { rust_string(chars) }.to_lowercase().as_str(), shift) {
+            ("x", false) => Some(Cmd::Cut),
+            ("c", false) => Some(Cmd::Copy),
+            ("v", false) => Some(Cmd::Paste),
+            ("a", false) => Some(Cmd::SelectAll),
+            ("z", false) => Some(Cmd::Undo),
+            ("z", true) => Some(Cmd::Redo),
             _ => None,
         };
         if cmd.is_some_and(edit_in_field) {
@@ -311,10 +319,8 @@ fn dispatch(sender: *mut AnyObject) {
                 None
             } else {
                 let tag: isize = msg_send![selected, tag];
-                (tag > 0).then(|| {
-                    let encoded = (tag - 1) as usize;
-                    (encoded / 4, encoded & 1 != 0, encoded & 2 != 0)
-                })
+                // The family's code (see face_code), read by apply_to_model.
+                (tag > 0).then(|| ((tag - 1) as usize, false, false))
             }
         }
     } else if target.id.starts_with("std") || target.id.starts_with("cus") {
@@ -357,8 +363,14 @@ extern "C" fn text_changed(_this: *mut AnyObject, _cmd: Sel, note: *mut AnyObjec
     }
 }
 
+/// Set while Quill itself loads a table or moves its selection. AppKit
+/// announces those as if the person had picked a row (a table that cannot
+/// be empty selects its first row on loading), which sent Settings back to
+/// General as soon as another category was shown.
+static LOADING_TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 extern "C" fn table_changed(_this: *mut AnyObject, _cmd: Sel, note: *mut AnyObject) {
-    if note.is_null() {
+    if note.is_null() || LOADING_TABLE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let table: *mut AnyObject = unsafe { msg_send![note, object] };
@@ -384,19 +396,100 @@ extern "C" fn table_value(
     _this: *mut AnyObject,
     _cmd: Sel,
     table: *mut AnyObject,
-    _column: *mut AnyObject,
+    column: *mut AnyObject,
     row: isize,
 ) -> *mut AnyObject {
+    let row = row.max(0) as usize;
     let value = tables().lock().ok().and_then(|tables| {
         tables
             .iter()
             .find(|data| data.table == table as usize)
-            .and_then(|data| data.rows.get(row.max(0) as usize).cloned())
+            .and_then(|data| {
+                let text = data.rows.get(row)?.clone();
+                Some((text, data.tall, data.swatches, data.icons.get(row).cloned()))
+            })
     });
-    let Some(value) = value.and_then(|value| CString::new(value).ok()) else {
+    let Some((value, tall, swatches, icon)) = value else {
+        return std::ptr::null_mut();
+    };
+    if tall {
+        // SAFETY: AppKit asks for cell values on the main thread; the
+        // column is the table's own, alive for the call.
+        let identifier = unsafe {
+            let id: *mut AnyObject = msg_send![column, identifier];
+            rust_string(id)
+        };
+        return if identifier == ICON_COLUMN && swatches {
+            let rgb = value
+                .split_once('\n')
+                .and_then(|(_, hex)| crate::palette::parse_hex(hex));
+            rgb.map_or(std::ptr::null_mut(), |rgb| unsafe {
+                let image = swatch_image(rgb.0, NSSize::new(23.0, 23.0), false);
+                msg_send![image, autorelease]
+            })
+        } else if identifier == ICON_COLUMN {
+            icon.map_or(std::ptr::null_mut(), |path| unsafe { file_icon(&path) })
+        } else {
+            let (name, detail) = value.split_once('\n').unwrap_or((&value, ""));
+            unsafe { two_line_text(name, detail) }
+        };
+    }
+    let Some(value) = CString::new(value).ok() else {
         return std::ptr::null_mut();
     };
     unsafe { msg_send![class!(NSString), stringWithUTF8String: value.as_ptr()] }
+}
+
+/// The Finder's icon for `path`, autoreleased, sized for a tall row.
+unsafe fn file_icon(path: &std::path::Path) -> *mut AnyObject {
+    let text = NSString::from_str(&path.to_string_lossy());
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let image: *mut AnyObject = msg_send![workspace, iconForFile: &*text];
+        if !image.is_null() {
+            let _: () = msg_send![image, setSize: NSSize::new(28.0, 28.0)];
+        }
+        image
+    }
+}
+
+/// `name` over `detail` in smaller gray type, autoreleased, for a tall row.
+unsafe fn two_line_text(name: &str, detail: &str) -> *mut AnyObject {
+    unsafe {
+        let out: *mut AnyObject = msg_send![class!(NSMutableAttributedString), new];
+        let parts = [
+            (format!("{name}\n"), 13.0f64, false),
+            (detail.to_string(), 11.0f64, true),
+        ];
+        for (text, size, gray) in parts {
+            let font: *mut AnyObject = msg_send![class!(NSFont), systemFontOfSize: size];
+            let color: *mut AnyObject = if gray {
+                msg_send![class!(NSColor), secondaryLabelColor]
+            } else {
+                msg_send![class!(NSColor), labelColor]
+            };
+            // The values of NSFontAttributeName and NSForegroundColorAttributeName.
+            let font_key = NSString::from_str("NSFont");
+            let color_key = NSString::from_str("NSColor");
+            let keys: [*const AnyObject; 2] = [
+                Retained::as_ptr(&font_key).cast(),
+                Retained::as_ptr(&color_key).cast(),
+            ];
+            let values = [font, color];
+            let attrs: *mut AnyObject = msg_send![
+                class!(NSDictionary),
+                dictionaryWithObjects: values.as_ptr()
+                forKeys: keys.as_ptr()
+                count: 2usize
+            ];
+            let text = NSString::from_str(&text);
+            let piece: *mut AnyObject = msg_send![class!(NSAttributedString), alloc];
+            let piece: *mut AnyObject = msg_send![piece, initWithString: &*text attributes: attrs];
+            let _: () = msg_send![out, appendAttributedString: piece];
+            let _: () = msg_send![piece, release];
+        }
+        msg_send![out, autorelease]
+    }
 }
 
 extern "C" fn should_close(_this: *mut AnyObject, _cmd: Sel, panel: *mut AnyObject) -> bool {
@@ -784,8 +877,21 @@ impl NativeDialog {
             // sending Return, Escape and Command-period to winit instead of
             // the native controls and first responder.
             let _: () = msg_send![panel_ptr, setBecomesKeyOnlyIfNeeded: false];
-            if dialog.modeless {
+            // A dialog over a document floats above it. Settings with no
+            // document is a window of its own: floating would keep it
+            // above other programs' windows after switching away.
+            // Over a document it floats like a tool window, and goes away
+            // with the program when another one is in front.
+            // Settings is rebuilt as the category changes. The system's
+            // window animations would show that as the window shrinking
+            // and fading in and out.
+            if parent.is_null() {
+                // NSWindowAnimationBehaviorNone.
+                let _: () = msg_send![panel_ptr, setAnimationBehavior: 2isize];
+            }
+            if dialog.modeless && !parent.is_null() {
                 let _: () = msg_send![panel_ptr, setFloatingPanel: true];
+                let _: () = msg_send![panel_ptr, setHidesOnDeactivate: true];
             }
         }
         let content: *mut AnyObject = unsafe { msg_send![panel_ptr, contentView] };
@@ -1032,9 +1138,15 @@ impl NativeDialog {
                 }
             }
         }
-        if let Some((family, bold, italic)) = choice {
-            dialog.set_selected(changed, family);
-            dialog.set_font_variant(bold, italic);
+        if let Some((code, bold, italic)) = choice {
+            if dialog.font_families(changed).is_some() {
+                // A family or one of its faces (see face_code).
+                let (family, face) = face_of_code(code);
+                dialog.choose_font_face(changed, family, face);
+            } else {
+                dialog.set_selected(changed, code);
+                dialog.set_font_variant(bold, italic);
+            }
         }
     }
 
@@ -1124,27 +1236,30 @@ impl NativeDialog {
                     Kind::Swatch { rgb, button: true } if control.swatch.get() != *rgb => {
                         let frame: NSRect = msg_send![ptr, frame];
                         set_swatch_picture(ptr, *rgb, frame.size);
+                        set_swatch_tip(ptr, *rgb);
                         control.swatch.set(*rgb);
                     }
-                    Kind::Group => {
+                    Kind::Group if item.rect.h > 1.0 => {
                         let value = NSString::from_str(&item.label);
                         let _: () = msg_send![ptr, setTitle: &*value];
                     }
-                    Kind::List { rows, state, .. }
-                        if matches!(control.kind, ControlKind::Table) =>
-                    {
+                    Kind::List {
+                        rows, state, icons, ..
+                    } if matches!(control.kind, ControlKind::Table) => {
                         let changed = tables().lock().is_ok_and(|mut tables| {
                             let Some(data) =
                                 tables.iter_mut().find(|data| data.table == ptr as usize)
                             else {
                                 return false;
                             };
-                            if data.rows == *rows {
+                            if data.rows == *rows && data.icons == *icons {
                                 return false;
                             }
                             data.rows = rows.clone();
+                            data.icons = icons.clone();
                             true
                         });
+                        LOADING_TABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                         if changed {
                             let _: () = msg_send![ptr, reloadData];
                         }
@@ -1158,6 +1273,7 @@ impl NativeDialog {
                                 let _: () = msg_send![ptr, scrollRowToVisible: row as isize];
                             }
                         }
+                        LOADING_TABLE.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                     _ => {}
                 }
@@ -1266,6 +1382,23 @@ impl NativeDialog {
         true
     }
 
+    pub fn list_outcome(
+        dialog: &mut Dialog,
+        id: &'static str,
+        choice: Option<(usize, bool, bool)>,
+    ) -> Option<Outcome> {
+        let (row, double, _) = choice?;
+        let Kind::List { double: button, .. } = &dialog.item(id)?.kind else {
+            return None;
+        };
+        let button = *button;
+        dialog.select_row(id, row);
+        Some(match button {
+            Some(button) if double => Outcome::Button(button),
+            _ => Outcome::Changed(id),
+        })
+    }
+
     pub fn outcome(dialog: &Dialog, id: &'static str) -> Outcome {
         match id {
             "ok" => Outcome::Ok,
@@ -1347,8 +1480,8 @@ impl Drop for NativeDialog {
 }
 
 /// Give a menu-bar editing command to the text field being edited in a
-/// dialog, if there is one. The menu bar's Cut, Copy, Paste, Select All and
-/// Undo otherwise act on the document behind a Find or Replace window.
+/// dialog, if there is one. The menu bar's Cut, Copy, Paste, Select All,
+/// Undo and Redo otherwise act on the document behind a Find or Replace window.
 /// Returns whether a field took the command.
 pub fn edit_in_field(cmd: crate::commands::Cmd) -> bool {
     use crate::commands::Cmd;
@@ -1358,6 +1491,7 @@ pub fn edit_in_field(cmd: crate::commands::Cmd) -> bool {
         Cmd::Paste => sel!(paste:),
         Cmd::SelectAll => sel!(selectAll:),
         Cmd::Undo => sel!(undo:),
+        Cmd::Redo => sel!(redo:),
         _ => return false,
     };
     // SAFETY: the menu callback runs on the main thread; these are plain
@@ -1518,7 +1652,7 @@ unsafe fn make_control(
     if matches!(item.kind, Kind::Custom) {
         return None;
     }
-    if let Kind::List { double, .. } = &item.kind {
+    if let Kind::List { double, state, .. } = &item.kind {
         return unsafe {
             make_table(
                 item.id,
@@ -1528,6 +1662,7 @@ unsafe fn make_control(
                 content,
                 false,
                 double.is_some(),
+                *state,
             )
         };
     }
@@ -1584,6 +1719,16 @@ unsafe fn make_control(
                 let value = NSString::from_str(text);
                 let _: () = msg_send![ptr, setStringValue: &*value];
                 let _: () = msg_send![ptr, setDelegate: delegate];
+                if item.wrapped {
+                    // Several lines that wrap at words. Return still ends
+                    // the editing and presses the default button.
+                    let cell: *mut AnyObject = msg_send![ptr, cell];
+                    let _: () = msg_send![cell, setUsesSingleLineMode: false];
+                    let _: () = msg_send![cell, setWraps: true];
+                    let _: () = msg_send![cell, setScrollable: false];
+                    // NSLineBreakByWordWrapping.
+                    let _: () = msg_send![cell, setLineBreakMode: 0usize];
+                }
             }
             Kind::Popup {
                 options,
@@ -1611,7 +1756,30 @@ unsafe fn make_control(
                 let _: () = msg_send![ptr, setSelectable: false];
                 let _: () = msg_send![ptr, setBezeled: false];
                 let _: () = msg_send![ptr, setDrawsBackground: false];
+                // Headings are bold; notes are the small gray help text
+                // under a setting.
+                let font: *mut AnyObject = match (&item.kind, item.heading) {
+                    (_, Some(Heading::Title)) => {
+                        msg_send![class!(NSFont), boldSystemFontOfSize: 17.0f64]
+                    }
+                    (_, Some(Heading::Section)) => {
+                        msg_send![class!(NSFont), boldSystemFontOfSize: 13.0f64]
+                    }
+                    (Kind::Note, None) => msg_send![class!(NSFont), systemFontOfSize: 11.0f64],
+                    _ => std::ptr::null_mut(),
+                };
+                if !font.is_null() {
+                    let _: () = msg_send![ptr, setFont: font];
+                }
+                if matches!(item.kind, Kind::Note) {
+                    let gray: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
+                    let _: () = msg_send![ptr, setTextColor: gray];
+                }
                 set_static_label(ptr, &item.label, item.struck);
+            }
+            Kind::Group if item.rect.h <= 1.0 => {
+                // NSBoxSeparator: a thin line between rows.
+                let _: () = msg_send![ptr, setBoxType: 2usize];
             }
             Kind::Group => {
                 let _: () = msg_send![ptr, setTitle: &*label];
@@ -1619,6 +1787,7 @@ unsafe fn make_control(
             Kind::Swatch { rgb, .. } => {
                 let _: () = msg_send![ptr, setBordered: false];
                 set_swatch_picture(ptr, *rgb, frame.size);
+                set_swatch_tip(ptr, *rgb);
             }
             Kind::Custom | Kind::Slider { .. } | Kind::List { .. } => unreachable!(),
         }
@@ -1649,13 +1818,13 @@ unsafe fn make_control(
 
 /// Draw a color button's picture: the color with a thin gray frame, and
 /// a blue one inside it when `chosen`.
-unsafe fn set_swatch_picture_marked(button: *mut AnyObject, rgb: u32, size: NSSize, chosen: bool) {
+unsafe fn swatch_image(rgb: u32, size: NSSize, chosen: bool) -> *mut AnyObject {
     let part = |shift: u32| ((rgb >> shift) & 0xFF) as f64 / 255.0;
     unsafe {
         let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
         let image: *mut AnyObject = msg_send![image, initWithSize: size];
         if image.is_null() {
-            return;
+            return image;
         }
         let _: () = msg_send![image, lockFocus];
         let fill = NSRect::new(NSPoint::ZERO, size);
@@ -1665,7 +1834,7 @@ unsafe fn set_swatch_picture_marked(button: *mut AnyObject, rgb: u32, size: NSSi
         let _: () = msg_send![color, set];
         let _: () = msg_send![class!(NSBezierPath), fillRect: fill];
         let (frame_color, inset): (*mut AnyObject, f64) = if chosen {
-            (msg_send![class!(NSColor), systemBlueColor], 1.0)
+            (msg_send![class!(NSColor), controlAccentColor], 1.0)
         } else {
             (msg_send![class!(NSColor), grayColor], 0.5)
         };
@@ -1676,6 +1845,13 @@ unsafe fn set_swatch_picture_marked(button: *mut AnyObject, rgb: u32, size: NSSi
         );
         let _: () = msg_send![class!(NSBezierPath), strokeRect: line];
         let _: () = msg_send![image, unlockFocus];
+        image
+    }
+}
+
+unsafe fn set_swatch_picture_marked(button: *mut AnyObject, rgb: u32, size: NSSize, chosen: bool) {
+    unsafe {
+        let image = swatch_image(rgb, size, chosen);
         let _: () = msg_send![button, setImage: image];
         let _: () = msg_send![button, setImagePosition: 1usize];
         let _: () = msg_send![button, setImageScaling: 1usize];
@@ -1683,8 +1859,115 @@ unsafe fn set_swatch_picture_marked(button: *mut AnyObject, rgb: u32, size: NSSi
     }
 }
 
+/// The tooltip of a color button: the color's name, or its HTML code.
+unsafe fn set_swatch_tip(button: *mut AnyObject, rgb: u32) {
+    let tip = NSString::from_str(&crate::palette::tip(quill_core::props::Rgb(rgb)));
+    unsafe {
+        let _: () = msg_send![button, setToolTip: &*tip];
+    }
+}
+
 unsafe fn set_swatch_picture(button: *mut AnyObject, rgb: u32, size: NSSize) {
     unsafe { set_swatch_picture_marked(button, rgb, size, false) }
+}
+
+/// The action target `panel` of the Font Color popover's controls, which no
+/// dialog owns.
+pub const TOOL_PANEL: usize = 1;
+
+/// The Font Color palette of the document window, as the system's popover
+/// below the toolbar's color control.
+pub struct ToolPopover(Popover);
+
+impl ToolPopover {
+    /// Open it for `spec` below `anchor`, a place in the window's points
+    /// from its top left.
+    pub fn show(
+        window: &Window,
+        anchor: (f64, f64, f64, f64),
+        spec: &crate::dialog::Popout,
+    ) -> Option<Self> {
+        let handle = window.window_handle().ok()?.as_raw();
+        let RawWindowHandle::AppKit(handle) = handle else {
+            return None;
+        };
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let delegate: *mut AnyObject = msg_send![app, delegate];
+            let (content, controls) = popover_view(spec, TOOL_PANEL as *mut AnyObject, delegate)?;
+            let vc: *mut AnyObject = msg_send![class!(NSViewController), new];
+            if vc.is_null() {
+                return None;
+            }
+            let _: () = msg_send![vc, setView: Retained::as_ptr(&content) as *mut AnyObject];
+            let raw: *mut AnyObject = msg_send![class!(NSPopover), new];
+            let object = Retained::from_raw(raw)?;
+            // Transient: a press outside, or Escape, puts it away.
+            let _: () = msg_send![&*object, setBehavior: 1isize];
+            let _: () = msg_send![&*object, setContentViewController: vc];
+            let bounds: NSRect = msg_send![view, bounds];
+            let flipped: bool = msg_send![view, isFlipped];
+            let (x, y, w, h) = anchor;
+            let y = if flipped {
+                y
+            } else {
+                bounds.size.height - y - h
+            };
+            let below: usize = if flipped { 3 } else { 1 };
+            let rect = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+            let _: () = msg_send![
+                &*object, showRelativeToRect: rect ofView: view preferredEdge: below
+            ];
+            let _: () = msg_send![vc, release];
+            Some(ToolPopover(Popover {
+                object,
+                spec: spec.clone(),
+                controls,
+                opened: std::time::Instant::now(),
+            }))
+        }
+    }
+
+    /// Swap what is in it for `spec`, as a box is marked, keeping it open.
+    pub fn update(&mut self, spec: &crate::dialog::Popout) {
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let delegate: *mut AnyObject = msg_send![app, delegate];
+            let Some((content, controls)) =
+                popover_view(spec, TOOL_PANEL as *mut AnyObject, delegate)
+            else {
+                return;
+            };
+            let vc: *mut AnyObject = msg_send![class!(NSViewController), new];
+            if vc.is_null() {
+                return;
+            }
+            let _: () = msg_send![vc, setView: Retained::as_ptr(&content) as *mut AnyObject];
+            let _: () = msg_send![&*self.0.object, setContentViewController: vc];
+            let _: () = msg_send![vc, release];
+            if let Ok(mut a) = actions().lock() {
+                a.retain(|a| !self.0.controls.contains(&a.control));
+            }
+            self.0.controls = controls;
+            self.0.spec = spec.clone();
+        }
+    }
+
+    /// Whether it shows what `spec` describes.
+    pub fn shows(&self, spec: &crate::dialog::Popout) -> bool {
+        self.0.spec == *spec
+    }
+
+    /// Whether the system put it away by itself (a press outside, or
+    /// Escape), so the palette should be forgotten.
+    pub fn dismissed(&self) -> bool {
+        if self.0.opened.elapsed() < std::time::Duration::from_millis(300) {
+            return false;
+        }
+        let shown: bool = unsafe { msg_send![&*self.0.object, isShown] };
+        !shown
+    }
 }
 
 /// A box of a pop-out, or its button, as it was built.
@@ -1729,6 +2012,32 @@ unsafe fn popover_view(
             ),
             NSSize::new(item.rect.w as f64 * SCALE, item.rect.h as f64 * SCALE),
         );
+        if !item.framed && !item.label.is_empty() {
+            // A heading: small gray text, as AppKit draws a section label.
+            let raw: *mut AnyObject = unsafe { msg_send![class!(NSTextField), alloc] };
+            let raw: *mut AnyObject = unsafe { msg_send![raw, initWithFrame: frame] };
+            if raw.is_null() {
+                continue;
+            }
+            let text = unsafe { Retained::from_raw(raw) }?;
+            let ptr = Retained::as_ptr(&text) as *mut AnyObject;
+            unsafe {
+                let title = NSString::from_str(item.label);
+                let _: () = msg_send![ptr, setStringValue: &*title];
+                let _: () = msg_send![ptr, setEditable: false];
+                let _: () = msg_send![ptr, setSelectable: false];
+                let _: () = msg_send![ptr, setBezeled: false];
+                let _: () = msg_send![ptr, setDrawsBackground: false];
+                // The system's medium weight, as a section label in a popover.
+                let font: *mut AnyObject =
+                    msg_send![class!(NSFont), systemFontOfSize: 12.0f64 weight: 0.23f64];
+                let _: () = msg_send![ptr, setFont: font];
+                let gray: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
+                let _: () = msg_send![ptr, setTextColor: gray];
+                let _: () = msg_send![view_ptr, addSubview: ptr];
+            }
+            continue;
+        }
         let raw: *mut AnyObject = unsafe { msg_send![class!(NSButton), alloc] };
         let raw: *mut AnyObject = unsafe { msg_send![raw, initWithFrame: frame] };
         if raw.is_null() {
@@ -1757,6 +2066,11 @@ unsafe fn popover_view(
                 let _: () = msg_send![ptr, setTitle: &*title];
                 let _: () = msg_send![ptr, setBezelStyle: 1usize];
                 let _: () = msg_send![ptr, setEnabled: item.enabled];
+                // Apply is the default button: Return presses it.
+                if item.id == "ok" {
+                    let key = NSString::from_str("\r");
+                    let _: () = msg_send![ptr, setKeyEquivalent: &*key];
+                }
                 if let Some(tip) = &item.tip {
                     let tip = NSString::from_str(tip);
                     let _: () = msg_send![ptr, setToolTip: &*tip];
@@ -1778,21 +2092,132 @@ unsafe fn popover_view(
     Some((view, controls))
 }
 
+/// Draw the system symbol with the row's foreground color.
+unsafe fn draw_sidebar_symbol(cell: *mut AnyObject, frame: NSRect) {
+    unsafe {
+        let value: *mut AnyObject = msg_send![cell, stringValue];
+        let Some(symbol) = crate::prefs_dialog::sidebar_symbol(&rust_string(value)) else {
+            return;
+        };
+        let image_class = class!(NSImage);
+        let selector = sel!(imageWithSystemSymbolName:accessibilityDescription:);
+        let supported: bool = msg_send![image_class, respondsToSelector: selector];
+        if !supported {
+            return;
+        }
+        let symbol = NSString::from_str(symbol);
+        let image: *mut AnyObject = msg_send![image_class,
+            imageWithSystemSymbolName: &*symbol accessibilityDescription: std::ptr::null::<AnyObject>()];
+        if image.is_null() {
+            return;
+        }
+        let style: isize = msg_send![cell, backgroundStyle];
+        let color: *mut AnyObject = if style == 1 {
+            msg_send![class!(NSColor), alternateSelectedControlTextColor]
+        } else {
+            msg_send![class!(NSColor), labelColor]
+        };
+        let config_class = class!(NSImageSymbolConfiguration);
+        let supports_color: bool = msg_send![config_class,
+            respondsToSelector: sel!(configurationWithHierarchicalColor:)];
+        let image = if supports_color {
+            let config: *mut AnyObject =
+                msg_send![config_class, configurationWithHierarchicalColor: color];
+            msg_send![image, imageWithSymbolConfiguration: config]
+        } else {
+            image
+        };
+        if image.is_null() {
+            return;
+        }
+        let size: NSSize = msg_send![image, size];
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return;
+        }
+        let extent = 15.0;
+        let scale = extent / size.width.max(size.height);
+        let size = NSSize::new(size.width * scale, size.height * scale);
+        let origin = NSPoint::new(
+            frame.origin.x + 4.0 + (extent - size.width) / 2.0,
+            frame.origin.y + (frame.size.height - size.height) / 2.0,
+        );
+        let target = NSRect::new(origin, size);
+        let _: () = msg_send![image, drawInRect: target fromRect: NSRect::ZERO
+            operation: 2usize fraction: 1.0f64 respectFlipped: true
+            hints: std::ptr::null::<AnyObject>()];
+    }
+}
+
+// Cell-based tables draw text at the top of a tall row. Keep the
+// selection at full height and center only the cell's text.
+extern "C" fn draw_sidebar_label(
+    cell: *mut AnyObject,
+    _cmd: Sel,
+    mut frame: NSRect,
+    view: *mut AnyObject,
+) {
+    unsafe {
+        draw_sidebar_symbol(cell, frame);
+        frame.origin.x += 24.0;
+        frame.size.width -= 24.0;
+        let text_size: NSSize = msg_send![cell, cellSizeForBounds: frame];
+        let height = text_size.height.min(frame.size.height);
+        frame.origin.y += ((frame.size.height - height) / 2.0).floor();
+        frame.size.height = height;
+        let _: () = msg_send![super(cell, class!(NSTextFieldCell)),
+            drawInteriorWithFrame: frame inView: view];
+    }
+}
+
+fn sidebar_cell_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let mut builder =
+            objc2::declare::ClassBuilder::new("QuillSidebarLabelCell", class!(NSTextFieldCell))
+                .expect("could not create sidebar label cell class");
+        unsafe {
+            builder.add_method(
+                sel!(drawInteriorWithFrame:inView:),
+                draw_sidebar_label as extern "C" fn(*mut AnyObject, Sel, NSRect, *mut AnyObject),
+            );
+        }
+        builder.register()
+    })
+}
+
 /// A one-column table in a scroll view. `double` makes a double-click on a
 /// row send the action again, with the click count to tell it apart.
+/// A tall list has two-line rows with an icon column before the text.
+#[allow(clippy::too_many_arguments)]
 unsafe fn make_table(
     id: &'static str,
-    frame: NSRect,
+    mut frame: NSRect,
     panel: *mut AnyObject,
     delegate: *mut AnyObject,
     content: *mut AnyObject,
     allow_empty: bool,
     double: bool,
+    state: crate::listbox::ListBox,
 ) -> Option<(
     Retained<AnyObject>,
     Option<Retained<AnyObject>>,
     ControlKind,
 )> {
+    let row_h = if state.tall {
+        36.0
+    } else if state.sidebar {
+        25.0
+    } else {
+        20.0
+    };
+    if state.sidebar {
+        // Only the row area participates in hit testing. The table's style
+        // pads the rows by 10 pt above and below; without room for that the
+        // last row is cut short and clicking it scrolls the list.
+        let height = ((row_h + 1.0) * state.len as f64 + 20.0).min(frame.size.height);
+        frame.origin.y += frame.size.height - height;
+        frame.size.height = height;
+    }
     let scroll_raw: *mut AnyObject = unsafe { msg_send![class!(NSScrollView), alloc] };
     let scroll_raw: *mut AnyObject = unsafe { msg_send![scroll_raw, initWithFrame: frame] };
     let scroll = unsafe { Retained::from_raw(scroll_raw) }?;
@@ -1804,14 +2229,48 @@ unsafe fn make_table(
     let table = unsafe { Retained::from_raw(table_raw) }?;
     let table_ptr = Retained::as_ptr(&table) as *mut AnyObject;
 
+    let tall = state.tall;
+    const ICON_W: f64 = 38.0;
+    if tall {
+        let raw: *mut AnyObject = unsafe { msg_send![class!(NSTableColumn), alloc] };
+        let identifier = NSString::from_str(ICON_COLUMN);
+        let raw: *mut AnyObject = unsafe { msg_send![raw, initWithIdentifier: &*identifier] };
+        let icons = unsafe { Retained::from_raw(raw) }?;
+        unsafe {
+            let cell: *mut AnyObject = msg_send![class!(NSImageCell), new];
+            // NSImageScaleProportionallyDown.
+            let _: () = msg_send![cell, setImageScaling: 0usize];
+            let _: () = msg_send![&*icons, setDataCell: cell];
+            let _: () = msg_send![cell, release];
+            let _: () = msg_send![&*icons, setWidth: ICON_W];
+            let _: () = msg_send![table_ptr, addTableColumn: &*icons];
+        }
+    }
     let column_raw: *mut AnyObject = unsafe { msg_send![class!(NSTableColumn), alloc] };
     let identifier = NSString::from_str(id);
     let column_raw: *mut AnyObject =
         unsafe { msg_send![column_raw, initWithIdentifier: &*identifier] };
     let column = unsafe { Retained::from_raw(column_raw) }?;
     let column_ptr = Retained::as_ptr(&column) as *mut AnyObject;
+    let text_w = if tall {
+        frame.size.width - ICON_W - 4.0
+    } else {
+        frame.size.width
+    };
     unsafe {
-        let _: () = msg_send![column_ptr, setWidth: frame.size.width];
+        let _: () = msg_send![column_ptr, setWidth: text_w];
+        if state.sidebar {
+            let cell: *mut AnyObject = msg_send![sidebar_cell_class(), new];
+            let original: *mut AnyObject = msg_send![column_ptr, dataCell];
+            let font: *mut AnyObject = msg_send![original, font];
+            let _: () = msg_send![cell, setFont: font];
+            let _: () = msg_send![column_ptr, setDataCell: cell];
+            let _: () = msg_send![column_ptr, setEditable: false];
+            let _: () = msg_send![cell, release];
+        } else if tall {
+            let cell: *mut AnyObject = msg_send![column_ptr, dataCell];
+            let _: () = msg_send![cell, setWraps: true];
+        }
         let _: () = msg_send![table_ptr, addTableColumn: column_ptr];
         let _: () = msg_send![table_ptr, setHeaderView: std::ptr::null::<AnyObject>()];
         let _: () = msg_send![table_ptr, setAllowsMultipleSelection: false];
@@ -1820,19 +2279,33 @@ unsafe fn make_table(
             let _: () = msg_send![table_ptr, setTarget: delegate];
             let _: () = msg_send![table_ptr, setDoubleAction: sel!(quillDialogAction:)];
         }
-        let _: () = msg_send![table_ptr, setRowHeight: 20.0f64];
+        let _: () = msg_send![table_ptr, setRowHeight: row_h];
         let _: () = msg_send![table_ptr, setIntercellSpacing: NSSize::new(0.0, 1.0)];
         let _: () = msg_send![table_ptr, setDelegate: delegate];
         let _: () = msg_send![table_ptr, setDataSource: delegate];
         let _: () = msg_send![scroll_ptr, setDocumentView: table_ptr];
         let _: () = msg_send![scroll_ptr, setHasVerticalScroller: true];
         let _: () = msg_send![scroll_ptr, setAutohidesScrollers: true];
-        let _: () = msg_send![scroll_ptr, setBorderType: 2usize];
+        if state.sidebar {
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![table_ptr, setBackgroundColor: clear];
+            let _: () = msg_send![scroll_ptr, setDrawsBackground: false];
+            // NSFocusRingTypeNone. The selected row supplies the highlight.
+            let _: () = msg_send![table_ptr, setFocusRingType: 1usize];
+            let _: () = msg_send![scroll_ptr, setFocusRingType: 1usize];
+            // NSScrollElasticityNone: every row fits, so it never bounces.
+            let _: () = msg_send![scroll_ptr, setVerticalScrollElasticity: 1isize];
+        } else {
+            let _: () = msg_send![scroll_ptr, setBorderType: 2usize];
+        }
         let _: () = msg_send![content, addSubview: scroll_ptr];
     }
     tables().lock().ok()?.push(TableData {
         table: table_ptr as usize,
         rows: Vec::new(),
+        tall,
+        swatches: state.swatches,
+        icons: Vec::new(),
     });
     actions().lock().ok()?.push(ActionTarget {
         control: table_ptr as usize,
@@ -1842,6 +2315,21 @@ unsafe fn make_table(
         default: false,
     });
     Some((table, Some(scroll), ControlKind::Table))
+}
+
+/// How a native font pop-up item says what it chooses, in its tag and in
+/// its action: one more than family `k` times FACE_SLOTS plus 0 for the
+/// family itself or 1 + `f` for its face `f`.
+const FACE_SLOTS: usize = 1024;
+
+/// A native font pop-up item's code for family `family`, face `face`.
+fn face_code(family: usize, face: Option<usize>) -> usize {
+    family * FACE_SLOTS + face.map_or(0, |f| f + 1)
+}
+
+/// The family and face a `face_code` stands for.
+fn face_of_code(code: usize) -> (usize, Option<usize>) {
+    (code / FACE_SLOTS, (code % FACE_SLOTS).checked_sub(1))
 }
 
 unsafe fn decorate_font_popup(
@@ -1856,11 +2344,17 @@ unsafe fn decorate_font_popup(
         if item.is_null() {
             continue;
         }
-        if let Some(title) = attributed_font_title(&family.name, &family.name, false, false) {
+        if let Some(title) =
+            crate::native_menu::font_title(&family.name, &family.name, false, false)
+        {
             let value = Retained06::as_ptr(&title).cast::<AnyObject>();
             let _: () = unsafe { msg_send![item, setAttributedTitle: value] };
         }
-        if family.variants.len() <= 1 {
+        // The family itself, plain: so choosing it after one of its faces
+        // goes back to the family.
+        let tag = 1 + face_code(family_index, None);
+        let _: () = unsafe { msg_send![item, setTag: tag as isize] };
+        if family.faces.len() <= 1 {
             continue;
         }
         let menu_raw: *mut AnyObject = unsafe { msg_send![class!(NSMenu), alloc] };
@@ -1869,14 +2363,9 @@ unsafe fn decorate_font_popup(
         let Some(menu) = (unsafe { Retained::from_raw(menu_raw) }) else {
             continue;
         };
-        for variant in &family.variants {
-            let label_text = match (variant.bold, variant.italic) {
-                (false, false) => "Normal",
-                (true, false) => "Bold",
-                (false, true) => "Italic",
-                (true, true) => "Bold Italic",
-            };
-            let label = NSString::from_str(label_text);
+        // Each face by its own name, drawn in that very face.
+        for (face_index, face) in family.faces.iter().enumerate() {
+            let label = NSString::from_str(&face.label);
             let empty = NSString::from_str("");
             let child_raw: *mut AnyObject = unsafe { msg_send![class!(NSMenuItem), alloc] };
             let child_raw: *mut AnyObject = unsafe {
@@ -1886,14 +2375,21 @@ unsafe fn decorate_font_popup(
                 continue;
             };
             let child_ptr = Retained::as_ptr(&child) as *mut AnyObject;
+            let code = face_code(family_index, Some(face_index));
             unsafe {
                 let _: () = msg_send![child_ptr, setTarget: delegate];
-                let flags = usize::from(variant.bold) | (usize::from(variant.italic) << 1);
-                let tag = 1 + family_index * 4 + flags;
-                let _: () = msg_send![child_ptr, setTag: tag as isize];
-                if let Some(title) =
-                    attributed_font_title(label_text, &family.name, variant.bold, variant.italic)
-                {
+                let _: () = msg_send![child_ptr, setTag: (1 + code) as isize];
+                let title = if face.postscript.is_empty() {
+                    crate::native_menu::font_title(
+                        &face.label,
+                        &family.name,
+                        face.bold,
+                        face.italic,
+                    )
+                } else {
+                    crate::native_menu::font_title(&face.label, &face.postscript, false, false)
+                };
+                if let Some(title) = title {
                     let value = Retained06::as_ptr(&title).cast::<AnyObject>();
                     let _: () = msg_send![child_ptr, setAttributedTitle: value];
                 }
@@ -1904,7 +2400,7 @@ unsafe fn decorate_font_popup(
                     control: child_ptr as usize,
                     panel: panel as usize,
                     id,
-                    choice: Some((family_index, variant.bold, variant.italic)),
+                    choice: Some((code, false, false)),
                     default: false,
                 });
             }
@@ -1913,30 +2409,6 @@ unsafe fn decorate_font_popup(
             let _: () = msg_send![item, setSubmenu: Retained::as_ptr(&menu)];
         }
     }
-}
-
-fn attributed_font_title(
-    title: &str,
-    family: &str,
-    bold: bool,
-    italic: bool,
-) -> Option<Retained06<NSAttributedString>> {
-    let mut font = NSFont::fontWithName_size(&NSString03::from_str(family), 14.0)?;
-    let mut traits = NSFontTraitMask::empty();
-    if bold {
-        traits |= NSFontTraitMask::BoldFontMask;
-    }
-    if italic {
-        traits |= NSFontTraitMask::ItalicFontMask;
-    }
-    if !traits.is_empty()
-        && let Some(mtm) = MainThreadMarker03::new()
-    {
-        font = NSFontManager::sharedFontManager(mtm).convertFont_toHaveTrait(&font, traits);
-    }
-    let values = [Retained06::into_super(Retained06::into_super(font))];
-    let attrs = NSDictionary::from_retained_objects(&[unsafe { NSFontAttributeName }], &values);
-    Some(unsafe { NSAttributedString::new_with_attributes(&NSString03::from_str(title), &attrs) })
 }
 
 unsafe fn rust_string(value: *mut AnyObject) -> String {

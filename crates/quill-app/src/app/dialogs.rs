@@ -152,6 +152,13 @@ impl WinState {
                 let (d, st) = crate::picture_dialog::dialog(at, picture);
                 (d, Which::Picture(st))
             }
+            DialogId::PictureMetadata => {
+                let Some((at, picture)) = self.view.selected_picture_copy() else {
+                    return;
+                };
+                let d = crate::picture_dialog::text_dialog(&picture);
+                (d, Which::PictureText((at, picture)))
+            }
             DialogId::Toc => (crate::contents_dialogs::toc(), Which::Toc),
             DialogId::Index => (crate::contents_dialogs::index(), Which::Index),
             DialogId::Renumber => (crate::tool_dialogs::renumber(), Which::Renumber),
@@ -192,7 +199,7 @@ impl WinState {
                 (d, Which::InsertTable(st))
             }
             DialogId::TableCells => match crate::table_dialogs::table_cells(&self.view) {
-                Some(d) => (d, Which::TableCells),
+                Some(d) => (d, Which::TableCells(None)),
                 None => return,
             },
             DialogId::TableLayout => match crate::table_dialogs::table_layout(&self.view) {
@@ -265,8 +272,8 @@ impl WinState {
     /// menu-bar choices arrive through a separate AppKit callback and use
     /// this same gate.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    /// Open or close the color palette beside color box `anchor`: the
-    /// Character dialog's, or one of Preferences > Colors.
+    /// Open or close the color palette beside color box `anchor`, for
+    /// example the Character dialog's.
     fn toggle_color_popout(&mut self, anchor: &'static str) {
         let Some((which, d)) = self.dialogs.last_mut() else {
             return;
@@ -278,10 +285,7 @@ impl WinState {
                 return;
             }
         }
-        let prefs = matches!(which, Which::Preferences { .. });
-        let start = if prefs {
-            crate::prefs_dialog::box_color(d, anchor)
-        } else if let Which::Border(st) = which {
+        let start = if let Which::Border(st) = which {
             crate::border_dialog::color_start(st, anchor)
         } else {
             let Some(rgb) = d.swatch_rgb(anchor) else {
@@ -305,9 +309,6 @@ impl WinState {
     /// Show color `c` in the box `anchor` and the HTML code beside it.
     pub(super) fn show_chosen_color(&mut self, anchor: &'static str, c: quill_core::props::Rgb) {
         match self.dialogs.last_mut() {
-            Some((Which::Preferences { .. }, d)) => {
-                crate::prefs_dialog::show_color(d, anchor, Some(c));
-            }
             Some((Which::Border(st), d)) => crate::border_dialog::set_color(st, d, anchor, Some(c)),
             Some((_, d)) => {
                 d.set_swatch(anchor, c.0);
@@ -358,10 +359,7 @@ impl WinState {
         anchor: &'static str,
     ) -> Deleted {
         if crate::palette::is_saved(c) {
-            match self.dialogs.last_mut() {
-                Some((Which::Preferences { .. }, d)) => crate::prefs_dialog::remove_color(d, c),
-                _ => crate::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0)),
-            }
+            crate::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0));
             return Deleted::Gone;
         }
         if !crate::palette::uses(&self.view.doc, c) {
@@ -482,18 +480,13 @@ impl WinState {
     /// saved colors, which belong to every document, or in this document.
     fn modify_color(&mut self, old: quill_core::props::Rgb, new: quill_core::props::Rgb) {
         if crate::palette::is_saved(old) {
-            match self.dialogs.last_mut() {
-                Some((Which::Preferences { .. }, d)) => {
-                    crate::prefs_dialog::replace_color(d, old, new);
-                }
-                _ => crate::settings::update(|s| {
-                    for (rgb, _) in &mut s.named_colors {
-                        if *rgb == old.0 {
-                            *rgb = new.0;
-                        }
+            crate::settings::update(|s| {
+                for (rgb, _) in &mut s.named_colors {
+                    if *rgb == old.0 {
+                        *rgb = new.0;
                     }
-                }),
-            }
+                }
+            });
         } else if crate::palette::uses(&self.view.doc, old) {
             self.view.replace_color(old, new, "Change Color");
             self.color_changed_everywhere(old, new);
@@ -516,8 +509,11 @@ impl WinState {
     ) {
         #[cfg(all(target_os = "macos", not(test)))]
         if self.on_screen {
-            if let Some(color) = crate::mac_color_panel::pick(start) {
-                self.color_edited(target, color);
+            match crate::mac_color_panel::pick(start) {
+                Some(color) => self.color_edited(target, color),
+                // Cancelled: the palette that asked comes back as it was.
+                None if std::mem::take(&mut self.tool_return) => self.reopen_tool_palette(None),
+                None => {}
             }
             return;
         }
@@ -526,9 +522,29 @@ impl WinState {
     }
 
     /// Edit Color's OK: the color goes back to whatever asked for it.
-    fn color_edited(&mut self, target: crate::palette::Target, color: quill_core::props::Rgb) {
+    pub(super) fn color_edited(
+        &mut self,
+        target: crate::palette::Target,
+        color: quill_core::props::Rgb,
+    ) {
+        let back = std::mem::take(&mut self.tool_return);
+        self.color_edited_to(target, color);
+        // The Font Color palette comes back with the new color marked.
+        if back {
+            self.reopen_tool_palette(Some(color));
+        }
+    }
+
+    fn color_edited_to(&mut self, target: crate::palette::Target, color: quill_core::props::Rgb) {
         if target == crate::palette::Target::Text {
-            self.view.set_color(color);
+            // A new color joins the saved ones, so it stays in the palette.
+            crate::settings::update(|s| {
+                if s.named_colors.len() < crate::settings::MAX_NAMED_COLORS
+                    && !s.named_colors.iter().any(|(rgb, _)| *rgb == color.0)
+                {
+                    s.named_colors.push((color.0, String::new()));
+                }
+            });
             return;
         }
         if let crate::palette::Target::Instead(old, anchor) = target {
@@ -548,12 +564,6 @@ impl WinState {
         match self.dialogs.last_mut() {
             Some((Which::Palette(ps), pd)) => {
                 crate::palette::edited(ps, pd, target, color);
-            }
-            // A box of Preferences > Colors: saved with Preferences.
-            Some((Which::Preferences { .. }, d)) => {
-                if let Some(anchor) = anchor {
-                    crate::prefs_dialog::show_color(d, anchor, Some(color));
-                }
             }
             Some((Which::Border(st), d)) => {
                 if let Some(anchor) = anchor {
@@ -843,6 +853,13 @@ impl WinState {
                         format_dialogs::Alert::DeleteColor(c, anchor) => {
                             self.delete_color(c, quill_core::props::Rgb::BLACK, anchor);
                         }
+                        format_dialogs::Alert::DropDescription(at, new) => {
+                            // Picture Metadata is under the alert.
+                            if matches!(self.dialogs.last(), Some((Which::PictureText(_), _))) {
+                                self.dialogs.pop();
+                            }
+                            self.view.apply_picture(at, *new);
+                        }
                         format_dialogs::Alert::Info => {}
                     }
                 }
@@ -981,20 +998,6 @@ impl WinState {
                     }
                 }
             }
-            Which::Customize(st) => {
-                let close = match o {
-                    Outcome::Cancel => true,
-                    Outcome::Changed(id) => {
-                        crate::customize::changed(st, d, id);
-                        false
-                    }
-                    Outcome::Button(id) => crate::customize::button(st, d, id),
-                    _ => false,
-                };
-                if close {
-                    self.dialogs.pop();
-                }
-            }
             Which::PrintMerge => match o {
                 Outcome::Changed(id) => crate::merge_dialogs::print_merge_changed(d, id),
                 Outcome::Ok => {
@@ -1081,6 +1084,31 @@ impl WinState {
                         if new != old {
                             self.view.apply_picture(at, new);
                         }
+                    }
+                }
+                Outcome::Cancel => {
+                    self.dialogs.pop();
+                }
+                _ => {}
+            },
+            Which::PictureText((at, old)) => match o {
+                Outcome::Changed(id) => crate::picture_dialog::text_changed(d, id),
+                Outcome::Ok => {
+                    let (at, old) = (*at, old.clone());
+                    let drops = crate::picture_dialog::drops_description(d, &old);
+                    match crate::picture_dialog::read_text(d, &old) {
+                        // Ask first; Cancel goes back to the dialog.
+                        Ok(new) if drops => self.alert(
+                            crate::picture_dialog::DROP_DESCRIPTION,
+                            format_dialogs::Alert::DropDescription(at, Box::new(new)),
+                        ),
+                        Ok(new) => {
+                            self.dialogs.pop();
+                            if new != old {
+                                self.view.apply_picture(at, new);
+                            }
+                        }
+                        Err(m) => self.alert(&m, format_dialogs::Alert::Info),
                     }
                 }
                 Outcome::Cancel => {
@@ -1245,6 +1273,47 @@ impl WinState {
                 }
                 _ => {}
             },
+            Which::SavedColor(index) => match o {
+                Outcome::Changed("hex") => crate::prefs_dialog::update_saved_color_editor(d),
+                #[cfg(all(target_os = "macos", not(test)))]
+                Outcome::Button("pick_color") if self.on_screen => {
+                    let rgb = quill_core::props::Rgb(d.swatch_rgb("pick_color").unwrap_or(0));
+                    if let Some(color) = crate::mac_color_panel::pick(rgb) {
+                        d.set_field("hex", &crate::palette::hex(color));
+                        crate::prefs_dialog::update_saved_color_editor(d);
+                    }
+                }
+                Outcome::Ok => {
+                    let Some(color) = crate::palette::parse_hex(&d.field_text("hex")) else {
+                        return true;
+                    };
+                    let index = *index;
+                    let name = d.field_text("name").trim().replace(['\r', '\n'], " ");
+                    self.dialogs.pop();
+                    if let Some((Which::Preferences { draft, .. }, parent)) =
+                        self.dialogs.last_mut()
+                    {
+                        let entry = (color.0, name);
+                        if let Some(row) = index {
+                            if let Some(color) = draft.named_colors.get_mut(row) {
+                                *color = entry;
+                                crate::prefs_dialog::sync_colors(parent, draft, row);
+                            }
+                        } else if draft.named_colors.len() < crate::settings::MAX_NAMED_COLORS {
+                            draft.named_colors.push(entry);
+                            crate::prefs_dialog::sync_colors(
+                                parent,
+                                draft,
+                                draft.named_colors.len() - 1,
+                            );
+                        }
+                    }
+                }
+                Outcome::Cancel => {
+                    self.dialogs.pop();
+                }
+                _ => {}
+            },
             Which::EditColor(st) => match o {
                 Outcome::Changed(id) => crate::palette::edit_changed(st, d, id),
                 Outcome::Ok => {
@@ -1284,34 +1353,6 @@ impl WinState {
             let title = self.dialogs.last().map(|(_, d)| d.title.clone());
             crate::ev!("dialog {title:?}: {o:?}");
         }
-        if let Some((Which::FontSources(draft), d)) = self.dialogs.last_mut() {
-            crate::prefs_dialog::font_sources_changed(d, draft);
-            match o {
-                Outcome::Ok => {
-                    let mut sources = draft.font_folders.clone();
-                    sources.retain(|f| !f.path.as_os_str().is_empty());
-                    let levels = draft.font_folder_levels;
-                    self.dialogs.pop();
-                    if let Some((Which::Preferences { draft, .. }, _)) = self.dialogs.last_mut() {
-                        draft.font_folders = sources;
-                        draft.font_folder_levels = levels;
-                    }
-                }
-                Outcome::Cancel => {
-                    self.dialogs.pop();
-                }
-                Outcome::Button(id)
-                    if id == "source_add" || crate::prefs_dialog::is_folder_button(id) =>
-                {
-                    crate::prefs_dialog::font_sources_button(id, draft);
-                    let origin = d.origin;
-                    *d = crate::prefs_dialog::font_sources(draft);
-                    d.origin = origin;
-                }
-                _ => {}
-            }
-            return;
-        }
         if self.tool_outcome(&o, clip) {
             return;
         }
@@ -1322,11 +1363,16 @@ impl WinState {
             panel,
             original,
             draft,
-            ..
+            families,
         } = which
             && matches!(o, Outcome::Ok | Outcome::Button("save"))
         {
             crate::prefs_dialog::changed_in(*panel, d, "save", draft);
+            // The face in the Style pop-up, which only the family list can
+            // turn into a font name.
+            if *panel == crate::prefs_dialog::DEFAULT_FONT_PANEL {
+                crate::prefs_dialog::style_changed(families, d, draft);
+            }
             crate::prefs_dialog::save(original, draft);
             if o == Outcome::Ok {
                 self.dialogs.pop();
@@ -1367,6 +1413,10 @@ impl WinState {
                         self.dialogs.push((Which::ReplaceFonts(st), d));
                     }
                     self.refresh_style_list(saved);
+                } else if let Which::TableCells(refusal) = which
+                    && let Some(m) = refusal.take()
+                {
+                    self.alert(&m, format_dialogs::Alert::Info);
                 } else if matches!(which, Which::Document) {
                     // Say why OK did nothing, as the original does.
                     self.alert(
@@ -1397,6 +1447,10 @@ impl WinState {
                         Which::Paragraph(base) => *base = self.view.current_pap().clone(),
                         _ => {}
                     }
+                } else if let Which::TableCells(refusal) = which
+                    && let Some(m) = refusal.take()
+                {
+                    self.alert(&m, format_dialogs::Alert::Info);
                 }
             }
             Outcome::Cancel => {
@@ -1423,12 +1477,6 @@ impl WinState {
                 d.popout = None;
                 self.color_pop = None;
             }
-            Outcome::Button(id)
-                if matches!(which, Which::Preferences { .. })
-                    && crate::prefs_dialog::color_box(id).is_some() =>
-            {
-                self.toggle_color_popout(id);
-            }
             Outcome::Button(id @ ("line_color" | "shading_color"))
                 if matches!(which, Which::Border(_)) =>
             {
@@ -1438,13 +1486,6 @@ impl WinState {
                 if let Which::Border(st) = which {
                     crate::border_dialog::set_color(st, d, "shading_color", None);
                 }
-                d.popout = None;
-                self.color_pop = None;
-            }
-            Outcome::Button(id)
-                if matches!(which, Which::Preferences { .. })
-                    && crate::prefs_dialog::clear_color(d, id) =>
-            {
                 d.popout = None;
                 self.color_pop = None;
             }
@@ -1504,17 +1545,56 @@ impl WinState {
                 }
             }
             Outcome::Button(id) => match which {
-                Which::Preferences { panel, draft, .. } if id == "font_sources" => {
+                Which::ReplaceFonts(st) if crate::replace_fonts::is_link(id) => {
+                    crate::replace_fonts::follow_link(st, id);
+                }
+                Which::ReplaceFonts(_) if id == "locate" => {
+                    self.dialogs.pop();
+                    self.pending_dialog_effect = Some(Effect::LocateFont);
+                }
+                Which::Preferences { panel, draft, .. }
+                    if crate::prefs_dialog::is_source_item(id) =>
+                {
                     crate::prefs_dialog::changed_in(*panel, d, id, draft);
-                    let mut sources = draft.clone();
-                    crate::prefs_dialog::ensure_source_row(&mut sources);
-                    let dialog = crate::prefs_dialog::font_sources(&sources);
-                    self.dialogs.push((Which::FontSources(sources), dialog));
+                    crate::prefs_dialog::font_sources_event(id, d, draft);
+                }
+                Which::Preferences { draft, .. } if id == "saved_color_add" => {
+                    if draft.named_colors.len() < crate::settings::MAX_NAMED_COLORS {
+                        let editor = crate::prefs_dialog::saved_color_editor(None);
+                        self.dialogs.push((Which::SavedColor(None), editor));
+                    }
+                }
+                Which::Preferences { draft, .. } if id == "saved_color_edit" => {
+                    if let Some(row) = d.list_selected("saved_colors")
+                        && let Some(color) = draft.named_colors.get(row)
+                    {
+                        let editor = crate::prefs_dialog::saved_color_editor(Some(color));
+                        self.dialogs.push((Which::SavedColor(Some(row)), editor));
+                    }
+                }
+                Which::Preferences { draft, .. } if id == "saved_color_remove" => {
+                    if let Some(row) = d.list_selected("saved_colors")
+                        && row < draft.named_colors.len()
+                    {
+                        draft.named_colors.remove(row);
+                        crate::prefs_dialog::sync_colors(d, draft, row);
+                    }
                 }
                 Which::Preferences { .. } if id == "reset" => crate::language::reset_ignored(),
-                Which::Preferences { .. } if id == "customize" => {
-                    let (d, st) = crate::customize::dialog();
-                    self.dialogs.push((Which::Customize(st), d));
+                Which::Preferences { draft, .. } if id == "reset_warnings" => {
+                    crate::prefs_dialog::reset_warnings(d, draft);
+                }
+                Which::Preferences { draft, .. } if id == "restore_toolbar" => {
+                    // Settings opened before a window began customizing the
+                    // toolbar: Reset waits, as Done there would undo it.
+                    if crate::editable_toolbar::editing() {
+                        d.enable("restore_toolbar", false);
+                        d.set_label("toolbar_state", crate::prefs_dialog::TOOLBAR_BEING_EDITED);
+                    } else {
+                        // In the draft, like every other setting here, so
+                        // Cancel keeps the customized toolbar.
+                        crate::prefs_dialog::restore_toolbar(d, draft);
+                    }
                 }
                 Which::Preferences {
                     panel,
@@ -1609,11 +1689,11 @@ impl WinState {
                     if format_dialogs::apply(which, d, &mut self.view) {
                         self.dialogs.pop();
                         if let Some(d) = crate::table_dialogs::table_cells(&self.view) {
-                            self.dialogs.push((Which::TableCells, d));
+                            self.dialogs.push((Which::TableCells(None), d));
                         }
                     }
                 }
-                Which::TableCells if id == "border" => {
+                Which::TableCells(_) if id == "border" => {
                     let (d, st) = crate::border_dialog::border_at(&self.view, 1);
                     self.dialogs.push((Which::Border(st), d));
                 }
@@ -1667,7 +1747,6 @@ fn pops_color(which: &Which) -> bool {
             | Which::StyleCharacter(_)
             | Which::CharacterStyleEdit(_)
             | Which::Hyperlink(_)
-            | Which::Preferences { .. }
             | Which::Border(_)
     )
 }

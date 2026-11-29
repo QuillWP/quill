@@ -462,6 +462,7 @@ pub fn read_reported(data: &[u8]) -> Result<(Document, ImportReport), String> {
         r.report.forget(notes::GENERATED_INDEXES);
     }
     r.doc.styles.ensure_normal_character();
+    r.doc.move_picture_links();
     r.doc.forget_history();
     if let Some(why) = r.budget.too_large() {
         return Err(format!("the document is too large for Quill: {why}"));
@@ -1601,7 +1602,7 @@ impl Reader<'_, '_> {
             .unwrap_or_default();
         // The space between cells: their margins, by default Word's 0.08
         // in a side. A row can set its own.
-        let gap_in = |pr: Option<&Element>, default: (i32, i32)| {
+        let gap_in = |pr: Option<&Element>, default: (i32, i32, i32, i32)| {
             let mar = pr.and_then(|p| p.child("tblCellMar"));
             let side = |names: [&str; 2], default: i32| {
                 mar.and_then(|m| m.child(names[0]).or_else(|| m.child(names[1])))
@@ -1610,13 +1611,20 @@ impl Reader<'_, '_> {
             (
                 side(["left", "start"], default.0),
                 side(["right", "end"], default.1),
+                side(["top", "top"], default.2),
+                side(["bottom", "bottom"], default.3),
             )
         };
         let table_margins = chain
             .iter()
             .filter_map(|s| s.child("tblPr"))
             .chain(tblpr)
-            .fold((115, 115), |m, pr| gap_in(Some(pr), m));
+            .fold((115, 115, 0, 0), |m, pr| gap_in(Some(pr), m));
+        // Room above and below the table: Word has none, so Quill's own
+        // attributes on the table's properties carry it.
+        let space_before = tblpr.and_then(|p| p.int("spaceBefore")).unwrap_or(0).max(0);
+        let space_after = tblpr.and_then(|p| p.int("spaceAfter")).unwrap_or(0).max(0);
+        let n_rows_in_table = wrapped(tbl, "tr").len();
         let ind = tblpr
             .and_then(|p| p.child("tblInd"))
             .map(|i| twips_or(i, "w", 0))
@@ -1635,7 +1643,7 @@ impl Reader<'_, '_> {
             let mut row_chp = self.doc.styles.get(0).chp;
             let mut cells = Vec::new();
             let trpr = tr.child("trPr");
-            let (left, right) = gap_in(tr.child("tblPrEx"), table_margins);
+            let (left, right, pad_top, pad_bottom) = gap_in(tr.child("tblPrEx"), table_margins);
             let gap = (i64::from(left) + i64::from(right)).clamp(0, i32::MAX as i64) as i32;
             // A row can start further in than the table, skipping columns.
             let before = trpr
@@ -1740,7 +1748,21 @@ impl Reader<'_, '_> {
                         shading_color = read_shading(shd, &mut self.report);
                     }
                 }
+                // A cell's own margins, over the table's.
+                let mut pad = quill_core::CellPad::default();
+                if let Some(mar) = tcpr.and_then(|p| p.child("tcMar")) {
+                    let side = |names: [&str; 2]| {
+                        mar.child(names[0])
+                            .or_else(|| mar.child(names[1]))
+                            .map(|c| twips_or(c, "w", 0).max(0))
+                    };
+                    pad.left = side(["left", "start"]);
+                    pad.right = side(["right", "end"]);
+                    pad.top = side(["top", "top"]);
+                    pad.bottom = side(["bottom", "bottom"]);
+                }
                 cells.push(CellProps {
+                    pad,
                     width,
                     borders,
                     shading_color,
@@ -1786,6 +1808,16 @@ impl Reader<'_, '_> {
                 indent,
                 height,
                 align,
+                spacing: quill_core::props::TableSpacing {
+                    pad_top: pad_top.max(0),
+                    pad_bottom: pad_bottom.max(0),
+                    before: if r == 0 { space_before } else { 0 },
+                    after: if r + 1 == n_rows_in_table {
+                        space_after
+                    } else {
+                        0
+                    },
+                },
             }));
             out.push(row_end);
         }
@@ -2719,6 +2751,34 @@ impl Reader<'_, '_> {
                 right: v("r"),
                 bottom: v("b"),
             };
+        }
+        // Alt text, its title (Quill's caption), the picture's own link and
+        // the decorative mark. Word puts the text on the drawing and the
+        // picture inside it; the drawing's is the one people edit.
+        let props = descendant(d, "docPr");
+        let text = |name: &str| {
+            props
+                .and_then(|p| p.attr(name))
+                .or_else(|| descendant(d, "cNvPr").and_then(|p| p.attr(name)))
+                .unwrap_or_default()
+                .to_string()
+        };
+        pic.description = text("descr");
+        pic.caption = text("title");
+        if let Some(rid) = props
+            .and_then(|p| p.child("hlinkClick"))
+            .and_then(|h| h.attr("id"))
+            && let Some(url) = self.links.get(rid)
+        {
+            pic.link = url.clone();
+        }
+        pic.decorative = descendant(d, "decorative")
+            .and_then(|e| e.attr("val"))
+            .is_some_and(|v| matches!(v, "1" | "true"));
+        quill_core::limits::clip_picture_text(&mut pic.description);
+        quill_core::limits::clip_picture_text(&mut pic.caption);
+        if pic.link.len() > quill_core::link::MAX_URL_BYTES {
+            pic.link.clear();
         }
         Some(pic)
     }

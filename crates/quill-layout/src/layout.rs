@@ -37,8 +37,9 @@ pub struct LayoutOptions {
     pub date: String,
     pub time: String,
     /// Width and height in points of each object (picture), by id less
-    /// one.
-    pub objects: std::sync::Arc<Vec<(f32, f32)>>,
+    /// one, and the room it needs below the baseline (a picture's
+    /// caption).
+    pub objects: std::sync::Arc<Vec<(f32, f32, f32)>>,
     /// Areas lines must keep clear of, for text flowing round frames: top
     /// and bottom from the top of the paragraph, left and right from the
     /// left margin, all in points.
@@ -935,15 +936,18 @@ fn measure(
             }
             prev = (kind == Kind::Text && current.is_none()).then_some((gface, id));
             let mut ascent = vm.ascent;
+            let mut descent = vm.descent;
             if kind == Kind::Object {
                 // A picture sits on the baseline and the line grows to hold
-                // it. Unknown objects get a small box.
-                let (w, h) = (chp.object as usize)
+                // it, and its caption under it. Unknown objects get a small
+                // box.
+                let (w, h, below) = (chp.object as usize)
                     .checked_sub(1)
                     .and_then(|i| opts.objects.get(i).copied())
-                    .unwrap_or((size, size));
+                    .unwrap_or((size, size, 0.0));
                 advance = w;
                 ascent = ascent.max(h);
+                descent = descent.max(below);
             }
             let mut break_after = false;
             if kind == Kind::Field {
@@ -1040,7 +1044,7 @@ fn measure(
                 kind,
                 style,
                 ascent,
-                descent: vm.descent,
+                descent,
                 gap: vm.line_gap,
                 ch: c,
                 break_after,

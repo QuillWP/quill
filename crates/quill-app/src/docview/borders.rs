@@ -192,7 +192,7 @@ impl DocView {
                 // However far, no cell goes under its padding and a little.
                 let (mut lo, mut hi) = (i32::MIN, i32::MAX);
                 for (_, p, edge) in &d.rows {
-                    let min = p.gap + MIN_TEXT;
+                    let min = (p.gap + MIN_TEXT).max(quill_core::props::MIN_CELL_WIDTH);
                     let n = p.cells.len();
                     if *edge > 0 {
                         lo = lo.max(min - p.cells[edge - 1].width);

@@ -7,7 +7,7 @@ use std::path::Path;
 /// the person says not to show this. It needs the Mac's checkbox.
 fn font_reminder() {
     #[cfg(target_os = "macos")]
-    if crate::settings::with(|s| s.missing_font_reminder)
+    if crate::settings::shows(crate::settings::Warning::MissingFontReminder)
         && crate::mac_alert::remind(
             "You can deal with missing fonts at any time.",
             "Edit > Missing Fonts > Highlight Missing Fonts marks the text they affect, and \
@@ -15,7 +15,7 @@ fn font_reminder() {
             "Don't show this reminder again",
         )
     {
-        crate::settings::update(|s| s.missing_font_reminder = false);
+        crate::settings::suppress(crate::settings::Warning::MissingFontReminder);
     }
 }
 
@@ -275,6 +275,43 @@ impl App {
                 self.replace_missing_fonts(window);
             }
             crate::replace_fonts::FontChoice::Other => font_reminder(),
+        }
+    }
+
+    /// Locate Font… in Replace Missing Fonts: add the folder, app or font
+    /// file the person chooses as a font source in use, search the sources
+    /// again, then list what is still missing.
+    pub(super) fn locate_font(&mut self, id: WindowId) {
+        // Nothing chosen goes back to Replace Missing Fonts as it was.
+        let Some(path) = crate::prefs_dialog::choose_font_source(None) else {
+            self.replace_missing_fonts(id);
+            return;
+        };
+        let mut added = Err(());
+        crate::settings::update(|s| added = crate::prefs_dialog::add_source_in(s, path));
+        if added.is_err() {
+            crate::app::warn(
+                "Quill has as many font sources as it can use.",
+                &format!(
+                    "Quill can use up to {} font sources. Remove one in Settings > Font \
+                     Sources, then try again.",
+                    crate::settings::MAX_FONT_FOLDERS
+                ),
+            );
+            self.replace_missing_fonts(id);
+            return;
+        }
+        self.relist_missing = Some(id);
+        self.refresh_font_folders();
+    }
+
+    /// Open Replace Missing Fonts again for the window that located a font,
+    /// once no search of the sources is running.
+    pub(super) fn relist_after_locate(&mut self) {
+        if self.font_rescan.is_none()
+            && let Some(id) = self.relist_missing.take()
+        {
+            self.replace_missing_fonts(id);
         }
     }
 
@@ -921,8 +958,10 @@ fn docx_word_rewrite_losses(doc: &quill_core::Document) -> Vec<&'static str> {
     use quill_core::{Align, StoryId};
 
     let mut settings = Vec::new();
-    let sections = doc.sections().len();
-    if (0..sections).any(|section| doc.nth_section(section).margin_page_numbers) {
+    if doc
+        .section_props_iter()
+        .any(|section| section.margin_page_numbers)
+    {
         settings.push("• Margin page numbers");
     }
     // Every stored story: `doc.story` would show only the headers of the

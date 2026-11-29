@@ -38,8 +38,22 @@ impl App {
             (Some(w), false) => {
                 self.palette_at = w.window.outer_position().ok();
                 self.palette_window = None;
+                self.remember_palette_position();
             }
             _ => {}
+        }
+    }
+
+    /// Keep where the floating palette is for the next time Quill runs.
+    pub(super) fn remember_palette_position(&mut self) {
+        if let Some(w) = &self.palette_window {
+            self.palette_at = w.window.outer_position().ok().or(self.palette_at);
+        }
+        if let Some(at) = self.palette_at {
+            let at = Some((at.x, at.y));
+            if crate::settings::with(|s| s.styles_palette_at) != at {
+                crate::settings::update(|s| s.styles_palette_at = at);
+            }
         }
     }
 
@@ -56,8 +70,28 @@ impl App {
                 sp::WINDOW_MIN.0 as f64 * ui,
                 sp::WINDOW_MIN.1 as f64 * ui,
             ));
-        // Where it was last, or beside the front window's right edge.
-        let at = self.palette_at.or_else(|| {
+        // Where it was last, if that is still on a screen, or else beside
+        // the front window's right edge.
+        let screens: Vec<Screen> = el
+            .available_monitors()
+            .map(|m| {
+                (
+                    (m.position().x, m.position().y),
+                    (m.size().width, m.size().height),
+                )
+            })
+            .collect();
+        let size = (
+            (w as f64 * ui * scale) as u32,
+            (h as f64 * ui * scale) as u32,
+        );
+        let remembered = self
+            .palette_at
+            .map(|p| (p.x, p.y))
+            .or_else(|| crate::settings::with(|s| s.styles_palette_at))
+            .and_then(|p| on_screen(p, size, &screens))
+            .map(|(x, y)| winit::dpi::PhysicalPosition::new(x, y));
+        let at = remembered.or_else(|| {
             let front = &self.windows[self.front_index()?].1.window;
             let pos = front.outer_position().ok()?;
             let size = front.outer_size();
@@ -190,6 +224,7 @@ impl App {
                 self.sync_menus();
                 self.windows[front].1.window.request_redraw();
             }
+            WindowEvent::Moved(at) => self.palette_at = Some(at),
             WindowEvent::RedrawRequested => self.draw_palette_window(front),
             WindowEvent::Resized(size) => {
                 let (w, h) = to_ui(size.width as f64, size.height as f64);
@@ -330,5 +365,47 @@ impl App {
         std::mem::swap(&mut pw.palette, &mut w.st.palette);
         c.set_scale(back);
         let _ = buffer.present();
+    }
+}
+
+/// A screen's top left and size, in pixels.
+type Screen = ((i32, i32), (u32, u32));
+
+/// Where a window `size` wide that was at `at` can be put so it can be
+/// found: `at` itself when its title bar is on some screen, else None. A
+/// monitor that was unplugged since the position was saved leaves the
+/// palette off every screen, so it opens at the default place instead.
+fn on_screen(at: (i32, i32), size: (u32, u32), screens: &[Screen]) -> Option<(i32, i32)> {
+    // A strip of the title bar, near the middle and under the top edge.
+    let probe = (at.0 + size.0 as i32 / 2, at.1 + 12);
+    screens
+        .iter()
+        .any(|&((x, y), (w, h))| {
+            probe.0 >= x && probe.0 < x + w as i32 && probe.1 >= y && probe.1 < y + h as i32
+        })
+        .then_some(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remembered_palette_position_is_kept_only_while_it_is_on_a_screen() {
+        let main = ((0, 0), (1920, 1080));
+        let side = ((1920, 0), (1280, 1024));
+        // On the main screen, and on the second one.
+        assert_eq!(on_screen((100, 80), (300, 400), &[main]), Some((100, 80)));
+        assert_eq!(
+            on_screen((2000, 80), (300, 400), &[main, side]),
+            Some((2000, 80))
+        );
+        // The second screen was unplugged.
+        assert_eq!(on_screen((2000, 80), (300, 400), &[main]), None);
+        // Dragged mostly off the top or the left edge: its title bar is gone.
+        assert_eq!(on_screen((100, -400), (300, 400), &[main]), None);
+        assert_eq!(on_screen((-900, 80), (300, 400), &[main]), None);
+        // No screens known: nothing to check against, so the default place.
+        assert_eq!(on_screen((100, 80), (300, 400), &[]), None);
     }
 }

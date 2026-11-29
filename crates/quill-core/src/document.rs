@@ -737,6 +737,65 @@ impl Document {
         }
     }
 
+    /// A picture that sits inside linked text keeps the link on the picture
+    /// itself, so copying the picture takes the link with it. A picture
+    /// that already has a link of its own keeps that one. Readers call this
+    /// for formats that only link text.
+    pub fn move_picture_links(&mut self) {
+        let Document {
+            main,
+            notes,
+            annotations,
+            headers,
+            objects,
+            ..
+        } = self;
+        let stories = [main, notes, annotations]
+            .into_iter()
+            .chain(headers.iter_mut());
+        for story in stories {
+            for para in &mut story.paras {
+                let mut at = Vec::new();
+                for (offset, c) in para.text.char_indices() {
+                    if c != crate::para::chars::OBJECT {
+                        continue;
+                    }
+                    let chp = para.chp_of_char(offset);
+                    if chp.link == 0 {
+                        continue;
+                    }
+                    if let Some(Object::Picture(pic)) =
+                        objects.get_mut((chp.object as usize).wrapping_sub(1))
+                        && pic.link.is_empty()
+                    {
+                        pic.link = crate::link::url(chp.link);
+                        at.push(offset);
+                    }
+                }
+                for offset in at {
+                    para.format_range(
+                        offset,
+                        offset + crate::para::chars::OBJECT.len_utf8(),
+                        &mut |c| c.link = 0,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every section's settings, in order, found in one pass over the main
+    /// story. The same sections as `nth_section(0..sections().len())`, which
+    /// walks from the top for each one.
+    pub fn section_props_iter(&self) -> impl Iterator<Item = &SectionProps> {
+        let paras = &self.main.paras;
+        let ends = paras
+            .iter()
+            .enumerate()
+            .filter(move |(i, p)| p.mark == Mark::SectionBreak && i + 1 < paras.len())
+            .map(move |(_, p)| p.section.as_deref().unwrap_or(&self.section));
+        ends.chain(std::iter::once(&self.section))
+    }
+
     /// Section `k`'s settings.
     pub fn nth_section(&self, k: usize) -> &SectionProps {
         let paras = &self.main.paras;
@@ -2141,6 +2200,11 @@ impl Document {
             let mark = p.mark_chp;
             p.format_range(s, e, &mut |c| {
                 if link == 0 {
+                    // Only linked text loses the link's look: a run that
+                    // was never linked keeps its own color and underline.
+                    if c.link == 0 {
+                        return;
+                    }
                     if hyperlink == Some(c.character_style) {
                         c.character_style = 0;
                         c.direct_format = 0;
@@ -2860,6 +2924,9 @@ impl Document {
         self.record_sheet();
         let gone = self.styles.styles.remove(id as usize);
         let fix = |s: StyleId| if s > id { s - 1 } else { s };
+        // A list item remembers the style it goes back to when its list
+        // ends: the replacement for the deleted one, else its new number.
+        let fix_back = |s: StyleId| if s == id { fix(with) } else { fix(s) };
         for (k, st) in self.styles.styles.iter_mut().enumerate() {
             st.based_on = st
                 .based_on
@@ -2881,10 +2948,12 @@ impl Document {
         for &(k, story) in &stories {
             self.in_header_section(k, |d| {
                 for i in 0..d.story(story).paras.len() {
-                    let s = d.story(story).paras[i].pap.style;
-                    if s > id {
+                    let pap = &d.story(story).paras[i].pap;
+                    let (s, back) = (pap.style, pap.list_back);
+                    if s > id || fix_back(back) != back {
                         let mut p = d.story(story).paras[i].clone();
-                        p.pap.style = s - 1;
+                        p.pap.style = fix(s);
+                        p.pap.list_back = fix_back(back);
                         d.splice(story, i, 1, vec![p]);
                     }
                 }
@@ -2898,6 +2967,7 @@ impl Document {
             } else {
                 p.pap.style = fix(p.pap.style);
             }
+            p.pap.list_back = fix_back(p.pap.list_back);
         };
         self.note_bank
             .values_mut()

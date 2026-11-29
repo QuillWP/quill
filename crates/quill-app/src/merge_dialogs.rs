@@ -89,10 +89,14 @@ fn named_file(base: Option<&std::path::Path>, name: &str) -> PathBuf {
 
 /// In the App Sandbox Quill may not read a file the person did not choose.
 /// When the file `name` names is refused, ask once to be let into its
-/// folder, saying Quill needs it to `purpose` it.
+/// folder, saying Quill needs it to `purpose` it. The file is opened only
+/// to see whether it may be, without waiting on a pipe (see
+/// `open_regular_file`), so a DATA or INCLUDE naming one cannot hang the
+/// merge before the question about a file outside the folder; nothing is
+/// read from it here.
 fn reach(base: Option<&std::path::Path>, name: &str, purpose: &str) {
     let path = named_file(base, name);
-    if let Err(error) = std::fs::File::open(&path)
+    if let Err(error) = quill_formats::open_regular_file(&path)
         && error.kind() == std::io::ErrorKind::PermissionDenied
     {
         crate::folder_access::ask_for_folder_of(&path, purpose);
@@ -396,6 +400,29 @@ mod tests {
         let (h, fields) = helper(&v).unwrap();
         assert_eq!(fields, ["Name", "City"]);
         assert!(h.modeless);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_instruction_naming_a_pipe_fails_at_once() {
+        let dir = std::env::temp_dir().join(format!("quill-merge-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pipe = std::ffi::CString::new(dir.join("people.txt").to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo with a valid, NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let doc =
+            quill_core::text::from_plain_text("\u{AB}DATA people.txt\u{BB}\nDear \u{AB}Name\u{BB}");
+        let mut v = DocView::new(doc, "Letter".into());
+        v.path = Some(dir.join("letter.qwp"));
+        // With no writer a blocking open would wait for ever.
+        let started = std::time::Instant::now();
+        let Err(error) = data_for(&v) else {
+            panic!("a pipe is not a data document");
+        };
+        assert!(error.contains("could not be opened"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1564,7 +1564,9 @@ fn a_break_in_a_table_cell_is_refused_with_a_reason() {
     };
     assert_eq!(insert(&v)[0], "Row Above");
     v.sel = Selection::caret(Position::new(0, 1));
-    assert_eq!(insert(&v)[0], "Page Break");
+    // Outside a table: Picture, a divider, then Page Break.
+    assert_eq!(insert(&v)[0], "Picture\u{2026}");
+    assert_eq!(insert(&v)[2], "Page Break");
 }
 
 #[test]
@@ -1715,4 +1717,152 @@ fn hidden_text_prints_exactly_when_view_hidden_text_shows_it() {
     assert!(screen.options().show_hidden);
     assert!(!printing.options().show_hidden);
     crate::settings::update(|s| s.show_hidden = was);
+}
+
+#[test]
+fn a_picture_caption_makes_room_under_the_picture_and_wraps_to_its_width() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+    let mut pic = quill_core::Picture::from_bytes(png).unwrap();
+    pic.size = (200 * 20, 100 * 20);
+    let mut doc = Document::new();
+    let chp = doc.main.paras[0].mark_chp;
+    doc.insert_picture(MAIN, Position::new(0, 0), pic, chp);
+    let mut v = DocView::new(doc, "t".into());
+    v.page_view = true;
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let plain = v.layouts[0].as_ref().unwrap().height;
+    // Add a caption: the line grows by the caption's lines.
+    let id = v.doc.main.paras[0].chp_of_char(0).object as usize - 1;
+    if let Some(quill_core::Object::Picture(p)) = v.doc.objects.get_mut(id) {
+        p.caption = "A short caption".into();
+    }
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    let one = v.layouts[0].as_ref().unwrap().height;
+    // The caption's room replaces the line's usual room below the baseline.
+    assert!(one > plain + v.caption_look.line() * 0.5, "{one} {plain}");
+    if let Some(quill_core::Object::Picture(p)) = v.doc.objects.get_mut(id) {
+        p.caption = "A much longer caption that cannot fit on one line under the picture".into();
+    }
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    let lines = v.caption_lines[id];
+    assert!(lines >= 2, "{lines}");
+    let many = v.layouts[0].as_ref().unwrap().height;
+    let extra = (lines - 1) as f32 * v.caption_look.line();
+    assert!((many - one - extra).abs() < 0.5, "{many} {one} {extra}");
+}
+
+#[test]
+fn table_padding_and_space_around_the_table_take_room() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let mut doc = Document::new();
+    doc.insert_table(MAIN, Position::new(0, 0), 1, 1, 2000);
+    let mut v = DocView::new(doc, "t".into());
+    v.page_view = true;
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let end = |v: &DocView| *v.tops.last().unwrap();
+    let plain = end(&v);
+    let paras = &v.doc.main.paras;
+    let row = quill_core::table::row_at(paras, 0).unwrap();
+    let mut props = quill_core::table::row_props(paras, &row, 8640);
+    props.spacing.pad_top = 200;
+    props.spacing.pad_bottom = 200;
+    props.spacing.before = 100;
+    props.spacing.after = 100;
+    v.doc.set_row(MAIN, row.end, props);
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    // 10 pt above and below the text, 5 pt above and 5 below the table.
+    assert!(
+        (end(&v) - plain - 30.0).abs() < 0.5,
+        "{} {}",
+        end(&v),
+        plain
+    );
+}
+
+#[test]
+fn a_pictures_own_link_is_found_under_the_pointer_and_nowhere_else() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+    let mut pic = quill_core::Picture::from_bytes(png).unwrap();
+    pic.size = (100 * 20, 60 * 20);
+    pic.link = "https://example.org".into();
+    let mut doc = Document::new();
+    let chp = doc.main.paras[0].mark_chp;
+    doc.insert_picture(MAIN, Position::new(0, 0), pic, chp);
+    let mut v = DocView::new(doc, "t".into());
+    v.page_view = true;
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let rect = v.picture_rect(Position::new(0, 0)).unwrap();
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let near = v.hit(cx, cy).0;
+    assert_eq!(
+        v.picture_link_at(cx, cy, near).as_deref(),
+        Some("https://example.org")
+    );
+    // Beside the picture is not on it.
+    let (ox, oy) = (rect.right() + 40.0, cy);
+    let near = v.hit(ox, oy).0;
+    assert_eq!(v.picture_link_at(ox, oy, near), None);
+}
+
+#[test]
+fn command_click_follows_a_pictures_own_link_and_leaves_its_handles_alone() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+    let mut pic = quill_core::Picture::from_bytes(png).unwrap();
+    pic.size = (100 * 20, 60 * 20);
+    // A link Quill will not open, so following it only says so: nothing
+    // starts outside the test.
+    pic.link = "ftp://example.org/file".into();
+    let mut doc = Document::new();
+    let chp = doc.main.paras[0].mark_chp;
+    doc.insert_picture(MAIN, Position::new(0, 0), pic, chp);
+    let mut v = DocView::new(doc, "t".into());
+    v.page_view = true;
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let rect = v.picture_rect(Position::new(0, 0)).unwrap();
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    // The shared lookup finds it, as Control-click uses it.
+    assert_eq!(v.link_at(cx, cy).as_deref(), Some("ftp://example.org/file"));
+    // ⌘-click follows the link and does not select the picture.
+    v.mouse_down(cx, cy, false, true);
+    v.mouse_up();
+    assert!(
+        v.status
+            .as_deref()
+            .is_some_and(|s| s.contains("ftp://example.org/file")),
+        "{:?}",
+        v.status
+    );
+    assert_eq!(v.selected_picture(), None);
+    // A plain click selects it; then ⌘ on a handle stretches, as before.
+    v.status = None;
+    v.last_click = None;
+    v.mouse_down(cx, cy, false, false);
+    v.mouse_up();
+    assert_eq!(v.selected_picture(), Some(Position::new(0, 0)));
+    v.last_click = None;
+    v.mouse_down(rect.right(), rect.bottom(), false, true);
+    assert!(v.pic_drag.as_ref().is_some_and(|d| d.stretch));
+    assert!(!v.status.as_deref().is_some_and(|s| s.contains("ftp")));
 }

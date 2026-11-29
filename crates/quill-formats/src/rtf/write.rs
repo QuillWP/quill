@@ -457,6 +457,19 @@ fn pict(out: &mut String, pic: &quill_core::Picture) {
         c.right,
         c.bottom,
     );
+    // The description and caption as text, in groups Quill reads back. A
+    // line break in them is written as \line (a bare newline is not text in
+    // RTF) and read back as a newline.
+    for (word, value) in [
+        ("quillpicdesc", &pic.description),
+        ("quillpiccap", &pic.caption),
+    ] {
+        if !value.is_empty() {
+            let _ = write!(out, "{{\\*\\{word} ");
+            text(out, &value.replace('\n', &chars::LINE_BREAK.to_string()));
+            out.push_str("}\n");
+        }
+    }
     for (i, b) in pic.data.iter().enumerate() {
         let _ = write!(out, "{b:02x}");
         if i % 64 == 63 {
@@ -531,8 +544,25 @@ fn paragraph(
             .filter(|_| run.contains(chars::OBJECT))
         {
             Some(pic) => {
+                // The picture's own link is a field around it, unless its
+                // run is already inside one.
+                let own = link == 0 && !pic.link.is_empty();
                 for _ in run.chars() {
+                    if own {
+                        out.push_str("{\\field{\\*\\fldinst {");
+                        text(
+                            out,
+                            &format!(
+                                " HYPERLINK \"{}\" ",
+                                crate::docx::write::field_quote(&pic.link)
+                            ),
+                        );
+                        out.push_str("}}{\\fldrslt ");
+                    }
                     pict(out, pic);
+                    if own {
+                        out.push_str("}}");
+                    }
                 }
             }
             None if run.contains([chars::FOOTNOTE, chars::ANNOTATION]) => {
@@ -708,6 +738,14 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
             _ => "\\trql",
         }
     );
+    // Padding above and below the text, in the standard words other
+    // programs read; `\quillpad` below carries the rest.
+    if row.spacing.pad_top > 0 {
+        let _ = write!(out, "\\trpaddt{}\\trpaddft3", row.spacing.pad_top);
+    }
+    if row.spacing.pad_bottom > 0 {
+        let _ = write!(out, "\\trpaddb{}\\trpaddfb3", row.spacing.pad_bottom);
+    }
     let mut edge = row.indent - row.gap / 2;
     for cell in &row.cells {
         edge += cell.width;
@@ -783,6 +821,32 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
         }
     }
     out.push_str("}\n");
+    // Padding and the room round the table, when there is any.
+    let spacing = row.spacing;
+    let any_pad = row
+        .cells
+        .iter()
+        .any(|c| c.pad != quill_core::CellPad::default());
+    if any_pad || spacing != quill_core::props::TableSpacing::default() {
+        let _ = write!(
+            out,
+            "{{\\*\\quillpad {},{},{},{}",
+            spacing.pad_top, spacing.pad_bottom, spacing.before, spacing.after
+        );
+        for cell in &row.cells {
+            let side = |t: Option<i32>| t.map_or("-".to_string(), |t| t.to_string());
+            let p = &cell.pad;
+            let _ = write!(
+                out,
+                "|{},{},{},{}",
+                side(p.left),
+                side(p.top),
+                side(p.right),
+                side(p.bottom)
+            );
+        }
+        out.push_str("}\n");
+    }
 }
 
 /// Before the first paragraph of a table row, the row's definition. A

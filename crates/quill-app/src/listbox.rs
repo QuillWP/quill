@@ -4,6 +4,8 @@
 use crate::canvas::{Canvas, Label, Rect, color, round_rect};
 
 pub const ROW: f32 = 16.0;
+/// The height of a row in a tall list: a name and a detail line.
+pub const TALL_ROW: f32 = 34.0;
 const BAR: f32 = 15.0;
 
 /// One row as drawn.
@@ -21,6 +23,12 @@ pub struct ListBox {
     pub selected: usize,
     pub scroll: usize,
     pub len: usize,
+    /// Two lines a row: the text before the newline, then the rest smaller
+    /// and gray.
+    pub tall: bool,
+    pub swatches: bool,
+    /// Category navigation drawn directly on the dialog surface.
+    pub sidebar: bool,
 }
 
 /// What a click in the list did.
@@ -32,14 +40,25 @@ pub enum Click {
 }
 
 impl ListBox {
-    fn visible(r: Rect) -> usize {
-        ((r.h - 2.0) / ROW).floor().max(1.0) as usize
+    fn row_h(&self) -> f32 {
+        if self.sidebar {
+            25.0
+        } else if self.tall {
+            TALL_ROW
+        } else {
+            ROW
+        }
+    }
+
+    fn visible(&self, r: Rect) -> usize {
+        ((r.h - 2.0) / self.row_h()).floor().max(1.0) as usize
     }
 
     /// Choose row `i` and scroll it into view.
     pub fn select(&mut self, i: usize, r: Rect) {
         self.selected = i.min(self.len.saturating_sub(1));
-        let rows = Self::visible(r);
+        let rows = self.visible(r);
+        self.scroll = self.scroll.min(self.len.saturating_sub(rows));
         if self.selected < self.scroll {
             self.scroll = self.selected;
         } else if self.selected >= self.scroll + rows {
@@ -49,14 +68,14 @@ impl ListBox {
 
     /// A click at `(x, y)` relative to the list's top left.
     pub fn click(&mut self, x: f32, y: f32, r: Rect) -> Click {
-        let rows = Self::visible(r);
+        let rows = self.visible(r);
         if x >= r.w - BAR && self.len > rows {
             let max = self.len.saturating_sub(rows);
             let fraction = (y / r.h).clamp(0.0, 1.0);
             self.scroll = (fraction * max as f32).round() as usize;
             return Click::Scrolled;
         }
-        let k = self.scroll + ((y - 1.0).max(0.0) / ROW) as usize;
+        let k = self.scroll + ((y - 1.0).max(0.0) / self.row_h()) as usize;
         if k < self.len {
             self.selected = k;
             Click::Chose(k)
@@ -67,21 +86,67 @@ impl ListBox {
 
     pub fn draw(&self, c: &mut Canvas, label: &mut Label, r: Rect, rows: &[Row]) {
         let (font, size, bold) = (quill_layout::fonts::UI_FONT, 12.0, false);
-        round_rect(c, r, 5.0, 0xA8A8A8);
-        let hair = c.hair();
-        round_rect(c, r.inset(hair), 4.5, color::WHITE);
-        let area = Rect::new(r.x, r.y, r.w - BAR, r.h);
+        if !self.sidebar {
+            round_rect(c, r, 5.0, 0xA8A8A8);
+            let hair = c.hair();
+            round_rect(c, r.inset(hair), 4.5, color::WHITE);
+        }
+        let gutter = if self.sidebar && self.len <= self.visible(r) {
+            0.0
+        } else {
+            BAR
+        };
+        let area = Rect::new(r.x, r.y, r.w - gutter, r.h);
         let clip = c.set_clip(area.inset(1.0));
         for (k, row) in rows.iter().enumerate().skip(self.scroll) {
-            let y = area.y + 1.0 + ROW * (k - self.scroll) as f32;
+            let row_h = self.row_h();
+            let y = area.y + 1.0 + row_h * (k - self.scroll) as f32;
             if y > area.bottom() {
                 break;
             }
+            if self.sidebar {
+                let selected = k == self.selected;
+                if selected {
+                    round_rect(
+                        c,
+                        Rect::new(area.x + 2.0, y + 1.0, area.w - 4.0, row_h - 2.0),
+                        5.0,
+                        0xD7E5F6,
+                    );
+                }
+                label.draw(
+                    c,
+                    font,
+                    size,
+                    selected,
+                    area.x + 10.0,
+                    y + 17.0,
+                    row.text,
+                    color::BLACK,
+                );
+                continue;
+            }
             if k == self.selected {
                 c.fill(
-                    Rect::new(area.x + 1.0, y, area.w - 2.0, ROW),
+                    Rect::new(area.x + 1.0, y, area.w - 2.0, row_h),
                     color::HIGHLIGHT,
                 );
+            }
+            if self.tall {
+                let (name, detail) = row.text.split_once('\n').unwrap_or((row.text, ""));
+                let x = if self.swatches {
+                    if let Some(rgb) = crate::palette::parse_hex(detail) {
+                        let chip = Rect::new(area.x + 8.0, y + 7.0, 20.0, 20.0);
+                        round_rect(c, chip, 3.0, 0x808080);
+                        round_rect(c, chip.inset(1.0), 2.0, rgb.0);
+                    }
+                    area.x + 36.0
+                } else {
+                    area.x + 8.0
+                };
+                label.draw(c, font, size, bold, x, y + 14.0, name, color::BLACK);
+                label.draw(c, font, 10.5, false, x, y + 28.0, detail, 0x707070);
+                continue;
             }
             let base = y + 12.5;
             let mut x = area.x + 6.0;
@@ -101,7 +166,7 @@ impl ListBox {
         }
         c.restore_clip(clip);
         // Flat proportional thumb; track clicks use the same full-height range.
-        let visible = Self::visible(r);
+        let visible = self.visible(r);
         if self.len > visible {
             let track = (r.h - 8.0).max(1.0);
             let thumb_h = (track * visible as f32 / self.len as f32)

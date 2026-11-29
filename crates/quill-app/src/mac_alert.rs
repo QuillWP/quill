@@ -93,6 +93,34 @@ pub fn warn_with_checkbox(message: &str, detail: &str, checkbox: &str) -> bool {
     with_checkbox(0, message, detail, checkbox)
 }
 
+/// A question with `ok` (the default) and Cancel, and an unticked
+/// checkbox. Says whether `ok` was chosen and whether the box was ticked.
+pub fn confirm_with_checkbox(
+    message: &str,
+    detail: &str,
+    ok: &str,
+    checkbox: &str,
+) -> (bool, bool) {
+    // SAFETY: called on the app thread, as all of Quill's AppKit calls are.
+    autoreleasepool(|_| unsafe {
+        let alert: Retained<AnyObject> = msg_send_id![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setAlertStyle: 1usize];
+        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(message)];
+        let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(detail)];
+        for label in [ok, "Cancel"] {
+            let label = NSString::from_str(label);
+            let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*label];
+        }
+        let _: () = msg_send![&*alert, setShowsSuppressionButton: true];
+        let suppress: *mut AnyObject = msg_send![&*alert, suppressionButton];
+        let _: () = msg_send![suppress, setTitle: &*NSString::from_str(checkbox)];
+        // NSAlertFirstButtonReturn is 1000.
+        let answer: isize = msg_send![&*alert, runModal];
+        let state: isize = msg_send![suppress, state];
+        (answer == 1000, state == 1)
+    })
+}
+
 /// `style` is NSAlert's: 0 warning, 1 informational.
 fn with_checkbox(style: usize, message: &str, detail: &str, checkbox: &str) -> bool {
     // SAFETY: called on the app thread, as all of Quill's AppKit calls are.

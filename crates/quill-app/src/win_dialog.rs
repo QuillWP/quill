@@ -276,6 +276,12 @@ impl NativeDialog {
                         if tri { BS_AUTO3STATE } else { BS_AUTOCHECKBOX },
                     ),
                     Kind::Radio { .. } => (w!("BUTTON"), BS_RADIOBUTTON),
+                    // A wrapped field is several lines. With no ES_WANTRETURN, Return
+                    // still presses the dialog's default button.
+                    Kind::Field { .. } if item.wrapped => (
+                        w!("EDIT"),
+                        ES_MULTILINE | ES_AUTOVSCROLL | WS_BORDER.0 as i32,
+                    ),
                     Kind::Field { .. } => (w!("EDIT"), ES_AUTOHSCROLL | WS_BORDER.0 as i32),
                     Kind::Popup { .. } => (w!("COMBOBOX"), CBS_DROPDOWNLIST | WS_VSCROLL.0 as i32),
                     Kind::Group => (w!("BUTTON"), BS_GROUPBOX),

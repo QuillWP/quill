@@ -42,6 +42,10 @@ pub fn paragraph_styles(doc: &Document, keep: Option<StyleId>) -> Vec<StyleId> {
         .unwrap_or(1)
         .saturating_add(2)
         .clamp(3, 9);
+    let captions = doc
+        .objects
+        .iter()
+        .any(|o| matches!(o, quill_core::Object::Picture(p) if !p.caption.is_empty()));
     let footnotes = doc
         .main
         .paras
@@ -60,6 +64,10 @@ pub fn paragraph_styles(doc: &Document, keep: Option<StyleId>) -> Vec<StyleId> {
                     "header" => header,
                     "footer" => footer,
                     "footnote reference" | "footnote text" => footnotes,
+                    // Shown once a paragraph uses them, or a picture has a
+                    // caption.
+                    "Caption" => captions,
+                    "List Item" => false,
                     _ if doc.styles.toc_level(id).is_some() || style.name.starts_with("index ") => {
                         false
                     }

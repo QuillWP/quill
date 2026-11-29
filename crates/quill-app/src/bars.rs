@@ -207,6 +207,36 @@ fn paragraph_toolbar_items() -> Vec<(Hit, Rect)> {
     lay(&v)
 }
 
+/// The formatting and paragraph toolbars' controls with their places, as
+/// the standard bars lay them out, from the top left of each bar.
+pub fn default_layout() -> [Vec<(Hit, Rect)>; 2] {
+    [formatting_toolbar_items(), paragraph_toolbar_items()]
+}
+
+pub fn default_controls() -> [Vec<Hit>; 2] {
+    [formatting_toolbar_items(), paragraph_toolbar_items()]
+        .map(|items| items.into_iter().map(|(hit, _)| hit).collect())
+}
+
+pub fn draw_preview_control(c: &mut Canvas, label: &mut Label, r: Rect, hit: Hit) {
+    let chp = CharProps::default();
+    let formatting = FormattingToolbarState {
+        font: "",
+        chp,
+        edit: None,
+    };
+    let pap = ParaProps::default();
+    let paragraph = ParagraphToolbarState {
+        style: "".into(),
+        pap: &pap,
+        tab_type: TabAlign::Left,
+        columns: 0,
+    };
+    if !draw_formatting_control(c, label, r, hit, &formatting, false) {
+        draw_paragraph_control(c, label, r, hit, &paragraph, false);
+    }
+}
+
 const OVERFLOW_W: f32 = 24.0;
 
 fn overflow_for(items: &[(Hit, Rect)], top: f32, width: f32) -> Option<Rect> {
@@ -451,17 +481,38 @@ fn button(
 /// A button showing a standard toolbar picture shrunk to the row's 16
 /// points, faded if its feature is not built yet.
 fn tool_button(c: &mut Canvas, label: &mut Label, r: Rect, name: &str, hot: bool) {
-    let Some((spec, (w, h), cmd)) = crate::toolbar::picture_named(name) else {
+    let Some(cmd) = tool_command(name) else {
         return;
     };
-    let live = cmd.is_some();
-    if hot && live {
-        canvas::round_rect(c, r, button_radius(), hover_color());
+    draw_toolbar_tool(c, label, r, name, false, hot, cmd != Cmd::RepaginateNow);
+}
+
+pub fn draw_toolbar_tool(
+    c: &mut Canvas,
+    label: &mut Label,
+    r: Rect,
+    name: &str,
+    active: bool,
+    hot: bool,
+    live: bool,
+) {
+    let Some((spec, (w, h), _)) = crate::toolbar::picture_named(name) else {
+        return;
+    };
+    let face = if active {
+        pressed_color()
+    } else if hot && live {
+        hover_color()
+    } else {
+        background()
+    };
+    if active || (hot && live) {
+        canvas::round_rect(c, r, button_radius(), face);
     }
     let k = 16.0 / h as f32;
     let old = c.zoom(k);
     let n = c.scale;
-    let im = icon::cached(spec, w, h, n);
+    let im = icon::cached_on(spec, w, h, n, face);
     let x = r.x + (r.w - w as f32 * k) / 2.0;
     let alpha = if live { 255 } else { c.faded() };
     icon::paint(
@@ -471,12 +522,12 @@ fn tool_button(c: &mut Canvas, label: &mut Label, r: Rect, name: &str, hot: bool
         x / k,
         (r.y + (r.h - 16.0) / 2.0) / k,
         alpha,
-        background(),
+        face,
     );
     c.set_scale(old);
 }
 
-fn draw_overflow_button(c: &mut Canvas, label: &mut Label, r: Rect, hot: bool) {
+pub(crate) fn draw_overflow_button(c: &mut Canvas, label: &mut Label, r: Rect, hot: bool) {
     if hot {
         canvas::round_rect(c, r.inset(2.0), button_radius(), hover_color());
     }
@@ -529,47 +580,59 @@ pub fn draw_formatting_toolbar(
         }
         let r = at(r);
         let hot = hover == Some(hit);
-        let (spec, on, live) = match hit {
-            Hit::FontPopup => {
-                let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
-                popup_field_font(c, label, r, s.font, hot, s.font, edit);
-                continue;
-            }
-            Hit::SizePopup => {
-                let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
-                popup_field(c, label, r, &format_size(s.chp.size), hot, edit);
-                continue;
-            }
-            Hit::ColorPopup => {
-                // A swatch of the selection's color in place of a name.
-                popup_field(c, label, r, "", hot, None);
-                let swatch = Rect::new(r.x + 5.0, r.y + 4.0, r.w - 22.0, r.h - 8.0);
-                c.fill(swatch, darker(line_color()));
-                c.fill(swatch.inset(1.0), s.chp.color.0);
-                continue;
-            }
-            Hit::Bold => (BOLD, s.chp.bold, true),
-            Hit::Italic => (ITALIC, s.chp.italic, true),
-            Hit::Underline => (
-                UNDERLINE,
-                s.chp.underline != quill_core::Underline::None,
-                true,
-            ),
-            Hit::Superscript => (SUPERSCRIPT, s.chp.script == quill_core::Script::Super, true),
-            Hit::Subscript => (SUBSCRIPT, s.chp.script == quill_core::Script::Sub, true),
-            Hit::Tool(name) => {
-                tool_button(c, label, r, name, hot);
-                continue;
-            }
-            _ => continue,
-        };
-        button(c, label, r, spec, on, hot, live);
+        draw_formatting_control(c, label, r, hit, s, hot);
     }
     if let Some(r) = overflow_for(&items, top, width) {
         draw_overflow_button(c, label, r, hover == Some(Hit::FormattingOverflow));
     }
     c.set_scale(old);
     divider(c, top * zoom(), width * zoom());
+}
+
+pub fn draw_formatting_control(
+    c: &mut Canvas,
+    label: &mut Label,
+    r: Rect,
+    hit: Hit,
+    s: &FormattingToolbarState,
+    hot: bool,
+) -> bool {
+    let (spec, on, live) = match hit {
+        Hit::FontPopup => {
+            let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
+            popup_field_font(c, label, r, s.font, hot, s.font, edit);
+            return true;
+        }
+        Hit::SizePopup => {
+            let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
+            popup_field(c, label, r, &format_size(s.chp.size), hot, edit);
+            return true;
+        }
+        Hit::ColorPopup => {
+            // A swatch of the selection's color in place of a name.
+            popup_field(c, label, r, "", hot, None);
+            let swatch = Rect::new(r.x + 5.0, r.y + 4.0, r.w - 22.0, r.h - 8.0);
+            c.fill(swatch, darker(line_color()));
+            c.fill(swatch.inset(1.0), s.chp.color.0);
+            return true;
+        }
+        Hit::Bold => (BOLD, s.chp.bold, true),
+        Hit::Italic => (ITALIC, s.chp.italic, true),
+        Hit::Underline => (
+            UNDERLINE,
+            s.chp.underline != quill_core::Underline::None,
+            true,
+        ),
+        Hit::Superscript => (SUPERSCRIPT, s.chp.script == quill_core::Script::Super, true),
+        Hit::Subscript => (SUBSCRIPT, s.chp.script == quill_core::Script::Sub, true),
+        Hit::Tool(name) => {
+            tool_button(c, label, r, name, hot);
+            return true;
+        }
+        _ => return false,
+    };
+    button(c, label, r, spec, on, hot, live);
+    true
 }
 
 /// What the paragraph toolbar shows: the paragraph's formatting.
@@ -621,67 +684,79 @@ pub fn draw_paragraph_toolbar(
         }
         let r = at(r);
         let hot = hover == Some(hit);
-        let (spec, on, live) = match hit {
-            Hit::StylePopup => {
-                popup_field(c, label, r, &s.style, hot, None);
-                continue;
-            }
-            Hit::Align(a) => {
-                let spec = match a {
-                    Align::Left => ALIGN_LEFT,
-                    Align::Center => ALIGN_CENTER,
-                    Align::Right => ALIGN_RIGHT,
-                    Align::Justify => JUSTIFY,
-                };
-                (spec, s.pap.align == a, true)
-            }
-            Hit::Spacing(i) => {
-                let on = matches!(
-                    (i, s.pap.line),
-                    (0, LineSpacing::Auto)
-                        | (1, LineSpacing::AtLeast(360))
-                        | (2, LineSpacing::AtLeast(480))
-                );
-                (
-                    [SINGLE, ONE_AND_A_HALF, DOUBLE][i.min(2) as usize],
-                    on,
-                    true,
-                )
-            }
-            Hit::SpaceBefore(open) => (
-                if open { OPEN_SPACE } else { CLOSED_SPACE },
-                (s.pap.before > 0) == open,
-                true,
-            ),
-            Hit::TabType(t) => {
-                let spec = match t {
-                    TabAlign::Left => TAB_LEFT,
-                    TabAlign::Center => TAB_CENTER,
-                    TabAlign::Right => TAB_RIGHT,
-                    TabAlign::Decimal => TAB_DECIMAL,
-                    TabAlign::Bar => TAB_BAR,
-                };
-                (spec, s.tab_type == t, true)
-            }
-            Hit::Scale => (INDENT_SCALE, true, true),
-            Hit::Columns(k) => (
-                [ONE_COLUMN, TWO_COLUMNS, THREE_COLUMNS][(k as usize).clamp(1, 3) - 1],
-                s.columns == k as u16,
-                true,
-            ),
-            Hit::Tool(name) => {
-                tool_button(c, label, r, name, hot);
-                continue;
-            }
-            _ => continue,
-        };
-        button(c, label, r, spec, on, hot, live);
+        draw_paragraph_control(c, label, r, hit, s, hot);
     }
     if let Some(r) = overflow_for(&items, ztop, zwidth) {
         draw_overflow_button(c, label, r, hover == Some(Hit::ParagraphOverflow));
     }
     c.set_scale(old);
     divider(c, top, width);
+}
+
+pub fn draw_paragraph_control(
+    c: &mut Canvas,
+    label: &mut Label,
+    r: Rect,
+    hit: Hit,
+    s: &ParagraphToolbarState,
+    hot: bool,
+) -> bool {
+    let (spec, on, live) = match hit {
+        Hit::StylePopup => {
+            popup_field(c, label, r, &s.style, hot, None);
+            return true;
+        }
+        Hit::Align(a) => {
+            let spec = match a {
+                Align::Left => ALIGN_LEFT,
+                Align::Center => ALIGN_CENTER,
+                Align::Right => ALIGN_RIGHT,
+                Align::Justify => JUSTIFY,
+            };
+            (spec, s.pap.align == a, true)
+        }
+        Hit::Spacing(i) => {
+            let on = matches!(
+                (i, s.pap.line),
+                (0, LineSpacing::Auto)
+                    | (1, LineSpacing::AtLeast(360))
+                    | (2, LineSpacing::AtLeast(480))
+            );
+            (
+                [SINGLE, ONE_AND_A_HALF, DOUBLE][i.min(2) as usize],
+                on,
+                true,
+            )
+        }
+        Hit::SpaceBefore(open) => (
+            if open { OPEN_SPACE } else { CLOSED_SPACE },
+            (s.pap.before > 0) == open,
+            true,
+        ),
+        Hit::TabType(t) => {
+            let spec = match t {
+                TabAlign::Left => TAB_LEFT,
+                TabAlign::Center => TAB_CENTER,
+                TabAlign::Right => TAB_RIGHT,
+                TabAlign::Decimal => TAB_DECIMAL,
+                TabAlign::Bar => TAB_BAR,
+            };
+            (spec, s.tab_type == t, true)
+        }
+        Hit::Scale => (INDENT_SCALE, true, true),
+        Hit::Columns(k) => (
+            [ONE_COLUMN, TWO_COLUMNS, THREE_COLUMNS][(k as usize).clamp(1, 3) - 1],
+            s.columns == k as u16,
+            true,
+        ),
+        Hit::Tool(name) => {
+            tool_button(c, label, r, name, hot);
+            return true;
+        }
+        _ => return false,
+    };
+    button(c, label, r, spec, on, hot, live);
+    true
 }
 
 /// Draw the ruler: inches from the left margin, the indent markers and the
@@ -914,134 +989,134 @@ pub fn apply_grab(
 // chevron on 9 x 6).
 
 const CHEVRON: &str = "
-    line k 1 1 4 4 7 1
+    line k/1.25 1 1 4 4 7 1
 ";
 const BOLD: &str = "
     text k Helvetica 12 1 4 12.5 B
 ";
 const ITALIC: &str = "
-    line k 7 3 11 3
-    line k 5 13 9 13
-    line k 9.5 3 6.5 13
+    line k/1.25 7 3 11 3
+    line k/1.25 5 13 9 13
+    line k/1.25 9.5 3 6.5 13
 ";
 const UNDERLINE: &str = "
     text k Helvetica 11 0 4 11 U
-    line k 4 13 12 13
+    line k/1.25 4 13 12 13
 ";
 const SUPERSCRIPT: &str = "
     text k Helvetica 10 0 2 13 x
-    text B Helvetica 7 1 9 7.5 2
+    text k Helvetica 7 1 9 7.5 2
 ";
 const SUBSCRIPT: &str = "
     text k Helvetica 10 0 2 10.5 x
-    text B Helvetica 7 1 9 14.5 2
+    text k Helvetica 7 1 9 14.5 2
 ";
 const ONE_COLUMN: &str = "
-    line k 3 4 13 4
-    line k 3 7 13 7
-    line k 3 10 13 10
-    line k 3 13 13 13
+    line k/1.25 3 4 13 4
+    line k/1.25 3 7 13 7
+    line k/1.25 3 10 13 10
+    line k/1.25 3 13 13 13
 ";
 const TWO_COLUMNS: &str = "
-    line k 2 4 7 4
-    line k 2 7 7 7
-    line k 2 10 7 10
-    line k 2 13 7 13
-    line k 9 4 14 4
-    line k 9 7 14 7
-    line k 9 10 14 10
-    line k 9 13 14 13
+    line k/1.25 2 4 7 4
+    line k/1.25 2 7 7 7
+    line k/1.25 2 10 7 10
+    line k/1.25 2 13 7 13
+    line k/1.25 9 4 14 4
+    line k/1.25 9 7 14 7
+    line k/1.25 9 10 14 10
+    line k/1.25 9 13 14 13
 ";
 const THREE_COLUMNS: &str = "
-    line k 1 4 4 4
-    line k 1 7 4 7
-    line k 1 10 4 10
-    line k 1 13 4 13
-    line k 6 4 9 4
-    line k 6 7 9 7
-    line k 6 10 9 10
-    line k 6 13 9 13
-    line k 11 4 14 4
-    line k 11 7 14 7
-    line k 11 10 14 10
-    line k 11 13 14 13
+    line k/1.25 1 4 4 4
+    line k/1.25 1 7 4 7
+    line k/1.25 1 10 4 10
+    line k/1.25 1 13 4 13
+    line k/1.25 6 4 9 4
+    line k/1.25 6 7 9 7
+    line k/1.25 6 10 9 10
+    line k/1.25 6 13 9 13
+    line k/1.25 11 4 14 4
+    line k/1.25 11 7 14 7
+    line k/1.25 11 10 14 10
+    line k/1.25 11 13 14 13
 ";
 const ALIGN_LEFT: &str = "
-    line k 3 4 13 4
-    line k 3 7 10 7
-    line k 3 10 13 10
-    line k 3 13 9 13
+    line k/1.25 3 4 13 4
+    line k/1.25 3 7 10 7
+    line k/1.25 3 10 13 10
+    line k/1.25 3 13 9 13
 ";
 const ALIGN_CENTER: &str = "
-    line k 3 4 13 4
-    line k 5 7 11 7
-    line k 3 10 13 10
-    line k 6 13 10 13
+    line k/1.25 3 4 13 4
+    line k/1.25 5 7 11 7
+    line k/1.25 3 10 13 10
+    line k/1.25 6 13 10 13
 ";
 const ALIGN_RIGHT: &str = "
-    line k 3 4 13 4
-    line k 6 7 13 7
-    line k 3 10 13 10
-    line k 7 13 13 13
+    line k/1.25 3 4 13 4
+    line k/1.25 6 7 13 7
+    line k/1.25 3 10 13 10
+    line k/1.25 7 13 13 13
 ";
 const JUSTIFY: &str = "
-    line k 3 4 13 4
-    line k 3 7 13 7
-    line k 3 10 13 10
-    line k 3 13 13 13
+    line k/1.25 3 4 13 4
+    line k/1.25 3 7 13 7
+    line k/1.25 3 10 13 10
+    line k/1.25 3 13 13 13
 ";
 const SINGLE: &str = "
-    line k 3 4 13 4
-    line k 3 6 13 6
-    line k 3 8 13 8
-    line k 3 10 13 10
-    line k 3 12 13 12
+    line k/1.25 3 4 13 4
+    line k/1.25 3 6 13 6
+    line k/1.25 3 8 13 8
+    line k/1.25 3 10 13 10
+    line k/1.25 3 12 13 12
 ";
 const ONE_AND_A_HALF: &str = "
-    line k 3 4 13 4
-    line k 3 7 13 7
-    line k 3 10 13 10
-    line k 3 13 13 13
+    line k/1.25 3 4 13 4
+    line k/1.25 3 7 13 7
+    line k/1.25 3 10 13 10
+    line k/1.25 3 13 13 13
 ";
 const DOUBLE: &str = "
-    line k 3 4 13 4
-    line k 3 8 13 8
-    line k 3 12 13 12
+    line k/1.25 3 4 13 4
+    line k/1.25 3 8 13 8
+    line k/1.25 3 12 13 12
 ";
 const CLOSED_SPACE: &str = "
-    line k 5 3 13 3
-    line k 5 6 13 6
-    line k 5 9 11 9
-    line k 2 11 2 3
+    line k/1.25 5 3 13 3
+    line k/1.25 5 6 13 6
+    line k/1.25 5 9 11 9
+    line k/1.25 2 11 2 3
     poly k - 0.5 5 2 2.5 3.5 5
 ";
 const OPEN_SPACE: &str = "
-    line k 5 8 13 8
-    line k 5 11 13 11
-    line k 5 14 11 14
-    line k 2 2 2 7
+    line k/1.25 5 8 13 8
+    line k/1.25 5 11 13 11
+    line k/1.25 5 14 11 14
+    line k/1.25 2 2 2 7
     poly k - 0.5 5 2 7.5 3.5 5
 ";
 const TAB_LEFT: &str = "
-    line k 6 4 6 12 12 12
+    line k/1.25 6 4 6 12 12 12
 ";
 const TAB_CENTER: &str = "
-    line k 8 4 8 12
-    line k 3 12 13 12
+    line k/1.25 8 4 8 12
+    line k/1.25 3 12 13 12
 ";
 const TAB_RIGHT: &str = "
-    line k 10 4 10 12 4 12
+    line k/1.25 10 4 10 12 4 12
 ";
 const TAB_DECIMAL: &str = "
-    line k 8 4 8 12
-    line k 3 12 13 12
+    line k/1.25 8 4 8 12
+    line k/1.25 3 12 13 12
     dot k 11 8 0.9
 ";
 const TAB_BAR: &str = "
-    line k 8 3 8 13
+    line k/1.25 8 3 8 13
 ";
 const INDENT_SCALE: &str = "
-    line k 2 8 14 8
+    line k/1.25 2 8 14 8
     poly k - 2.5 3.5 7.5 3.5 5 7
     poly k - 8.5 12.5 13.5 12.5 11 9
 ";

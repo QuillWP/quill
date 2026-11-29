@@ -610,27 +610,56 @@ fn document_error(path: &Path, feature: &str, error: String) -> String {
     )
 }
 
-/// Read at most `limit` bytes, checking both the initial metadata and the
-/// bytes actually read in case the file grows while it is being opened.
-/// Read a whole file of at most `limit` bytes. Anything but a regular file
-/// (a pipe, a device, a directory) is refused before it is opened, so
-/// picking one cannot block or fill memory.
-pub fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    // Opening a named pipe can block before any byte limit is applied.
-    // Reject devices, pipes and directories before opening, then check the
-    // opened handle too in case the path changed.
-    let metadata = std::fs::metadata(path).map_err(|e| file_error("inspect", path, e))?;
-    if !metadata.is_file() {
-        return Err(format!("Not a regular file: {}", path.display()));
+/// Open `path` for reading only if it is a regular file. Opening a named
+/// pipe for reading waits for a writer, so on Unix the file is opened
+/// without waiting (O_NONBLOCK, which changes nothing for a regular file)
+/// and the opened file itself is checked, so a path swapped for a pipe or
+/// device between a check and the open cannot block either. Anything but a
+/// regular file is refused with `ErrorKind::InvalidInput`.
+pub fn open_regular_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
     }
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("Could not open \u{201c}{}\u{201d}: {e}", path.display()))?;
+    #[cfg(not(unix))]
+    {
+        // Without O_NONBLOCK, refuse what is plainly not a file first.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(not_a_file(path));
+        }
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_a_file(path));
+    }
+    Ok(file)
+}
+
+fn not_a_file(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("Not a regular file: {}", path.display()),
+    )
+}
+
+/// Read a whole file of at most `limit` bytes. Anything but a regular file
+/// (a pipe, a device, a directory) is refused without waiting on it (see
+/// `open_regular_file`), and the size is checked both from the file and
+/// from the bytes read, in case the file grows while it is read.
+pub fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let file = open_regular_file(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            e.to_string()
+        } else {
+            format!("Could not open \u{201c}{}\u{201d}: {e}", path.display())
+        }
+    })?;
     let metadata = file
         .metadata()
         .map_err(|e| file_error("inspect", path, e))?;
-    if !metadata.is_file() {
-        return Err(format!("Not a regular file: {}", path.display()));
-    }
     let len = metadata.len();
     if len > limit {
         return Err(format!(

@@ -338,7 +338,7 @@ pub fn character_spec(
     let mut family_choices = vec![quill_layout::FontFamilyInfo {
         name: String::new(),
         draws_name: false,
-        variants: Vec::new(),
+        faces: Vec::new(),
     }];
     family_choices.extend_from_slice(fonts);
     let (mut d, _) = crate::format_dialogs::character_for_find(view, &family_choices);
@@ -346,12 +346,19 @@ pub fn character_spec(
     // With no font, the blank choice: the dialog may have put the document's
     // own font ahead of it.
     let blank = names.iter().position(|n| n.is_empty()).unwrap_or(0);
+    // The family the font is, or has as one of its faces; the pop-up then
+    // reads as that face's font name.
     let font = spec
         .font
         .map(|f| view.doc.font_name(f).to_string())
-        .and_then(|n| names.iter().position(|x| x.eq_ignore_ascii_case(&n)))
-        .unwrap_or(blank);
-    d.set_selected("font", font);
+        .and_then(|n| d.font_family_index("font", &n).map(|k| (k, n)));
+    match font {
+        Some((k, name)) => {
+            d.set_selected("font", k);
+            d.set_font_name("font", k, &name);
+        }
+        None => d.set_selected("font", blank),
+    }
     d.set_field(
         "size",
         &spec.size.map(crate::bars::format_size).unwrap_or_default(),

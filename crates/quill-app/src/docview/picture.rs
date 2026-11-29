@@ -141,6 +141,24 @@ impl DocView {
         self.doc.picture(p.chp_of_char(at.offset).object)
     }
 
+    /// The link of the picture under a window point, if it has one. `near`
+    /// is the position the point hits, which can be the character after the
+    /// picture when the point is at its right edge.
+    pub fn picture_link_at(&self, wx: f32, wy: f32, near: Position) -> Option<String> {
+        let p = self.doc.main.paras.get(near.para)?;
+        let before = p.text[..near.offset]
+            .chars()
+            .next_back()
+            .map_or(0, char::len_utf8);
+        [near, Position::new(near.para, near.offset - before)]
+            .into_iter()
+            .find_map(|at| {
+                let pic = self.picture_at(at).filter(|pic| !pic.link.is_empty())?;
+                let r = self.picture_rect(at)?;
+                r.contains(wx, wy).then(|| pic.link.clone())
+            })
+    }
+
     /// The picture that is the whole selection, if there is one.
     pub fn selected_picture(&self) -> Option<Position> {
         let (s, e) = self.sel.range();
@@ -150,7 +168,7 @@ impl DocView {
     }
 
     /// The picture's frame in window points.
-    fn picture_rect(&self, at: Position) -> Option<Rect> {
+    pub(super) fn picture_rect(&self, at: Position) -> Option<Rect> {
         let pic = self.picture_at(at)?;
         let l = self.layouts.get(at.para)?.as_ref()?;
         let li = l.line_of(at.offset, false);
@@ -239,13 +257,34 @@ impl DocView {
 
     /// A click on a picture: select it, or start dragging one of its
     /// handles. Returns true if the click was the picture's.
+    /// The handle of the selected picture under (`wx`, `wy`), if any.
+    fn picture_handle_at(&self, wx: f32, wy: f32) -> Option<(Position, Rect, Handle)> {
+        let at = self.selected_picture()?;
+        let r = self.picture_rect(at)?;
+        let (handle, _) = Self::handles(r)
+            .into_iter()
+            .find(|(_, h)| Self::grown(*h).contains(wx, wy))?;
+        Some((at, r, handle))
+    }
+
+    /// Command-click on a picture with a link of its own follows the link,
+    /// as on linked text, except on the selected picture's handles, where
+    /// Command stretches it.
+    pub(super) fn picture_link_click(&mut self, wx: f32, wy: f32) -> bool {
+        if self.picture_handle_at(wx, wy).is_some() {
+            return false;
+        }
+        let (pos, _) = self.hit(wx, wy);
+        let Some(url) = self.picture_link_at(wx, wy, pos) else {
+            return false;
+        };
+        self.open_link(&url);
+        self.drag = None;
+        true
+    }
+
     pub(super) fn picture_mouse_down(&mut self, wx: f32, wy: f32, cmd: bool) -> bool {
-        if let Some(at) = self.selected_picture()
-            && let Some(r) = self.picture_rect(at)
-            && let Some((handle, _)) = Self::handles(r)
-                .into_iter()
-                .find(|(_, h)| Self::grown(*h).contains(wx, wy))
-        {
+        if let Some((at, r, handle)) = self.picture_handle_at(wx, wy) {
             let cut = self.picture_at(at).map_or([0.0; 4], |p| p.crop_on_page());
             self.pic_drag = Some(PicDrag {
                 at,

@@ -1,5 +1,6 @@
 //! Format > Picture and the right-click Properties...: the picture's size,
-//! its scale and how much is cropped from each edge.
+//! its scale and how much is cropped from each edge. The right-click
+//! Edit Metadata... has its own dialog for its description, caption and link.
 
 use crate::dialog::{Dialog, units};
 use quill_core::{Picture, Position};
@@ -180,11 +181,117 @@ pub fn read(d: &Dialog, st: &PictureState) -> Option<Picture> {
             more[i] = value - now[i];
         }
     }
-    Some(if more == [0.0; 4] {
+    let new = if more == [0.0; 4] {
         new
     } else {
         new.crop_edges(more)
-    })
+    };
+    Some(new)
+}
+
+/// The dialog for the picture's description (alt text), caption and link.
+pub fn text_dialog(picture: &Picture) -> Dialog {
+    let mut d = Dialog::new("Picture Metadata", 388.0, 226.0);
+    d.text("Description:", 12.0, 14.0);
+    d.field_wrapped("description", &picture.description, 12.0, 32.0, 364.0, 70.0);
+    d.check(
+        "decorative",
+        "Decorative: a screen reader skips this picture",
+        12.0,
+        110.0,
+        picture.decorative,
+    );
+    d.text("Caption:", 12.0, 139.0);
+    d.field("caption", &picture.caption, 70.0, 136.0, 306.0);
+    d.text("Link:", 12.0, 167.0);
+    d.field("link", &picture.link, 70.0, 164.0, 306.0);
+    d.action_buttons(&[("cancel", "Cancel", 71.0, false), ("ok", "OK", 71.0, true)]);
+    d.enable("description", !picture.decorative);
+    d.focus(if picture.decorative {
+        "caption"
+    } else {
+        "description"
+    });
+    d
+}
+
+/// A decorative picture has no description to give.
+pub fn text_changed(d: &mut Dialog, id: &str) {
+    if id == "decorative" {
+        d.enable("description", !d.is_on("decorative"));
+    }
+}
+
+/// `picture` with the text the dialog now holds. A field that was not
+/// changed leaves the picture's own text as it was. Nothing is cut or
+/// changed without saying so: the description keeps its line breaks, and a
+/// description, caption or link longer than files keep is refused with a
+/// message, the dialog staying open with the text as typed.
+pub fn read_text(d: &Dialog, picture: &Picture) -> Result<Picture, String> {
+    use quill_core::limits::MAX_PICTURE_TEXT;
+    let mut new = picture.clone();
+    // The description is written on several lines; the caption and link
+    // are one line each.
+    let text = |id: &str, old: &str, lines: bool| {
+        let now = d.field_text(id).replace("\r\n", "\n").replace('\r', "\n");
+        let now = if lines { now } else { now.replace('\n', " ") };
+        let now = now.trim();
+        (now != old.trim()).then(|| now.to_string())
+    };
+    for (id, name, field) in [
+        ("description", "description", &mut new.description),
+        ("caption", "caption", &mut new.caption),
+    ] {
+        let old = field.clone();
+        if let Some(t) = text(id, &old, id == "description") {
+            let n = t.chars().count();
+            if n > MAX_PICTURE_TEXT {
+                return Err(format!(
+                    "The {name} is {} characters long. A picture's {name} can be up to {}.",
+                    thousands(n),
+                    thousands(MAX_PICTURE_TEXT)
+                ));
+            }
+            *field = t;
+        }
+    }
+    if let Some(t) = text("link", &picture.link, false) {
+        if t.len() > quill_core::link::MAX_URL_BYTES {
+            return Err("The link is too long. A picture's link can be up to 16 KB.".into());
+        }
+        new.link = t;
+    }
+    new.decorative = d.is_on("decorative");
+    if new.decorative {
+        new.description.clear();
+    }
+    Ok(new)
+}
+
+/// Whether OK would take away a description: Decorative was turned on
+/// here while the picture had one, or one was typed. The window asks
+/// before it does.
+pub fn drops_description(d: &Dialog, picture: &Picture) -> bool {
+    d.is_on("decorative")
+        && !picture.decorative
+        && !(picture.description.trim().is_empty() && d.field_text("description").trim().is_empty())
+}
+
+/// What the window asks before Decorative takes the description away.
+pub const DROP_DESCRIPTION: &str = "Marking this picture as decorative removes its description, \
+so a screen reader skips the picture.";
+
+/// `n` with commas between thousands: 1,240.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -209,6 +316,69 @@ mod tests {
     fn ok_on_its_own_changes_nothing() {
         let (d, st) = opened();
         assert!(read(&d, &st).unwrap() == st.picture);
+    }
+
+    #[test]
+    fn the_text_dialog_sets_what_the_picture_says_and_only_when_changed() {
+        let pic = picture();
+        let mut d = text_dialog(&pic);
+        // Opened and closed with nothing typed, it changes nothing.
+        assert!(read_text(&d, &pic).unwrap() == pic);
+        d.set_field("caption", "  Figure 1 ");
+        d.set_field("link", "https://example.org");
+        d.set_field("description", "A sunset");
+        let new = read_text(&d, &pic).unwrap();
+        assert_eq!(new.caption, "Figure 1");
+        assert_eq!(new.link, "https://example.org");
+        assert_eq!(new.description, "A sunset");
+        // Decorative turns the description off and drops it, which the
+        // window asks about first.
+        assert!(!drops_description(&d, &pic));
+        d.set_on("decorative", true);
+        text_changed(&mut d, "decorative");
+        assert!(drops_description(&d, &pic));
+        let new = read_text(&d, &pic).unwrap();
+        assert!(new.decorative);
+        assert!(new.description.is_empty());
+        // A picture already decorative has nothing to lose.
+        assert!(!drops_description(&d, &new));
+        // A link files cannot keep is refused; one at the limit is kept.
+        let edge = "é".repeat(quill_core::link::MAX_URL_BYTES / 2);
+        d.set_field("link", &edge);
+        assert_eq!(read_text(&d, &pic).unwrap().link, edge);
+        d.set_field("link", &format!("{edge}a"));
+        assert!(read_text(&d, &pic).is_err());
+    }
+
+    #[test]
+    fn the_text_dialog_keeps_line_breaks_and_refuses_text_too_long_to_keep() {
+        let pic = picture();
+        let mut d = text_dialog(&pic);
+        d.set_field("description", "First line\r\nSecond line\n\nThird");
+        d.set_field("caption", "Figure 1\nof 3");
+        let new = read_text(&d, &pic).unwrap();
+        assert_eq!(new.description, "First line\nSecond line\n\nThird");
+        // The caption is one line.
+        assert_eq!(new.caption, "Figure 1 of 3");
+        // At the limit it is kept whole; one over is refused, not cut.
+        let edge = "é".repeat(quill_core::limits::MAX_PICTURE_TEXT);
+        d.set_field("description", &edge);
+        assert_eq!(read_text(&d, &pic).unwrap().description, edge);
+        d.set_field("description", &format!("{edge}a"));
+        let message = read_text(&d, &pic).unwrap_err();
+        assert!(message.contains("1,001 characters"), "{message}");
+        assert!(message.contains("up to 1,000"), "{message}");
+        d.set_field("caption", &"c".repeat(1_240));
+        d.set_field("description", "");
+        assert!(
+            read_text(&d, &pic)
+                .unwrap_err()
+                .contains("caption is 1,240")
+        );
+        // The typed text is still there to fix.
+        assert_eq!(d.field_text("caption").len(), 1_240);
+        assert_eq!(thousands(1_000_000), "1,000,000");
+        assert_eq!(thousands(999), "999");
     }
 
     #[test]

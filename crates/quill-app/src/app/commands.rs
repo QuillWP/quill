@@ -119,7 +119,7 @@ impl App {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) fn menu_action(&mut self, el: &ActiveEventLoop, action: Action) {
         // While a text field in a dialog is being edited (Find, Replace and
-        // the like), Cut, Copy, Paste, Select All and Undo are the field's.
+        // the like), Cut, Copy, Paste, Select All, Undo and Redo are the field's.
         #[cfg(target_os = "macos")]
         if let Action::Cmd(cmd) = &action
             && crate::mac_dialog::edit_in_field(*cmd)
@@ -218,6 +218,19 @@ impl App {
                 };
                 self.take_doc(i);
                 self.redraw_group(i);
+                // One window edits the toolbar at a time: Customize Toolbar
+                // in another brings the one editing it forward.
+                if action == Action::EditToolbar
+                    && let Some((_, other)) = self
+                        .windows
+                        .iter()
+                        .enumerate()
+                        .find(|(k, (_, w))| *k != i && w.st.toolbar_edit.is_some())
+                {
+                    other.1.window.focus_window();
+                    other.1.window.request_redraw();
+                    return;
+                }
                 let clip = self.clipboard.get_or_insert_with(Clipboard::new);
                 let w = &mut self.windows[i].1;
                 let action = match action {

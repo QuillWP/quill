@@ -29,6 +29,18 @@ pub const MAX_TABLE_LEVEL: u8 = 5;
 /// of data where a name should be, and every run would repeat it.
 pub const MAX_NAME: usize = 255;
 
+/// The longest picture description (alt text) or caption kept, in
+/// characters. Screen readers read a description whole, and a damaged file
+/// can hold pages where a short line belongs.
+pub const MAX_PICTURE_TEXT: usize = 1_000;
+
+/// `text` cut to `MAX_PICTURE_TEXT` characters.
+pub fn clip_picture_text(text: &mut String) {
+    if let Some((at, _)) = text.char_indices().nth(MAX_PICTURE_TEXT) {
+        text.truncate(at);
+    }
+}
+
 /// `name` cut to `MAX_NAME` characters.
 fn clip_name(name: &mut String) {
     if let Some((at, _)) = name.char_indices().nth(MAX_NAME) {
@@ -300,8 +312,28 @@ impl RowProps {
             RowHeight::AtLeast(t) | RowHeight::Exactly(t) => *t = distance(*t),
             RowHeight::Auto => {}
         }
+        let s = &mut self.spacing;
+        for t in [
+            &mut s.pad_top,
+            &mut s.pad_bottom,
+            &mut s.before,
+            &mut s.after,
+        ] {
+            *t = distance(*t);
+        }
         for c in &mut self.cells {
             c.width = distance(c.width);
+            for side in [
+                &mut c.pad.left,
+                &mut c.pad.top,
+                &mut c.pad.right,
+                &mut c.pad.bottom,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *side = distance(*side);
+            }
             if let Some(color) = &mut c.shading_color {
                 color.0 &= 0xFF_FFFF;
             }
@@ -509,6 +541,10 @@ mod tests {
                 right: i32::MIN,
                 bottom: i32::MAX,
             },
+            description: String::new(),
+            caption: String::new(),
+            link: String::new(),
+            decorative: false,
         }));
 
         doc.keep_in_bounds();

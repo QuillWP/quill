@@ -42,8 +42,7 @@ impl WinState {
         if !self.view.area.contains(dx, dy) {
             return None;
         }
-        let (pos, _) = self.view.hit(dx, dy);
-        self.view.link_url_near(pos)
+        self.view.link_at(dx, dy)
     }
 
     /// Right-click at (`x`, `y`): put the insertion point there unless it
@@ -55,7 +54,9 @@ impl WinState {
         y: f32,
         clip: &mut Clipboard,
     ) -> Option<(crate::menu::Menu, Vec<Action>)> {
-        if self.dialogs.iter().any(|(_, d)| !d.modeless) {
+        // A modal dialog, or the toolbar being edited, has the window: the
+        // document under it is left as it is.
+        if self.dialogs.iter().any(|(_, d)| !d.modeless) || self.toolbar_edit.is_some() {
             return None;
         }
         let (cx, cy) = (x / self.ui, y / self.ui);
@@ -127,7 +128,7 @@ impl WinState {
 
     /// Where the toolbar is and how long it is, if it is showing.
     pub(super) fn toolbar_place(&self) -> Option<(toolbar::Place, f32)> {
-        if !self.show_toolbar {
+        if !self.show_toolbar || self.editable_toolbar.is_some() {
             return None;
         }
         Some((
@@ -200,6 +201,12 @@ impl WinState {
 
     /// The formatting or paragraph toolbar control under a point.
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if self.editable_toolbar.is_some() {
+            return match self.editable_item_at(x, y) {
+                Some(crate::editable_toolbar::Item::Control(hit)) => Some(hit),
+                _ => None,
+            };
+        }
         if y < self.formatting_toolbar_top() {
             return None;
         }
@@ -256,6 +263,9 @@ impl WinState {
 
     /// Where the ruler starts, or in outline view the outline bar.
     pub(super) fn ruler_top(&self) -> f32 {
+        if let Some(rows) = self.editable_rows() {
+            return self.toolbar_top() + crate::editable_toolbar::rows_height(rows);
+        }
         self.paragraph_toolbar_top()
             + if self.show_paragraph_toolbar {
                 bars::paragraph_toolbar_height()
@@ -333,11 +343,12 @@ impl WinState {
         self.height = h;
         self.ensure_review();
         self.sync_pane();
+        if self.toolbar_edit.is_none() {
+            self.editable_toolbar = crate::editable_toolbar::current();
+        }
+        self.show_toolbar = crate::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
         let bottom = h - BAR;
-        // The text area is in window points; everything else in interface
-        // units.
-        self.show_toolbar = crate::settings::with(|s| s.view_toolbar);
         let (x0, narrower) = self.side_toolbar();
         let gutter = self.right_gutter();
         let sidebar = self
@@ -628,7 +639,8 @@ impl WinState {
             c.restore_clip(clip);
         }
         self.draw_palette(c, &mut label);
-        if self.show_formatting_toolbar {
+        self.draw_editable_toolbar(c, &mut label);
+        if self.editable_toolbar.is_none() && self.show_formatting_toolbar {
             let chp = self.view.current_chp();
             let font = self.view.doc.font_name(chp.font).to_string();
             let edit = self.format_edit.as_ref().map(|edit| bars::FieldEdit {
@@ -678,7 +690,7 @@ impl WinState {
             c.frame(icon, 0x505058);
             c.vline(icon.right() - 5.0, icon.y, icon.bottom(), 0x505058);
         }
-        if self.show_paragraph_toolbar {
+        if self.editable_toolbar.is_none() && self.show_paragraph_toolbar {
             let v = &self.view;
             let ps = ParagraphToolbarState {
                 style: v.style_name().into(),
@@ -719,6 +731,7 @@ impl WinState {
             let titles = self.bar_menus(env);
             menu::draw_bar(c, &mut label, &titles, w, open_title);
         }
+        self.draw_toolbar_edit(c, &mut label);
         if let Some(t) = &self.menu {
             let draw = if t.source == MenuSource::Context {
                 menu::draw_context_menu
@@ -746,8 +759,8 @@ impl WinState {
             if d.origin == (0.0, 0.0) {
                 d.place(w, h, below_ruler);
             }
-            d.draw(c, &mut label, &mut |c, l, id, r| {
-                format_dialogs::draw_custom(which, id, r, c, l)
+            d.draw(c, &mut label, &mut |c, _, id, r| {
+                format_dialogs::draw_custom(which, id, r, c)
             });
         }
         if let Some(t) = &self.tip
@@ -819,6 +832,16 @@ impl WinState {
             })
             .collect();
         let (menu, actions) = app_menus::toolbar_overflow(&items);
+        self.show_bar_overflow(menu, actions, anchor, label);
+    }
+
+    pub(super) fn show_bar_overflow(
+        &mut self,
+        menu: Menu,
+        actions: Vec<Action>,
+        anchor: Rect,
+        label: &mut Label,
+    ) {
         let bounds = Rect::new(0.0, 0.0, self.width, self.height);
         let open = menu::place(label, &menu, anchor, bounds, true);
         self.menu = Some(MenuTrack {
@@ -963,11 +986,7 @@ impl WinState {
     pub(super) fn open_popup(&mut self, hit: Hit, label: &mut Label, env: &Env) {
         if hit == Hit::ColorPopup {
             // Font Color is the palette, not a list of names.
-            let anchor = bars::popup_rect(
-                hit,
-                self.formatting_toolbar_top(),
-                self.paragraph_toolbar_top(),
-            );
+            let anchor = self.toolbar_popup_rect(hit);
             self.open_tool_palette(anchor);
             return;
         }
@@ -977,11 +996,7 @@ impl WinState {
             Hit::SizePopup => app_menus::size_popup(&cx),
             _ => app_menus::style_popup(&cx),
         };
-        let anchor = bars::popup_rect(
-            hit,
-            self.formatting_toolbar_top(),
-            self.paragraph_toolbar_top(),
-        );
+        let anchor = self.toolbar_popup_rect(hit);
         let bounds = Rect::new(0.0, 0.0, self.width, self.height);
         let open = menu::place(label, &m, anchor, bounds, true);
         self.menu = Some(MenuTrack {

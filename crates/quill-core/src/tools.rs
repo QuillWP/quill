@@ -3,7 +3,7 @@
 
 use crate::document::{Document, StoryId};
 use crate::para::{Mark, Paragraph, chars};
-use crate::props::TWIPS_PER_INCH;
+use crate::props::{StyleId, TWIPS_PER_INCH, Twips};
 use crate::story::Position;
 use crate::table;
 use std::cmp::Ordering;
@@ -738,30 +738,534 @@ pub fn renumber(doc: &mut Document, story: StoryId, first: usize, last: usize, o
     }
 }
 
-/// Insert > Bullet: a bullet and a tab at the start of each paragraph,
-/// with a quarter-inch hanging indent. Paragraphs that already start with
-/// a bullet are left alone.
-pub fn bullet(doc: &mut Document, story: StoryId, first: usize, last: usize) {
-    let paras = &doc.story(story).paras;
-    let new: Vec<Paragraph> = paras[first..=last]
-        .iter()
-        .map(|p| {
-            let mut q = p.clone();
-            if p.mark == Mark::RowEnd || p.text.starts_with('•') {
-                return q;
+/// How far each level of a nested list is indented: as far as the List
+/// Item style hangs its mark, so a sublist's marks sit under the text of
+/// the item above them.
+pub const LIST_STEP: Twips = TWIPS_PER_INCH / 4;
+
+/// Bullets by level, so a sublist's stand apart from the list round it.
+const BULLETS: [&str; 3] = ["•", "\u{25E6}", "\u{25AA}"];
+
+/// A list paragraph's level, from its left indent: 1 at the List Item
+/// style's indent, 2 for a list nested under that, and so on. Indents
+/// within half a step of each other are one level, so a list from another
+/// program a few twips off still lines up.
+pub fn list_level(p: &Paragraph) -> i32 {
+    (p.pap.left + LIST_STEP / 2).div_euclid(LIST_STEP)
+}
+
+/// The bullet for a list at `level`.
+fn bullet_at(level: i32) -> &'static str {
+    BULLETS[(level - 1).rem_euclid(BULLETS.len() as i32) as usize]
+}
+
+/// A story's paragraphs read as lists, which may nest. The List Item style
+/// is looked up once, since renumbering runs after every edit in a list.
+struct Lists<'a> {
+    paras: &'a [Paragraph],
+    item: Option<StyleId>,
+}
+
+impl<'a> Lists<'a> {
+    fn new(doc: &'a Document, story: StoryId) -> Self {
+        Lists {
+            paras: &doc.story(story).paras,
+            item: doc.styles.find("List Item"),
+        }
+    }
+
+    /// See `is_list_item`.
+    fn is_item(&self, i: usize) -> bool {
+        self.paras
+            .get(i)
+            .is_some_and(|p| list_mark_len(&p.text).is_some() || self.is_numbered(i))
+    }
+
+    /// Whether paragraph `i` is a numbered item rather than a bulleted one.
+    fn is_numbered(&self, i: usize) -> bool {
+        let p = &self.paras[i];
+        numbered_mark_len(&p.text).is_some() && self.item == Some(p.pap.style)
+    }
+
+    fn level(&self, i: usize) -> i32 {
+        list_level(&self.paras[i])
+    }
+
+    /// Whether item `i` and the paragraph after it are in one run of list
+    /// items: `i` does not end a table cell, row or section, both are as
+    /// many tables deep, and the next is an item.
+    fn joins_next(&self, i: usize) -> bool {
+        let p = self.paras;
+        i + 1 < p.len()
+            && p[i].mark == Mark::Paragraph
+            && p[i].pap.level() == p[i + 1].pap.level()
+            && self.is_item(i + 1)
+    }
+
+    /// The first and last paragraphs of the run of list items, of every
+    /// level, round item `i`.
+    fn block(&self, i: usize) -> (usize, usize) {
+        let mut from = i;
+        while from > 0 && self.is_item(from - 1) && self.joins_next(from - 1) {
+            from -= 1;
+        }
+        let mut to = i;
+        while self.joins_next(to) {
+            to += 1;
+        }
+        (from, to)
+    }
+
+    /// The items of the list item `i` is in: the items of its level round
+    /// it, past the lists nested in it, up to a shallower item or the end of
+    /// the run of items.
+    fn run(&self, i: usize) -> Vec<usize> {
+        let (from, to) = self.block(i);
+        let level = self.level(i);
+        let mut j = i;
+        while j > from && self.level(j - 1) >= level {
+            j -= 1;
+        }
+        let mut run = Vec::new();
+        for k in j..=to {
+            match self.level(k).cmp(&level) {
+                Ordering::Less => break,
+                Ordering::Equal => run.push(k),
+                Ordering::Greater => {}
             }
-            add_list_mark(&mut q, '•');
-            q
-        })
-        .collect();
-    if new[..] != doc.story(story).paras[first..=last] {
-        let n = new.len();
-        doc.splice(story, first, n, new);
+        }
+        run
+    }
+
+    /// The nearest item above item `i`, in its run of items, that is no
+    /// deeper than `level`: the item a list at `level` would follow, or be
+    /// nested under.
+    fn above(&self, i: usize, level: i32) -> Option<usize> {
+        let (from, _) = self.block(i);
+        (from..i).rev().find(|&j| self.level(j) <= level)
+    }
+
+    /// The length of item `i`'s mark and its tab.
+    fn mark_len(&self, i: usize) -> usize {
+        item_mark_len(&self.paras[i].text)
     }
 }
 
-/// Put `mark` and a tab at the start of `p`, with a hanging indent.
-fn add_list_mark(p: &mut Paragraph, mark: char) {
+/// The length of the mark and tab starting a list item's `text`.
+fn item_mark_len(text: &str) -> usize {
+    list_mark_len(text)
+        .or_else(|| numbered_mark_len(text))
+        .unwrap_or(0)
+}
+
+/// `p`, an item whose mark and tab are `len` bytes, marked `mark` instead.
+fn remark(p: &mut Paragraph, len: usize, mark: &str) {
+    let chp = p.chp_at(0);
+    p.remove(0, len);
+    p.insert(0, &format!("{mark}\t"), chp);
+}
+
+/// The mark a bulleted item at `level` takes: the bullet for its level if
+/// it has one of Quill's bullets or none, else its own (a typed "-" stays).
+fn bullet_mark(text: &str, level: i32) -> String {
+    let own = &text[..list_mark_len(text).map_or(0, |len| len - 1)];
+    if own.is_empty() || BULLETS.contains(&own) {
+        bullet_at(level).to_string()
+    } else {
+        own.to_string()
+    }
+}
+
+/// Put the `changed` paragraphs in place of those at their indexes, as one
+/// change. Returns whether any differed.
+fn put_paras(doc: &mut Document, story: StoryId, changed: Vec<(usize, Paragraph)>) -> bool {
+    let paras = &doc.story(story).paras;
+    let changed: Vec<_> = changed
+        .into_iter()
+        .filter(|(i, p)| paras[*i] != *p)
+        .collect();
+    let (Some(first), Some(last)) = (
+        changed.iter().map(|c| c.0).min(),
+        changed.iter().map(|c| c.0).max(),
+    ) else {
+        return false;
+    };
+    let mut new: Vec<Paragraph> = paras[first..=last].to_vec();
+    for (i, p) in changed {
+        new[i - first] = p;
+    }
+    let n = new.len();
+    doc.splice(story, first, n, new);
+    true
+}
+
+/// Insert > Bullet: a bullet and a tab at the start of each paragraph,
+/// with a quarter-inch hanging indent, in the List Item style. On items of
+/// a list it nests them under the item above, or changes the list they
+/// are at the top of (see `set_list_marks`).
+pub fn bullet(doc: &mut Document, story: StoryId, first: usize, last: usize) {
+    set_list_marks(doc, story, first, last, false);
+}
+
+/// A numbered list: "1." and a tab at the start of each paragraph, counting
+/// up, in the List Item style. On items of a list it nests them under the
+/// item above, or numbers the list they are at the top of (see
+/// `set_list_marks`).
+pub fn numbered(doc: &mut Document, story: StoryId, first: usize, last: usize) {
+    set_list_marks(doc, story, first, last, true);
+}
+
+/// Make paragraphs `first..=last` a numbered list (or, with `numbered`
+/// false, a bulleted one), for Insert > Bullet and Insert > Numbered List:
+///
+/// - On items of a list, and only items, with an item above them to nest
+///   under, they become a list of that kind nested one level under it,
+///   numbered from 1. Lists already nested in them move with them.
+/// - On items at the top of a list, with nothing above to nest under, each
+///   list of their level that the selection reaches changes kind, as
+///   Change to Numbered List does.
+/// - On a selection with other paragraphs in it, every one of them is made
+///   a list of that kind: at the first item's level when the selection
+///   starts on an item, else a new list. Items nested deeper than that
+///   stay as they are, so a sublist inside the selection is kept.
+fn set_list_marks(doc: &mut Document, story: StoryId, first: usize, last: usize, numbered: bool) {
+    let lists = Lists::new(doc, story);
+    let chosen: Vec<usize> = (first..=last)
+        .filter(|&i| lists.paras[i].mark != Mark::RowEnd)
+        .collect();
+    let Some(&top) = chosen.first() else {
+        return;
+    };
+    if chosen.iter().all(|&i| lists.is_item(i)) {
+        let level = lists.level(top);
+        if lists.above(top, level).is_some() {
+            nest_items(doc, story, first, last, numbered);
+            return;
+        }
+        // Each list of the first item's level the selection reaches.
+        let mut done: Vec<usize> = Vec::new();
+        let mut starts = Vec::new();
+        for &i in &chosen {
+            if lists.level(i) == level && !done.contains(&i) {
+                done.extend(lists.run(i));
+                starts.push(i);
+            }
+        }
+        for i in starts {
+            convert_list(doc, story, i, numbered);
+        }
+        return;
+    }
+    // The level the list is made at: the first item's, if it starts on one.
+    let at = lists
+        .is_item(top)
+        .then(|| (lists.level(top), lists.paras[top].pap.left));
+    let mut n = 0;
+    let changed: Vec<(usize, Paragraph)> = chosen
+        .iter()
+        .filter(|&&i| !(lists.is_item(i) && at.is_some_and(|(level, _)| lists.level(i) > level)))
+        .map(|&i| {
+            let mut q = lists.paras[i].clone();
+            n += 1;
+            let level = at.map_or(1, |(level, _)| level);
+            let mark = if numbered {
+                format!("{n}.")
+            } else {
+                bullet_mark(&q.text, level)
+            };
+            if lists.is_item(i) {
+                if numbered && !lists.is_numbered(i) {
+                    take_list_style(doc, &mut q);
+                }
+                remark(&mut q, lists.mark_len(i), &mark);
+            } else {
+                take_list_style(doc, &mut q);
+                add_list_mark(&mut q, &mark);
+            }
+            if let Some((_, left)) = at {
+                q.pap.left = left;
+                q.pap.first = -LIST_STEP;
+            }
+            (i, q)
+        })
+        .collect();
+    put_paras(doc, story, changed);
+    renumber_list(doc, story, top);
+}
+
+/// Nest paragraphs `first..=last`, the first an item of a list with an item
+/// above it, one level under that item as a new list, numbered from 1 (or
+/// bulleted). Items deeper than the first move with it and keep their kind;
+/// other paragraphs among them become items of the new list.
+fn nest_items(doc: &mut Document, story: StoryId, first: usize, last: usize, numbered: bool) {
+    let lists = Lists::new(doc, story);
+    let level = lists.level(first);
+    let left = lists.paras[first].pap.left + LIST_STEP;
+    let mut n = 0;
+    let changed: Vec<(usize, Paragraph)> = (first..=last)
+        .filter(|&i| lists.paras[i].mark != Mark::RowEnd)
+        .map(|i| {
+            let mut q = lists.paras[i].clone();
+            if lists.is_item(i) && lists.level(i) > level {
+                q.pap.left += LIST_STEP;
+                if !lists.is_numbered(i) {
+                    let mark = bullet_mark(&q.text, lists.level(i) + 1);
+                    remark(&mut q, lists.mark_len(i), &mark);
+                }
+                return (i, q);
+            }
+            n += 1;
+            let mark = if numbered {
+                format!("{n}.")
+            } else {
+                bullet_at(level + 1).to_string()
+            };
+            if lists.is_item(i) {
+                if numbered && !lists.is_numbered(i) {
+                    take_list_style(doc, &mut q);
+                }
+                remark(&mut q, lists.mark_len(i), &mark);
+            } else {
+                take_list_style(doc, &mut q);
+                add_list_mark(&mut q, &mark);
+            }
+            q.pap.left = left;
+            q.pap.first = -LIST_STEP;
+            (i, q)
+        })
+        .collect();
+    put_paras(doc, story, changed);
+    renumber_list(doc, story, first);
+}
+
+/// Whether `p` is an item of a list: a bullet and a tab, or a number and a
+/// tab in a paragraph that has the List Item style (a number and a tab
+/// alone could be typed text).
+pub fn is_list_item(doc: &Document, p: &Paragraph) -> bool {
+    list_mark_len(&p.text).is_some()
+        || (numbered_mark_len(&p.text).is_some()
+            && doc.styles.find("List Item") == Some(p.pap.style))
+}
+
+/// Change the list that paragraph `para` is in to a numbered list (or,
+/// with `numbered` false, a bulleted one): the items of its level round
+/// it. Lists nested in it, and the list it is nested in, stay as they are.
+/// Returns whether `para` is in a list.
+pub fn convert_list(doc: &mut Document, story: StoryId, para: usize, numbered: bool) -> bool {
+    let lists = Lists::new(doc, story);
+    if !lists.is_item(para) {
+        return false;
+    }
+    let changed: Vec<(usize, Paragraph)> = lists
+        .run(para)
+        .into_iter()
+        .enumerate()
+        .map(|(k, i)| {
+            let mut q = lists.paras[i].clone();
+            let mark = if numbered {
+                format!("{}.", k + 1)
+            } else {
+                bullet_mark(&q.text, lists.level(i))
+            };
+            if numbered && !lists.is_numbered(i) {
+                take_list_style(doc, &mut q);
+            }
+            remark(&mut q, lists.mark_len(i), &mark);
+            (i, q)
+        })
+        .collect();
+    put_paras(doc, story, changed);
+    renumber_list(doc, story, para);
+    true
+}
+
+/// Whether Tab (`deeper`) or Shift-Tab can move any of the list items
+/// among paragraphs `first..=last` a level (see `movable`).
+pub fn can_change_list_level(
+    doc: &Document,
+    story: StoryId,
+    first: usize,
+    last: usize,
+    deeper: bool,
+) -> bool {
+    let lists = Lists::new(doc, story);
+    !movable(&lists, first, last, deeper).is_empty()
+}
+
+/// The list items among paragraphs `first..=last` that can move a level
+/// in (`deeper`) or out, grouped by the run of items each is in. An item
+/// moves in when there is an item above it to nest under, so the first
+/// item of a list stays; it moves out when it is nested in another item.
+fn movable(lists: &Lists, first: usize, last: usize, deeper: bool) -> Vec<Vec<usize>> {
+    let can = |i: usize| {
+        let level = lists.level(i);
+        if deeper {
+            lists.above(i, level).is_some()
+        } else {
+            lists.above(i, level - 1).is_some()
+        }
+    };
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    let mut i = first;
+    while i <= last {
+        if !lists.is_item(i) {
+            i += 1;
+            continue;
+        }
+        let (_, to) = lists.block(i);
+        let end = to.min(last);
+        let items: Vec<usize> = (i..=end).filter(|&k| lists.is_item(k) && can(k)).collect();
+        if !items.is_empty() {
+            blocks.push(items);
+        }
+        i = end + 1;
+    }
+    blocks
+}
+
+/// Tab (`deeper`) or Shift-Tab on the list items among paragraphs
+/// `first..=last`, in every run of items the selection reaches: move each
+/// one that can (see `movable`) a level in or out. An item joins the list
+/// of its new level just above it, taking its kind (bullets or numbers);
+/// with none there it starts a new one, numbered from 1. Returns false,
+/// changing nothing, where no item can move.
+pub fn change_list_level(
+    doc: &mut Document,
+    story: StoryId,
+    first: usize,
+    last: usize,
+    deeper: bool,
+) -> bool {
+    if !can_change_list_level(doc, story, first, last, deeper) {
+        return false;
+    }
+    let lists = Lists::new(doc, story);
+    let step = if deeper { LIST_STEP } else { -LIST_STEP };
+    let mut changed: Vec<(usize, Paragraph)> = Vec::new();
+    let blocks = movable(&lists, first, last, deeper);
+    for moved in &blocks {
+        let (from, to) = lists.block(moved[0]);
+        // The run of items as it will be, to see which list each moved
+        // item lands in.
+        let mut new: Vec<Paragraph> = lists.paras[from..=to].to_vec();
+        for &i in moved {
+            new[i - from].pap.left += step;
+        }
+        for &i in moved {
+            let level = list_level(&new[i - from]);
+            let joins = (from..i)
+                .rev()
+                .find(|&j| list_level(&new[j - from]) <= level)
+                .filter(|&j| list_level(&new[j - from]) == level);
+            let numbered = match joins {
+                Some(j) => {
+                    numbered_mark_len(&new[j - from].text).is_some()
+                        && lists.item == Some(new[j - from].pap.style)
+                }
+                None => lists.is_numbered(i),
+            };
+            let q = &mut new[i - from];
+            // A number is put right by the renumbering below.
+            let mark = if numbered {
+                "1.".to_string()
+            } else {
+                bullet_mark(&q.text, level)
+            };
+            if numbered && !lists.is_numbered(i) {
+                take_list_style(doc, q);
+            }
+            let len = item_mark_len(&q.text);
+            remark(q, len, &mark);
+        }
+        changed.extend(moved.iter().map(|&i| (i, new[i - from].clone())));
+    }
+    put_paras(doc, story, changed);
+    for moved in &blocks {
+        renumber_list(doc, story, moved[0]);
+    }
+    true
+}
+
+/// Count the numbered lists in the run of list items round paragraph
+/// `para` again, each from the number its first item has, so that adding,
+/// taking out or moving an item leaves no gap or repeat. Each list counts
+/// on its own: a list nested in a numbered list takes none of its numbers,
+/// and the list round it counts on after it. Returns whether anything
+/// changed.
+pub fn renumber_list(doc: &mut Document, story: StoryId, para: usize) -> bool {
+    // This runs after every edit with the caret in a list, so it only reads
+    // the marks, and copies paragraphs only when one is wrong.
+    let lists = Lists::new(doc, story);
+    if !lists.is_item(para) {
+        return false;
+    }
+    let (from, to) = lists.block(para);
+    // The lists open at the item being looked at, outermost first: each
+    // one's level, whether it is numbered, its next number and the
+    // character after its numbers.
+    let mut open: Vec<(i32, bool, u64, u8)> = Vec::new();
+    let mut wrong = Vec::new();
+    for i in from..=to {
+        let level = lists.level(i);
+        while open.last().is_some_and(|o| o.0 > level) {
+            open.pop();
+        }
+        let numbered = lists.is_numbered(i);
+        let (n, delimiter) = if numbered {
+            let text = &lists.paras[i].text;
+            let len = item_mark_len(text);
+            (
+                text[..len - 2].parse::<u64>().unwrap_or(1),
+                text.as_bytes()[len - 2],
+            )
+        } else {
+            (0, 0)
+        };
+        match open.last_mut() {
+            Some(o) if o.0 == level && o.1 == numbered => {
+                if numbered {
+                    if (n, delimiter) != (o.2, o.3) {
+                        wrong.push((i, format!("{}{}", o.2, o.3 as char)));
+                    }
+                    o.2 = o.2.saturating_add(1);
+                }
+            }
+            Some(o) if o.0 == level => *o = (level, numbered, n.saturating_add(1), delimiter),
+            _ => open.push((level, numbered, n.saturating_add(1), delimiter)),
+        }
+    }
+    let changed: Vec<(usize, Paragraph)> = wrong
+        .into_iter()
+        .map(|(i, mark)| {
+            let mut q = lists.paras[i].clone();
+            remark(&mut q, lists.mark_len(i), &mark);
+            (i, q)
+        })
+        .collect();
+    put_paras(doc, story, changed)
+}
+
+/// Give `p` the List Item style, remembering the style it had so the list
+/// can give it back. Its place in a table or frame stays. A document with no
+/// List Item style leaves `p` as it is.
+fn take_list_style(doc: &Document, p: &mut Paragraph) {
+    let Some(item) = doc.styles.find("List Item") else {
+        return;
+    };
+    if p.pap.style == item {
+        return;
+    }
+    let (back, in_table, nest, frame) = (p.pap.style, p.pap.in_table, p.pap.nest, p.pap.frame);
+    p.pap = doc.styles.get(item).pap.clone();
+    p.pap.in_table = in_table;
+    p.pap.nest = nest;
+    p.pap.frame = frame;
+    p.pap.list_back = back;
+}
+
+/// Put `mark` and a tab at the start of `p`, with a hanging indent (which
+/// the List Item style has already given it).
+fn add_list_mark(p: &mut Paragraph, mark: &str) {
     let quarter = TWIPS_PER_INCH / 4;
     let chp = p.chp_at(0);
     p.insert(0, &format!("{mark}\t"), chp);
@@ -803,23 +1307,32 @@ pub fn next_list_mark(mark: &str) -> String {
     }
 }
 
-/// Turn the `typed` bytes at the start of paragraph `para` into a list mark.
-pub fn start_list(doc: &mut Document, story: StoryId, para: usize, typed: usize, mark: char) {
+/// Turn the `typed` bytes at the start of paragraph `para` into a list mark
+/// (a bullet, or a number such as "1."), and the paragraph into a List Item.
+pub fn start_list(doc: &mut Document, story: StoryId, para: usize, typed: usize, mark: &str) {
     let mut p = doc.story(story).paras[para].clone();
     p.remove(0, typed);
+    take_list_style(doc, &mut p);
     add_list_mark(&mut p, mark);
     doc.splice(story, para, 1, vec![p]);
 }
 
 /// Take the list mark and hanging indent off paragraph `para`, keeping its
-/// text. Returns the length of what went.
+/// text, and give a List Item back the style it had before the list. Returns
+/// the length of what went.
 pub fn end_list(doc: &mut Document, story: StoryId, para: usize) -> usize {
     let mut p = doc.story(story).paras[para].clone();
     let Some(len) = list_mark_len(&p.text).or_else(|| numbered_mark_len(&p.text)) else {
         return 0;
     };
     p.remove(0, len);
-    if p.pap.first < 0 {
+    if doc.styles.find("List Item") == Some(p.pap.style) {
+        let (in_table, nest, frame) = (p.pap.in_table, p.pap.nest, p.pap.frame);
+        p.pap = doc.styles.get(p.pap.list_back).pap.clone();
+        p.pap.in_table = in_table;
+        p.pap.nest = nest;
+        p.pap.frame = frame;
+    } else if p.pap.first < 0 {
         p.pap.left = (p.pap.left + p.pap.first).max(0);
         p.pap.first = 0;
     }
@@ -1089,7 +1602,7 @@ mod tests {
         assert_eq!(next_list_mark("3)\t"), "4)\t");
         assert_eq!(next_list_mark("•\t"), "•\t");
         let mut d = doc(&["* one"]);
-        start_list(&mut d, StoryId::Main, 0, 2, '•');
+        start_list(&mut d, StoryId::Main, 0, 2, "•");
         assert_eq!(texts(&d), ["•\tone"]);
         assert_eq!(d.main.paras[0].pap.first, -360);
         assert_eq!(end_list(&mut d, StoryId::Main, 0), 4);
@@ -1098,6 +1611,258 @@ mod tests {
             (d.main.paras[0].pap.left, d.main.paras[0].pap.first),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn a_list_takes_the_list_item_style_and_gives_the_old_style_back() {
+        let mut d = doc(&["* one", "two"]);
+        let item = d.styles.find("List Item").unwrap();
+        let heading = d.styles.find("heading 2").unwrap();
+        d.apply_style(StoryId::Main, 0, 0, heading);
+        start_list(&mut d, StoryId::Main, 0, 2, "•");
+        let p = &d.main.paras[0];
+        assert_eq!((p.pap.style, p.pap.list_back), (item, heading));
+        assert_eq!((p.pap.left, p.pap.first), (360, -360));
+        end_list(&mut d, StoryId::Main, 0);
+        let p = &d.main.paras[0];
+        assert_eq!(
+            (p.text.as_str(), p.pap.style, p.pap.list_back),
+            ("one", heading, 0)
+        );
+        assert_eq!((p.pap.left, p.pap.first), (0, 0));
+    }
+
+    #[test]
+    fn a_numbered_list_counts_and_changes_to_bullets_and_back() {
+        let mut d = doc(&["one", "two", "three", "after"]);
+        let item = d.styles.find("List Item").unwrap();
+        numbered(&mut d, StoryId::Main, 0, 2);
+        assert_eq!(texts(&d), ["1.\tone", "2.\ttwo", "3.\tthree", "after"]);
+        assert!(d.main.paras[..3].iter().all(|p| p.pap.style == item));
+        assert_eq!(d.main.paras[3].pap.style, 0);
+        // Items are recognised by the style, so typed "1.<tab>" text elsewhere
+        // is not a list.
+        assert!(is_list_item(&d, &d.main.paras[1]));
+        let mut plain = doc(&["1.\tjust text"]);
+        assert!(!is_list_item(&plain, &plain.main.paras[0]));
+        assert!(!convert_list(&mut plain, StoryId::Main, 0, false));
+        // Right-click from the middle item: the whole list changes.
+        assert!(convert_list(&mut d, StoryId::Main, 1, false));
+        assert_eq!(texts(&d), ["•\tone", "•\ttwo", "•\tthree", "after"]);
+        assert!(convert_list(&mut d, StoryId::Main, 2, true));
+        assert_eq!(texts(&d), ["1.\tone", "2.\ttwo", "3.\tthree", "after"]);
+        // Return-twice behaviour ends one item and leaves the others.
+        end_list(&mut d, StoryId::Main, 2);
+        assert_eq!(d.main.paras[2].text, "three");
+        assert_eq!(d.main.paras[2].pap.style, 0);
+        assert_eq!(d.main.paras[1].text, "2.\ttwo");
+    }
+
+    #[test]
+    fn lists_nest_under_the_item_above_and_each_list_changes_on_its_own() {
+        let main = StoryId::Main;
+        let mut d = doc(&["item 1", "item 2", "item 3", "item 3a", "item 3b", "after"]);
+        bullet(&mut d, main, 0, 4);
+        // Insert > Numbered List on items with an item above nests them
+        // under it as a new numbered list.
+        numbered(&mut d, main, 3, 4);
+        assert_eq!(
+            texts(&d),
+            [
+                "•\titem 1",
+                "•\titem 2",
+                "•\titem 3",
+                "1.\titem 3a",
+                "2.\titem 3b",
+                "after"
+            ]
+        );
+        let levels: Vec<i32> = d.main.paras[..5].iter().map(list_level).collect();
+        assert_eq!(levels, [1, 1, 1, 2, 2]);
+        assert_eq!(d.main.paras[3].pap.left, 2 * LIST_STEP);
+        assert_eq!(d.main.paras[3].pap.first, -LIST_STEP);
+        // Changing the outer list leaves the nested one.
+        assert!(convert_list(&mut d, main, 1, true));
+        assert_eq!(
+            texts(&d)[..5],
+            [
+                "1.\titem 1",
+                "2.\titem 2",
+                "3.\titem 3",
+                "1.\titem 3a",
+                "2.\titem 3b"
+            ]
+        );
+        // And changing the nested one leaves the outer one, with the
+        // bullet for its level.
+        assert!(convert_list(&mut d, main, 4, false));
+        assert_eq!(
+            texts(&d)[..5],
+            [
+                "1.\titem 1",
+                "2.\titem 2",
+                "3.\titem 3",
+                "\u{25E6}\titem 3a",
+                "\u{25E6}\titem 3b"
+            ]
+        );
+        // Shift-Tab: 3b leaves the nested list and joins the outer one,
+        // counting on from it.
+        assert!(change_list_level(&mut d, main, 4, 4, false));
+        assert_eq!(texts(&d)[3..5], ["\u{25E6}\titem 3a", "4.\titem 3b"]);
+        assert_eq!(list_level(&d.main.paras[4]), 1);
+        // Tab puts it back, among 3a's bullets.
+        assert!(change_list_level(&mut d, main, 4, 4, true));
+        assert_eq!(texts(&d)[3..5], ["\u{25E6}\titem 3a", "\u{25E6}\titem 3b"]);
+        // The first item has nothing to nest under, and an outer item
+        // nothing to come out of.
+        assert!(!can_change_list_level(&d, main, 0, 0, true));
+        assert!(!change_list_level(&mut d, main, 1, 1, false));
+        // Insert > Bullet at the top of the list, with nothing above to
+        // nest under, changes that list only.
+        bullet(&mut d, main, 0, 0);
+        assert_eq!(
+            texts(&d)[..5],
+            [
+                "•\titem 1",
+                "•\titem 2",
+                "•\titem 3",
+                "\u{25E6}\titem 3a",
+                "\u{25E6}\titem 3b"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selection_with_plain_paragraphs_becomes_one_list_whichever_comes_first() {
+        let main = StoryId::Main;
+        // A bullet first, then two plain paragraphs (the review's case).
+        let mut d = doc(&["a", "b", "c"]);
+        bullet(&mut d, main, 0, 0);
+        numbered(&mut d, main, 0, 2);
+        assert_eq!(texts(&d), ["1.\ta", "2.\tb", "3.\tc"]);
+        // Plain first, then a bullet.
+        let mut d = doc(&["a", "b", "c"]);
+        bullet(&mut d, main, 1, 1);
+        numbered(&mut d, main, 0, 2);
+        assert_eq!(texts(&d), ["1.\ta", "2.\tb", "3.\tc"]);
+        // A list nested in the selection stays nested and keeps its kind;
+        // the plain paragraph joins at the first item's level.
+        let mut d = doc(&["a", "a1", "b"]);
+        bullet(&mut d, main, 0, 1);
+        bullet(&mut d, main, 1, 1);
+        assert_eq!(texts(&d), ["•\ta", "\u{25E6}\ta1", "b"]);
+        numbered(&mut d, main, 0, 2);
+        assert_eq!(texts(&d), ["1.\ta", "\u{25E6}\ta1", "2.\tb"]);
+        let levels: Vec<i32> = d.main.paras.iter().map(list_level).collect();
+        assert_eq!(levels, [1, 2, 1]);
+        // Only items, at the top of a list: the list changes kind and the
+        // sublist inside the selection stays as it is.
+        bullet(&mut d, main, 0, 2);
+        assert_eq!(texts(&d), ["•\ta", "\u{25E6}\ta1", "•\tb"]);
+    }
+
+    #[test]
+    fn tab_and_shift_tab_move_what_can_move_in_every_list_selected() {
+        let main = StoryId::Main;
+        let mut d = doc(&["a", "b", "plain", "c", "d"]);
+        bullet(&mut d, main, 0, 1);
+        bullet(&mut d, main, 3, 4);
+        // A selection from b to d: b nests under a and d under c; c, the
+        // first item of its list, has nothing to nest under and stays.
+        assert!(can_change_list_level(&d, main, 1, 4, true));
+        assert!(change_list_level(&mut d, main, 1, 4, true));
+        let levels: Vec<i32> = d.main.paras.iter().map(list_level).collect();
+        assert_eq!(levels, [1, 2, 0, 1, 2]);
+        assert_eq!(
+            texts(&d),
+            ["•\ta", "\u{25E6}\tb", "plain", "•\tc", "\u{25E6}\td"]
+        );
+        // Shift-Tab over the lot brings both nested items out, in both lists.
+        assert!(change_list_level(&mut d, main, 0, 4, false));
+        let levels: Vec<i32> = d.main.paras.iter().map(list_level).collect();
+        assert_eq!(levels, [1, 1, 0, 1, 1]);
+        // Nothing left to move out.
+        assert!(!can_change_list_level(&d, main, 0, 4, false));
+    }
+
+    #[test]
+    fn each_nested_numbered_list_counts_on_its_own() {
+        let main = StoryId::Main;
+        let mut d = doc(&["a", "a1", "a2", "b", "b1", "c"]);
+        numbered(&mut d, main, 0, 5);
+        numbered(&mut d, main, 1, 2);
+        numbered(&mut d, main, 4, 4);
+        assert_eq!(
+            texts(&d),
+            ["1.\ta", "1.\ta1", "2.\ta2", "2.\tb", "1.\tb1", "3.\tc"]
+        );
+        // A wrong number anywhere is put right, and the start is kept.
+        let item = d.main.paras[3].clone();
+        let mut wrong = item.clone();
+        remark(&mut wrong, 3, "9.");
+        d.splice(main, 3, 1, vec![wrong]);
+        assert!(renumber_list(&mut d, main, 0));
+        assert_eq!(d.main.paras[3].text, "2.\tb");
+        let mut start = d.main.paras[0].clone();
+        remark(&mut start, 3, "5)");
+        d.splice(main, 0, 1, vec![start]);
+        assert!(renumber_list(&mut d, main, 5));
+        assert_eq!(
+            texts(&d),
+            ["5)\ta", "1.\ta1", "2.\ta2", "6)\tb", "1.\tb1", "7)\tc"]
+        );
+        assert!(!renumber_list(&mut d, main, 2));
+    }
+
+    #[test]
+    fn insert_bullet_and_numbered_list_replace_marks_instead_of_stacking_them() {
+        let mut d = doc(&["one", "two", "three"]);
+        let item = d.styles.find("List Item").unwrap();
+        bullet(&mut d, StoryId::Main, 0, 2);
+        let indent = (d.main.paras[0].pap.left, d.main.paras[0].pap.first);
+        numbered(&mut d, StoryId::Main, 0, 2);
+        assert_eq!(texts(&d), ["1.\tone", "2.\ttwo", "3.\tthree"]);
+        bullet(&mut d, StoryId::Main, 0, 2);
+        assert_eq!(texts(&d), ["•\tone", "•\ttwo", "•\tthree"]);
+        // The indent and style are the list's, given once and kept.
+        for p in &d.main.paras {
+            assert_eq!(
+                (p.pap.left, p.pap.first, p.pap.style),
+                (indent.0, indent.1, item)
+            );
+        }
+        // A selection of an item and plain paragraphs makes one list.
+        let mut d = doc(&["one", "two", "three"]);
+        bullet(&mut d, StoryId::Main, 1, 1);
+        numbered(&mut d, StoryId::Main, 0, 2);
+        assert_eq!(texts(&d), ["1.\tone", "2.\ttwo", "3.\tthree"]);
+        // Ending the list gives each paragraph its old style back.
+        for i in 0..3 {
+            end_list(&mut d, StoryId::Main, i);
+        }
+        assert_eq!(texts(&d), ["one", "two", "three"]);
+        assert!(d.main.paras.iter().all(|p| p.pap.style == 0));
+    }
+
+    #[test]
+    fn renumbering_a_list_fixes_only_wrong_marks() {
+        let mut d = doc(&["one", "two", "three", "four", "after"]);
+        numbered(&mut d, StoryId::Main, 0, 3);
+        assert!(!renumber_list(&mut d, StoryId::Main, 2));
+        // An item added in the middle repeats a number; the list counts on
+        // from its first item's number, with its delimiter.
+        let mut p = d.main.paras[0].clone();
+        p.remove(0, 3);
+        p.insert(0, "5)\t", p.chp_at(0));
+        d.splice(StoryId::Main, 0, 1, vec![p]);
+        assert!(renumber_list(&mut d, StoryId::Main, 1));
+        assert_eq!(
+            texts(&d),
+            ["5)\tone", "6)\ttwo", "7)\tthree", "8)\tfour", "after"]
+        );
+        assert!(!renumber_list(&mut d, StoryId::Main, 3));
+        assert!(!renumber_list(&mut d, StoryId::Main, 4));
     }
 
     #[test]

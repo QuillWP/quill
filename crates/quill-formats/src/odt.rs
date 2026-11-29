@@ -229,7 +229,7 @@ impl Writer<'_> {
 
     /// A table-cell style for a cell's borders, shading and vertical
     /// alignment, one per distinct set.
-    fn cell_style(&mut self, cell: &CellProps) -> String {
+    fn cell_style(&mut self, cell: &CellProps, pad: quill_core::props::Padding) -> String {
         let name = self.id("c");
         let b = &cell.borders;
         let mut props = String::new();
@@ -241,6 +241,15 @@ impl Writer<'_> {
         ] {
             let _ = write!(props, r#" fo:border-{edge}="{}""#, border_value(&line));
         }
+        // The padding the cell has, own or the table's, on each side.
+        let _ = write!(
+            props,
+            r#" fo:padding-left="{}pt" fo:padding-top="{}pt" fo:padding-right="{}pt" fo:padding-bottom="{}pt""#,
+            points(pad.left),
+            points(pad.top),
+            points(pad.right),
+            points(pad.bottom)
+        );
         if let Some(color) = cell.shading_color {
             let _ = write!(props, r##" fo:background-color="#{:06x}""##, color.0);
         }
@@ -334,13 +343,38 @@ impl Writer<'_> {
                         let id = run.chp.object;
                         if let Some(pic) = self.doc.picture(id) {
                             self.pictures.insert(id);
+                            // The picture's own link wraps its frame, unless
+                            // its run is already inside a link.
+                            let own = !pic.link.is_empty() && a_open.is_empty();
+                            if own {
+                                let _ = write!(
+                                    out,
+                                    r#"<draw:a xlink:type="simple" xlink:href="{}">"#,
+                                    escape(&pic.link)
+                                );
+                            }
+                            let mut text = String::new();
+                            if !pic.caption.is_empty() {
+                                let _ =
+                                    write!(text, "<svg:title>{}</svg:title>", escape(&pic.caption));
+                            }
+                            if !pic.description.is_empty() {
+                                let _ = write!(
+                                    text,
+                                    "<svg:desc>{}</svg:desc>",
+                                    escape(&pic.description)
+                                );
+                            }
                             let _ = write!(
                                 out,
-                                r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="Pictures/image{id}.{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>"#,
+                                r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="Pictures/image{id}.{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>{text}</draw:frame>"#,
                                 points(pic.size.0),
                                 points(pic.size.1),
                                 pic.format.extension()
                             );
+                            if own {
+                                out.push_str("</draw:a>");
+                            }
                         }
                     }
                     chars::FOOTNOTE if !in_note => {
@@ -420,7 +454,7 @@ impl Writer<'_> {
                                 }
                                 quill_core::table::Merged::No => String::new(),
                             };
-                            let style = self.cell_style(&props.cells[i]);
+                            let style = self.cell_style(&props.cells[i], props.padding_wanted(i));
                             let _ = write!(
                                 out,
                                 "<table:table-cell table:style-name=\"{style}\"{spanned} office:value-type=\"string\">"

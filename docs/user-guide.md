@@ -251,14 +251,25 @@ choose Resize in Place or click elsewhere, and Resize in Place. Properties..., a
 Picture..., sets the width, height and scale, with Keep Proportions, and how much to crop
 from each edge, and shows the final size as you type.
 
+Right-click a picture and choose Edit Metadata... for its description (the alt text a
+screen reader reads), a caption, a link and a Decorative switch for a picture a screen
+reader should skip. The description field shows four lines and scrolls for more; Return
+presses OK, and on the Mac Option-Return starts a new line, which the description keeps.
+Turning Decorative on removes the description, so OK asks before it does. The caption is drawn under the picture, centered and
+wrapped to the picture's width, in the Caption style, which you can edit like any style. The
+link belongs to the picture, so copying the picture keeps it. The description and caption
+are each limited to 1,000 characters, and the link to 16 KB like any other link: OK says so
+when one is longer, and leaves the dialog open with your text to shorten. A picture's description, caption and link are saved in Quill, Word, OpenDocument,
+RTF and HTML files (Decorative in Quill, Word and HTML).
+
 ## Preferences
 
 Changes remain in a draft while you switch panels. **Save** applies all edited settings and
 keeps Preferences open; **Save and Close** applies them and closes it. **Cancel** or the close
 button discards changes since the last save.
 
-Smart Quotes starts enabled and can be turned off in Preferences. View lets you choose 1-50 recent documents (default 10).
-Open And Save includes “Save foreign files in Quill format by default”, enabled and
+Smart Quotes starts enabled and can be turned off in Preferences. Advanced lets you choose 1-50 recent documents (default 10).
+Open and Save includes “Save Foreign Files in Quill Format by Default”, enabled and
 recommended. On the first Save of an imported document this opens Save As for a
 `.qwp` copy. Turning it off permits normal Save back to the imported format; an
 explicit format chosen in Save As is respected on subsequent saves.
@@ -268,12 +279,50 @@ Report.docx-backup. Each save replaces the backup with the version before it.
 A backup opens in Quill like the document it copies; Save As offers its
 original name.
 
-General > Start Lists from a Typed * or - is on by default. With it, typing `* ` or `- ` at
-the start of a paragraph makes a bulleted or dashed list, and Undo gives back what was typed.
-In any list, Return starts the next item, Return on an empty item ends the list, and
-Backspace at the start of an item takes off its bullet and keeps the text.
+General > Start Lists from Typed Markers is on by default. With it, typing `* ` or `- ` at
+the start of a paragraph makes a bulleted or dashed list, typing `1. ` or `1) ` makes a numbered
+one, and Undo gives back what was typed. Insert > Bullet and Insert > Numbered List do the same
+to the paragraphs you have selected. A list works like an HTML list: Return starts the next
+item (the next number, in a numbered list), Return on an empty item ends the list, and the
+paragraph goes back to the style it had before the list. A Quill file remembers that style;
+a list opened from another format goes back to Normal. Backspace at the start of an item
+takes off its bullet or number and keeps the text. The paragraphs of a list have the List
+Item style, which hangs the mark a quarter inch out and keeps items close together; edit it
+like any style.
 
-The Fonts panel sets the font, style (the faces the chosen font has) and size of new documents.
+Lists can nest. Insert > Numbered List (or Insert > Bullet) on items of a list makes them a
+new list nested under the item above, a quarter inch further in and numbered from 1, so a
+bulleted list can hold a numbered one. On the first items of a list, where there is nothing
+above to nest under, it changes that list to numbers (or bullets) instead. When the selection
+also holds paragraphs that are not in a list, every selected paragraph becomes one list, at the
+level of the first item if the selection starts on one; lists nested deeper inside the
+selection stay as they are. Tab just after an item's mark moves the item in a level, under the
+item above, and Shift-Tab moves it back out. With several items selected, Tab and Shift-Tab
+move every one that can, in each list the selection reaches: the first item of a list has
+nothing to nest under, and an outermost item nothing to come out of, so those stay where they
+are. An item that moves joins the list
+at its new level, taking its bullets or numbers, or starts a new one. Return on an empty item
+of a nested list moves it out a level; Return on an empty item of the outermost list ends the
+list. Each level has its own bullet (•, ◦, ▪).
+
+To change a list to the other kind, right-click it and choose Change to Numbered List or Change
+to Bulleted List. That changes only the list you clicked: not the list it is nested in, and
+not the lists nested in it. Numbers are typed text, but each numbered list counts again when
+you add, end or move an item, from the number its first item has, and the list round a nested
+list counts on after it. Tools > Renumber numbers other paragraphs. A nested list is saved as
+paragraphs indented further in, so other programs show it indented but not as their own list.
+
+The Font menu, the toolbar's font list and the font pop-ups in dialogs list each family once,
+with a submenu of its faces by their own names, each drawn in that face: Avenir's Book, Book
+Oblique, Light, Heavy and so on, not a made-up Bold and Italic. A face is kept in the document
+the way Word names it, so the file opens the same in Word: Avenir's Light Oblique is the font
+"Avenir Light" in italic, and Avenir Book is "Avenir Book". Bold or Italic on a face that has no
+bold or italic of its own (Avenir Book has no bold) thickens or slants it, as Word does. A
+document from Word that names a face this way ("Avenir Book", "Calibri Light", "Arial Black")
+finds that face when it is installed.
+
+The Fonts panel sets the font, style (the faces the chosen font has, by their own names) and size
+of new documents.
 Until you choose one, new documents use Helvetica on the Mac, Arial on Windows and Liberation Sans
 on Linux. If that font is not installed, the system font is used instead. Fonts the system keeps private (the ones whose names start with a dot, such as the
 Mac's system font) are left out of the font menus unless Preferences > Fonts > Show Private System
@@ -322,13 +371,30 @@ the screen, printing and PDF.
 
 ## Platform interface
 
-The standard toolbar stays across the top of every document window. Preferences > Toolbar
-can show or hide it, customize its buttons and add tab controls to the paragraph toolbar.
+The standard toolbar stays across the top of every document window. Settings > Toolbar
+can show or hide it and add tab controls to the paragraph toolbar.
+
+Edit > Customize Toolbar opens the toolbar editor in the document window. The toolbar
+goes into edit mode, the document under it is dimmed, and a card of controls sits below
+it. Drag commands, fields and spacers from the card into a row; a blue line shows where
+each will go. Drag controls within a row or between rows to move them, and drag one out
+of the rows to take it off the toolbar. The font, size, color and style fields and Zoom
+appear only once. A layout has up to eight rows: Add Row adds one, and Delete Row takes
+away the row you last clicked in (its controls stay on the card). Load Default starts
+again from Quill's three-row arrangement, and Clear empties the rows. Done, or Return,
+saves the layout for every document; Cancel, or Escape, puts back the old one. If you
+quit or close the window while editing, Quill asks whether to keep your changes.
+In a short window the card's controls scroll, with a scroll bar shown only then, and its
+buttons stay in view. One window edits the toolbar at a time: Customize Toolbar in another
+window brings the one editing it to the front. Settings > Toolbar says whether the toolbar
+is standard or customized, and Reset Toolbar switches back to the standard toolbar when you
+click Save; while a window is customizing the toolbar, Reset Toolbar waits until you click
+Done or Cancel there.
 
 In the formatting toolbar, click the text portion of Font or Size to type a value. Font names
-complete from installed families as you type. Press Enter or Tab to apply the completed font
-or a size from 1 to 1638 points; Escape cancels. The arrow at the right of either field keeps
-the visual dropdown of installed fonts or common sizes.
+complete from installed families and individual faces as you type. Press Enter or Tab to apply
+the completed font or a size from 1 to 1638 points; Escape cancels. The arrow at the right of
+either field opens the visual dropdown of installed fonts or common sizes.
 
 The percentage field at the right of the top toolbar changes document zoom.
 Click the number, type a percentage and press Enter or Tab; Escape cancels an
@@ -352,14 +418,33 @@ The Print Preview command, toolbar button and shortcut open the macOS print
 panel, which shows its own preview.
 
 Right-click in a document for editing actions, page/section breaks, Font, and Paragraph.
-On macOS, Control-click works too, except on a link, where it asks whether to open the
-link. Clicking inside selected text preserves the selection; clicking elsewhere positions
+On macOS, Control-click works too, except on a link (or a picture with a link), where it
+asks whether to open the link. Command-click follows a link on text or on a picture. Quill opens web
+(http and https) and mail (mailto) links. A link to a file on this computer (file:) is never
+opened: Quill says where it goes and, on OK, shows the file selected in the Finder, so a link
+in someone else's document cannot start a program. That question has "Don't show this again",
+and Settings > Advanced > Reset Warnings brings it back. Clicking inside selected text preserves the selection; clicking elsewhere positions
 the insertion point. On a link, the menu has Edit Hyperlink and Remove Hyperlink; on other
 selected text, it has Hyperlink. In a table it adds Delete (Row, Column, Cell), Insert Cell
 Before and After, Split Cell, and Merge Cells when more than one cell is selected. The
 toolbar's font name previews its face. Beside the font size, the Color pop-up shows the
 selection's color and offers the original's eight colors, the colors named in Preferences >
 Colors, and More Colors…, which opens the Character dialog.
+
+Format > Table Cells has a Cell Padding group (Top, Bottom, Left and Right) for the cells chosen
+by Apply To, and Space Around Table (Above and Below). Cell padding is the room between a
+cell's border and its text. Left and right start as half of Space Between Columns, top and
+bottom as nothing; a side you leave alone keeps its value, and a side the selected cells
+disagree on is blank. Choosing Each Cell In Table sets top and bottom padding for the whole
+table, so rows and cells added later follow it. Column Width changes only if you edit the
+field. Apply resets that field's baseline, so changing only Apply To afterward leaves other
+widths alone. Cell padding is kept in QWP, DOCX, RTF, ODT and HTML. Space around the table
+is kept in QWP, RTF, and Quill's DOCX settings. Other editors may ignore it.
+
+A column can be no narrower than 0.17 in, in Table Cells or by dragging, and a cell's left and
+right padding must leave at least 0.05 in for its text; Table Cells says so when a value would
+not, and changes nothing. A table from another file with more padding than its cells can hold
+is drawn with the padding shrunk to fit, and saved with the padding it had.
 
 A new table has real borders that print, thin and black unless `table_border_color` or
 `table_border_dotted` in the settings file say otherwise. Those are only the starting point:
@@ -483,7 +568,14 @@ fields and lose those colors if they save the document.
 When a document uses fonts that are not installed, the message on opening it can keep them,
 which stops the message for that document, or replace them, ten fonts to a page. Edit > Missing Fonts > Replace Missing Fonts does
 the same at any time. Highlight Missing Fonts in that submenu marks the affected text
-on screen. Text typed into a table of contents made editable goes to its
+on screen. In Replace Missing Fonts, Locate Font... adds a folder, an app or a font file
+as a font source (see Preferences > Font Sources below) and then lists the fonts still
+missing. Calibri, Cambria, Arial, Times New Roman, Courier New and Georgia each have a free
+font made with the same widths: Carlito, Caladea, Arimo, Tinos, Cousine and Gelasio. When
+one is installed, Replace Missing Fonts offers it first and text set in the missing font
+shows in it; when it is not, a Get button beside the font opens its page on Google Fonts.
+Quill first says it is taking you to fonts.google.com, with OK, Cancel and "Don't show this
+again". Quill never downloads fonts itself. Text typed into a table of contents made editable goes to its
 headings when you choose Update Table of Contents, unless lines were added or removed.
 To rename headings through six levels, right-click the contents and choose Make Editable,
 edit the entry names, then choose Update Table of Contents to make it live again.
@@ -504,10 +596,18 @@ A document opens in the view it was saved in; Preferences > View > In View is fo
 documents. The Custom row of the color palette holds the colors saved in Preferences >
 Colors, for every document, and then the colors this document uses. Pointing at a saved
 color shows its name. Preferences > View has Interface Size, and Advanced has Smart Quotes.
+Advanced also has Reset Warnings, which brings back every message turned off with
+"Don't show this again" and the missing-font warning for documents whose fonts were kept,
+including the autosave failure warning, whose checkbox lasts only until Quill quits.
+Save or Save and Close applies it.
 
-Every color box and the toolbar's Font Color open the same palette, and it works the same
-everywhere. Click a color to use it, or click back into the document or dialog to keep the
-one chosen. **More Colors...** on a custom color changes it wherever it is used: in the
+Every color box opens the same palette. Click a color to use it, or click back into the
+dialog to keep the one chosen. The toolbar's Font Color palette works a little differently:
+clicking a color only marks it, so you can edit or delete it, and **Apply** (or Return)
+puts it on the selected text. **Cancel**, Escape or a click outside closes it unchanged,
+and a double-click on a color applies it at once. **New...** makes a color in the color
+panel and adds it to the saved colors, so it is in every palette. **Edit...** and
+**Delete** there work as described below. **More Colors...** on a custom color changes it wherever it is used: in the
 document's text and styles (one Undo step, "Change Color"), or, for a color saved in
 Preferences, in Preferences. On a standard color it makes a new custom color. **Delete**
 takes the chosen custom color out of the palette. A color the text uses asks for a
@@ -515,15 +615,17 @@ replacement (Use Black or Choose Color...), and Cancel changes nothing. A color 
 Preferences is deleted from Preferences only: documents keep using it, and it stays in
 their Custom row as the document's own. The standard colors cannot be deleted.
 
-In Preferences > Fonts, Additional Font Sources opens a separate dialog for
-loading fonts without installing them. Choose fills a source row, + Add Source
-adds a row, and Delete removes it. Done returns changes to Preferences; Save or
-Save and Close applies them. Cancel leaves the previous settings unchanged.
-On macOS, Choose also accepts `.app` bundles: select an application to use the
-fonts stored inside it. Inside an application Quill searches only
+Preferences > Font Sources loads fonts without installing them. It lists up to eight sources, each as its
+name over where it is. A source is a folder, an application or a single font file
+(`.ttf`, `.otf`, `.ttc` or `.otc`); a font file loads just that file. Add... chooses a
+new source, Change... replaces the chosen one, and Remove takes it off the list.
+"Use Fonts from This Source" switches the chosen source on or off without removing it. Save
+or Save and Close applies the changes, and Cancel leaves the previous settings unchanged.
+A file that is not a font is refused. On macOS, Add... and Change... accept `.app` bundles: select
+an application to use the fonts stored inside it. Off the Mac they choose folders only. Inside an application Quill searches only
 `Contents/Resources` and `Contents/Library/Fonts`, and the folder search depth counts
 from the application, so the default of four levels reaches `Contents/Resources/Fonts`.
-Increase it for fonts stored deeper inside an application. Keep the source checked to use its fonts.
+Increase it for fonts stored deeper inside an application. Keep the source in use to use its fonts.
 If the application is moved, removed, or updated, its fonts may no longer be
 available, and documents that use them may look different. When a font family is
 installed on the system and also in a source, the system's copy is used; when two
@@ -531,13 +633,14 @@ sources have the same family, the one added first is used. A family is taken who
 one place, so two versions of a font never mix. A source that is no longer there
 (moved, renamed or deleted) is taken off the list.
 
-So that one source cannot set Quill searching a whole disk, Choose refuses the top of a
+So that one source cannot set Quill searching a whole disk, Add... refuses the top of a
 disk, the home folder or a folder holding it, the folders the system already loads fonts
 from, and the big program and system folders (`/Applications`, `/System` and `/Library`
 on macOS; `C:\Windows`, `Program Files` and `ProgramData` on Windows; `/usr`, `/opt` and
-the like on Linux). A folder inside one of them, such as one application, is fine. One
+the like on Linux). A folder inside one of them, such as one application, is fine, and so
+is a font file anywhere but in the system's own font folders. One
 search looks in at most 2,000 folders and takes at most 20,000 font files across all the
-sources; when it stops early, Additional Font Sources says so. The sources are searched in
+sources; when it stops early, Font Sources says so. The sources are searched in
 the background, and the new fonts come into use when the search is done.
 
 Preferences > View > Appearance chooses Light, Dark or Auto. Auto, the default, follows

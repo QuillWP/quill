@@ -266,6 +266,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Lays `color` over a rectangle, `alpha` (0-255) strong, so what is
+    /// under it shows through dimmed.
+    pub fn shade(&mut self, r: Rect, color: u32, alpha: u32) {
+        let color = self.ink(color);
+        let p = self.clipped(self.px(r));
+        if p.x0 >= p.x1 {
+            return;
+        }
+        let mix = |under: u32, over: u32| (over * alpha + under * (255 - alpha) + 127) / 255;
+        for y in p.y0..p.y1 {
+            let row = (y * self.width) as usize;
+            for d in &mut self.buf[row + p.x0 as usize..row + p.x1 as usize] {
+                let channel =
+                    |shift: u32| mix((*d >> shift) & 255, (color >> shift) & 255) << shift;
+                *d = (*d & 0xFF00_0000) | channel(16) | channel(8) | channel(0);
+            }
+        }
+    }
+
     /// A diffuse current-macOS panel shadow. The shadow is evaluated as a
     /// rounded-rectangle distance field, giving a soft halo without storing
     /// or shipping a bitmap asset. It is slightly lower than the panel, as
@@ -460,45 +479,107 @@ impl<'a> Canvas<'a> {
     /// of the image shown, as fractions of its width and height (left, top,
     /// right, bottom); beyond 0..1 is white space. Smoothed by bilinear
     /// sampling.
+    /// Draw a screen picture shrunk from `d`, as `picture` does, but keep the
+    /// resampled pixels for next time. Scaling every pixel of a large
+    /// picture on every frame made scrolling and typing crawl; with the
+    /// result kept, a frame only copies rows.
+    pub fn picture_cached(
+        &mut self,
+        d: &std::rc::Rc<crate::image::Decoded>,
+        src: [f32; 4],
+        dst: Rect,
+    ) {
+        let p = self.px(dst);
+        let (pw, ph) = ((p.x1 - p.x0).max(1), (p.y1 - p.y0).max(1));
+        // Small pictures and ones too big to keep (zoomed far in) are
+        // drawn directly.
+        let area = i64::from(pw) * i64::from(ph);
+        if !(SCALED_MIN_AREA..=SCALED_MAX_AREA).contains(&area) {
+            self.picture(d, src, dst);
+            return;
+        }
+        let key = [
+            src[0].to_bits(),
+            src[1].to_bits(),
+            src[2].to_bits(),
+            src[3].to_bits(),
+        ];
+        let c = self.clipped(p);
+        SCALED.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            // Pictures whose document has gone give their pixels back.
+            cache.retain(|e| e.d.strong_count() > 0);
+            let at = cache.iter().position(|e| {
+                std::ptr::eq(e.d.as_ptr(), std::rc::Rc::as_ptr(d))
+                    && e.src == key
+                    && e.size == (pw, ph)
+            });
+            let e = match at {
+                // The newest are kept at the end.
+                Some(i) => {
+                    let e = cache.remove(i);
+                    cache.push(e);
+                    cache.last()
+                }
+                None => {
+                    let mut px = Vec::with_capacity(area as usize);
+                    let mut opaque = true;
+                    for y in 0..ph {
+                        for x in 0..pw {
+                            let v = sample_picture(d, src, pw as f32, ph as f32, x, y);
+                            opaque &= v >> 24 == 255;
+                            px.push(v);
+                        }
+                    }
+                    cache.push(ScaledPicture {
+                        d: std::rc::Rc::downgrade(d),
+                        src: key,
+                        size: (pw, ph),
+                        px,
+                        opaque,
+                    });
+                    let bytes = |cache: &[ScaledPicture]| -> usize {
+                        cache.iter().map(|e| e.px.len() * 4).sum()
+                    };
+                    while cache.len() > SCALED_KEPT
+                        || (cache.len() > 1 && bytes(&cache) > SCALED_BYTES)
+                    {
+                        cache.remove(0);
+                    }
+                    cache.last()
+                }
+            };
+            let Some(e) = e else { return };
+            for y in c.y0..c.y1 {
+                let n = (c.x1 - c.x0).max(0) as usize;
+                let from = ((y - p.y0) * pw + (c.x0 - p.x0)) as usize;
+                let to = (y * self.width + c.x0) as usize;
+                let row = &e.px[from..from + n];
+                if e.opaque {
+                    // Fully opaque rows are a copy.
+                    for (o, s) in self.buf[to..to + n].iter_mut().zip(row) {
+                        *o = *s & 0x00FF_FFFF;
+                    }
+                } else {
+                    for (o, s) in self.buf[to..to + n].iter_mut().zip(row) {
+                        blend_picture_pixel(o, *s);
+                    }
+                }
+            }
+        });
+    }
+
     pub fn picture(&mut self, d: &crate::image::Decoded, src: [f32; 4], dst: Rect) {
         let p = self.px(dst);
         let c = self.clipped(p);
         let (pw, ph) = ((p.x1 - p.x0).max(1) as f32, (p.y1 - p.y0).max(1) as f32);
-        let (w, h) = (d.w as i32, d.h as i32);
-        let at = |x: i32, y: i32| d.px[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
         for y in c.y0..c.y1 {
-            let fy = src[1] + (y - p.y0) as f32 / ph * (src[3] - src[1]);
-            if !(0.0..1.0).contains(&fy) {
-                continue;
-            }
-            let v = fy * h as f32 - 0.5;
-            let (y0, ty) = (v.floor() as i32, v - v.floor());
             for x in c.x0..c.x1 {
-                let fx = src[0] + (x - p.x0) as f32 / pw * (src[2] - src[0]);
-                if !(0.0..1.0).contains(&fx) {
+                let v = sample_picture(d, src, pw, ph, x - p.x0, y - p.y0);
+                if v >> 24 == 0 {
                     continue;
                 }
-                let u = fx * w as f32 - 0.5;
-                let (x0, tx) = (u.floor() as i32, u - u.floor());
-                let (a, b, cc, dd) = (
-                    at(x0, y0),
-                    at(x0 + 1, y0),
-                    at(x0, y0 + 1),
-                    at(x0 + 1, y0 + 1),
-                );
-                let ch = |sh: u32| {
-                    let f = |p: u32| ((p >> sh) & 255) as f32;
-                    let top = f(a) + (f(b) - f(a)) * tx;
-                    let bot = f(cc) + (f(dd) - f(cc)) * tx;
-                    (top + (bot - top) * ty).round() as u32
-                };
-                let (sa, sr, sg, sb) = (ch(24), ch(16), ch(8), ch(0));
-                if sa == 0 {
-                    continue;
-                }
-                let o = &mut self.buf[(y * self.width + x) as usize];
-                let mix = |s: u32, dsh: u32| (s + ((*o >> dsh) & 255) * (255 - sa) / 255).min(255);
-                *o = (mix(sr, 16) << 16) | (mix(sg, 8) << 8) | mix(sb, 0);
+                blend_picture_pixel(&mut self.buf[(y * self.width + x) as usize], v);
             }
         }
     }
@@ -527,6 +608,80 @@ impl<'a> Canvas<'a> {
         let m = cache.get(fonts, face, id, size * s, px - ox);
         self.mask(m, ox as i32, oy, color);
     }
+}
+
+/// Pictures smaller than this (in device pixels) are drawn directly: they
+/// are glyphs and icons, which come and go.
+const SCALED_MIN_AREA: i64 = 16_384;
+/// Pictures larger than this (16 MB of pixels) are not kept.
+const SCALED_MAX_AREA: i64 = 4_000_000;
+/// How many resampled pictures are kept, and how many bytes of pixels
+/// they may hold between them.
+const SCALED_KEPT: usize = 6;
+const SCALED_BYTES: usize = 48_000_000;
+
+/// A picture resampled to the size it was last drawn at.
+struct ScaledPicture {
+    /// The picture it came from. Weak, so a closed document's pictures are
+    /// not kept alive here; while it is held, no other picture can be given
+    /// the same address.
+    d: std::rc::Weak<crate::image::Decoded>,
+    src: [u32; 4],
+    size: (i32, i32),
+    px: Vec<u32>,
+    opaque: bool,
+}
+
+thread_local! {
+    static SCALED: std::cell::RefCell<Vec<ScaledPicture>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The color (premultiplied ARGB) of pixel (`x`, `y`) of a picture drawn
+/// `pw` x `ph` device pixels wide, showing the part `src` of `d`, by bilinear
+/// sampling. Pixels outside the part are clear.
+fn sample_picture(
+    d: &crate::image::Decoded,
+    src: [f32; 4],
+    pw: f32,
+    ph: f32,
+    x: i32,
+    y: i32,
+) -> u32 {
+    let (w, h) = (d.w as i32, d.h as i32);
+    let at = |x: i32, y: i32| d.px[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let fy = src[1] + y as f32 / ph * (src[3] - src[1]);
+    let fx = src[0] + x as f32 / pw * (src[2] - src[0]);
+    if !(0.0..1.0).contains(&fy) || !(0.0..1.0).contains(&fx) {
+        return 0;
+    }
+    let v = fy * h as f32 - 0.5;
+    let (y0, ty) = (v.floor() as i32, v - v.floor());
+    let u = fx * w as f32 - 0.5;
+    let (x0, tx) = (u.floor() as i32, u - u.floor());
+    let (a, b, cc, dd) = (
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    );
+    let ch = |sh: u32| {
+        let f = |p: u32| ((p >> sh) & 255) as f32;
+        let top = f(a) + (f(b) - f(a)) * tx;
+        let bot = f(cc) + (f(dd) - f(cc)) * tx;
+        (top + (bot - top) * ty).round() as u32
+    };
+    (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// Lay a premultiplied ARGB pixel over `o`.
+fn blend_picture_pixel(o: &mut u32, s: u32) {
+    let sa = s >> 24;
+    if sa == 0 {
+        return;
+    }
+    let mix = |sh: u32| (((s >> sh) & 255) + ((*o >> sh) & 255) * (255 - sa) / 255).min(255);
+    *o = (mix(16) << 16) | (mix(8) << 8) | mix(0);
 }
 
 pub struct ClipToken(Px);
@@ -699,7 +854,7 @@ impl Surface for Canvas<'_> {
         let need_w = r.w * self.scale / (src[2] - src[0]).max(0.01);
         let need_h = r.h * self.scale / (src[3] - src[1]).max(0.01);
         match crate::image::for_screen(pic, need_w, need_h) {
-            Some(d) => Canvas::picture(self, &d, src, r),
+            Some(d) => Canvas::picture_cached(self, &d, src, r),
             None => {
                 // Cannot decode: a gray box with a cross, so it shows.
                 Canvas::frame(self, r, color::GRAY_DARK);
@@ -798,6 +953,38 @@ impl Label<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resampled_pictures_go_with_their_pictures_and_stay_in_budget() {
+        let (w, h) = (2000, 2000);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut buf, w, h, 1.0);
+        let picture = || {
+            std::rc::Rc::new(crate::image::Decoded {
+                w: 4,
+                h: 4,
+                px: vec![0xFF00_0000; 16],
+            })
+        };
+        let kept = || SCALED.with(|s| s.borrow().len());
+        let bytes = || SCALED.with(|s| s.borrow().iter().map(|e| e.px.len() * 4).sum::<usize>());
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        let a = picture();
+        c.picture_cached(&a, whole, Rect::new(0.0, 0.0, 200.0, 200.0));
+        assert_eq!(kept(), 1);
+        // Closing the document drops the picture, and with it the pixels.
+        drop(a);
+        let b = picture();
+        c.picture_cached(&b, whole, Rect::new(0.0, 0.0, 200.0, 200.0));
+        assert_eq!(kept(), 1);
+        // Large pictures are kept only up to the byte budget.
+        let big: Vec<_> = (0..4).map(|_| picture()).collect();
+        for p in &big {
+            c.picture_cached(p, whole, Rect::new(0.0, 0.0, 1900.0, 1900.0));
+            assert!(bytes() <= SCALED_BYTES);
+        }
+        assert!(kept() < 5);
+    }
 
     #[test]
     fn dark_mode_turns_grays_over_and_keeps_strong_colors() {

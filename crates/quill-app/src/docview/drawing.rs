@@ -63,6 +63,111 @@ fn standard_ligature(
         })
 }
 
+/// How a picture's caption is drawn: the Caption style's face, size and
+/// color. The face is found when the layout is brought up to date, which can
+/// load fonts; drawing cannot.
+#[derive(Clone, Debug, Default)]
+pub struct CaptionLook {
+    pub face: Option<quill_layout::FaceKey>,
+    pub size: f32,
+    pub color: u32,
+}
+
+impl CaptionLook {
+    /// The height of one line of a caption, in points.
+    pub fn line(&self) -> f32 {
+        self.size * 1.25
+    }
+
+    /// The room a caption of `lines` lines takes under its picture.
+    pub fn below(&self, lines: usize) -> f32 {
+        self.line() * lines as f32 + 4.0
+    }
+
+    /// A caption broken into lines at spaces to fit under a picture
+    /// `width` points wide (but no narrower than 150), a word too long for
+    /// a line broken where it must. Layout and drawing both use this, so
+    /// they agree on how many lines there are.
+    pub fn lines(&self, fonts: &Fonts, text: &str, width: f32) -> Vec<String> {
+        let Some(face) = self.face else {
+            return vec![text.to_string()];
+        };
+        let room = width.max(CAPTION_MIN_WIDTH);
+        let advance = |ch: char| fonts.advance(face, fonts.glyph_in(face, ch), self.size);
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        let mut used = 0.0;
+        for word in text.split_whitespace() {
+            let w: f32 = word.chars().map(advance).sum();
+            let gap = if line.is_empty() { 0.0 } else { advance(' ') };
+            if !line.is_empty() && used + gap + w > room {
+                lines.push(std::mem::take(&mut line));
+                used = 0.0;
+            }
+            let gap = if line.is_empty() { 0.0 } else { advance(' ') };
+            if line.is_empty() && w > room {
+                // Too long for a line of its own: cut it where it must be.
+                for ch in word.chars() {
+                    let a = advance(ch);
+                    if used + a > room && !line.is_empty() {
+                        lines.push(std::mem::take(&mut line));
+                        used = 0.0;
+                    }
+                    line.push(ch);
+                    used += a;
+                }
+                continue;
+            }
+            if gap > 0.0 {
+                line.push(' ');
+            }
+            line.push_str(word);
+            used += gap + w;
+        }
+        if !line.is_empty() || lines.is_empty() {
+            lines.push(line);
+        }
+        lines
+    }
+}
+
+/// The widest a caption runs: its picture's width, but no narrower than this.
+const CAPTION_MIN_WIDTH: f32 = 150.0;
+
+/// A picture's caption, centered line by line under the picture at `x` and
+/// `width` wide, the first line's baseline at `base`.
+#[allow(clippy::too_many_arguments)]
+fn draw_caption(
+    c: &mut dyn Surface,
+    fonts: &Fonts,
+    cache: &mut GlyphCache,
+    look: &CaptionLook,
+    text: &str,
+    x: f32,
+    width: f32,
+    base: f32,
+) {
+    let Some(face) = look.face else {
+        return;
+    };
+    for (k, line) in look.lines(fonts, text, width).iter().enumerate() {
+        let glyphs: Vec<_> = line
+            .chars()
+            .map(|ch| {
+                let id = fonts.glyph_in(face, ch);
+                (id, fonts.advance(face, id, look.size))
+            })
+            .collect();
+        let run: f32 = glyphs.iter().map(|g| g.1).sum();
+        let mut pen = x + (width - run) / 2.0;
+        let y = base + k as f32 * look.line();
+        for (id, advance) in glyphs {
+            c.glyph(fonts, cache, face, id, look.size, pen, y, look.color);
+            pen += advance;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn paint_paragraph(
     c: &mut dyn Surface,
@@ -75,6 +180,7 @@ pub fn paint_paragraph(
     marks: bool,
     _width: f32,
     objects: &[quill_core::Object],
+    caption: &CaptionLook,
     ligatures: bool,
 ) {
     for (li, line) in l.lines.iter().enumerate() {
@@ -187,6 +293,18 @@ pub fn paint_paragraph(
                     Some(quill_core::Object::Picture(pic)) => {
                         let (w, h) = (pic.size.0 as f32 / 20.0, pic.size.1 as f32 / 20.0);
                         c.picture(pic, Rect::new(ox + g.x, base - h, w, h));
+                        if !pic.caption.is_empty() {
+                            draw_caption(
+                                c,
+                                fonts,
+                                cache,
+                                caption,
+                                &pic.caption,
+                                ox + g.x,
+                                w,
+                                base + 2.0 + caption.size,
+                            );
+                        }
                     }
                     Some(quill_core::Object::Vacant) | None => c.frame(
                         Rect::new(
@@ -1146,6 +1264,7 @@ impl DocView {
             self.show_marks,
             self.laid_out_width,
             &self.doc.objects,
+            &self.caption_look,
             self.ligatures(),
         );
         self.draw_spelling(c, para, l, ox, py);

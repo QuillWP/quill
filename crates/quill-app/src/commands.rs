@@ -86,6 +86,11 @@ commands! {
     InsertDate,
     InsertTime,
     Bullet,
+    /// Insert > Numbered List.
+    NumberedList,
+    /// Right-click on a list: make it numbered, or bulleted.
+    ListToNumbered,
+    ListToBulleted,
     InsertPicture,
     InsertFrame,
     DropCap,
@@ -219,6 +224,7 @@ commands! {
     ViewFootnotes,
     /// Format > Picture…: the selected picture's size and crop.
     PictureProperties,
+    PictureMetadata,
     /// Right-click on a picture: its handles crop, without Control.
     CropInPlace,
     /// Right-click on a picture: its handles scale again.
@@ -284,6 +290,7 @@ impl Cmd {
                 | ReplaceFonts
                 | FrameDialog
                 | PictureProperties
+                | PictureMetadata
                 | DropCap
                 | StyleDialog
                 | CharacterStylesDialog
@@ -392,6 +399,9 @@ impl Cmd {
             InsertDate => "Date",
             InsertTime => "Time",
             Bullet => "Bullet",
+            NumberedList => "Numbered List",
+            ListToNumbered => "Change to Numbered List",
+            ListToBulleted => "Change to Bulleted List",
             InsertPicture => "Picture…",
             InsertFrame => "Frame (Insert)",
             DropCap => "Drop Cap…",
@@ -512,6 +522,7 @@ impl Cmd {
             ChangeBreakEvenPage => "Even Page",
             InsertFootnote => "Footnote…",
             PictureProperties => "Picture…",
+            PictureMetadata => "Picture Metadata…",
             CropInPlace => "Crop in Place",
             ResizeInPlace => "Resize in Place",
             Hyperlink => "Hyperlink…",
@@ -596,102 +607,6 @@ impl Mods {
 pub enum K {
     Ch(char),
     Named(NamedKey),
-}
-
-/// What a command does, in a sentence.
-pub fn describe(cmd: Cmd) -> String {
-    use Cmd::*;
-    let fixed = match cmd {
-        New => "Opens a new, untitled document.",
-        Open => "Opens an existing document.",
-        Close => "Closes the active window.",
-        Save => "Saves the active document.",
-        SaveAs => "Saves the active document under a new name or in another format.",
-        Print => "Prints the active document.",
-        Quit => "Quits Quill.",
-        Undo => "Reverses the last action.",
-        Cut => "Removes the selection and puts it on the Clipboard.",
-        Copy => "Copies the selection to the Clipboard.",
-        Paste => "Inserts the Clipboard contents at the insertion point.",
-        PasteText => "Pastes plain text using the insertion point's formatting.",
-        PasteSpecial => "Pastes the Clipboard as formatted text, plain text or a picture.",
-        Bold => "Makes the selection bold (toggle).",
-        Italic => "Makes the selection italic (toggle).",
-        Underline => "Underlines the selection (toggle).",
-        PageBreak => "Inserts a page break at the insertion point.",
-        SectionBreak => "Inserts a section break at the insertion point.",
-        SectionBreakNextPage => "Inserts a section break; the new section starts on the next page.",
-        SectionBreakContinuous => {
-            "Inserts a section break; the new section continues on the same page."
-        }
-        SectionBreakOddPage => {
-            "Inserts a section break; the new section starts on the next odd page."
-        }
-        SectionBreakEvenPage => {
-            "Inserts a section break; the new section starts on the next even page."
-        }
-        ChangeBreakNextPage => "Makes this section break start the next section on a new page.",
-        ChangeBreakContinuous => {
-            "Makes this section break continue the next section on the same page."
-        }
-        ChangeBreakOddPage => "Makes this section break start the next section on an odd page.",
-        ChangeBreakEvenPage => "Makes this section break start the next section on an even page.",
-        Spelling => "Checks the spelling of the document or selection.",
-        TrackChanges => {
-            "Marks insertions, deletions and format changes as tracked changes (toggle)."
-        }
-        ReviewChanges => "Steps through the tracked changes to accept or reject each one.",
-        ReplyToAnnotation => "Adds a reply to the annotation at the insertion point.",
-        ResolveAnnotation => {
-            "Marks the annotation at the insertion point resolved, or open again (toggle)."
-        }
-        DeleteAnnotation => "Deletes the annotation at the insertion point and its replies.",
-        InsertRowAbove => "Inserts a row above the selected rows, across the whole table.",
-        InsertRowBelow => "Inserts a row below the selected rows, across the whole table.",
-        InsertColumnLeft => "Inserts a column left of the selected cells, in every row.",
-        InsertColumnRight => "Inserts a column right of the selected cells, in every row.",
-        InsertCellBefore => "Inserts a cell before the selected cells, in those rows only.",
-        InsertCellAfter => "Inserts a cell after the selected cells, in those rows only.",
-        DeleteRows => "Deletes the rows holding the selected cells.",
-        DeleteColumns => "Deletes the columns holding the selected cells.",
-        DeleteCells => "Deletes the selected cells, moving the rest of each row left.",
-        MergeCells => "Merges the selected cells into one, across and down.",
-        SplitCell => "Splits each selected cell in two.",
-        ReplaceFonts => {
-            "Chooses installed fonts for the fonts this document uses that are missing."
-        }
-        ConvertToTable => {
-            "Turns the selected tab or comma separated lines into a table, one line to a row."
-        }
-        LookUp => {
-            "Shows the system's definitions and thesaurus for the word at the insertion point."
-        }
-        ShowChanges => "Shows tracked changes marked up, or the text with them accepted (toggle).",
-        MarkdownSource => {
-            "Shows the document as Markdown text to read and edit. Switching back without editing the text gives the document back exactly."
-        }
-        MarkdownWysiwyg => {
-            "Shows the document formatted, as it will look; the Markdown text is read back into it."
-        }
-        _ => "",
-    };
-    if !fixed.is_empty() {
-        return fixed.to_string();
-    }
-    let name = cmd.name();
-    match name.strip_suffix('…') {
-        Some(d) => format!("Opens the {d} dialog box."),
-        None => format!("Carries out {name}."),
-    }
-}
-
-/// A command by its name in code ("PrintMerge"), as settings keep it.
-pub fn by_name(name: &str) -> Option<Cmd> {
-    ALL.iter().find(|c| format!("{c:?}") == name).copied()
-}
-
-pub fn code_name(cmd: Cmd) -> String {
-    format!("{cmd:?}")
 }
 
 /// Find the command bound to a key press. Shift is part of the binding for

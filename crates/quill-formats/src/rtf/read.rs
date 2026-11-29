@@ -39,11 +39,17 @@ enum Dest {
     Ignore,
     /// A `\pict` group: hex digits of a picture.
     Pict,
+    /// Quill's `\quillpicdesc` and `\quillpiccap`: a picture's description
+    /// and caption, as text inside its `\pict` group.
+    PicDesc,
+    PicCaption,
     /// An annotation's writer: initials and name.
     AtnId,
     AtnAuthor,
     AtnDate,
     RowData,
+    /// Quill's `\\quillpad`: a row's cell padding and the room round its table.
+    PadData,
     /// A field's instruction, such as "PAGE".
     FieldInst,
     /// A `\\mmath` equation: OMML spelled as control words.
@@ -95,6 +101,8 @@ struct Pict {
     /// Quill's exact values accompany RTF's rounded interoperability values.
     exact_crop: [Option<i32>; 4],
     exact_size: [Option<i32>; 2],
+    description: String,
+    caption: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,6 +219,7 @@ struct Reader {
     pending_atn: Option<u32>,
     annotations: HashMap<u32, Vec<Paragraph>>,
     row_data: String,
+    pad_data: String,
     /// Quill's own exact row records, by table depth less one: a nested
     /// table's comes while its outer row's is still waiting.
     pending_rows: Vec<Option<RowProps>>,
@@ -299,6 +308,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         pending_atn: None,
         annotations: HashMap::new(),
         row_data: String::new(),
+        pad_data: String::new(),
         pending_rows: vec![None; MAX_TABLE_LEVEL as usize],
         std_rows: (0..MAX_TABLE_LEVEL).map(|_| StdRow::default()).collect(),
         header: None,
@@ -728,6 +738,7 @@ impl Reader {
                 | Dest::AtnAuthor
                 | Dest::AtnDate
                 | Dest::RowData
+                | Dest::PadData
                 | Dest::Math
                 | Dest::RevTbl
         ) {
@@ -784,6 +795,8 @@ impl Reader {
                     }
                 }
             }
+            Dest::PicDesc => self.pict.description.push(c),
+            Dest::PicCaption => self.pict.caption.push(c),
             Dest::AtnId => self.atn_initials.push(c),
             Dest::AtnAuthor => self.atn_author.push(c),
             Dest::AtnDate => self.atn_date.push(c),
@@ -803,6 +816,7 @@ impl Reader {
             }
             Dest::RevTbl => self.rev_author.push(c),
             Dest::RowData => self.row_data.push(c),
+            Dest::PadData => self.pad_data.push(c),
             Dest::Info(f) => {
                 let s = &mut self.doc.summary;
                 let target = match f {
@@ -882,6 +896,11 @@ impl Reader {
         if let [Some(w), Some(h)] = p.exact_size {
             pic.size = (w, h);
         }
+        // \line in them (see the writer) is a newline.
+        pic.description = p.description.replace(chars::LINE_BREAK, "\n");
+        pic.caption = p.caption.replace(chars::LINE_BREAK, "\n");
+        quill_core::limits::clip_picture_text(&mut pic.description);
+        quill_core::limits::clip_picture_text(&mut pic.caption);
         let id = self.doc.add_object(quill_core::Object::Picture(pic));
         self.pictures += 1;
         if self.pictures > MAX_PICTURES {
@@ -1032,6 +1051,13 @@ impl Reader {
                 let level = self.table_level();
                 self.pending_rows[level] = parse_row_data(self.row_data.trim());
                 self.row_data.clear();
+            }
+            Dest::PadData => {
+                let level = self.table_level();
+                if let Some(row) = &mut self.pending_rows[level] {
+                    apply_pad_data(row, self.pad_data.trim());
+                }
+                self.pad_data.clear();
             }
             Dest::OldProps => {
                 self.old_props = Some(CharProps {
@@ -1303,6 +1329,8 @@ impl Reader {
                 };
                 return self.st.dest = Dest::Pict;
             }
+            "quillpicdesc" if self.st.dest == Dest::Pict => return self.st.dest = Dest::PicDesc,
+            "quillpiccap" if self.st.dest == Dest::Pict => return self.st.dest = Dest::PicCaption,
             "field" => return self.field_locked = false,
             "fldlock" => return self.field_locked = true,
             "fldinst" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
@@ -1458,6 +1486,10 @@ impl Reader {
             "quillrow" => {
                 self.row_data.clear();
                 return self.st.dest = Dest::RowData;
+            }
+            "quillpad" => {
+                self.pad_data.clear();
+                return self.st.dest = Dest::PadData;
             }
             "header" | "headerr" | "footer" | "footerr" | "headerf" | "footerf" | "headerl"
             | "footerl"
@@ -2116,6 +2148,7 @@ impl Reader {
             self.doc.reconcile(quill_core::notes::NoteKind::Annotation);
         }
         self.doc.styles.ensure_normal_character();
+        self.doc.move_picture_links();
         self.doc.forget_history();
         Ok(self.doc)
     }
@@ -2167,6 +2200,8 @@ fn known_destination(word: &str) -> bool {
             | "atrfend"
             | "atnref"
             | "quillatnparent"
+            | "quillpicdesc"
+            | "quillpiccap"
             | "quillatndone"
             | "revtbl"
             | "oldcprops"
@@ -2178,6 +2213,7 @@ fn known_destination(word: &str) -> bool {
             | "quillatndate"
             | "quillversion"
             | "quillrow"
+            | "quillpad"
             | "nesttableprops"
             | "nonesttables"
             | "header"
@@ -2203,10 +2239,12 @@ fn parse_border_style(n: i32) -> Option<BorderStyle> {
     })
 }
 
+/// Padding from `\trpadd...` or `\clpad...`: left, right, top and bottom,
+/// each with its unit word (3 is twips; anything else means no padding).
 #[derive(Default)]
 struct Padding {
-    sides: [Option<i32>; 2],
-    units: [i32; 2],
+    sides: [Option<i32>; 4],
+    units: [i32; 4],
 }
 
 impl Padding {
@@ -2273,6 +2311,10 @@ impl StdRow {
             "trpaddr" => self.padding.sides[1] = Some(v.clamp(0, 1000)),
             "trpaddfl" => self.padding.units[0] = v,
             "trpaddfr" => self.padding.units[1] = v,
+            "trpaddt" => self.padding.sides[2] = Some(v.clamp(0, 1000)),
+            "trpaddb" => self.padding.sides[3] = Some(v.clamp(0, 1000)),
+            "trpaddft" => self.padding.units[2] = v,
+            "trpaddfb" => self.padding.units[3] = v,
             "clpadl" => self.cell_padding.sides[0] = Some(v.clamp(0, 1000)),
             "clpadr" => self.cell_padding.sides[1] = Some(v.clamp(0, 1000)),
             "clpadfl" => self.cell_padding.units[0] = v,
@@ -2357,7 +2399,50 @@ impl StdRow {
             indent: done.left + gap / 2,
             height: done.height,
             align: done.align,
+            // The row's own top and bottom padding. A Quill file's
+            // `\quillpad` replaces this with the exact values.
+            spacing: quill_core::props::TableSpacing {
+                pad_top: done.padding.side(2).unwrap_or(0),
+                pad_bottom: done.padding.side(3).unwrap_or(0),
+                ..Default::default()
+            },
         })
+    }
+}
+
+/// A row's padding and spacing, from what Quill writes after `\\quillrow`:
+/// the padding above and below, the room above and below the table, then
+/// for each cell its own left, top, right and bottom ("-" for the table's).
+/// A damaged value leaves the row as it was.
+fn apply_pad_data(row: &mut RowProps, data: &str) {
+    let mut parts = data.split('|');
+    let head: Vec<i32> = parts
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    if let [top, bottom, before, after] = head[..] {
+        row.spacing = quill_core::props::TableSpacing {
+            pad_top: top.max(0),
+            pad_bottom: bottom.max(0),
+            before: before.max(0),
+            after: after.max(0),
+        };
+    }
+    for (cell, part) in row.cells.iter_mut().zip(parts) {
+        let sides: Vec<Option<i32>> = part
+            .split(',')
+            .map(|v| v.parse::<i32>().ok().map(|t| t.max(0)))
+            .collect();
+        if let [left, top, right, bottom] = sides[..] {
+            cell.pad = quill_core::CellPad {
+                left,
+                top,
+                right,
+                bottom,
+            };
+        }
     }
 }
 
@@ -2432,6 +2517,7 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
             line.color = Rgb(color & 0xFF_FFFF);
         }
         cells.push(CellProps {
+            pad: Default::default(),
             width: v[0],
             shading_color,
             borders,
@@ -2456,6 +2542,7 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         indent: head[1],
         height,
         align,
+        spacing: Default::default(),
     })
 }
 
@@ -2640,6 +2727,18 @@ mod tests {
         // The paragraph after the row did not take the cell borders.
         let last = doc.main.paras.last().unwrap();
         assert!(last.pap.borders.is_none());
+    }
+
+    #[test]
+    fn rows_from_other_programs_keep_top_and_bottom_padding() {
+        let rtf = br"{\rtf1 \trowd\trgaph108\trpaddt72\trpaddft3\trpaddb144\trpaddfb3\cellx3000 \pard\intbl a\cell\row \trowd\trpaddt72\trpaddft0\cellx3000 \pard\intbl b\cell\row}";
+        let doc = read(rtf).unwrap();
+        let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+        let props = |i: usize| quill_core::table::row_props(&doc.main.paras, &rows[i], 9000);
+        let first = props(0).spacing;
+        assert_eq!((first.pad_top, first.pad_bottom), (72, 144));
+        // A unit of 0 means the padding is not set.
+        assert_eq!(props(1).spacing.pad_top, 0);
     }
 
     #[test]

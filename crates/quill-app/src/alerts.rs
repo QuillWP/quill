@@ -68,6 +68,20 @@ pub(crate) fn alert(message: &str, detail: &str) {
     );
 }
 
+/// A question with `ok` and Cancel that offers "Don't show this again".
+/// Says whether `ok` was chosen and whether the box was ticked. Off the Mac
+/// there is no checkbox yet, so it is never ticked.
+pub(crate) fn confirm_once(message: &str, detail: &str, ok: &str) -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_alert::confirm_with_checkbox(message, detail, ok, "Don't show this again")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (ask(message, detail, ok), false)
+    }
+}
+
 /// A warning the person should read but that does not stop anything.
 pub(crate) fn warn(message: &str, detail: &str) {
     message_box(

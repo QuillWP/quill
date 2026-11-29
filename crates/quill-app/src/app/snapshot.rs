@@ -6,8 +6,33 @@ use super::*;
 /// separated by `|`: `type:some text` types, `scroll:300` scrolls to that many points down, `cmd:Bold` runs a command
 /// (names as in `Cmd`), `shift:Left` runs a movement command extending the
 /// selection, `click:x,y`, `down:x,y`, `move:x,y` and `up:x,y` work the
-/// mouse, `pdf:path` writes every page as PDF and `save:path` saves the
-/// document. For tests and for checking the look without a screen.
+/// mouse, `edittoolbar:rows` customizes the toolbar, `pdf:path` writes every
+/// page as PDF and `save:path` saves the document. For tests and for checking the look without a screen.
+/// The most pixels a snapshot draws: 100 million, a 400 MB picture.
+const MAX_SNAPSHOT_PIXELS: u64 = 100_000_000;
+
+/// The size in pixels of a snapshot `width` x `height` points at `scale`,
+/// or why it cannot be drawn: a size of nothing, a scale that is not a
+/// positive number, or more than `MAX_SNAPSHOT_PIXELS`.
+pub fn snapshot_pixels(width: u32, height: u32, scale: f32) -> Result<(u32, u32), String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("the scale must be a positive number, not {scale}"));
+    }
+    let (pw, ph) = (
+        f64::from(width) * f64::from(scale),
+        f64::from(height) * f64::from(scale),
+    );
+    if pw < 1.0 || ph < 1.0 {
+        return Err(format!("{width}x{height} at {scale} is less than a pixel"));
+    }
+    if pw * ph > MAX_SNAPSHOT_PIXELS as f64 {
+        return Err(format!(
+            "{width}x{height} at {scale} is more than {MAX_SNAPSHOT_PIXELS} pixels"
+        ));
+    }
+    Ok((pw as u32, ph as u32))
+}
+
 pub fn snapshot(
     out: &std::path::Path,
     width: u32,
@@ -37,11 +62,14 @@ pub fn snapshot(
     // There is no system to follow offscreen: Auto draws light.
     st.dark = crate::settings::with(|s| s.appearance).is_dark(false);
     let mut clip = Clipboard::new();
-    let (pw, ph) = (
-        (width as f32 * scale) as u32,
-        (height as f32 * scale) as u32,
-    );
-    let mut buf = vec![0u32; (pw * ph) as usize];
+    let (pw, ph) = match snapshot_pixels(width, height, scale) {
+        Ok(size) => size,
+        Err(why) => {
+            eprintln!("quill: cannot draw a snapshot: {why}");
+            return;
+        }
+    };
+    let mut buf = vec![0u32; pw as usize * ph as usize];
     let find = |name: &str| {
         command_map::ALL
             .iter()
@@ -197,6 +225,18 @@ pub fn snapshot(
                 let sel = v.sel;
                 v.doc.commit(sel);
             }
+            // Edit > Customize Toolbar, with `edittoolbar:8` giving the
+            // toolbar that many rows to edit.
+            "edittoolbar" => {
+                st.begin_toolbar_edit();
+                if let Ok(n) = arg.parse::<usize>()
+                    && n > 0
+                {
+                    let row = crate::editable_toolbar::defaults()[0].clone();
+                    let n = n.min(crate::editable_toolbar::MAX_ROWS);
+                    st.editable_toolbar = Some(vec![row; n]);
+                }
+            }
             // Open the color palette, starting on a color as an HTML code
             // (palette:#336699), or its editor (editcolor:#336699).
             "palette" => {
@@ -314,5 +354,23 @@ pub fn snapshot(
     );
     if let Err(e) = crate::png::write(out, pw, ph, &buf) {
         eprintln!("quill: cannot write {}: {e}", out.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_sizes_are_checked_before_any_pixel_is_allocated() {
+        assert_eq!(snapshot_pixels(720, 820, 2.0), Ok((1440, 1640)));
+        assert!(snapshot_pixels(720, 820, 0.0).is_err());
+        assert!(snapshot_pixels(720, 820, -1.0).is_err());
+        assert!(snapshot_pixels(720, 820, f32::NAN).is_err());
+        assert!(snapshot_pixels(720, 820, f32::INFINITY).is_err());
+        assert!(snapshot_pixels(0, 820, 2.0).is_err());
+        assert!(snapshot_pixels(u32::MAX, u32::MAX, 1.0).is_err());
+        assert!(snapshot_pixels(100_000, 100_000, 2.0).is_err());
+        assert!(snapshot_pixels(5000, 5000, 2.0).is_ok());
     }
 }

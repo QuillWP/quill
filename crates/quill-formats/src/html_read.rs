@@ -1367,6 +1367,13 @@ impl<'a> Reader<'a> {
             _ => (w, h),
         };
         pic.size = (pic.size.0.clamp(20, 31_680), pic.size.1.clamp(20, 31_680));
+        pic.decorative = e.attr("role") == Some("presentation");
+        if !pic.decorative {
+            pic.description = e.attr("alt").unwrap_or_default().trim().to_string();
+        }
+        pic.caption = e.attr("title").unwrap_or_default().trim().to_string();
+        quill_core::limits::clip_picture_text(&mut pic.description);
+        quill_core::limits::clip_picture_text(&mut pic.caption);
         let id = self.doc.add_object(Object::Picture(pic));
         let space = self.space.take();
         let p = self.para(f);
@@ -1515,6 +1522,7 @@ impl<'a> Reader<'a> {
                     BorderLine::default()
                 };
                 cells.push(CellProps {
+                    pad: Default::default(),
                     width,
                     borders: Borders {
                         top: edge,
@@ -1564,6 +1572,7 @@ impl<'a> Reader<'a> {
                 indent: 0,
                 height: RowHeight::Auto,
                 align,
+                spacing: Default::default(),
             }));
             out.push(end);
         }
@@ -1741,6 +1750,7 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
     }
     r.doc.main.paras = paras;
     r.doc.styles.ensure_normal_character();
+    r.doc.move_picture_links();
     r.doc.forget_history();
     Ok((r.doc, r.report))
 }

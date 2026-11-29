@@ -1577,3 +1577,309 @@ fn save_as_offers_every_format_but_markdown_in_the_usual_order() {
         Some(Format::Markdown)
     );
 }
+
+/// A document whose picture has a description, a caption and a link.
+fn doc_with_described_picture() -> Document {
+    let mut doc = doc_with_picture();
+    let id = doc.main.paras[0].chp_of_char(7).object;
+    let Some(quill_core::Object::Picture(pic)) = doc.objects.get_mut(id as usize - 1) else {
+        panic!("the picture is an object");
+    };
+    pic.description = "A red dot & \"quote\"".to_string();
+    pic.caption = "Figure <1>".to_string();
+    pic.link = "https://example.org/a?b=1&c=2".to_string();
+    doc
+}
+
+#[test]
+fn a_pictures_script_link_is_not_written_to_html() {
+    for (link, kept) in [
+        ("javascript:alert(1)", false),
+        ("  JaVa\nScript:alert(1)", false),
+        ("data:text/html,<b>x</b>", false),
+        ("https://example.org/a", true),
+    ] {
+        let mut doc = doc_with_described_picture();
+        let id = doc.main.paras[0].chp_of_char(7).object;
+        if let Some(quill_core::Object::Picture(pic)) = doc.objects.get_mut(id as usize - 1) {
+            pic.link = link.to_string();
+        }
+        let file = String::from_utf8(html::write(&doc)).unwrap();
+        let clip = html::write_clipboard(&doc);
+        for out in [&file, &clip] {
+            assert_eq!(out.contains("<a href"), kept, "{link}: {out}");
+            assert!(out.contains("<img"), "{link}");
+            assert!(!out.to_ascii_lowercase().contains("script:"), "{link}");
+        }
+    }
+}
+
+fn picture_of(doc: &Document) -> quill_core::Picture {
+    let p = &doc.main.paras[0];
+    let at = p.text.find('\u{FFFC}').expect("a picture");
+    doc.picture(p.chp_of_char(at).object).unwrap().clone()
+}
+
+#[test]
+fn a_pictures_description_caption_and_link_survive_save_and_reopen() {
+    let doc = doc_with_described_picture();
+    let want = picture_of(&doc);
+    let native = super::native::read(&super::native::write(&doc, 0)).unwrap();
+    let docx = super::docx::read(&super::docx::write(&doc, 0)).unwrap();
+    let odt = super::odt_read::read(&super::odt::write(&doc, 0)).unwrap();
+    let rtf = super::rtf::read(&super::rtf::write(&doc)).unwrap();
+    let html = super::html_read::read_file(&super::html::write(&doc))
+        .unwrap()
+        .0;
+    // RTF keeps all three; HTML keeps the alt text and caption, and its
+    // link sits on the image as a link around it.
+    for (name, back) in [("rtf", &rtf), ("html", &html)] {
+        let pic = picture_of(back);
+        assert_eq!(pic.description, want.description, "{name}");
+        assert_eq!(pic.caption, want.caption, "{name}");
+    }
+    assert_eq!(picture_of(&rtf).link, want.link, "rtf link");
+    for (name, back) in [("qwp", native), ("docx", docx), ("odt", odt)] {
+        let pic = picture_of(&back);
+        assert_eq!(pic.description, want.description, "{name}");
+        assert_eq!(pic.caption, want.caption, "{name}");
+        assert_eq!(pic.link, want.link, "{name}");
+    }
+}
+
+#[test]
+fn a_pictures_description_keeps_its_line_breaks() {
+    let mut doc = doc_with_described_picture();
+    let id = doc.main.paras[0].chp_of_char(7).object;
+    let Some(quill_core::Object::Picture(pic)) = doc.objects.get_mut(id as usize - 1) else {
+        panic!("the picture is an object");
+    };
+    pic.description = "A chart of sales.\nNorth rose; south fell.\n\nSee table 2.".to_string();
+    let want = pic.description.clone();
+    let backs = [
+        (
+            "qwp",
+            super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "odt",
+            super::odt_read::read(&super::odt::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+        (
+            "html",
+            super::html_read::read_file(&super::html::write(&doc))
+                .unwrap()
+                .0,
+        ),
+    ];
+    for (name, back) in &backs {
+        assert_eq!(picture_of(back).description, want, "{name}");
+    }
+}
+
+#[test]
+fn a_decorative_picture_survives_qwp_and_docx_and_has_no_description() {
+    let mut doc = doc_with_described_picture();
+    let id = doc.main.paras[0].chp_of_char(7).object;
+    let Some(quill_core::Object::Picture(pic)) = doc.objects.get_mut(id as usize - 1) else {
+        panic!("the picture is an object");
+    };
+    pic.decorative = true;
+    pic.description.clear();
+    for back in [
+        super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+    ] {
+        let pic = picture_of(&back);
+        assert!(pic.decorative);
+        assert!(pic.description.is_empty());
+    }
+}
+
+#[test]
+fn html_gets_the_alt_text_title_and_link_of_a_picture() {
+    let doc = doc_with_described_picture();
+    let html = String::from_utf8(super::html::write(&doc)).unwrap();
+    assert!(html.contains("alt=\"A red dot &amp; &quot;quote&quot;\""));
+    assert!(html.contains("title=\"Figure &lt;1&gt;\""));
+    assert!(html.contains("<a href=\"https://example.org/a?b=1&amp;c=2\"><img "));
+    let back = super::html_read::read_file(html.as_bytes()).unwrap().0;
+    let pic = picture_of(&back);
+    assert_eq!(pic.description, "A red dot & \"quote\"");
+    assert_eq!(pic.caption, "Figure <1>");
+}
+
+#[test]
+fn too_long_picture_text_is_cut_when_a_file_is_read() {
+    let mut doc = doc_with_described_picture();
+    let id = doc.main.paras[0].chp_of_char(7).object;
+    let Some(quill_core::Object::Picture(pic)) = doc.objects.get_mut(id as usize - 1) else {
+        panic!("the picture is an object");
+    };
+    pic.description = "x".repeat(5_000);
+    let back = super::native::read(&super::native::write(&doc, 0)).unwrap();
+    assert_eq!(
+        picture_of(&back).description.chars().count(),
+        quill_core::limits::MAX_PICTURE_TEXT
+    );
+}
+
+#[test]
+fn a_picture_inside_linked_text_keeps_the_link_on_the_picture() {
+    let mut doc = doc_with_picture();
+    let link = quill_core::link::intern(quill_core::Link::new("https://example.org/page"));
+    // The picture is one object character, three bytes at offset 7.
+    doc.main.paras[0].format_range(7, 10, &mut |c| c.link = link);
+    for (name, back) in [
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+        (
+            "html",
+            super::html_read::read_file(&super::html::write(&doc))
+                .unwrap()
+                .0,
+        ),
+    ] {
+        let p = &back.main.paras[0];
+        let at = p.text.find('\u{FFFC}').expect("a picture");
+        let pic = back.picture(p.chp_of_char(at).object).unwrap();
+        assert_eq!(pic.link, "https://example.org/page", "{name}");
+        assert_eq!(p.chp_of_char(at).link, 0, "{name}: the text link is gone");
+    }
+}
+
+#[test]
+fn table_padding_and_spacing_survive_qwp_and_docx() {
+    use quill_core::table::{row_at, row_props};
+    let mut doc = text::from_plain_text("Intro\nEnd");
+    doc.insert_table(StoryId::Main, Position::new(1, 0), 2, 2, 3000);
+    let rows = quill_core::table::table_rows(&doc.main.paras, 1);
+    assert_eq!(rows.len(), 2);
+    // Both rows: padding above and below the text; room above the table on
+    // its first row and below it on its last; one cell with its own padding.
+    for (n, row) in rows.iter().enumerate() {
+        let mut p = row_props(&doc.main.paras, row, 8640);
+        p.spacing.pad_top = 40;
+        p.spacing.pad_bottom = 60;
+        if n == 0 {
+            p.spacing.before = 240;
+            p.cells[1].pad.left = Some(300);
+            p.cells[1].pad.top = Some(0);
+        } else {
+            p.spacing.after = 360;
+        }
+        doc.set_row(StoryId::Main, row.end, p);
+    }
+    let check = |back: &Document, name: &str| {
+        let paras = &back.main.paras;
+        let first = row_at(paras, 1).unwrap();
+        let second = row_at(paras, first.end + 1).unwrap();
+        let a = row_props(paras, &first, 8640);
+        let b = row_props(paras, &second, 8640);
+        assert_eq!(
+            (a.spacing.pad_top, a.spacing.pad_bottom),
+            (40, 60),
+            "{name}"
+        );
+        assert_eq!((a.spacing.before, a.spacing.after), (240, 0), "{name}");
+        assert_eq!((b.spacing.before, b.spacing.after), (0, 360), "{name}");
+        assert_eq!(a.cells[0].pad, quill_core::CellPad::default(), "{name}");
+        assert_eq!(a.cells[1].pad.left, Some(300), "{name}");
+        assert_eq!(a.cells[1].pad.top, Some(0), "{name}");
+        assert_eq!(a.cells[1].pad.right, None, "{name}");
+        // The sides a cell does not set follow the table.
+        let used = a.padding(1);
+        assert_eq!((used.left, used.top, used.bottom), (300, 0, 60), "{name}");
+    };
+    check(
+        &super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        "qwp",
+    );
+    check(
+        &super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        "docx",
+    );
+    let rtf = super::rtf::write(&doc);
+    assert!(String::from_utf8_lossy(&rtf).contains("\\trpaddt40\\trpaddft3\\trpaddb60\\trpaddfb3"));
+    check(&super::rtf::read(&rtf).unwrap(), "rtf");
+    // ODT carries the padding of each cell, not the room round the table
+    // (its tables have no table style yet).
+    let odt = super::odt_read::read(&super::odt::write(&doc, 0)).unwrap();
+    let paras = &odt.main.paras;
+    let first = quill_core::table::row_at(paras, 1).unwrap();
+    let a = quill_core::table::row_props(paras, &first, 8640);
+    let used = a.padding(1);
+    assert_eq!((used.left, used.top, used.bottom), (300, 0, 60), "odt");
+    assert_eq!(a.padding(0).top, 40, "odt");
+}
+
+#[test]
+fn a_nested_list_keeps_its_levels_through_every_format() {
+    use quill_core::tools::{bullet, is_list_item, list_level, numbered};
+    let mut doc = text::from_plain_text("item 1\nitem 2\nitem 3\nitem 3a\nitem 3b\nafter");
+    bullet(&mut doc, StoryId::Main, 0, 4);
+    numbered(&mut doc, StoryId::Main, 3, 4);
+    let want: Vec<(String, i32)> = doc.main.paras[..5]
+        .iter()
+        .map(|p| (p.text.clone(), list_level(p)))
+        .collect();
+    assert_eq!(want[3], ("1.\titem 3a".to_string(), 2));
+    let backs = [
+        (
+            "qwp",
+            super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "odt",
+            super::odt_read::read(&super::odt::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+    ];
+    for (name, back) in &backs {
+        let got: Vec<(String, i32)> = back.main.paras[..5]
+            .iter()
+            .map(|p| (p.text.clone(), list_level(p)))
+            .collect();
+        assert_eq!(got, want, "{name}");
+        assert!(
+            back.main.paras[..5].iter().all(|p| is_list_item(back, p)),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_at_once_not_waited_on() {
+    let dir = std::env::temp_dir().join(format!("quill-pipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pipe = dir.join("data.txt");
+    let _ = std::fs::remove_file(&pipe);
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: mkfifo with a valid, NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    // With no writer, a blocking open would wait here for ever.
+    let started = std::time::Instant::now();
+    let error = super::open_regular_file(&pipe).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(super::read_file_with_limit(&pipe, 1024).is_err());
+    assert!(super::load(&pipe).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // A regular file opens and reads as before.
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, "hello").unwrap();
+    assert_eq!(super::read_file_with_limit(&file, 1024).unwrap(), b"hello");
+    let _ = std::fs::remove_dir_all(&dir);
+}

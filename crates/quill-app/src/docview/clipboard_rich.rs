@@ -153,6 +153,11 @@ impl RichContent {
         let mut character_ids = BTreeSet::new();
         each_para(&mut fragment, &mut |p| {
             used.insert(p.pap.style);
+            // The style a list item goes back to when its list ends comes
+            // along too, so it means the same style here.
+            if p.pap.list_back != 0 {
+                used.insert(p.pap.list_back);
+            }
             for c in p.runs.iter().map(|r| &r.chp).chain([&p.mark_chp]) {
                 character_ids.insert(c.character_style);
             }
@@ -198,6 +203,7 @@ impl RichContent {
         }
         each_para(&mut fragment, &mut |p| {
             p.pap.style = styles.get(&p.pap.style).copied().unwrap_or(0);
+            p.pap.list_back = styles.get(&p.pap.list_back).copied().unwrap_or(0);
             let mut remap = |c: &mut CharProps| {
                 font(c);
                 c.character_style = characters.get(&c.character_style).copied().unwrap_or(0);
@@ -498,6 +504,36 @@ mod tests {
         assert_eq!(
             rich.resolve_missing_fonts("Georgia", |_| true, |_, _| panic!("installed font")),
             Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_pasted_list_item_goes_back_to_the_same_style_in_the_other_document() {
+        let mut source = Document::new();
+        let pap = source.main.paras[0].pap.clone();
+        let chp = source.main.paras[0].chp_at(0);
+        let quote = source.add_style("Quote", 0, None, pap.clone(), chp);
+        source.main.paras[0].insert(0, "item", chp);
+        source.apply_style(StoryId::Main, 0, 0, quote);
+        quill_core::tools::bullet(&mut source, StoryId::Main, 0, 0);
+        assert_eq!(source.main.paras[0].pap.list_back, quote);
+        let fragment = source.copy(
+            StoryId::Main,
+            Position::new(0, 0),
+            Position::new(0, source.main.paras[0].len()),
+        );
+        let rich = RichContent::new(&source, fragment);
+        // The other document has a style of its own at Quote's number.
+        let mut target = Document::new();
+        let other = target.add_style("Other", 0, None, pap, chp);
+        assert_eq!(other, quote);
+        target.begin("Paste", Selection::default());
+        let pasted = rich.prepare(&mut target);
+        let back = pasted.paras[0].pap.list_back;
+        assert_eq!(target.styles.get(back).name, "Quote");
+        assert_eq!(
+            target.styles.get(pasted.paras[0].pap.style).name,
+            "List Item"
         );
     }
 

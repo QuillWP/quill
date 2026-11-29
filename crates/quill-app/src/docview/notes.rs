@@ -308,6 +308,7 @@ impl DocView {
                 false,
                 w,
                 &self.doc.objects,
+                &self.caption_look,
                 self.ligatures(),
             );
             y += l.height;

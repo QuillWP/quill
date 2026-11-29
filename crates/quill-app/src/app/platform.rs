@@ -94,16 +94,8 @@ impl App {
             return;
         };
         // A row chosen in a list, or a double-click on one.
-        if let Some((row, double, _)) = choice
-            && let Some(item) = dialog.items.iter().find(|item| item.id == id)
-            && let crate::dialog::Kind::List { double: button, .. } = &item.kind
-        {
-            let button = *button;
-            dialog.select_row(id, row);
-            let outcome = match button {
-                Some(button) if double => Outcome::Button(button),
-                _ => Outcome::Changed(id),
-            };
+        if let Some(outcome) = crate::mac_dialog::NativeDialog::list_outcome(dialog, id, choice) {
+            native.apply_to_model(dialog, id, None);
             w.st.dialog_outcome(outcome, clip);
             w.window.request_redraw();
             return;

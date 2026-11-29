@@ -49,17 +49,18 @@ impl ApplicationPreferences {
         let top = self.state.dialogs.last().map(|(_, d)| d);
         let depth = self.state.dialogs.len();
         if !matches!((&self.native, top), (Some(n), Some(d)) if n.matches(depth, d)) {
-            // Changing the Show panel rebuilds the window; keep it where
+            // Changing the Settings category rebuilds the window; keep it where
             // the person moved it.
             let top_left = match (&self.native, top) {
                 (Some(native), Some(dialog)) => native.top_left_for(dialog),
                 _ => None,
             };
-            self.native = None;
-            if let Some(dialog) = top {
-                self.native =
-                    crate::mac_dialog::NativeDialog::show_standalone(depth, dialog, top_left);
-            }
+            // The new window is up before the old one goes, so there is no
+            // moment with no Settings window.
+            let next = top.and_then(|dialog| {
+                crate::mac_dialog::NativeDialog::show_standalone(depth, dialog, top_left)
+            });
+            self.native = next;
         }
         if let (Some(native), Some(dialog)) = (&mut self.native, top) {
             native.sync_from_model(dialog);
@@ -86,8 +87,15 @@ impl ApplicationPreferences {
             return;
         };
         dialog.inactive = false;
-        native.apply_to_model(dialog, id, choice);
-        let outcome = crate::mac_dialog::NativeDialog::outcome(dialog, id);
+        let outcome = if let Some(outcome) =
+            crate::mac_dialog::NativeDialog::list_outcome(dialog, id, choice)
+        {
+            native.apply_to_model(dialog, id, None);
+            outcome
+        } else {
+            native.apply_to_model(dialog, id, choice);
+            crate::mac_dialog::NativeDialog::outcome(dialog, id)
+        };
         self.state.dialog_outcome(outcome, clip);
     }
 }
@@ -124,7 +132,7 @@ mod tests {
             .last_mut()
             .unwrap()
             .1
-            .set_selected("panel", 2);
+            .select_row("panel", 2);
         preferences
             .state
             .dialog_outcome(Outcome::Changed("panel"), &mut clip);
@@ -157,7 +165,7 @@ mod tests {
     ) {
         let d = &mut preferences.state.dialogs.last_mut().unwrap().1;
         if id == "panel" {
-            d.set_selected(id, value.parse().unwrap());
+            d.select_row(id, value.parse().unwrap());
         } else {
             d.set_field(id, value);
         }

@@ -427,32 +427,23 @@ impl DocView {
         f: impl FnOnce(&mut Document, usize, usize),
     ) {
         let (first, last) = self.selected_paras();
-        let before: Vec<usize> = self.doc.main.paras[first..=last]
-            .iter()
-            .map(|p| p.len())
-            .collect();
+        let before = self.mark_lengths(self.sel);
         self.doc.begin(label, self.sel);
         f(&mut self.doc, first, last);
-        let paras = &self.doc.main.paras;
-        let shift = |p: Position| {
-            if p.para < first || p.para > last || p.para >= paras.len() {
-                return p;
-            }
-            let delta = paras[p.para].len() as isize - before[p.para - first] as isize;
-            let mut off = (p.offset as isize + delta).max(0) as usize;
-            off = off.min(paras[p.para].len());
-            while !paras[p.para].text.is_char_boundary(off) {
-                off -= 1;
-            }
-            Position::new(p.para, off)
-        };
-        let sel = Selection::new(shift(self.sel.anchor), shift(self.sel.focus));
+        let sel = self.after_marks_changed(self.sel, before);
         self.finish_edit(sel);
     }
 
     /// Insert > Bullet and the Toolbar's Bullet button.
     pub fn bullet(&mut self) {
         self.edit_paragraph_starts("Bullet", |doc, a, b| tools::bullet(doc, MAIN, a, b));
+    }
+
+    /// Insert > Numbered List.
+    pub fn numbered_list(&mut self) {
+        self.edit_paragraph_starts("Numbered List", |doc, a, b| {
+            tools::numbered(doc, MAIN, a, b)
+        });
     }
 
     /// Tools > Renumber. Without a selection it numbers the whole

@@ -1,8 +1,8 @@
 //! The standard toolbar: the row of buttons under the menu bar for files,
 //! editing, tools, inserting and views.
 //!
-//! The pictures are Quill's own: flat vector drawings on a 19 x 18 grid (a
-//! few borrowed from the old ribbon on 16 x 16; see `icon`), drawn at the
+//! The pictures are Quill's own: outline vectors on 19 x 18 and 16 x 16
+//! grids (see `icon`), drawn at the
 //! screen's full resolution. Buttons are flat too, with no frame; the one
 //! under the pointer and the one held down get a rounded backing.
 
@@ -24,14 +24,14 @@ pub fn thickness(vertical: bool) -> f32 {
 }
 
 /// Button pitch from one icon to the next.
-fn pitch() -> f32 {
+pub(crate) fn pitch() -> f32 {
     34.0
 }
-const ICON_W: u32 = 19;
-const ICON_H: u32 = 18;
+pub(crate) const ICON_W: u32 = 19;
+pub(crate) const ICON_H: u32 = 18;
 const OVERFLOW_W: f32 = 24.0;
 
-fn group_gap() -> f32 {
+pub(crate) fn group_gap() -> f32 {
     15.0
 }
 
@@ -55,7 +55,7 @@ const fn tool(name: &'static str, shapes: &'static str, cmd: Option<Cmd>) -> Too
     }
 }
 
-/// A picture drawn on the old ribbon's 16 x 16 grid.
+/// A picture drawn on the smaller 16 x 16 grid.
 const fn small(name: &'static str, shapes: &'static str, cmd: Option<Cmd>) -> Tool {
     Tool {
         name,
@@ -136,12 +136,15 @@ fn rects(at: Place) -> Vec<Rect> {
     let (horiz, vert) = padding();
     let (w, h) = (ICON_W as f32, ICON_H as f32);
     let mut d = horiz;
+    let mut new_group = false;
     LAYOUT
         .iter()
         .map(|&(_, group)| {
-            if group {
+            new_group |= group;
+            if new_group && d > horiz {
                 d += group_gap();
             }
+            new_group = false;
             let r = if at.vertical {
                 Rect::new(at.x + 1.0 + vert, at.y + d, w, h)
             } else {
@@ -166,7 +169,8 @@ pub fn hidden_slots(at: Place, length: f32) -> Vec<usize> {
     }
     let all = rects(at);
     if all
-        .last()
+        .iter()
+        .rfind(|r| r.w > 0.0)
         .is_none_or(|r| r.right() <= at.x + length - padding().0)
     {
         return Vec::new();
@@ -174,7 +178,7 @@ pub fn hidden_slots(at: Place, length: f32) -> Vec<usize> {
     let cutoff = at.x + length - padding().0 - OVERFLOW_W - 4.0;
     all.iter()
         .enumerate()
-        .filter_map(|(i, r)| (r.right() > cutoff).then_some(i))
+        .filter_map(|(i, r)| (r.w > 0.0 && r.right() > cutoff).then_some(i))
         .collect()
 }
 
@@ -190,26 +194,23 @@ pub fn overflow_rect(at: Place, length: f32) -> Option<Rect> {
     })
 }
 
-/// Button `i`'s picture and command: the original's own, or as Customize set it.
+/// Button `i`'s picture and command.
 pub fn slot(i: usize) -> (usize, Option<Cmd>) {
-    let custom = crate::settings::with(|s| {
-        s.toolbar_buttons
-            .iter()
-            .find(|(p, _, c)| *p == i && crate::commands::by_name(c).is_some())
-            .map(|(_, pic, c)| (*pic, crate::commands::by_name(c)))
-    });
-    let default = LAYOUT.get(i).map_or(0, |l| l.0);
-    let (picture, command) = custom.unwrap_or((default, TOOLS.get(default).and_then(|t| t.cmd)));
-    let command = command.filter(|cmd| *cmd != Cmd::RepaginateNow);
+    let picture = LAYOUT.get(i).map_or(0, |l| l.0);
+    let command = TOOLS
+        .get(picture)
+        .and_then(|t| t.cmd)
+        .filter(|cmd| *cmd != Cmd::RepaginateNow);
     (picture, command)
 }
 
-/// How many buttons there are.
-pub fn positions() -> usize {
-    LAYOUT.len()
+/// How many pictures there are to choose from.
+pub fn default_pictures() -> impl Iterator<Item = (&'static str, bool)> {
+    LAYOUT
+        .iter()
+        .map(|&(index, group)| (TOOLS[index].name, group))
 }
 
-/// How many pictures there are to choose from.
 pub fn pictures() -> usize {
     TOOLS.len()
 }
@@ -236,7 +237,7 @@ pub struct ToolState {
     pub show_marks: bool,
 }
 
-fn enabled(cmd: Option<Cmd>, s: &ToolState) -> bool {
+pub(crate) fn enabled(cmd: Option<Cmd>, s: &ToolState) -> bool {
     match cmd {
         None => false,
         Some(Cmd::Cut | Cmd::Copy) => s.has_selection,
@@ -292,6 +293,52 @@ fn backing(r: Rect) -> Rect {
     Rect::new(x, r.y - 4.0, pitch() - 4.0, r.h + 8.0)
 }
 
+/// One button drawn the way this toolbar draws it, for a row of the editable
+/// toolbar that copies its look. `cell` is the button's backing, as
+/// `backing` gives it; the picture sits in its middle.
+pub fn draw_button(
+    c: &mut Canvas,
+    label: &mut Label,
+    cell: Rect,
+    name: &str,
+    on: bool,
+    hot: bool,
+    live: bool,
+) {
+    let Some(pic) = TOOLS.iter().position(|t| t.name == name) else {
+        return;
+    };
+    if on {
+        canvas::round_rect(c, cell, 5.0, pressed_color());
+    } else if hot && live {
+        canvas::round_rect(c, cell, 5.0, hover_color());
+    }
+    let r = Rect::new(
+        cell.x + (cell.w - ICON_W as f32) / 2.0,
+        cell.y + 4.0,
+        ICON_W as f32,
+        ICON_H as f32,
+    );
+    let alpha = if live { 255 } else { c.faded() };
+    with_icons(c.scale, |images| {
+        let Some(im) = images.get(pic) else {
+            return;
+        };
+        let t = &TOOLS[pic];
+        let k = fit(t);
+        let x = r.x + (r.w - t.grid.0 as f32 * k) / 2.0;
+        let old = c.zoom(k);
+        icon::paint(c, label, im, x / k, r.y / k, alpha, background());
+        c.set_scale(old);
+    });
+}
+
+/// The backing of the button whose picture is at `x`, `y`: what
+/// `draw_button` takes.
+pub fn cell_at(x: f32, y: f32) -> Rect {
+    backing(Rect::new(x, y, ICON_W as f32, ICON_H as f32))
+}
+
 /// Where a click counts for the button with icon `r`: its share of the
 /// bar's length, across the bar's whole thickness.
 fn cell(at: Place, r: Rect) -> Rect {
@@ -343,8 +390,12 @@ pub fn draw(
         Rect::new(at.x, at.y, length, thickness(false))
     });
     let button_rects = rects(at);
-    for (i, r) in button_rects.iter().enumerate().skip(1) {
-        if !LAYOUT[i].1 {
+    let mut previous = None;
+    for r in button_rects.iter().filter(|r| r.w > 0.0) {
+        let lead = if at.vertical { r.y } else { r.x };
+        let separated = previous.is_some_and(|last| lead - last > pitch() + 0.5);
+        previous = Some(lead);
+        if !separated {
             continue;
         }
         if at.vertical {
@@ -448,169 +499,150 @@ pub fn command(i: usize) -> Option<Cmd> {
 // The pictures, one shape per line (see `icon`).
 
 const NEW_S: &str = "
-    poly W k 4 1 11 1 15 5 15 16 4 16
-    line k 11 1 11 5 15 5
+    poly - k/1.25 4 1.5 10.5 1.5 15 6 15 15.5 4 15.5
+    line k/1.25 10.5 2 10.5 6 14.5 6
 ";
 const OPEN_S: &str = "
-    poly y k 2 3 7 3 9 5 16 5 16 15 2 15
-    poly Y k 2 15 4.5 8 18 8 16 15
+    line k/1.25 2 14.5 2 3.5 7 3.5 9 5.5 15 5.5 15 8
+    poly - k/1.25 2 14.5 4.5 8 17 8 15 14.5
 ";
 const SAVE_S: &str = "
-    rrect B - 2 1 16 16 2
-    rect W 5 1 12 5
-    rect B 10 2 11 4
-    rrect W - 5 9 13 16 1
-    line s 7 11 11 11
-    line s 7 13 11 13
+    poly - k/1.25 3 2 13.5 2 16 4.5 16 15.5 3 15.5
+    line k/1.25 6 2 6 6 12 6 12 2
+    line k/1.25 6 15 6 9.5 13 9.5 13 15
 ";
 const PRINT_S: &str = "
-    rrect W k 5 1 13 6 0.5
-    rrect s - 2 5 16 12 2
-    rrect W k 5 10 13 16 0.5
-    line s 7 13 11 13
-    dot G 14 7 0.8
+    line k/1.25 5.5 6 5.5 2 13.5 2 13.5 6
+    rrect - k/1.25 2 6 17 12 1.5
+    rrect L k/1.25 5.5 10 13.5 15.5 0.5
+    dot k 14 8 0.75
 ";
 const CUT_S: &str = "
-    line k 6.8 11.6 12.5 1.5
-    line k 11.2 11.6 5.5 1.5
-    ring R 5 13.5 2.3 2.3
-    ring R 13 13.5 2.3 2.3
+    line k/1.25 6.8 11.6 12.5 2
+    line k/1.25 11.2 11.6 5.5 2
+    ring k/1.25 5.5 13.5 2.25 2.25
+    ring k/1.25 12.5 13.5 2.25 2.25
 ";
 const COPY_S: &str = "
-    rrect W k 3 1 11 12 1
-    rrect W k 7 5 15 16 1
-    line s 9 9 13 9
-    line s 9 11 13 11
-    line s 9 13 12 13
+    rrect - k/1.25 3 2 12 12.5 1.3
+    rrect L k/1.25 7 5.5 16 16 1.3
 ";
 const PASTE_S: &str = "
-    rrect Y k 3 3 15 16 1.5
-    rect W 5 6 13 14
-    line s 7 9 11 9
-    line s 7 11 11 11
-    rrect s - 6 1 12 4 1
+    rrect - k/1.25 4 4 15 16 1.2
+    rrect L k/1.25 6.5 2 12.5 5.5 1
+    line k/1.25 7 9 12 9
+    line k/1.25 7 12 12 12
 ";
 const UNDO_S: &str = "
-    line k 5 7 11 7
-    arc k 11 11 4 270 450
-    line k 11 15 6 15
-    poly k - 1.5 7 6 3.5 6 10.5
+    line k/1.25 3 6.5 11 6.5
+    curve k/1.25 11 6.5 16 6.5 16 10.5
+    curve k/1.25 16 10.5 16 14.5 11 14.5
+    line k/1.25 11 14.5 7 14.5
+    line k/1.25 7 2.5 3 6.5 7 10.5
 ";
 const BULLET_S: &str = "
-    dot B 4 4 1.5
-    dot B 4 9 1.5
-    dot B 4 14 1.5
-    line k 8 4 16 4
-    line k 8 9 16 9
-    line k 8 14 16 14
+    dot k 4 4 1.15
+    dot k 4 9 1.15
+    dot k 4 14 1.15
+    line k/1.25 8 4 16 4
+    line k/1.25 8 9 16 9
+    line k/1.25 8 14 16 14
 ";
 const UNNEST_S: &str = "
-    line k 2 2 16 2
-    line k 9 6 16 6
-    line k 9 10 16 10
-    line k 2 14 16 14
-    poly B - 1.5 8 6.5 4.5 6.5 11.5
+    line k/1.25 2.5 3 15.5 3
+    line k/1.25 9 7 15.5 7
+    line k/1.25 9 11 15.5 11
+    line k/1.25 2.5 15 15.5 15
+    line k/1.25 6.5 6.5 3 9 6.5 11.5
 ";
 const NEST_S: &str = "
-    line k 2 2 16 2
-    line k 9 6 16 6
-    line k 9 10 16 10
-    line k 2 14 16 14
-    poly B - 6.5 8 1.5 4.5 1.5 11.5
+    line k/1.25 2.5 3 15.5 3
+    line k/1.25 9 7 15.5 7
+    line k/1.25 9 11 15.5 11
+    line k/1.25 2.5 15 15.5 15
+    line k/1.25 3 6.5 6.5 9 3 11.5
 ";
 const SPELLING_S: &str = "
     text k Helvetica 7 1 1.5 7.5 ABC
-    line G/1.5 5 12 8 15 14 9
+    line k/1.25 5 12 8 15 14 9
 ";
 const CHANGE_CASE_S: &str = "
     text k Helvetica 13 0 1 14 A
-    text B Helvetica 10 0 10 14 a
+    text k Helvetica 10 0 10 14 a
 ";
 const BORDER_S: &str = "
-    dash s 2 2 16 2 1 1
-    dash s 2 2 2 15 1 1
-    dash s 16 2 16 15 1 1
-    dash s 9 4 9 14 1 1
-    dash s 4 9 14 9 1 1
-    line B/2 2 16 16 16
+    rrect - k/1.25 3 3 15 15 0.8
+    dash k 9 4 9 14 1 1
+    dash k 4 9 14 9 1 1
 ";
 const UP_S: &str = "
     text k Helvetica 13 1 1 15 A
-    poly B - 11.5 7 18.5 7 15 2.5
+    poly k - 11.5 7 18.5 7 15 2.5
 ";
 const DOWN_S: &str = "
     text k Helvetica 10 1 2 15 A
-    poly B - 11.5 10 18.5 10 15 14.5
+    poly k - 11.5 10 18.5 10 15 14.5
 ";
 const REPLACE_S: &str = "
     text k Helvetica 9 1 1 8 A
-    text B Helvetica 9 1 11.5 16 B
+    text k Helvetica 9 1 11.5 16 B
     line k 4 10 4 13 8 13
     poly k - 8 10.5 10.5 13 8 15.5
 ";
 const PAGE_BREAK_S: &str = "
-    rect W 5 0 13 4
-    line k 4 0 4 5 14 5 14 0
-    dash B 2 8 16 8 2 1
-    rect W 5 12 13 17
-    line k 4 17 4 11 14 11 14 17
+    line k/1.25 5 2 5 5 14 5 14 2
+    dash k 2.5 8.5 16.5 8.5 2 1
+    line k/1.25 5 15.5 5 12 14 12 14 15.5
 ";
 const NORMAL_VIEW_S: &str = "
-    line k 2 3 16 3
-    line k 2 6 16 6
-    line k 2 9 11 9
-    dash s 2 12 16 12 2 1
-    line k 2 15 16 15
+    line k/1.25 3 3.5 15.5 3.5
+    line k/1.25 3 7 12.5 7
+    line k/1.25 3 10.5 15.5 10.5
+    line k/1.25 3 14 10.5 14
 ";
 const PAGE_LAYOUT_S: &str = "
-    rrect W k 3 1 15 16 1
-    line s 6 4 12 4
-    line s 6 7 12 7
-    line s 6 10 12 10
-    line s 6 13 10 13
+    rrect - k/1.25 3.5 2 15 15.5 1
+    line k/1.25 6.5 5.5 12 5.5
+    line k/1.25 6.5 9 12 9
+    line k/1.25 6.5 12 10 12
 ";
 const PRINT_PREVIEW_S: &str = "
-    rrect W k 2 1 12 15 1
-    line s 5 4 9 4
-    line s 5 7 9 7
-    dot W 12 11 3.5
-    ring B 12 11 3.2 3.2
-    line B/1.5 14.5 13.5 17 16
+    rrect - k/1.25 2.5 2 12 14.5 1
+    line k/1.25 5 5.5 9.5 5.5
+    line k/1.25 5 8 8 8
+    dot L 12.5 11.5 3.6
+    ring k/1.25 12.5 11.5 3 3
+    line k/1.25 14.75 13.75 17 16
 ";
-// These four came from the old ribbon and are on its 16 x 16 grid.
+// Table and picture use a 16 x 16 grid.
 const TABLE_S: &str = "
-    rrect W k 2 2 14 14 1
-    rect b 3 3 13 5
-    line k 2 6 14 6
-    line k 2 10 14 10
-    line k 8 2 8 14
+    rrect - k/1.25 2 2 13 13 1
+    line k/1.25 2 5.5 13 5.5
+    line k/1.25 2 9.5 13 9.5
+    line k/1.25 7.5 2 7.5 13
 ";
 const PICTURE_S: &str = "
-    rrect W k 2 3 14 13 1
-    poly G - 2.5 12.5 7 7 10 10.5 11.5 9 13.5 12.5
-    dot Y 11 6 1.3
+    rrect - k/1.25 2 2.5 13 12.5 1
+    line k/1.25 2.5 11 6.25 7 9 10 10.5 8.5 13 11
+    dot k 10 5.5 0.9
 ";
 // Two chain links, joined.
 const LINK_S: &str = "
-    rrect - k/1.5 1.5 6 10.5 12 3
-    rrect - B/1.5 8.5 6 17.5 12 3
+    rrect - k/1.25 2 5.75 10 11.75 3
+    rrect - k/1.25 8.5 5.75 16.5 11.75 3
 ";
 // The same links pulled apart.
 const UNLINK_S: &str = "
-    rrect - k/1.5 1 6 8 12 3
-    rrect - B/1.5 11 6 18 12 3
-    line R 9.5 2 9.5 4
-    line R 6.5 2.5 7.5 4
-    line R 12.5 2.5 11.5 4
-    line R 9.5 14 9.5 16
-    line R 6.5 15.5 7.5 14
-    line R 12.5 15.5 11.5 14
+    rrect - k/1.25 2 5.75 7.5 11.75 2.5
+    rrect - k/1.25 11 5.75 16.5 11.75 2.5
+    line k/1.25 8 5 7 3
+    line k/1.25 10.5 12.5 11.5 14.5
 ";
 const MARKS_S: &str = "
     dot k 6 5.5 2.6
-    line k 8 3 8 14
-    line k 11 3 11 14
-    line k 6 3 12 3
+    line k/1.25 8 3 8 13
+    line k/1.25 11 3 11 13
+    line k/1.25 6 3 12 3
 ";
 const OVERFLOW_S: &str = "
     line k/1.5 4 6 8 10 12 6
@@ -650,17 +682,6 @@ mod tests {
                 "Print Preview",
             ]
         );
-    }
-
-    #[test]
-    fn unknown_commands_use_the_default() {
-        let original = crate::settings::get();
-        crate::settings::update(|s| {
-            s.toolbar_buttons = vec![(8, 0, "UnknownCommand".into())];
-        });
-        assert!(crate::commands::by_name("UnknownCommand").is_none());
-        assert_eq!(slot(8), (11, Some(Cmd::Spelling)));
-        crate::settings::update(|s| *s = original);
     }
 
     #[test]

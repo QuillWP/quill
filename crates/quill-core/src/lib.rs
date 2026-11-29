@@ -31,8 +31,8 @@ pub use link::Link;
 pub use para::{Mark, Paragraph, Run};
 pub use picture::{Crop, ImageFormat, Object, Picture};
 pub use props::{
-    Align, CellProps, CharProps, Frame, FrameH, FrameRel, FrameV, LineSpacing, ParaProps, Rgb,
-    RowHeight, RowProps, Script, ScriptSizes, TABLE_GAP, TabAlign, TabLeader, TabStop, Twips,
+    Align, CellPad, CellProps, CharProps, Frame, FrameH, FrameRel, FrameV, LineSpacing, ParaProps,
+    Rgb, RowHeight, RowProps, Script, ScriptSizes, TABLE_GAP, TabAlign, TabLeader, TabStop, Twips,
     Underline, VMerge,
 };
 pub use story::{Position, Selection, Story};

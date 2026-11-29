@@ -1700,6 +1700,7 @@ impl Reader {
                 indent: 0,
                 height: RowHeight::Auto,
                 align: Align::Left,
+                spacing: Default::default(),
             }));
             out.push(end);
         }

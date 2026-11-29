@@ -233,18 +233,8 @@ pub fn editor(view: &DocView, fonts: &[quill_layout::FontFamilyInfo], id: Option
     let mut families = fonts.to_vec();
     if let Some(font) = spec.font {
         let name = view.doc.font_name(font).to_string();
-        if !families.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
-            families.insert(
-                0,
-                quill_layout::FontFamilyInfo {
-                    name,
-                    draws_name: false,
-                    variants: vec![quill_layout::FontVariant {
-                        bold: false,
-                        italic: false,
-                    }],
-                },
-            );
+        if !families.iter().any(|f| f.has_font(&name)) {
+            families.insert(0, quill_layout::FontFamilyInfo::missing(&name));
         }
     }
     let mut d = crate::find_dialog::character_spec(view, &families, &spec);

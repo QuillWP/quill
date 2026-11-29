@@ -298,12 +298,12 @@ fn apply_to_cells(
     for row in &ts.rows {
         let mut p = quill_core::table::row_props(&view.doc.main.paras, row, tw);
         let n = p.cells.len();
-        for k in ts.from.min(n - 1)..=ts.to.min(n - 1) {
+        for cell in &mut p.cells[ts.from.min(n - 1)..=ts.to.min(n - 1)] {
             if borders_changed {
-                p.cells[k].borders = b;
+                cell.borders = b;
             }
             if shading_changed {
-                p.cells[k].shading_color = shading_color;
+                cell.shading_color = shading_color;
             }
         }
         view.doc.set_row(quill_core::StoryId::Main, row.end, p);

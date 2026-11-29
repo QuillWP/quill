@@ -283,6 +283,7 @@ impl DocView {
 
     pub(super) fn finish_edit(&mut self, sel: Selection) {
         self.status = None;
+        let sel = self.renumber_list_near(sel);
         self.note_edit(sel.focus);
         self.sel = sel;
         self.doc.commit(sel);
@@ -535,7 +536,10 @@ impl DocView {
             PictureProperties if self.selected_picture().is_some() => {
                 return Effect::Dialog(DialogId::Picture);
             }
-            PictureProperties => {}
+            PictureMetadata if self.selected_picture().is_some() => {
+                return Effect::Dialog(DialogId::PictureMetadata);
+            }
+            PictureProperties | PictureMetadata => {}
             CropInPlace => self.crop_in_place(true),
             ResizeInPlace => self.crop_in_place(false),
             ReplaceFonts => return Effect::ReplaceFonts,
@@ -601,6 +605,9 @@ impl DocView {
                 self.type_text_raw(&t);
             }
             Bullet => self.bullet(),
+            NumberedList => self.numbered_list(),
+            ListToNumbered => self.convert_list_here(true),
+            ListToBulleted => self.convert_list_here(false),
             Uppercase => self.change_case(quill_core::tools::Case::Upper),
             Lowercase => self.change_case(quill_core::tools::Case::Lower),
             TitleCase => self.change_case(quill_core::tools::Case::Title),
@@ -727,7 +734,7 @@ impl DocView {
                 self.typing_chp = None;
                 self.finish_edit(Selection::caret(Position::new(0, 0)));
             }
-            NewParagraph if self.on_empty_list_item() => self.end_list_here(),
+            NewParagraph if self.on_empty_list_item() => self.leave_list_item(),
             NewParagraph if self.on_empty_quote() => self.leave_quote_here(),
             NewParagraph => {
                 self.doc.begin_typing(self.sel);
@@ -826,6 +833,9 @@ impl DocView {
                         .format_sections(at.para, at.para, |s| s.start = start);
                 }
                 self.finish_edit(Selection::caret(at));
+            }
+            Tab | PrevCell if self.list_level_key(cmd == Tab) => {
+                self.change_list_level_here(cmd == Tab);
             }
             Tab | PrevCell if self.doc.main.paras[focus.para].pap.in_table => {
                 self.next_cell(cmd == PrevCell);
@@ -1575,7 +1585,9 @@ impl DocView {
             if edge == 0 {
                 p.indent = start.indent + dx;
             } else if let Some(c) = p.cells.get_mut(edge - 1) {
-                c.width = (start.cells[edge - 1].width + dx).max(p.gap + 72);
+                c.width = (start.cells[edge - 1].width + dx)
+                    .max(quill_core::props::MIN_CELL_WIDTH)
+                    .max(p.gap + quill_core::props::MIN_CELL_TEXT);
             }
             self.doc.set_row(MAIN, *end, p);
         }

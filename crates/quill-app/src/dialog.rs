@@ -4,7 +4,7 @@
 
 use crate::canvas::{Canvas, Label, Rect, color, round_rect};
 use crate::menu::{self, Item as MenuItem, Menu, OpenMenu};
-use quill_layout::{FontFamilyInfo, FontVariant};
+use quill_layout::FontFamilyInfo;
 
 const SIZE: f32 = 12.0;
 const MODERN_FONT: &str = quill_layout::fonts::UI_FONT;
@@ -14,6 +14,49 @@ fn modern_box(c: &mut Canvas, r: Rect, radius: f32, border: u32, fill: u32) {
     let hair = c.hair();
     let inner = r.inset(hair);
     round_rect(c, inner, (radius - hair).max(1.0), fill);
+}
+
+/// Draw a push button as the dialogs do: rounded, light, with the label
+/// centered; the default button is blue with white text.
+pub fn draw_push_button(
+    c: &mut Canvas,
+    label: &mut Label,
+    r: Rect,
+    text: &str,
+    default: bool,
+    pressed: bool,
+    enabled: bool,
+) {
+    let fill = if default {
+        if pressed { 0x0869D4 } else { 0x0A84FF }
+    } else if pressed {
+        0xD1D1D1
+    } else {
+        0xF7F7F7
+    };
+    if default {
+        round_rect(c, r, 5.0, fill);
+    } else {
+        modern_box(c, r, 5.0, 0xB6B6B6, fill);
+    }
+    let text_color = if default {
+        color::WHITE
+    } else if enabled {
+        0x202020
+    } else {
+        0x8A8A8A
+    };
+    let w = label.width(MODERN_FONT, SIZE, false, text);
+    label.draw(
+        c,
+        MODERN_FONT,
+        SIZE,
+        false,
+        r.x + (r.w - w) / 2.0,
+        r.y + 14.5,
+        text,
+        text_color,
+    );
 }
 
 /// Size of an on/off switch and of the row that holds one.
@@ -95,11 +138,14 @@ pub enum Kind {
         to: u32,
     },
     /// A scrolling list of rows, one chosen. A double-click on a row presses
-    /// button `double`, when there is one.
+    /// button `double`, when there is one. A tall list has two lines a row,
+    /// the name and then a detail line, split at the row's newline, with the
+    /// file or folder in `icons` giving each row its icon on the Mac.
     List {
         rows: Vec<String>,
         state: crate::listbox::ListBox,
         double: Option<&'static str>,
+        icons: Vec<std::path::PathBuf>,
     },
 }
 
@@ -114,6 +160,19 @@ pub struct Item {
     pub hidden: bool,
     /// A static label can remain visible while showing that it is overridden.
     pub struck: bool,
+    /// Static text drawn as a heading.
+    pub heading: Option<Heading>,
+    /// A field that wraps long text onto further lines, as tall as its
+    /// rectangle. Return still presses the default button.
+    pub wrapped: bool,
+}
+
+/// The two heading sizes for static text: a page's title and the title of
+/// a section on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heading {
+    Title,
+    Section,
 }
 
 impl Item {
@@ -126,6 +185,8 @@ impl Item {
             enabled: true,
             hidden: false,
             struck: false,
+            heading: None,
+            wrapped: false,
         }
     }
 
@@ -202,20 +263,17 @@ pub fn draw_popout_panel(c: &mut Canvas, label: &mut Label, panel: Rect, p: &Pop
         );
         if !it.label.is_empty() {
             if it.framed {
-                modern_box(c, r, 5.0, 0xB5B5B5, 0xF4F4F4);
+                // OK is the default button, in the accent color.
+                draw_push_button(c, label, r, it.label, it.id == "ok", false, it.enabled);
+                continue;
             }
             let ink = if it.enabled { 0x202020 } else { 0xA0A0A0 };
-            let w = label.width(MODERN_FONT, SIZE, false, it.label);
             label.draw(
                 c,
                 MODERN_FONT,
                 SIZE,
                 false,
-                if it.framed {
-                    r.x + (r.w - w) / 2.0
-                } else {
-                    r.x
-                },
+                r.x,
                 r.y + r.h / 2.0 + 4.5,
                 it.label,
                 ink,
@@ -274,12 +332,15 @@ pub struct Dialog {
     /// The Tab key visits the text fields in the order they were added,
     /// rather than the system's reading order by position.
     pub tab_in_order: bool,
+    /// What the text fields held when the dialog opened (see `mark_shown`).
+    shown: Vec<(&'static str, String)>,
 }
 
 #[derive(Clone, Debug)]
 struct PopupChoice {
     option: usize,
-    variant: Option<FontVariant>,
+    /// In a font pop-up: the family itself (None) or one of its faces.
+    face: Option<Option<usize>>,
 }
 
 struct DialogPopup {
@@ -316,6 +377,7 @@ impl Dialog {
             list_click: None,
             plain: false,
             tab_in_order: false,
+            shown: Vec::new(),
         }
     }
 
@@ -525,6 +587,15 @@ impl Dialog {
         }
     }
 
+    /// A field `h` points tall whose text wraps onto further lines.
+    pub fn field_wrapped(&mut self, id: &'static str, text: &str, x: f32, y: f32, w: f32, h: f32) {
+        self.field(id, text, x, y, w);
+        if let Some(item) = self.items.last_mut() {
+            item.rect.h = h;
+            item.wrapped = true;
+        }
+    }
+
     pub fn popup(
         &mut self,
         id: &'static str,
@@ -597,6 +668,12 @@ impl Dialog {
         self.text_as("", label, x, y);
     }
 
+    /// Static text `w` wide, for a line longer than plain `text` allows.
+    pub fn text_in(&mut self, label: &str, x: f32, y: f32, w: f32) {
+        self.items
+            .push(Item::new("", label, Rect::new(x, y, w, 16.0), Kind::Text));
+    }
+
     /// Static text with an id, so it can be dimmed or changed later.
     pub fn text_as(&mut self, id: &'static str, label: &str, x: f32, y: f32) {
         self.items.push(Item::new(
@@ -605,6 +682,24 @@ impl Dialog {
             Rect::new(x, y, 200.0, 16.0),
             Kind::Text,
         ));
+    }
+
+    /// A heading `w` wide: a page's title, or the title of a section.
+    pub fn heading(&mut self, label: &str, heading: Heading, x: f32, y: f32, w: f32) {
+        let h = if heading == Heading::Title {
+            22.0
+        } else {
+            16.0
+        };
+        let mut item = Item::new("", label, Rect::new(x, y, w, h), Kind::Text);
+        item.heading = Some(heading);
+        self.items.push(item);
+    }
+
+    /// A thin line across `w` at `y`, between rows.
+    pub fn rule(&mut self, x: f32, y: f32, w: f32) {
+        self.items
+            .push(Item::new("", "", Rect::new(x, y, w, 1.0), Kind::Group));
     }
 
     pub fn group(&mut self, label: &str, x: f32, y: f32, w: f32, h: f32) {
@@ -671,11 +766,94 @@ impl Dialog {
         h: f32,
         double: Option<&'static str>,
     ) {
-        let r = Rect::new(x, y, w, h);
-        let mut state = crate::listbox::ListBox {
-            len: rows.len(),
+        self.push_list(
+            id,
+            rows,
+            Vec::new(),
+            crate::listbox::ListBox::default(),
+            selected,
+            Rect::new(x, y, w, h),
+            double,
+        );
+    }
+
+    /// A list of two-line rows, each "name\ndetail", with the file or
+    /// folder in `icons` (one a row) giving each its icon on the Mac.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tall_list(
+        &mut self,
+        id: &'static str,
+        rows: Vec<String>,
+        icons: Vec<std::path::PathBuf>,
+        selected: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) {
+        let style = crate::listbox::ListBox {
+            tall: true,
             ..Default::default()
         };
+        self.push_list(
+            id,
+            rows,
+            icons,
+            style,
+            selected,
+            Rect::new(x, y, w, h),
+            None,
+        );
+    }
+
+    /// A two-line list with the hex value on the second line and a swatch beside it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn swatch_list(
+        &mut self,
+        id: &'static str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        edit: &'static str,
+    ) {
+        let style = crate::listbox::ListBox {
+            tall: true,
+            swatches: true,
+            ..Default::default()
+        };
+        self.push_list(
+            id,
+            Vec::new(),
+            Vec::new(),
+            style,
+            0,
+            Rect::new(x, y, w, h),
+            Some(edit),
+        );
+    }
+
+    /// Category navigation with the same selection behavior as a list.
+    pub fn sidebar(&mut self, id: &'static str, rows: Vec<String>, selected: usize, rect: Rect) {
+        let style = crate::listbox::ListBox {
+            sidebar: true,
+            ..Default::default()
+        };
+        self.push_list(id, rows, Vec::new(), style, selected, rect, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_list(
+        &mut self,
+        id: &'static str,
+        rows: Vec<String>,
+        icons: Vec<std::path::PathBuf>,
+        mut state: crate::listbox::ListBox,
+        selected: usize,
+        r: Rect,
+        double: Option<&'static str>,
+    ) {
+        state.len = rows.len();
         state.select(selected, r);
         self.items.push(Item::new(
             id,
@@ -685,8 +863,27 @@ impl Dialog {
                 rows,
                 state,
                 double,
+                icons,
             },
         ));
+    }
+
+    /// Put new rows and their icons in tall list `id`, with `selected` chosen.
+    pub fn set_tall_rows(
+        &mut self,
+        id: &str,
+        new_rows: Vec<String>,
+        new_icons: Vec<std::path::PathBuf>,
+        selected: usize,
+    ) {
+        if let Some(Item {
+            kind: Kind::List { icons, .. },
+            ..
+        }) = self.item_mut(id)
+        {
+            *icons = new_icons;
+        }
+        self.set_rows(id, new_rows, selected);
     }
 
     /// Put new rows in list `id`, with `selected` chosen.
@@ -842,6 +1039,60 @@ impl Dialog {
         self.set_on("italic", italic);
     }
 
+    /// In font pop-up `id`, choose family `family` itself (`face` None) or
+    /// one of its faces. A face is a font name with Bold and Italic
+    /// ("Avenir Light" in italic for Light Oblique): the pop-up reads as
+    /// that name and the Bold and Italic boxes take the rest. The family
+    /// itself changes only the font, so Bold and Italic stay as they are.
+    pub fn choose_font_face(&mut self, id: &str, family: usize, face: Option<usize>) {
+        let Some((font, style)) = self.font_families(id).and_then(|families| {
+            let f = families.get(family)?;
+            Some(match face.and_then(|k| f.faces.get(k)) {
+                Some(face) => (face.font.clone(), Some((face.bold, face.italic))),
+                None => (f.name.clone(), None),
+            })
+        }) else {
+            return;
+        };
+        self.set_selected(id, family);
+        self.set_font_name(id, family, &font);
+        if let Some((bold, italic)) = style {
+            self.set_font_variant(bold, italic);
+        }
+    }
+
+    /// Make font pop-up `id` read as `font` for family `family`, which has
+    /// it as one of its faces.
+    pub fn set_font_name(&mut self, id: &str, family: usize, font: &str) {
+        if let Some(Item {
+            kind: Kind::Popup { options, .. },
+            ..
+        }) = self.items.iter_mut().find(|i| i.id == id)
+            && let Some(option) = options.get_mut(family)
+        {
+            *option = font.to_string();
+        }
+    }
+
+    /// The families font pop-up `id` lists, if it is one.
+    pub fn font_families(&self, id: &str) -> Option<&[FontFamilyInfo]> {
+        match &self.item(id)?.kind {
+            Kind::Popup {
+                font_families: Some(families),
+                ..
+            } => Some(families),
+            _ => None,
+        }
+    }
+
+    /// The place in font pop-up `id` of the family that has font `font`,
+    /// as its name or as one of its faces.
+    pub fn font_family_index(&self, id: &str, font: &str) -> Option<usize> {
+        self.font_families(id)?
+            .iter()
+            .position(|f| f.has_font(font))
+    }
+
     pub fn set_selected(&mut self, id: &str, value: usize) {
         if let Some(Item {
             kind: Kind::Popup { selected, .. },
@@ -891,6 +1142,30 @@ impl Dialog {
             Some(Kind::Field { text, .. }) => text.clone(),
             _ => String::new(),
         }
+    }
+
+    /// Remember what every text field shows now, so `field_edited` can
+    /// tell later whether the person changed it. Apply leaves it as it is,
+    /// so a value typed before an Apply still counts as typed.
+    pub fn mark_shown(&mut self) {
+        self.shown = self
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Field { text, .. } => Some((i.id, text.clone())),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// Whether field `id` holds other text than it did at `mark_shown`
+    /// (spaces round it aside). A field never marked counts as edited.
+    pub fn field_edited(&self, id: &str) -> bool {
+        let now = self.field_text(id);
+        self.shown
+            .iter()
+            .find(|(k, _)| *k == id)
+            .is_none_or(|(_, then)| then.trim() != now.trim())
     }
 
     pub fn set_field(&mut self, id: &str, value: &str) {
@@ -1100,30 +1375,7 @@ impl Dialog {
         let fg = if it.enabled { 0x202020 } else { 0x8A8A8A };
         match &it.kind {
             Kind::Button { default } => {
-                let fill = if *default {
-                    if pressed { 0x0869D4 } else { 0x0A84FF }
-                } else if pressed {
-                    0xD1D1D1
-                } else {
-                    0xF7F7F7
-                };
-                if *default {
-                    round_rect(c, r, 5.0, fill);
-                } else {
-                    modern_box(c, r, 5.0, 0xB6B6B6, fill);
-                }
-                let text_color = if *default { color::WHITE } else { fg };
-                let w = label.width(MODERN_FONT, SIZE, false, &it.label);
-                label.draw(
-                    c,
-                    MODERN_FONT,
-                    SIZE,
-                    false,
-                    r.x + (r.w - w) / 2.0,
-                    r.y + 14.5,
-                    &it.label,
-                    text_color,
-                );
+                draw_push_button(c, label, r, &it.label, *default, pressed, it.enabled);
             }
             Kind::Check {
                 on, switch: true, ..
@@ -1200,6 +1452,48 @@ impl Dialog {
                     fg,
                 );
             }
+            Kind::Field { text, sel } if it.wrapped => {
+                modern_box(
+                    c,
+                    r,
+                    4.0,
+                    if focused { 0x0A84FF } else { 0xB3B3B3 },
+                    if it.enabled { color::WHITE } else { 0xE4E4E4 },
+                );
+                let clip = c.set_clip(r.inset(3.0));
+                let x0 = r.x + 5.0;
+                let lines = wrap_ranges(label, text, r.w - 10.0);
+                for (k, &(from, to)) in lines.iter().enumerate() {
+                    let top = r.y + 3.0 + k as f32 * WRAPPED_LINE;
+                    if focused && it.enabled {
+                        let (a, b) = (sel.0.min(sel.1), sel.0.max(sel.1));
+                        if a == b {
+                            // The caret sits at the end of a line only on the last.
+                            let last = k + 1 == lines.len();
+                            if a >= from && (a < to || (last && a == to)) {
+                                let at = label.width(MODERN_FONT, SIZE, false, &text[from..a]);
+                                c.vline(x0 + at, top, top + WRAPPED_LINE, 0x202020);
+                            }
+                        } else if a < to && b > from {
+                            let (s0, s1) = (a.max(from), b.min(to));
+                            let before = label.width(MODERN_FONT, SIZE, false, &text[from..s0]);
+                            let mid = label.width(MODERN_FONT, SIZE, false, &text[s0..s1]);
+                            c.fill(Rect::new(x0 + before, top, mid, WRAPPED_LINE), 0xBBD7FF);
+                        }
+                    }
+                    label.draw(
+                        c,
+                        MODERN_FONT,
+                        SIZE,
+                        false,
+                        x0,
+                        top + 11.5,
+                        &text[from..to],
+                        fg,
+                    );
+                }
+                c.restore_clip(clip);
+            }
             Kind::Field { text, sel } => {
                 modern_box(
                     c,
@@ -1262,6 +1556,13 @@ impl Dialog {
                     );
                 }
             }
+            Kind::Text if it.heading.is_some() => {
+                let (size, base) = match it.heading {
+                    Some(Heading::Title) => (SIZE + 4.0, 17.0),
+                    _ => (SIZE, 12.5),
+                };
+                label.draw(c, MODERN_FONT, size, true, r.x, r.y + base, &it.label, fg);
+            }
             Kind::Text => {
                 label.draw(c, MODERN_FONT, SIZE, false, r.x, r.y + 12.5, &it.label, fg);
                 if it.struck {
@@ -1278,6 +1579,7 @@ impl Dialog {
                 }
                 c.restore_clip(clip);
             }
+            Kind::Group if r.h <= 1.0 => c.hline(r.x, r.right(), r.y, 0xD8D8D8),
             Kind::Group => {
                 c.hline(r.x, r.right(), r.y + 8.0, 0xC8C8C8);
                 if !it.label.is_empty() {
@@ -1470,37 +1772,24 @@ impl Dialog {
                             let normal = choices.len() as u32;
                             choices.push(PopupChoice {
                                 option: k,
-                                variant: Some(FontVariant {
-                                    bold: false,
-                                    italic: false,
-                                }),
+                                face: Some(None),
                             });
                             let mut item = MenuItem::new(family.name.clone(), normal)
                                 .checked(k == *selected)
                                 .font(family.name.clone());
-                            if family.variants.len() > 1 {
+                            // Each face by its own name, drawn in itself.
+                            if family.faces.len() > 1 {
                                 let children = family
-                                    .variants
+                                    .faces
                                     .iter()
-                                    .map(|variant| {
+                                    .enumerate()
+                                    .map(|(f, face)| {
                                         let id = choices.len() as u32;
                                         choices.push(PopupChoice {
                                             option: k,
-                                            variant: Some(*variant),
+                                            face: Some(Some(f)),
                                         });
-                                        let name = match (variant.bold, variant.italic) {
-                                            (false, false) => "Normal",
-                                            (true, false) => "Bold",
-                                            (false, true) => "Italic",
-                                            (true, true) => "Bold Italic",
-                                        };
-                                        MenuItem::new(name, id).font(family.name.clone()).style(
-                                            menu::ItemStyle {
-                                                bold: variant.bold,
-                                                italic: variant.italic,
-                                                ..Default::default()
-                                            },
-                                        )
+                                        face_item(&face.label, id, face, &family.name)
                                     })
                                     .collect();
                                 item = item.submenu(Menu {
@@ -1518,7 +1807,7 @@ impl Dialog {
                         .map(|(k, o)| {
                             choices.push(PopupChoice {
                                 option: k,
-                                variant: None,
+                                face: None,
                             });
                             MenuItem::new(o.clone(), k as u32).checked(k == *selected)
                         })
@@ -1541,7 +1830,15 @@ impl Dialog {
             }
             Kind::Field { text, .. } => {
                 let r = self.at(self.items[i].rect);
-                let offset = hit_text(label, text, x - r.x - 4.0);
+                let offset = if self.items[i].wrapped {
+                    let lines = wrap_ranges(label, text, r.w - 10.0);
+                    let k = (((y - r.y - 3.0) / WRAPPED_LINE).floor().max(0.0) as usize)
+                        .min(lines.len() - 1);
+                    let (from, to) = lines[k];
+                    from + hit_text(label, &text[from..to], x - r.x - 4.0)
+                } else {
+                    hit_text(label, text, x - r.x - 4.0)
+                };
                 self.focus = Some(i);
                 if let Kind::Field { sel, .. } = &mut self.items[i].kind {
                     *sel = (offset, offset);
@@ -1655,8 +1952,8 @@ impl Dialog {
                 *selected = choice.option;
             }
             let id = self.items[item].id;
-            if let Some(variant) = choice.variant {
-                self.set_font_variant(variant.bold, variant.italic);
+            if let Some(face) = choice.face {
+                self.choose_font_face(id, choice.option, face);
             }
             self.popup = None;
             return Outcome::Changed(id);
@@ -1841,6 +2138,40 @@ fn label_width(label: &str) -> f32 {
 }
 
 /// Byte offset in `text` nearest to `x` points from its start.
+/// The height of one line of a wrapped field.
+const WRAPPED_LINE: f32 = 15.0;
+
+/// Where each line of `text` begins and ends (byte offsets) when wrapped to
+/// `width` points: after a space where there is one, else mid-word, and
+/// always at a line break, which is not part of either line.
+fn wrap_ranges(label: &mut Label, text: &str, width: f32) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    let (mut start, mut x) = (0, 0.0);
+    let mut after_space = None;
+    for (at, ch) in text.char_indices() {
+        let end = at + ch.len_utf8();
+        if ch == '\n' {
+            lines.push((start, at));
+            (start, x, after_space) = (end, 0.0, None);
+            continue;
+        }
+        let w = label.width(MODERN_FONT, SIZE, false, &text[at..end]);
+        if x + w > width && at > start {
+            let cut = after_space.filter(|&b| b > start).unwrap_or(at);
+            lines.push((start, cut));
+            start = cut;
+            x = label.width(MODERN_FONT, SIZE, false, &text[start..at]);
+            after_space = None;
+        }
+        x += w;
+        if ch == ' ' {
+            after_space = Some(end);
+        }
+    }
+    lines.push((start, text.len()));
+    lines
+}
+
 fn hit_text(label: &mut Label, text: &str, x: f32) -> usize {
     let mut best = 0;
     for (i, _) in text
@@ -1896,10 +2227,7 @@ mod tests {
             },
             submenu: None,
             choices: (0..count)
-                .map(|option| PopupChoice {
-                    option,
-                    variant: None,
-                })
+                .map(|option| PopupChoice { option, face: None })
                 .collect(),
             just_opened: true,
         });
@@ -1930,20 +2258,35 @@ mod tests {
     }
 
     #[test]
-    fn font_variant_choice_updates_the_character_style() {
+    fn a_face_chosen_in_a_font_popup_sets_its_font_name_bold_and_italic() {
+        let face = |label: &str, font: &str, bold, italic| quill_layout::FaceChoice {
+            label: label.into(),
+            font: font.into(),
+            bold,
+            italic,
+            postscript: String::new(),
+        };
+        let avenir = FontFamilyInfo {
+            name: "Avenir".into(),
+            faces: vec![
+                face("Book", "Avenir Book", false, false),
+                face("Light Oblique", "Avenir Light", false, true),
+            ],
+            draws_name: true,
+        };
         let mut d = Dialog::new("", 200.0, 100.0);
-        d.popup_owned("font", vec!["Arial".into()], 0, 0.0, 0.0, 100.0);
-        d.check("bold", "Bold", 0.0, 30.0, false);
+        d.font_popup("font", &[avenir], 0, 0.0, 0.0, 100.0);
+        d.check("bold", "Bold", 0.0, 30.0, true);
         d.check("italic", "Italic", 0.0, 50.0, false);
         let child = Menu {
-            title: "Arial".into(),
-            items: vec![MenuItem::new("Bold Italic", 1)],
+            title: "Avenir".into(),
+            items: vec![MenuItem::new("Light Oblique", 1)],
         };
         d.popup = Some(DialogPopup {
             item: 0,
             menu: Menu {
                 title: String::new(),
-                items: vec![MenuItem::new("Arial", 0).submenu(child)],
+                items: vec![MenuItem::new("Avenir", 0).submenu(child)],
             },
             open: OpenMenu {
                 rect: Rect::new(10.0, 10.0, 120.0, 20.0),
@@ -1961,25 +2304,27 @@ mod tests {
             choices: vec![
                 PopupChoice {
                     option: 0,
-                    variant: Some(FontVariant {
-                        bold: false,
-                        italic: false,
-                    }),
+                    face: Some(None),
                 },
                 PopupChoice {
                     option: 0,
-                    variant: Some(FontVariant {
-                        bold: true,
-                        italic: true,
-                    }),
+                    face: Some(Some(1)),
                 },
             ],
             just_opened: false,
         });
 
         assert_eq!(d.mouse_up(150.0, 15.0), Outcome::Changed("font"));
-        assert!(d.is_on("bold"));
+        assert_eq!(d.selected_text("font"), "Avenir Light");
+        assert!(!d.is_on("bold"));
         assert!(d.is_on("italic"));
+        // The family itself goes back to its own name, and leaves Bold and
+        // Italic as they are.
+        d.choose_font_face("font", 0, None);
+        assert_eq!(d.selected_text("font"), "Avenir");
+        assert!(d.is_on("italic") && !d.is_on("bold"));
+        assert_eq!(d.font_family_index("font", "avenir light"), Some(0));
+        assert_eq!(d.font_family_index("font", "Avenir Heavy"), None);
     }
 
     #[cfg(target_os = "macos")]
@@ -1990,6 +2335,23 @@ mod tests {
 
         let alert = Dialog::alert("Something happened.", &[("ok", "OK")]);
         assert!(!alert.has_close_box());
+    }
+}
+
+/// A menu item for one face of a font family: its name drawn in that very
+/// face, by PostScript name, or where a face has none, in the family made
+/// bold or italic as the face is.
+pub fn face_item(label: &str, id: u32, face: &quill_layout::FaceChoice, family: &str) -> MenuItem {
+    if face.postscript.is_empty() {
+        MenuItem::new(label, id)
+            .font(family.to_string())
+            .style(menu::ItemStyle {
+                bold: face.bold,
+                italic: face.italic,
+                ..Default::default()
+            })
+    } else {
+        MenuItem::new(label, id).font(face.postscript.clone())
     }
 }
 

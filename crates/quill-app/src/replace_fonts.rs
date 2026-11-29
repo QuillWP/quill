@@ -91,12 +91,45 @@ pub fn confirm_paste(missing: &[String], replacement: &str) -> Option<bool> {
 const ROW_IDS: [&str; 10] = [
     "font0", "font1", "font2", "font3", "font4", "font5", "font6", "font7", "font8", "font9",
 ];
+/// The Get button beside a row whose free stand-in is not installed.
+const LINK_IDS: [&str; 10] = [
+    "get0", "get1", "get2", "get3", "get4", "get5", "get6", "get7", "get8", "get9",
+];
 const ROW: f32 = 26.0;
+
+/// Free fonts made with the same widths as fonts documents often name, so
+/// lines break where they did. Each is on Google Fonts. The layout already
+/// prefers them when they are installed (see `aliases` in quill-layout).
+const FREE_STAND_INS: [(&str, &str); 6] = [
+    ("calibri", "Carlito"),
+    ("cambria", "Caladea"),
+    ("arial", "Arimo"),
+    ("times new roman", "Tinos"),
+    ("courier new", "Cousine"),
+    ("georgia", "Gelasio"),
+];
+
+/// The only website font links go to.
+const FONT_SITE: &str = "fonts.google.com";
+
+/// The free stand-in with the same widths as `font`, if there is one.
+pub fn free_stand_in(font: &str) -> Option<&'static str> {
+    FREE_STAND_INS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(font))
+        .map(|&(_, free)| free)
+}
+
+fn font_page(free: &str) -> String {
+    format!("https://{FONT_SITE}/specimen/{free}")
+}
 
 /// The fonts a page of the dialog is for, and what comes after it.
 #[derive(Clone, Debug)]
 pub struct ReplaceState {
     names: Vec<String>,
+    /// The free stand-in each row's Get button is for.
+    links: Vec<Option<&'static str>>,
     /// Each font still to come and the one shown in its place.
     rest: Vec<(String, String)>,
     families: Vec<FontFamilyInfo>,
@@ -121,12 +154,23 @@ fn more_line(more: usize) -> String {
 pub fn dialog(missing: &[(String, String)], families: &[FontFamilyInfo]) -> (Dialog, ReplaceState) {
     let rows = missing.len().min(ROW_IDS.len());
     let more = missing.len() - rows;
+    // A row gets a Get button when a free font with the same widths exists
+    // and is not installed.
+    let installed = |name: &str| families.iter().any(|f| f.name.eq_ignore_ascii_case(name));
+    let links: Vec<Option<&'static str>> = missing
+        .iter()
+        .take(rows)
+        .map(|(font, _)| free_stand_in(font).filter(|free| !installed(free)))
+        .collect();
+    let any_link = links.iter().any(Option::is_some);
+    let width = if any_link { 560.0 } else { 440.0 };
     let height = 92.0 + rows as f32 * ROW + if more > 0 { 20.0 } else { 0.0 };
-    let mut d = Dialog::new("Replace Missing Fonts", 440.0, height);
-    d.text(
+    let mut d = Dialog::new("Replace Missing Fonts", width, height);
+    d.text_in(
         "Use these installed fonts in place of the missing ones:",
         12.0,
         12.0,
+        width - 24.0,
     );
     let mut names = Vec::new();
     for (row, (font, shown)) in missing.iter().take(rows).enumerate() {
@@ -137,11 +181,22 @@ pub fn dialog(missing: &[(String, String)], families: &[FontFamilyInfo]) -> (Dia
             .unwrap_or(0);
         d.text(font, 12.0, y + 3.0);
         d.font_popup(ROW_IDS[row], families, sel, 210.0, y, 218.0);
+        if let Some(free) = links[row] {
+            d.button(
+                LINK_IDS[row],
+                &format!("Get {free}"),
+                436.0,
+                y,
+                112.0,
+                false,
+            );
+        }
         names.push(font.clone());
     }
     if more > 0 {
         d.text(&more_line(more), 12.0, 44.0 + rows as f32 * ROW);
     }
+    d.button("locate", "Locate Font…", 12.0, height - 32.0, 120.0, false);
     let label = if more > 0 {
         "Replace and Next"
     } else {
@@ -153,10 +208,51 @@ pub fn dialog(missing: &[(String, String)], families: &[FontFamilyInfo]) -> (Dia
     ]);
     let st = ReplaceState {
         names,
+        links,
         rest: missing[rows..].to_vec(),
         families: families.to_vec(),
     };
     (d, st)
+}
+
+/// Whether `id` is a row's Get button.
+pub fn is_link(id: &str) -> bool {
+    LINK_IDS.contains(&id)
+}
+
+/// The Get button `id` was pressed: say that the link leaves Quill for
+/// another website, unless the person said not to, and open the font's page.
+pub fn follow_link(st: &ReplaceState, id: &str) {
+    let Some(free) = LINK_IDS
+        .iter()
+        .position(|l| *l == id)
+        .and_then(|row| st.links.get(row).copied().flatten())
+    else {
+        return;
+    };
+    use crate::settings::Warning;
+    if crate::settings::shows(Warning::FontLink) {
+        let (go, ticked) = crate::alerts::confirm_once(
+            &format!("This will take you to a third-party website ({FONT_SITE})."),
+            &format!(
+                "{free} is a free font with the same widths. Install it, then choose it \
+                 here. Quill does not download fonts itself."
+            ),
+            "OK",
+        );
+        if ticked {
+            crate::settings::suppress(Warning::FontLink);
+        }
+        if !go {
+            return;
+        }
+    }
+    if !crate::docview::follow(&font_page(free)) {
+        crate::app::warn(
+            "Quill couldn't open the link.",
+            &format!("The page is {}.", font_page(free)),
+        );
+    }
 }
 
 /// Replace each font on this page with the one chosen for it.
@@ -193,6 +289,35 @@ mod tests {
         assert!(st.next_page().is_none());
         assert_eq!(more_line(1), "1 more missing font after these.");
         assert_eq!(more_line(13), "13 more missing fonts after these.");
+    }
+
+    #[test]
+    fn a_free_stand_in_gets_a_link_only_when_it_is_not_installed() {
+        let family = |name: &str| FontFamilyInfo {
+            name: name.into(),
+            draws_name: true,
+            faces: Vec::new(),
+        };
+        let missing = [
+            ("Calibri".to_string(), "Helvetica".to_string()),
+            ("Cambria".to_string(), "Caladea".to_string()),
+            ("Nosuch Sans".to_string(), "Helvetica".to_string()),
+        ];
+        let (d, st) = dialog(&missing, &[family("Helvetica"), family("Caladea")]);
+        assert_eq!(st.links, [Some("Carlito"), None, None]);
+        assert_eq!(d.item_label("get0"), "Get Carlito");
+        assert!(d.item_rect("get1").is_none() && d.item_rect("get2").is_none());
+        assert!(d.item_rect("locate").is_some());
+        assert_eq!(d.selected_text("font1"), "Caladea");
+        for item in &d.items {
+            assert!(item.rect.right() <= d.width, "{} is too wide", item.id);
+        }
+        assert_eq!(
+            font_page("Carlito"),
+            "https://fonts.google.com/specimen/Carlito"
+        );
+        let (d, _) = dialog(&missing[2..], &[family("Helvetica")]);
+        assert_eq!(d.width, 440.0, "no link, no extra width");
     }
 
     #[test]

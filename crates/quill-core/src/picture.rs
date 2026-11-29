@@ -57,6 +57,16 @@ pub struct Picture {
     /// Size shown on the page, after scaling and cropping.
     pub size: (Twips, Twips),
     pub crop: Crop,
+    /// What the picture shows, for people who cannot see it (alt text).
+    pub description: String,
+    /// A visible line of text with the picture.
+    pub caption: String,
+    /// Where clicking the picture goes (a web address, mailto: or file),
+    /// or empty. It belongs to the picture, so copying the picture keeps it.
+    pub link: String,
+    /// Marked as decoration, which a screen reader skips. It has no
+    /// description.
+    pub decorative: bool,
 }
 
 impl PartialEq for Picture {
@@ -66,6 +76,10 @@ impl PartialEq for Picture {
             && self.size == o.size
             && self.crop == o.crop
             && self.natural == o.natural
+            && self.description == o.description
+            && self.caption == o.caption
+            && self.link == o.link
+            && self.decorative == o.decorative
     }
 }
 
@@ -178,6 +192,14 @@ impl Picture {
         };
         crop_axis(&mut self.crop.left, &mut self.crop.right);
         crop_axis(&mut self.crop.top, &mut self.crop.bottom);
+        crate::limits::clip_picture_text(&mut self.description);
+        crate::limits::clip_picture_text(&mut self.caption);
+        if self.link.len() > crate::link::MAX_URL_BYTES {
+            self.link.clear();
+        }
+        if self.decorative {
+            self.description.clear();
+        }
         self.preview_pixels = self
             .preview
             .as_ref()
@@ -205,6 +227,10 @@ impl Picture {
             natural,
             size: natural,
             crop: Crop::default(),
+            description: String::new(),
+            caption: String::new(),
+            link: String::new(),
+            decorative: false,
         })
     }
 

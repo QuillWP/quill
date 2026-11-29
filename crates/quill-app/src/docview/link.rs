@@ -160,6 +160,15 @@ impl DocView {
         })
     }
 
+    /// The address of the link at window point (`wx`, `wy`): linked text
+    /// there, or a picture with a link of its own. Control-click asks
+    /// before opening it; ⌘-click opens it (see `mouse_down`).
+    pub fn link_at(&self, wx: f32, wy: f32) -> Option<String> {
+        let (pos, _) = self.hit(wx, wy);
+        self.link_url_near(pos)
+            .or_else(|| self.picture_link_at(wx, wy, pos))
+    }
+
     /// The address of the link a click at `at` landed on: a click falls
     /// between two characters, so either one counts.
     pub fn link_url_near(&self, at: Position) -> Option<String> {
@@ -168,10 +177,52 @@ impl DocView {
             .or_else(|| self.link_url_at(before).filter(|_| at.offset > 0))
     }
 
-    /// Open `url`, saying so in the status line if Quill won't.
+    /// Open `url`, saying so in the status line if Quill won't. A link to
+    /// a file on this computer is shown in the Finder, never opened (see
+    /// `show_file_link`).
     pub fn open_link(&mut self, url: &str) {
-        if !follow(url) {
-            self.status = Some(format!("Quill does not open links like {url}"));
+        if is_file_link(url) {
+            self.show_file_link(url);
+        } else if !follow(url) {
+            self.status = Some(format!(
+                "Quill does not open links like {}",
+                shortened(url.trim(), 80)
+            ));
+        }
+    }
+
+    /// A file: link: say where it goes, with a word of warning, and on OK
+    /// show the file in the Finder, selected. Quill never opens it, so a
+    /// link to a program or script in someone else's document cannot run
+    /// it. The question can be turned off with "Don't show this again".
+    fn show_file_link(&mut self, url: &str) {
+        let Some(path) = file_link_path(url) else {
+            self.status = Some("Quill shows only files on this computer.".into());
+            return;
+        };
+        use crate::settings::Warning;
+        if crate::settings::shows(Warning::FileLink) {
+            let (go, ticked) = crate::alerts::confirm_once(
+                &format!("Show this file in the {FILE_VIEWER}?"),
+                &format!(
+                    "The link goes to {}.\n\nQuill shows the file without opening it. Open it \
+                     only if you know what it is: a file someone else links to can be a program.",
+                    path.display()
+                ),
+                &format!("Show in {FILE_VIEWER}"),
+            );
+            if ticked {
+                crate::settings::suppress(Warning::FileLink);
+            }
+            if !go {
+                return;
+            }
+        }
+        if !reveal(&path) || !path.exists() {
+            self.status = Some(format!(
+                "Quill can't find {}. It may have moved, or be somewhere Quill can't look.",
+                shortened(&path.display().to_string(), 80)
+            ));
         }
     }
 
@@ -252,12 +303,142 @@ pub fn follow(url: &str) -> bool {
     opened
 }
 
+/// What the system's file browser is called, for a file link's question.
+#[cfg(target_os = "macos")]
+const FILE_VIEWER: &str = "Finder";
+#[cfg(target_os = "windows")]
+const FILE_VIEWER: &str = "File Explorer";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const FILE_VIEWER: &str = "file manager";
+
+/// `text` cut to `max` characters, with "..." where it was cut.
+fn shortened(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+/// Whether `url` links to a file (file:).
+pub fn is_file_link(url: &str) -> bool {
+    url.trim()
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+}
+
+/// The path a file: link names on this computer, with %20 and the like
+/// decoded: file:///Users/me/a%20b.pdf is /Users/me/a b.pdf. None for a
+/// file on another computer (file://server/...), or a link that is not a
+/// file's or does not decode.
+pub fn file_link_path(url: &str) -> Option<std::path::PathBuf> {
+    let url = url.trim();
+    if !is_file_link(url) {
+        return None;
+    }
+    let rest = &url[5..];
+    let rest = match rest.strip_prefix("//") {
+        Some(r) => r.strip_prefix("localhost").unwrap_or(r),
+        None => rest,
+    };
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut it = rest.bytes();
+    while let Some(b) = it.next() {
+        if b == b'%' {
+            let hex = [it.next()?, it.next()?];
+            let hex = std::str::from_utf8(&hex).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    // file:///C:/Users/... is C:/Users/... on Windows.
+    #[cfg(target_os = "windows")]
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => path[1..].to_string(),
+        _ => path,
+    };
+    Some(std::path::PathBuf::from(path))
+}
+
+/// Show the file at `path` selected in the system's file browser, without
+/// opening it. Returns whether that was handed on.
+pub fn reveal(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        let text = NSString::from_str(&path.to_string_lossy());
+        // SAFETY: plain Foundation and AppKit class methods on objects made
+        // here; NSURL's fileURLWithPath: never returns nil for a string.
+        unsafe {
+            let file: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*text];
+            if file.is_null() {
+                return false;
+            }
+            let files: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: file];
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let _: () = msg_send![workspace, activateFileViewerSelectingURLs: files];
+        }
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        // A file manager is opened on the folder; it is not asked to open
+        // the file.
+        path.parent().is_some_and(|folder| {
+            std::process::Command::new("xdg-open")
+                .arg(folder)
+                .spawn()
+                .is_ok()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn view(text: &str) -> DocView {
         DocView::new(quill_core::text::from_plain_text(text), "Links".into())
+    }
+
+    #[test]
+    fn a_file_link_names_a_path_on_this_computer() {
+        assert!(is_file_link(" FILE:///tmp/a"));
+        assert!(!is_file_link("https://example.com"));
+        let path = |u| file_link_path(u).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(
+            path("file:///Users/me/My%20Notes.pdf").as_deref(),
+            Some("/Users/me/My Notes.pdf")
+        );
+        assert_eq!(
+            path("file://localhost/tmp/a.txt").as_deref(),
+            Some("/tmp/a.txt")
+        );
+        assert_eq!(
+            path("file:/tmp/b.txt#page=2").as_deref(),
+            Some("/tmp/b.txt")
+        );
+        assert_eq!(path("file:///caf%C3%A9").as_deref(), Some("/café"));
+        // Another computer's file, a broken escape and other links: none.
+        assert_eq!(path("file://server/share/a.txt"), None);
+        assert_eq!(path("file:///a%2"), None);
+        assert_eq!(path("https://example.com/a"), None);
+        assert_eq!(shortened("abcdef", 3), "abc...");
+        assert_eq!(shortened("abc", 3), "abc");
     }
 
     #[test]
@@ -381,6 +562,24 @@ mod tests {
         assert!(!v.has_link());
         assert!(v.doc.undo().is_some());
         assert_ne!(v.doc.main.paras[0].chp_of_char(10).link, 0);
+
+        // A selection over the link and other text: the link goes, and the
+        // other text keeps its own red and underline.
+        let red = quill_core::props::Rgb(0xCC0000);
+        v.doc.begin("Format", v.sel);
+        v.doc
+            .format_chars(MAIN, Position::new(0, 0), Position::new(0, 4), |c| {
+                c.color = red;
+                c.underline = Underline::Double;
+            });
+        v.doc.commit(v.sel);
+        v.sel = Selection::new(Position::new(0, 0), Position::new(0, 20));
+        v.remove_links();
+        let p = &v.doc.main.paras[0];
+        assert!(p.runs.iter().all(|r| r.chp.link == 0));
+        assert_eq!(p.chp_of_char(1).color, red);
+        assert_eq!(p.chp_of_char(1).underline, Underline::Double);
+        assert_eq!(p.chp_of_char(10).underline, Underline::None);
     }
 
     #[test]

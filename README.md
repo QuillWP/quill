@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.31.0.** Beta testers wanted.
+**Status: beta · version 0.32.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -39,15 +39,19 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="A two-column index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.31.0
+## New in 0.32.0
 
-- Redesigned Preferences window and Stylesheets palette.
-- Full support for macOS emoji, including flags, families, skin tones and
-  keycaps.
-- Refined paragraph styling options.
-- Automatic kerning for fonts that support it.
-- Experimental support for ligatures and VoiceOver.
-- Increased security against hostile files.
+- Customize the toolbar in the document window. Drag commands, fields and
+  spacers into rows and use the overflow menu in narrow windows.
+- Find Preferences panels in a sidebar, manage up to 256 saved colors, and
+  use the native Font Color popover on macOS.
+- Preview individual font faces and load a font from a file, folder or app.
+  Replace Missing Fonts can locate a source or point to a substitute.
+- Give pictures captions, alt text and links, or mark them as decorative.
+- Nest bulleted and numbered lists, renumber automatically and control cell
+  padding and the space around tables.
+- Keep unrelated formatting when removing links, and open documents and
+  Print Merge inputs without getting stuck on non-regular files.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -70,8 +74,8 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **Markdown.** Open Markdown files. Saving as Markdown and the Source and
   WYSIWYG views are on hold for now, so no menu offers them; a Markdown file you
   open still saves as itself.
-- **Fonts without installing them.** Load fonts from folders you choose without
-  adding them to the system Fonts folder.
+- **Fonts without installing them.** Load fonts from files, folders and Mac apps
+  you choose without adding them to the system Fonts folder.
 - **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML, Markdown and
   plain text; save as `.qwp`, DOCX, RTF, ODT, HTML or text; and export PDF. Quill warns when a format cannot
   keep everything.
@@ -170,8 +174,8 @@ experimental and please report problems.
 1. Download the newest disk image from the
    [releases page](https://github.com/QuillWP/quill/releases), open it and drag
    Quill to Applications.
-2. Beta builds are not signed by Apple yet; version 1.0 will be. The first time
-   you open Quill, macOS says it cannot check it for malicious software. Click
+2. Beta builds are ad hoc signed and are not notarized by Apple. The first time
+   you open Quill, macOS may say it cannot check it for malicious software. Click
    Done (or Cancel), open System Settings > Privacy & Security, scroll down to
    the message about Quill and click Open Anyway, then confirm. You do this once
    for each new version. On macOS 14 or earlier you can instead Control-click

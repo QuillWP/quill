@@ -62,6 +62,7 @@ mod styles;
 #[cfg(not(target_os = "macos"))]
 mod system_preview;
 mod tips;
+mod toolbar_layout;
 mod toolbar_palette;
 mod window_ui;
 pub use fonts::start_font_load;
@@ -72,7 +73,7 @@ pub(crate) use tips::TIP_DELAY;
 use tips::Tip;
 mod zoom;
 
-pub use snapshot::snapshot;
+pub use snapshot::{snapshot, snapshot_pixels};
 
 /// Whole rows from wheel movement, keeping the remainder in `rest` for the
 /// next turn of the wheel.
@@ -187,7 +188,14 @@ pub struct WinState {
     color_pop: Option<(&'static str, crate::palette::PaletteState)>,
     /// The formatting toolbar's color palette, while it is open.
     tool_pal: Option<toolbar_palette::ToolPalette>,
+    /// Where the Font Color palette opens, and whether it comes back when
+    /// the color editor it started is done.
+    tool_anchor: Rect,
+    tool_return: bool,
     pub show_toolbar: bool,
+    editable_toolbar: Option<crate::editable_toolbar::Rows>,
+    /// Set while the toolbar is being edited in this window.
+    toolbar_edit: Option<crate::editable_toolbar::Live>,
     toolbar_press: Option<usize>,
     /// The toolbar button under the pointer.
     toolbar_hover: Option<usize>,
@@ -373,6 +381,8 @@ impl WinState {
             on_screen: false,
             color_pop: None,
             tool_pal: None,
+            tool_anchor: Rect::default(),
+            tool_return: false,
             dialog_mouse: false,
             font_names: Vec::new(),
             font_families: Vec::new(),
@@ -383,6 +393,8 @@ impl WinState {
             vscroll_other: Rect::default(),
             last_split_click: None,
             show_toolbar: true,
+            editable_toolbar: crate::editable_toolbar::current(),
+            toolbar_edit: None,
             toolbar_press: None,
             toolbar_hover: None,
             bar_hover: None,
@@ -552,6 +564,9 @@ impl WinState {
             }
             return;
         }
+        if self.toolbar_edit.is_some() && self.toolbar_edit_wheel(cx, cy, dy) {
+            return;
+        }
         if self.palette_wheel(cx, cy, dy) {
             return;
         }
@@ -583,6 +598,22 @@ impl WinState {
     /// Run a menu action. Returns what the application should do.
     pub fn act(&mut self, action: Action, clip: &mut Clipboard) -> Effect {
         crate::ev!("action: {action:?}");
+        // While the toolbar is edited the document is off, so no menu
+        // command or shortcut may change it behind the dimmed view.
+        if self.toolbar_edit.is_some()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::Window(_)
+                    | Action::About
+                    | Action::Licenses
+                    | Action::EditToolbar
+                    | Action::RemoveToolbarItem(..)
+                    | Action::Cmd(Cmd::New | Cmd::Close | Cmd::Quit | Cmd::Preferences)
+            )
+        {
+            return Effect::None;
+        }
         if self.zoom_edit.is_some() {
             match action {
                 Action::Cmd(Cmd::SelectAll) => {
@@ -688,6 +719,10 @@ impl WinState {
             }
             Action::ToggleRuler => self.show_ruler = !self.show_ruler,
             Action::ToggleStylesPalette => self.toggle_palette(),
+            Action::EditToolbar => self.begin_toolbar_edit(),
+            Action::RemoveToolbarItem(row, place) => {
+                self.remove_toolbar_item(row as usize, place as usize)
+            }
             Action::ToggleMissingFonts => crate::settings::update(|s| {
                 s.highlight_missing_fonts = !s.highlight_missing_fonts;
             }),
@@ -715,6 +750,16 @@ impl WinState {
         let (dx, dy) = self.document_point(x, y);
         // A click puts the tooltip away until the pointer moves on.
         self.tip = None;
+        // While the toolbar is being edited, everything below the menu bar
+        // belongs to the editor.
+        if self.toolbar_edit.is_some()
+            && self.dialogs.is_empty()
+            && self.menu.is_none()
+            && cy >= self.toolbar_top()
+        {
+            self.toolbar_edit_down(cx, cy, label);
+            return Effect::None;
+        }
         // With the Tabs dialog open, clicking a tab on the ruler chooses it.
         if self.show_ruler
             && !self.main_view().outline
@@ -806,7 +851,11 @@ impl WinState {
             }
             return Effect::None;
         }
-        if let Some(press) = self.toolbar_hit(cx, cy) {
+        if self.editable_toolbar.is_some() {
+            if let Some(effect) = self.editable_toolbar_click(cx, cy, label, env, clip) {
+                return effect;
+            }
+        } else if let Some(press) = self.toolbar_hit(cx, cy) {
             if press == Some(toolbar::overflow_index()) {
                 self.open_toolbar_overflow(label);
                 return Effect::None;
@@ -815,7 +864,10 @@ impl WinState {
             return Effect::None;
         }
 
-        if self.show_formatting_toolbar && cy < self.paragraph_toolbar_top() {
+        if self.editable_toolbar.is_none()
+            && self.show_formatting_toolbar
+            && cy < self.paragraph_toolbar_top()
+        {
             if self
                 .styles_undock_rect()
                 .is_some_and(|r| r.contains(cx, cy))
@@ -841,7 +893,7 @@ impl WinState {
             }
             return Effect::None;
         }
-        if self.show_paragraph_toolbar && cy < self.ruler_top() {
+        if self.editable_toolbar.is_none() && self.show_paragraph_toolbar && cy < self.ruler_top() {
             if let Some(hit) =
                 bars::paragraph_toolbar_hit(self.paragraph_toolbar_top(), self.width, cx, cy)
             {
@@ -1041,11 +1093,7 @@ impl WinState {
         }
         match hit {
             Hit::FontPopup | Hit::SizePopup => {
-                let rect = bars::popup_rect(
-                    hit,
-                    self.formatting_toolbar_top(),
-                    self.paragraph_toolbar_top(),
-                );
+                let rect = self.toolbar_popup_rect(hit);
                 if x < rect.right() - 17.0 {
                     let kind = if hit == Hit::FontPopup {
                         format_edit::Kind::Font
@@ -1069,11 +1117,15 @@ impl WinState {
 
     fn apply_bar_hit(&mut self, hit: Hit, clip: &mut Clipboard) -> Effect {
         if hit == Hit::ColorPopup {
-            let anchor = bars::overflow_rect(
-                false,
-                self.formatting_toolbar_top(),
-                self.formatting_controls_width(),
-            )
+            let anchor = if self.editable_toolbar.is_some() {
+                self.editable_overflow_for(crate::editable_toolbar::Item::Control(hit))
+            } else {
+                bars::overflow_rect(
+                    false,
+                    self.formatting_toolbar_top(),
+                    self.formatting_controls_width(),
+                )
+            }
             .unwrap_or_default();
             self.open_tool_palette(anchor);
             return Effect::None;
@@ -1157,6 +1209,12 @@ impl WinState {
         let (cx, cy) = (x / self.ui, y / self.ui);
         let (dx, dy) = self.document_point(x, y);
         self.pointer = (cx, cy);
+        if let Some(edit) = &mut self.toolbar_edit {
+            edit.pointer = (cx, cy);
+            if edit.drag.is_some() {
+                return true;
+            }
+        }
         if self.resize_palette(cx) {
             return true;
         }
@@ -1240,7 +1298,22 @@ impl WinState {
         let badge_tip_changed = badge
             .and_then(|i| self.revision_badges.get(i))
             .is_some_and(|b| self.tip.as_ref().is_none_or(|t| t.text != b.tip));
-        let lit = hover != self.toolbar_hover
+        let edit_item = self.edit_item_under(cx, cy);
+        let edit_changed = self
+            .toolbar_edit
+            .as_ref()
+            .is_some_and(|e| e.hover != edit_item);
+        if let Some(edit) = &mut self.toolbar_edit {
+            edit.hover = edit_item;
+        }
+        let pal = self.tool_palette_item_at(cx, cy);
+        let pal_changed = self.tool_pal.as_ref().is_some_and(|t| t.hover != pal);
+        if let Some(t) = &mut self.tool_pal {
+            t.hover = pal;
+        }
+        let lit = edit_changed
+            || pal_changed
+            || hover != self.toolbar_hover
             || bar != self.bar_hover
             || badge != self.revision_hover
             || badge_tip_changed;
@@ -1289,6 +1362,10 @@ impl WinState {
             return (Effect::None, None);
         }
         let (x, y) = (x / self.ui, y / self.ui);
+        if self.toolbar_edit.as_ref().is_some_and(|e| e.drag.is_some()) {
+            self.toolbar_edit_up(x, y);
+            return (Effect::None, None);
+        }
         if self.review_resize.is_some() {
             self.resize_review(x);
             self.review_resize = None;
@@ -1387,6 +1464,18 @@ impl WinState {
 
     fn cursor_icon(&self, x: f32, y: f32) -> CursorIcon {
         let (cx, cy) = (x / self.ui, y / self.ui);
+        if self.dialogs.is_empty()
+            && let Some(icon) = self.edit_cursor(cx, cy)
+        {
+            return icon;
+        }
+        if self.tool_pal.is_some() {
+            return if self.tool_palette_item_at(cx, cy).is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+        }
         if self.palette.resize_grab.is_some() || self.palette_resize_hit(cx, cy) {
             return CursorIcon::EwResize;
         }
@@ -1515,6 +1604,9 @@ struct DocWindow {
     // Drop a native child panel before its parent winit window.
     #[cfg(target_os = "macos")]
     dialog: Option<crate::mac_dialog::NativeDialog>,
+    /// The Font Color palette as the system's popover.
+    #[cfg(target_os = "macos")]
+    tool_popover: Option<crate::mac_dialog::ToolPopover>,
     #[cfg(windows)]
     dialog: Option<crate::win_dialog::NativeDialog>,
     /// Native dialogs under the one showing, as Edit Color over Preferences.
@@ -1549,11 +1641,51 @@ struct DocWindow {
 }
 
 impl DocWindow {
+    /// Open, change or close the Font Color popover to match the palette.
+    #[cfg(target_os = "macos")]
+    fn sync_tool_popover(&mut self) {
+        let want = self
+            .st
+            .tool_pal
+            .as_ref()
+            .filter(|t| t.native)
+            .map(|t| t.pop.clone());
+        let Some(pop) = want else {
+            self.tool_popover = None;
+            return;
+        };
+        match &mut self.tool_popover {
+            // A press outside, or Escape, put it away: forget the palette.
+            Some(p) if p.dismissed() => {
+                self.tool_popover = None;
+                self.st.tool_pal = None;
+            }
+            Some(p) if p.shows(&pop) => {}
+            Some(p) => p.update(&pop),
+            None => {
+                // The toolbar's color control, in the window's points from
+                // its top left (not the panel, which may be moved over to
+                // fit in a narrow window).
+                let k = f64::from(self.st.ui);
+                let a = self.st.tool_anchor;
+                let anchor = (
+                    f64::from(a.x) * k,
+                    f64::from(a.y) * k,
+                    f64::from(a.w) * k,
+                    f64::from(a.h) * k,
+                );
+                self.tool_popover =
+                    crate::mac_dialog::ToolPopover::show(&self.window, anchor, &pop);
+            }
+        }
+    }
+
     /// Tell the person a recovery copy could not be written, as their
     /// Preferences > Advanced setting says, and only once until a save
-    /// works again. `hidden` is the session's "don't show this warning
-    /// again" answer.
-    fn autosave_failed(&mut self, hidden: &mut bool, error: &str) {
+    /// works again. The alert's "don't show this warning again" lasts
+    /// until Quill quits.
+    fn autosave_failed(&mut self, error: &str) {
+        use crate::settings::Warning;
         eprintln!("quill: autosave failed: {error}");
         if self.autosave_warned {
             return;
@@ -1563,7 +1695,9 @@ impl DocWindow {
         if how == crate::settings::AutosaveAlert::Nothing {
             return;
         }
-        if how == crate::settings::AutosaveAlert::WarningAndStatus && !*hidden {
+        if how == crate::settings::AutosaveAlert::WarningAndStatus
+            && crate::settings::shows(Warning::AutosaveFailed)
+        {
             self.window.request_redraw();
             let detail = format!(
                 "{error}\n\nThe disk may be full, the drive may have been disconnected or be \
@@ -1580,14 +1714,14 @@ impl DocWindow {
                 &detail,
                 "Don't show this warning again this session",
             ) {
-                *hidden = true;
+                crate::settings::suppress(Warning::AutosaveFailed);
             }
             // Only the Mac's alert has the checkbox, so elsewhere the
             // warning shows once for the session.
             #[cfg(not(target_os = "macos"))]
             {
                 crate::alerts::warn(MESSAGE, &detail);
-                *hidden = true;
+                crate::settings::suppress(Warning::AutosaveFailed);
             }
         }
         self.st.view.status = Some(format!(
@@ -1715,6 +1849,9 @@ pub struct App {
     /// A search of the font sources running after they changed, and the
     /// sources it is for. The old fonts stay in use until it is done.
     font_rescan: Option<(FontFolders, JoinHandle<Catalog>)>,
+    /// The window whose Locate Font… added a source: Replace Missing Fonts
+    /// opens again for it once the sources have been searched.
+    relist_missing: Option<WindowId>,
     /// The pointer for cropping a picture, made once.
     crop_cursor: Option<CustomCursor>,
     /// The installed fonts alone, kept so the extra font folders can be
@@ -1738,9 +1875,6 @@ pub struct App {
     pending: Vec<PathBuf>,
     recent: Vec<PathBuf>,
     last_recovery: Instant,
-    /// The person ticked "don't show this warning again" for autosave
-    /// failures. Lasts until Quill quits.
-    autosave_warning_hidden: bool,
     recovery_serial: u64,
     recovered: bool,
     /// Whether the last session's documents have been offered at startup.
@@ -1781,6 +1915,7 @@ impl App {
             system_catalog: None,
             font_folders_loaded: loaded,
             font_rescan: None,
+            relist_missing: None,
             font_catalog: None,
             fonts: None,
             font_names: Vec::new(),
@@ -1791,7 +1926,6 @@ impl App {
             untitled: 0,
             groups: 0,
             last_recovery: Instant::now(),
-            autosave_warning_hidden: false,
             recovery_serial: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
@@ -1867,6 +2001,7 @@ impl App {
         crate::settings::drop_missing_font_folders();
         let folders = FontFolders::current();
         if folders == self.font_folders_loaded {
+            self.relist_after_locate();
             return;
         }
         crate::ev!("font sources changed: searching them in the background");
@@ -1912,7 +2047,7 @@ impl App {
             };
             match done {
                 Ok(()) => w.autosave_warned = false,
-                Err(e) => w.autosave_failed(&mut self.autosave_warning_hidden, &e),
+                Err(e) => w.autosave_failed(&e),
             }
         }
     }
@@ -2126,8 +2261,6 @@ impl App {
         }
     }
 
-    /// Close a window. The last window on a document asks about saving
-    /// first; returns false if the user cancels.
     /// The saved documents open now, once each, in window order.
     fn open_paths(&self) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = Vec::new();
@@ -2150,11 +2283,17 @@ impl App {
             return false;
         };
         let w = &self.windows[i].1;
+        // The dimmed document under the toolbar editor has no links to open.
+        if w.st.toolbar_edit.is_some() {
+            return false;
+        }
         let (x, y) = w.cursor;
         let Some(url) = w.st.link_at_point(x, y) else {
             return false;
         };
-        if ask("Open this link?", &url, "Open")
+        // A file link asks its own question (see DocView::show_file_link).
+        let file = crate::docview::is_file_link(&url);
+        if (file || ask("Open this link?", &url, "Open"))
             && let Some(i) = self.index(id)
         {
             self.windows[i].1.st.view.open_link(&url);
@@ -2177,6 +2316,8 @@ impl App {
         }
     }
 
+    /// Close a window. The last window on a document asks about saving
+    /// first; returns false if the user cancels.
     fn close_window(&mut self, id: WindowId) -> bool {
         #[cfg(target_os = "macos")]
         if self.native_print_window == Some(id) {
@@ -2185,6 +2326,29 @@ impl App {
         let Some(i) = self.index(id) else {
             return true;
         };
+        // A toolbar still being edited asks what to do with its changes.
+        if self.windows[i].1.st.toolbar_edit.is_some() {
+            let w = &mut self.windows[i];
+            w.1.window.focus_window();
+            let answer = message_box(
+                rfd::MessageLevel::Warning,
+                "Quill",
+                "Keep your changes to the toolbar?",
+                rfd::MessageButtons::YesNoCancelCustom(
+                    "Keep".into(),
+                    "Discard".into(),
+                    "Cancel".into(),
+                ),
+            );
+            let keep = match answer {
+                rfd::MessageDialogResult::Yes => true,
+                rfd::MessageDialogResult::Custom(c) if c == "Keep" => true,
+                rfd::MessageDialogResult::No => false,
+                rfd::MessageDialogResult::Custom(c) if c == "Discard" => false,
+                _ => return false,
+            };
+            w.1.st.end_toolbar_edit(keep);
+        }
         let g = self.windows[i].1.group;
         let sibling = (g != 0)
             .then(|| {
@@ -2332,6 +2496,8 @@ impl App {
                 print_settings: crate::mac_print::Settings::default(),
                 #[cfg(any(target_os = "macos", windows))]
                 dialog: None,
+                #[cfg(target_os = "macos")]
+                tool_popover: None,
                 #[cfg(windows)]
                 dialog_below: Vec::new(),
                 window,
@@ -2444,6 +2610,7 @@ impl App {
                 w.st.color_pop = None;
             }
             w.st.native_dialogs = w.dialog.is_some();
+            w.sync_tool_popover();
         }
         #[cfg(windows)]
         {
@@ -2548,6 +2715,9 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if let Some(scrollbars) = &w.scrollbars {
+            // The scroll bars are AppKit views above everything Quill draws,
+            // so they go while the toolbar is edited and the document is off.
+            let editing = w.st.toolbar_edit.is_some();
             let max = w.st.main_view().max_scroll();
             let state = crate::mac_widgets::ScrollbarState {
                 frame: w.st.vscroll,
@@ -2561,7 +2731,7 @@ impl App {
                 } else {
                     1.0
                 },
-                hidden: false,
+                hidden: editing,
                 enabled: max > 0.0,
             };
             let other = if let Some(v) = w.st.pane_view() {
@@ -2570,7 +2740,7 @@ impl App {
                     frame: w.st.vscroll_other,
                     value: if max > 0.0 { v.scroll_y / max } else { 0.0 },
                     proportion: v.area.h / (v.area.h + max).max(1.0),
-                    hidden: false,
+                    hidden: editing,
                     enabled: max > 0.0,
                 })
             } else {
@@ -2584,7 +2754,7 @@ impl App {
                             0.0
                         },
                         proportion: state.proportion,
-                        hidden: false,
+                        hidden: editing,
                         enabled: max > 0.0,
                     })
             };
@@ -2594,7 +2764,7 @@ impl App {
                 frame: w.st.horizontal_bar(),
                 value: if max > 0.0 { v.scroll_x / max } else { 0.0 },
                 proportion: v.area.w / (v.area.w + max).max(1.0),
-                hidden: max <= 0.0 || w.st.horizontal_bar().w < 3.0 * BAR,
+                hidden: editing || max <= 0.0 || w.st.horizontal_bar().w < 3.0 * BAR,
                 enabled: max > 0.0,
             };
             scrollbars.set_dark(w.st.dark);
@@ -3056,6 +3226,21 @@ impl ApplicationHandler<UserEvent> for App {
                 value,
             } => self.native_scroll(scroller, part, value),
             #[cfg(target_os = "macos")]
+            UserEvent::NativeDialog { panel, id, choice }
+                if panel == crate::mac_dialog::TOOL_PANEL =>
+            {
+                // A box or button of the Font Color popover.
+                if let Some(i) = self
+                    .windows
+                    .iter()
+                    .position(|(_, w)| w.st.tool_pal.is_some())
+                {
+                    let w = &mut self.windows[i].1;
+                    w.st.tool_palette_press(id, choice.map(|(_, double, _)| double));
+                    w.window.request_redraw();
+                }
+            }
+            #[cfg(target_os = "macos")]
             UserEvent::NativeDialog { panel, id, choice } => {
                 // A button may leave work for the app (open or save a
                 // settings file, list commands, run one), so carry it out
@@ -3105,7 +3290,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 w.recovery = Some(path);
                             }
                             Err(e) => {
-                                w.autosave_failed(&mut self.autosave_warning_hidden, &e);
+                                w.autosave_failed(&e);
                             }
                         }
                     }
@@ -3281,7 +3466,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Ime(Ime::Preedit(text, _)) => {
                 self.ensure_fonts();
                 let w = &mut self.windows[i].1;
-                if let Some(fonts) = self.fonts.as_mut() {
+                // Nothing types into the document while the toolbar is
+                // edited (see insert_text), so nothing is composed there.
+                if w.st.toolbar_edit.is_none()
+                    && let Some(fonts) = self.fonts.as_mut()
+                {
                     w.st.view.set_composing(&text, fonts);
                 }
                 w.window.request_redraw();

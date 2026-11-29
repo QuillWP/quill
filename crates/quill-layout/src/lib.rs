@@ -8,7 +8,7 @@ pub mod raster;
 
 pub use ab_glyph;
 pub use ab_glyph::GlyphId;
-pub use fonts::{Catalog, Curve, FaceId, FaceKey, FontFamilyInfo, FontVariant, Fonts};
+pub use fonts::{Catalog, Curve, FaceChoice, FaceId, FaceKey, FontFamilyInfo, FontVariant, Fonts};
 pub use layout::{
     BorderBox, Clear, Joins, LayoutOptions, ParaLayout, border_width, joins, layout_paragraph,
     layout_paragraph_joined,

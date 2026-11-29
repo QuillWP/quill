@@ -1,6 +1,6 @@
 //! The color palette: a row of standard colors and a row of custom ones
-//! that Quill remembers (the last used, newest first), as in a drawing
-//! program. Double-clicking a color opens an editor with a slider and a
+//! (the colors saved in Preferences, then the document's own), as in a
+//! drawing program. Double-clicking a color opens an editor with a slider and a
 //! number for each of red, green and blue, and an HTML color code, so the
 //! exact color can be set (and written down).
 
@@ -32,8 +32,17 @@ pub const STANDARD: [Rgb; 16] = [
     Rgb(0x000080),
 ];
 
-/// How many custom colors are kept.
+/// How many boxes each row of colors shows at least. The custom row has
+/// this many even when it has fewer colors, as empty boxes.
 pub const SLOTS: usize = 16;
+
+/// How many of the document's own colors the custom row shows after the
+/// saved ones, so they still show when Preferences saves many colors.
+pub const DOC_COLORS: usize = 64;
+
+/// The most colors the custom row holds: every saved color and the
+/// document's own.
+pub const MAX_CUSTOM: usize = crate::settings::MAX_NAMED_COLORS + DOC_COLORS;
 
 /// The palette uses two airy rows of eight colors instead of one long strip.
 const BOX: f32 = 24.0;
@@ -42,6 +51,86 @@ const PITCH: f32 = BOX + GAP;
 const COLS: usize = 8;
 const GRID_W: f32 = COLS as f32 * BOX + (COLS - 1) as f32 * GAP;
 const GRID_H: f32 = BOX + PITCH;
+
+/// Past four rows of eight, the custom colors get smaller boxes, sixteen to
+/// a row in the same width, so a long list of saved colors stays in reach.
+const WIDE_COLS: usize = 16;
+const SMALL_BOX: f32 = 12.0;
+const SMALL_PITCH: f32 =
+    SMALL_BOX + (GRID_W - WIDE_COLS as f32 * SMALL_BOX) / (WIDE_COLS - 1) as f32;
+
+/// How a row of boxes is laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    cols: usize,
+    rows: usize,
+    size: f32,
+    pitch: f32,
+}
+
+impl Grid {
+    const STANDARD: Grid = Grid {
+        cols: COLS,
+        rows: 2,
+        size: BOX,
+        pitch: PITCH,
+    };
+
+    /// Room for `n` custom colors: two rows at least, whole rows always.
+    /// The small boxes start with as many rows as fill the height of four
+    /// big ones, so the palette never gets shorter as colors are added.
+    fn custom(n: usize) -> Grid {
+        let n = n.max(SLOTS);
+        if n <= 4 * COLS {
+            Grid {
+                rows: n.div_ceil(COLS),
+                ..Grid::STANDARD
+            }
+        } else {
+            Grid {
+                cols: WIDE_COLS,
+                rows: n.div_ceil(WIDE_COLS).max(2 * 4),
+                size: SMALL_BOX,
+                pitch: SMALL_PITCH,
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.cols * self.rows
+    }
+
+    fn height(&self) -> f32 {
+        self.rows as f32 * self.pitch - (self.pitch - self.size)
+    }
+
+    /// Box `i`, with the grid's top left at (`x`, `y`).
+    fn rect(&self, i: usize, x: f32, y: f32) -> Rect {
+        Rect::new(
+            x + (i % self.cols) as f32 * self.pitch,
+            y + (i / self.cols) as f32 * self.pitch,
+            self.size,
+            self.size,
+        )
+    }
+
+    /// The box at (`x`, `y`) from the grid's top left, if any.
+    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let col = (x / self.pitch).floor();
+        let row = (y / self.pitch).floor();
+        if x - col * self.pitch > self.size
+            || y - row * self.pitch > self.size
+            || col as usize >= self.cols
+            || row as usize >= self.rows
+        {
+            return None;
+        }
+        Some(row as usize * self.cols + col as usize)
+    }
+}
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
@@ -82,8 +171,11 @@ pub struct PaletteState {
     /// What the color was when the palette opened, for Cancel.
     pub start: Option<Rgb>,
     pub selected: Option<Slot>,
-    /// The custom colors, newest first.
+    /// The custom colors: the saved ones in Preferences order, then the
+    /// document's own. One made while the palette is open goes first.
     pub custom: Vec<Rgb>,
+    /// How the custom boxes are laid out, fixed while the palette is open.
+    grid: Grid,
     last_click: Option<(Instant, Slot)>,
 }
 
@@ -104,11 +196,13 @@ impl PaletteState {
             }
         });
         let current = start.unwrap_or(Rgb::BLACK);
+        let grid = Grid::custom(custom.len());
         let mut st = PaletteState {
             current,
             start,
             selected: None,
             custom,
+            grid,
             last_click: None,
         };
         st.selected = st.slot_of(current);
@@ -121,6 +215,13 @@ impl PaletteState {
             .position(|s| *s == c)
             .map(Slot::Standard)
             .or_else(|| self.custom.iter().position(|s| *s == c).map(Slot::Custom))
+    }
+
+    /// Put `c` first in the custom row, keeping no more than fit.
+    fn add_first(&mut self, c: Rgb) {
+        self.custom.retain(|x| *x != c);
+        self.custom.insert(0, c);
+        self.custom.truncate(self.grid.len());
     }
 
     fn color_at(&self, slot: Slot) -> Option<Rgb> {
@@ -143,36 +244,34 @@ pub enum Click {
 pub fn palette(start: Option<Rgb>, doc: &Document) -> (Dialog, PaletteState) {
     let st = PaletteState::new(start, doc);
     let current = st.current;
-    let mut d = Dialog::new("Color", 340.0, 300.0);
+    // Everything under the custom colors moves down as their grid grows.
+    let dy = st.grid.height() - GRID_H;
+    let mut d = Dialog::new("Color", 340.0, 300.0 + dy);
     d.text("Standard colors:", 14.0, 12.0);
     d.custom("standard", 14.0, 30.0, GRID_W, GRID_H);
     d.text("Recent and document colors:", 14.0, 96.0);
-    d.custom("custom", 14.0, 114.0, GRID_W, GRID_H);
-    d.swatch("preview", 14.0, 184.0, 44.0, 44.0, current.0);
-    d.text("HTML:", 72.0, 190.0);
-    d.field("hex", &hex(current), 112.0, 186.0, 84.0);
-    d.button("edit", "More Colors…", 210.0, 184.0, 116.0, false);
-    d.button("delete_color", "Delete", 210.0, 216.0, 116.0, false);
+    d.custom("custom", 14.0, 114.0, GRID_W, st.grid.height());
+    d.swatch("preview", 14.0, 184.0 + dy, 44.0, 44.0, current.0);
+    d.text("HTML:", 72.0, 190.0 + dy);
+    d.field("hex", &hex(current), 112.0, 186.0 + dy, 84.0);
+    d.button("edit", "More Colors…", 210.0, 184.0 + dy, 116.0, false);
+    d.button("delete_color", "Delete", 210.0, 216.0 + dy, 116.0, false);
     d.enable("delete_color", deletable(&st).is_some());
     d.action_buttons(&[("cancel", "Cancel", 74.0, false), ("ok", "OK", 74.0, true)]);
     (d, st)
 }
 
-/// Draw the two rows of boxes.
+/// Draw the standard or the custom boxes.
 pub fn draw(st: &PaletteState, id: &str, r: Rect, c: &mut Canvas) {
     let standard = id == "standard";
-    for i in 0..SLOTS {
+    let grid = if standard { Grid::STANDARD } else { st.grid };
+    for i in 0..grid.len() {
         let slot = if standard {
             Slot::Standard(i)
         } else {
             Slot::Custom(i)
         };
-        let b = Rect::new(
-            r.x + (i % COLS) as f32 * PITCH,
-            r.y + (i / COLS) as f32 * PITCH,
-            BOX,
-            BOX,
-        );
+        let b = grid.rect(i, r.x, r.y);
         match st.color_at(slot) {
             Some(rgb) => {
                 c.fill(b, rgb.0);
@@ -196,20 +295,14 @@ fn sync(st: &PaletteState, d: &mut Dialog) {
 
 /// A click at (`x`, `y`) in the "standard" or "custom" row.
 pub fn clicked(st: &mut PaletteState, d: &mut Dialog, id: &str, x: f32, y: f32) -> Click {
-    let col = (x / PITCH).floor();
-    let row = (y / PITCH).floor();
-    if x < 0.0
-        || y < 0.0
-        || col < 0.0
-        || row < 0.0
-        || x - col * PITCH > BOX
-        || y - row * PITCH > BOX
-        || col as usize >= COLS
-        || row as usize >= SLOTS / COLS
-    {
+    let grid = if id == "standard" {
+        Grid::STANDARD
+    } else {
+        st.grid
+    };
+    let Some(i) = grid.hit(x, y) else {
         return Click::None;
-    }
-    let i = row as usize * COLS + col as usize;
+    };
     let slot = if id == "standard" {
         Slot::Standard(i)
     } else {
@@ -279,9 +372,7 @@ pub fn edited(st: &mut PaletteState, d: &mut Dialog, target: Target, new: Rgb) {
             st.selected = Some(Slot::Custom(i));
         }
         _ => {
-            st.custom.retain(|c| *c != new);
-            st.custom.insert(0, new);
-            st.custom.truncate(SLOTS);
+            st.add_first(new);
             st.selected = Some(Slot::Custom(0));
         }
     }
@@ -293,8 +384,7 @@ pub fn edited(st: &mut PaletteState, d: &mut Dialog, target: Target, new: Rgb) {
 pub fn finish(st: &mut PaletteState) -> Rgb {
     let c = st.current;
     if !STANDARD.contains(&c) && !st.custom.contains(&c) {
-        st.custom.insert(0, c);
-        st.custom.truncate(SLOTS);
+        st.add_first(c);
     }
     c
 }
@@ -305,10 +395,17 @@ const STD_IDS: [&str; SLOTS] = [
     "std0", "std1", "std2", "std3", "std4", "std5", "std6", "std7", "std8", "std9", "std10",
     "std11", "std12", "std13", "std14", "std15",
 ];
-const CUS_IDS: [&str; SLOTS] = [
-    "cus0", "cus1", "cus2", "cus3", "cus4", "cus5", "cus6", "cus7", "cus8", "cus9", "cus10",
-    "cus11", "cus12", "cus13", "cus14", "cus15",
-];
+/// The pop-out's custom boxes: "cus0" to the last one the row can hold.
+/// Pop-out ids live as long as the program, so they are made once.
+fn cus_ids() -> &'static [&'static str] {
+    static IDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let most = Grid::custom(MAX_CUSTOM).len();
+        (0..most)
+            .map(|i| &*Box::leak(format!("cus{i}").into_boxed_str()))
+            .collect()
+    })
+}
 
 /// The pop-out beside a color control: the standard colors, the custom
 /// ones under them, and a More Colors… button, the color now chosen marked.
@@ -316,6 +413,8 @@ const CUS_IDS: [&str; SLOTS] = [
 /// color palette in Quill is this one pop-out, so they all behave alike.
 pub fn popout(st: &PaletteState, anchor: &'static str) -> Popout {
     const PAD: f32 = 12.0;
+    // The buttons move down as the custom grid grows.
+    let dy = st.grid.height() - GRID_H;
     let mut items = Vec::new();
     for (id, label, y) in [
         ("standard_label", "Standard colors", PAD),
@@ -332,21 +431,19 @@ pub fn popout(st: &PaletteState, anchor: &'static str) -> Popout {
             enabled: false,
         });
     }
-    for (k, y) in [(0, PAD + 22.0), (1, PAD + 106.0)] {
-        for i in 0..SLOTS {
-            let (id, slot) = if k == 0 {
-                (STD_IDS[i], Slot::Standard(i))
+    for (standard, y, grid) in [
+        (true, PAD + 22.0, Grid::STANDARD),
+        (false, PAD + 106.0, st.grid),
+    ] {
+        for i in 0..grid.len() {
+            let (id, slot) = if standard {
+                (STD_IDS.get(i).copied().unwrap_or(""), Slot::Standard(i))
             } else {
-                (CUS_IDS[i], Slot::Custom(i))
+                (cus_ids().get(i).copied().unwrap_or(""), Slot::Custom(i))
             };
             items.push(PopItem {
                 id,
-                rect: crate::canvas::Rect::new(
-                    PAD + (i % COLS) as f32 * PITCH,
-                    y + (i / COLS) as f32 * PITCH,
-                    BOX,
-                    BOX,
-                ),
+                rect: grid.rect(i, PAD, y),
                 rgb: st.color_at(slot).map(|c| c.0),
                 selected: st.selected == Some(slot),
                 label: "",
@@ -356,7 +453,7 @@ pub fn popout(st: &PaletteState, anchor: &'static str) -> Popout {
             });
         }
     }
-    let y = PAD + 174.0;
+    let y = PAD + 174.0 + dy;
     items.push(PopItem {
         id: "edit",
         rect: crate::canvas::Rect::new(PAD, y, 116.0, 24.0),
@@ -384,6 +481,78 @@ pub fn popout(st: &PaletteState, anchor: &'static str) -> Popout {
     }
 }
 
+/// The pop-out of the toolbar's Font Color. Choosing a box only marks it, so
+/// a color can be picked to edit or delete: New…, Edit… and Delete are on
+/// the first row, Cancel and Apply on the second, and Apply puts the marked
+/// color on the text.
+pub fn tool_popout(st: &PaletteState, anchor: &'static str) -> Popout {
+    const PAD: f32 = 12.0;
+    let mut pop = popout(st, anchor);
+    pop.items
+        .retain(|it| it.id != "edit" && it.id != "delete_color");
+    let y = PAD + 174.0 + (st.grid.height() - GRID_H);
+    let at = |x, y, w| crate::canvas::Rect::new(x, y, w, 22.0);
+    let button = |id, label, rect, tip: Option<&str>, enabled| PopItem {
+        id,
+        rect,
+        rgb: None,
+        selected: false,
+        label,
+        framed: true,
+        tip: tip.map(str::to_string),
+        enabled,
+    };
+    let editable = matches!(edit_of(st, None).1, Target::Replace(..));
+    let row2 = y + 30.0;
+    // The buttons that work on a color sit under the boxes; Cancel and
+    // Apply, which end the palette, are at the bottom right.
+    pop.items.extend([
+        button(
+            "new_color",
+            "New\u{2026}",
+            at(PAD, y, 58.0),
+            Some("Make a color and add it to the palette"),
+            true,
+        ),
+        button(
+            "edit_color",
+            "Edit\u{2026}",
+            at(PAD + 64.0, y, 58.0),
+            Some("Change the custom color chosen, wherever it is used"),
+            editable,
+        ),
+        button(
+            "delete_color",
+            "Delete",
+            at(PAD + 128.0, y, 64.0),
+            Some("Delete the custom color chosen"),
+            deletable(st).is_some(),
+        ),
+        button(
+            "cancel",
+            "Cancel",
+            at(PAD + GRID_W - 140.0, row2, 66.0),
+            None,
+            true,
+        ),
+        button(
+            "ok",
+            "Apply",
+            at(PAD + GRID_W - 66.0, row2, 66.0),
+            None,
+            true,
+        ),
+    ]);
+    pop.size = (GRID_W + 2.0 * PAD, row2 + 22.0 + PAD);
+    pop
+}
+
+/// Marks the box holding `c`, as if it were pressed.
+pub fn select(st: &mut PaletteState, c: Rgb) {
+    st.current = c;
+    st.selected = st.slot_of(c);
+}
+
 /// What a press on item `id` of a pop-out means to the dialog it is in: a
 /// box, or the Edit or Delete button. None for anything else. The Mac, Windows
 /// and Linux front ends all turn their controls into outcomes with this, so
@@ -404,7 +573,7 @@ pub fn slot_of_id(id: &str) -> Option<Slot> {
         .iter()
         .position(|s| *s == id)
         .map(Slot::Standard)
-        .or_else(|| CUS_IDS.iter().position(|s| *s == id).map(Slot::Custom))
+        .or_else(|| cus_ids().iter().position(|s| *s == id).map(Slot::Custom))
 }
 
 /// What pressing a box of the pop-out asks for.
@@ -429,14 +598,20 @@ pub fn pop_swatch(st: &mut PaletteState, id: &str, double: bool) -> Option<Pick>
     })
 }
 
-/// The custom row: the colors saved in Preferences for every document,
-/// then the colors this document uses. A color made for one document
-/// stays with it, in its text.
+/// The custom row: every color saved in Preferences for every document,
+/// in its order, then up to `DOC_COLORS` colors this document uses. A color
+/// made for one document stays with it, in its text.
 fn custom_colors(doc: &Document) -> Vec<Rgb> {
-    let mut out: Vec<Rgb> = crate::settings::with(|s| s.named_colors.clone())
-        .into_iter()
-        .map(|(c, _)| Rgb(c))
-        .collect();
+    let mut out: Vec<Rgb> = Vec::new();
+    crate::settings::with(|s| {
+        for &(c, _) in &s.named_colors {
+            if !out.contains(&Rgb(c)) {
+                out.push(Rgb(c));
+            }
+        }
+    });
+    out.truncate(crate::settings::MAX_NAMED_COLORS);
+    let most = out.len() + DOC_COLORS;
     let stories = std::iter::once(&doc.main)
         .chain(doc.stored_header_stories())
         .chain([&doc.notes, &doc.annotations]);
@@ -447,11 +622,11 @@ fn custom_colors(doc: &Document) -> Vec<Rgb> {
                 out.push(c);
             }
         }
-        if out.len() >= SLOTS {
+        if out.len() >= most {
             break;
         }
     }
-    out.truncate(SLOTS);
+    out.truncate(most);
     out
 }
 
@@ -499,6 +674,7 @@ pub fn forget(st: &mut PaletteState, c: Rgb, doc: &Document) {
             place_edit(&mut custom, target, new);
         }
     });
+    custom.truncate(st.grid.len());
     st.custom = custom;
     if st.slot_of(st.current).is_none() {
         st.current = Rgb::BLACK;
@@ -546,7 +722,7 @@ fn place_edit(custom: &mut Vec<Rgb>, target: Target, new: Rgb) {
         _ => {
             custom.retain(|c| *c != new);
             custom.insert(0, new);
-            custom.truncate(SLOTS);
+            custom.truncate(MAX_CUSTOM);
         }
     }
 }
@@ -735,7 +911,7 @@ mod tests {
         st.current = Rgb(0xFF0000);
         finish(&mut st);
         assert_eq!(st.custom, vec![Rgb(0xABCDEF), Rgb(0x654321)]);
-        // Sixteen at most.
+        // No more than the row has boxes for.
         for n in 0..20 {
             st.current = Rgb(0x010101 * (n + 1));
             finish(&mut st);
@@ -767,6 +943,88 @@ mod tests {
         crate::settings::update(|s| s.named_colors.clear());
         assert_eq!(row, [Rgb(0xFF0007), own]);
         assert!(custom_colors(&Document::new()).is_empty());
+    }
+
+    /// A document with text in `n` colors of its own.
+    fn doc_in_colors(n: u32) -> Document {
+        let mut doc = Document::new();
+        let base = doc.styles.get(0).chp;
+        for i in 0..n {
+            let chp = quill_core::CharProps {
+                color: Rgb(0x200000 + i),
+                ..base
+            };
+            doc.main.paras[0].insert(i as usize, "x", chp);
+        }
+        doc
+    }
+
+    #[test]
+    fn the_custom_grid_grows_to_hold_every_color() {
+        assert_eq!(Grid::custom(0), Grid::STANDARD);
+        assert_eq!(Grid::custom(17).rows, 3);
+        assert_eq!(Grid::custom(32).len(), 32);
+        // Past four rows the boxes are smaller, sixteen to a row, in the
+        // same width as the standard colors.
+        let wide = Grid::custom(33);
+        assert_eq!((wide.cols, wide.rows), (WIDE_COLS, 8));
+        assert!(wide.height() >= Grid::custom(32).height());
+        assert_eq!(Grid::custom(129).rows, 9);
+        let last = wide.rect(WIDE_COLS - 1, 0.0, 0.0);
+        assert!((last.x + last.w - GRID_W).abs() < 0.01);
+        assert!(Grid::custom(MAX_CUSTOM).len() >= MAX_CUSTOM);
+        // A click finds the box it is on, and none between boxes.
+        let b = wide.rect(WIDE_COLS + 3, 0.0, 0.0);
+        assert_eq!(wide.hit(b.x + 1.0, b.y + 1.0), Some(WIDE_COLS + 3));
+        assert_eq!(wide.hit(b.x + b.w + 1.0, b.y + 1.0), None);
+        assert_eq!(wide.hit(1.0, wide.height() + 5.0), None);
+    }
+
+    #[test]
+    fn every_saved_color_and_the_documents_own_are_in_the_custom_row() {
+        let most = crate::settings::MAX_NAMED_COLORS;
+        // A color saved twice shows once.
+        crate::settings::update(|s| {
+            s.named_colors = (0..most as u32)
+                .map(|i| (0x100000 + i, String::new()))
+                .collect();
+            s.named_colors[1].0 = s.named_colors[0].0;
+        });
+        let doc = doc_in_colors(DOC_COLORS as u32 + 10);
+        let row = custom_colors(&doc);
+        crate::settings::update(|s| s.named_colors.clear());
+        assert_eq!(row.len(), most - 1 + DOC_COLORS);
+        assert_eq!(row[..2], [Rgb(0x100000), Rgb(0x100002)]);
+        // The document's own follow, up to DOC_COLORS of them.
+        assert_eq!(row[most - 1], Rgb(0x200000));
+        assert_eq!(row.last(), Some(&Rgb(0x200000 + DOC_COLORS as u32 - 1)));
+    }
+
+    #[test]
+    fn a_long_custom_row_makes_the_palette_and_pop_out_taller() {
+        let short = PaletteState::new(None, &Document::new());
+        let doc = doc_in_colors(40);
+        let (d, st) = palette(None, &doc);
+        assert_eq!(st.custom.len(), 40);
+        assert!(d.height > palette(None, &Document::new()).0.height);
+        // The last color is there, and the buttons sit below it.
+        let pop = popout(&st, "color");
+        let boxes: Vec<_> = pop
+            .items
+            .iter()
+            .filter(|i| matches!(slot_of_id(i.id), Some(Slot::Custom(_))))
+            .collect();
+        assert_eq!(boxes.len(), st.grid.len());
+        assert_eq!(boxes[39].rgb, Some(0x200000 + 39));
+        assert_eq!(slot_of_id(boxes[39].id), Some(Slot::Custom(39)));
+        let edit = pop.items.iter().find(|i| i.id == "edit").unwrap();
+        assert!(edit.rect.y > boxes.last().unwrap().rect.bottom());
+        assert!(pop.size.1 > popout(&short, "color").size.1);
+        // A click on it in the Color dialog picks it.
+        let (mut d, mut st) = (d, st);
+        let b = st.grid.rect(39, 0.0, 0.0);
+        clicked(&mut st, &mut d, "custom", b.x + 2.0, b.y + 2.0);
+        assert_eq!(st.current, Rgb(0x200000 + 39));
     }
 
     /// A two-section document whose second section owns its headers, with

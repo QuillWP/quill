@@ -116,5 +116,5 @@ were set) and which are debug.
 
 ## Changes for the next release
 
-None yet. Add each user-visible change here as it lands, and move the list
-into VERSION-HISTORY.md at release.
+Add each user-visible change here as it lands, and move the list into
+VERSION-HISTORY.md at release.

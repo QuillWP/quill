@@ -341,6 +341,50 @@ pub struct CellProps {
     pub valign: VAlign,
     /// Whether the cell is merged with the ones above or below it.
     pub vmerge: VMerge,
+    /// Padding of this cell's own, over the table's.
+    pub pad: CellPad,
+}
+
+/// A cell's own padding on each side. A side left as None takes the table's:
+/// half the space between columns on the left and right, and the table's
+/// top and bottom padding above and below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CellPad {
+    pub left: Option<Twips>,
+    pub top: Option<Twips>,
+    pub right: Option<Twips>,
+    pub bottom: Option<Twips>,
+}
+
+/// Table-wide spacing a row carries: padding above and below the text of
+/// every cell, and room above the table (kept on its first row) and below
+/// it (on its last).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TableSpacing {
+    pub pad_top: Twips,
+    pub pad_bottom: Twips,
+    pub before: Twips,
+    pub after: Twips,
+}
+
+/// A cell's padding as it is laid out, in twips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Padding {
+    pub left: Twips,
+    pub top: Twips,
+    pub right: Twips,
+    pub bottom: Twips,
+}
+
+impl Padding {
+    /// What is taken from a cell's width and height.
+    pub fn across(&self) -> Twips {
+        self.left + self.right
+    }
+
+    pub fn down(&self) -> Twips {
+        self.top + self.bottom
+    }
 }
 
 /// A cell's part in a vertical merge, as Word keeps it (`w:vMerge`): the
@@ -386,10 +430,18 @@ pub struct RowProps {
     pub height: RowHeight,
     /// Left, centered or right between the margins.
     pub align: Align,
+    pub spacing: TableSpacing,
 }
 
 /// The original's Space Between Columns: 0.11 in.
 pub const TABLE_GAP: Twips = 158;
+
+/// The narrowest a table cell can be made: 0.17 in, as narrow as Word
+/// lets a column go with its standard cell margins.
+pub const MIN_CELL_WIDTH: Twips = 245;
+
+/// The least room a cell's padding leaves for its text: 0.05 in.
+pub const MIN_CELL_TEXT: Twips = 72;
 
 impl RowProps {
     /// `cols` cells of `width` each, Word's defaults otherwise.
@@ -406,7 +458,43 @@ impl RowProps {
             indent: 0,
             height: RowHeight::Auto,
             align: Align::Left,
+            spacing: TableSpacing::default(),
         }
+    }
+
+    /// The padding cell `k` asks for: its own where it has any, else the
+    /// table's. See `padding` for what it gets.
+    pub fn padding_wanted(&self, k: usize) -> Padding {
+        let pad = self.cells.get(k).map(|c| c.pad).unwrap_or_default();
+        Padding {
+            left: pad.left.unwrap_or(self.gap / 2),
+            top: pad.top.unwrap_or(self.spacing.pad_top),
+            right: pad.right.unwrap_or(self.gap - self.gap / 2),
+            bottom: pad.bottom.unwrap_or(self.spacing.pad_bottom),
+        }
+    }
+
+    /// The padding cell `k` is laid out with: what it asks for, with the
+    /// left and right shrunk alike where they would leave its text less
+    /// than `MIN_CELL_TEXT` (or none, in a cell narrower than that). So the
+    /// text of a cell is never narrower than nothing, whatever a file says.
+    pub fn padding(&self, k: usize) -> Padding {
+        let mut pad = self.padding_wanted(k);
+        let width = self.cells.get(k).map_or(0, |c| c.width);
+        let room = (width - MIN_CELL_TEXT).max(0);
+        let across = i64::from(pad.left.max(0)) + i64::from(pad.right.max(0));
+        if across > i64::from(room) {
+            pad.left = (i64::from(pad.left.max(0)) * i64::from(room) / across) as Twips;
+            pad.right = room - pad.left;
+        }
+        pad
+    }
+
+    /// Whether the left and right padding cell `k` asks for leave its text
+    /// at least `MIN_CELL_TEXT`.
+    pub fn padding_fits(&self, k: usize) -> bool {
+        let width = self.cells.get(k).map_or(0, |c| c.width);
+        self.padding_wanted(k).across() <= width - MIN_CELL_TEXT
     }
 
     pub fn width(&self) -> Twips {
@@ -470,6 +558,9 @@ pub struct ParaProps {
     /// flows round it. Neighboring paragraphs with the same frame share
     /// it.
     pub frame: Option<Frame>,
+    /// For a paragraph of a list: the style the paragraph had before the
+    /// list took it over, which it goes back to when the list ends.
+    pub list_back: StyleId,
 }
 
 /// Where a frame sits across the page.
@@ -563,6 +654,7 @@ impl Default for ParaProps {
             in_table: false,
             nest: 0,
             frame: None,
+            list_back: 0,
         }
     }
 }

@@ -18,6 +18,7 @@ use quill_core::{Document, PageNumberFormat, SectionProps, SectionStart, StoryId
 use std::fmt::Write as _;
 
 pub use crate::export::escape as esc;
+use crate::export::escape_attr;
 
 const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:quill="urn:quill:docx:1" mc:Ignorable="quill""#;
 
@@ -61,12 +62,23 @@ fn pictures(doc: &Document) -> Vec<(u32, String)> {
 }
 
 /// Relationships for the pictures, for each part that may show them.
-fn picture_rels(pics: &[(u32, String)]) -> String {
+fn picture_rels(doc: &Document, pics: &[(u32, String)]) -> String {
     pics.iter()
         .map(|(id, name)| {
-            format!(
+            let mut rel = format!(
                 r#"<Relationship Id="rIdPic{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{name}"/>"#
-            )
+            );
+            // A picture's own link is a relationship the picture points at.
+            if let Some(pic) = doc.picture(*id)
+                && !pic.link.is_empty()
+            {
+                let _ = write!(
+                    rel,
+                    r#"<Relationship Id="rIdPicLink{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{}" TargetMode="External"/>"#,
+                    esc(&pic.link)
+                );
+            }
+            rel
         })
         .collect()
 }
@@ -83,9 +95,33 @@ fn drawing(id: u32, pic: &quill_core::Picture, out: &mut String) {
             c.left, c.top, c.right, c.bottom
         )
     };
+    // The description is the picture's alt text; the caption goes in the
+    // title, the one other text a drawing can carry. Word writes the alt
+    // text on both the drawing and the picture inside it.
+    let mut text = String::new();
+    if !pic.description.is_empty() {
+        let _ = write!(text, r#" descr="{}""#, escape_attr(&pic.description));
+    }
+    if !pic.caption.is_empty() {
+        let _ = write!(text, r#" title="{}""#, escape_attr(&pic.caption));
+    }
+    let mut inside = String::new();
+    if !pic.link.is_empty() {
+        let _ = write!(inside, r#"<a:hlinkClick r:id="rIdPicLink{id}"/>"#);
+    }
+    if pic.decorative {
+        inside.push_str(
+            r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#,
+        );
+    }
+    let doc_pr = if inside.is_empty() {
+        format!(r#"<wp:docPr id="{id}" name="Picture {id}"{text}/>"#)
+    } else {
+        format!(r#"<wp:docPr id="{id}" name="Picture {id}"{text}>{inside}</wp:docPr>"#)
+    };
     let _ = write!(
         out,
-        r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPic{id}"/>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>{doc_pr}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}"{text}/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPic{id}"/>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
     );
 }
 
@@ -98,7 +134,7 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     let mut types = CONTENT_TYPES.to_string();
     let mut rels = DOC_RELS.to_string();
     let pics = pictures(doc);
-    let pic_rels = picture_rels(&pics);
+    let pic_rels = picture_rels(doc, &pics);
     for ext in ["png", "jpeg"] {
         if pics.iter().any(|(_, n)| n.ends_with(ext)) {
             let at = types.rfind("</Types>").unwrap_or(types.len());
@@ -1450,11 +1486,25 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         quill_core::Align::Right => "right",
         _ => "left",
     };
+    // Room above and below the table, in Quill's own attributes.
+    let (space_before, space_after) = (
+        rows.first().map_or(0, |r| r.1.spacing.before),
+        rows.last().map_or(0, |r| r.1.spacing.after),
+    );
+    let mut space = String::new();
+    if space_before > 0 {
+        let _ = write!(space, r#" quill:spaceBefore="{space_before}""#);
+    }
+    if space_after > 0 {
+        let _ = write!(space, r#" quill:spaceAfter="{space_after}""#);
+    }
     let _ = write!(
         out,
-        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>"#,
+        r#"<w:tbl><w:tblPr{space}><w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>"#,
         edges[0],
+        first.spacing.pad_top,
         first.gap / 2,
+        first.spacing.pad_bottom,
         first.gap - first.gap / 2
     );
     for w in edges.windows(2) {
@@ -1477,11 +1527,16 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
                 props.indent - props.gap / 2
             );
         }
-        if props.gap != first.gap {
+        if props.gap != first.gap
+            || props.spacing.pad_top != first.spacing.pad_top
+            || props.spacing.pad_bottom != first.spacing.pad_bottom
+        {
             let _ = write!(
                 own,
-                r#"<w:tblCellMar><w:left w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar>"#,
+                r#"<w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar>"#,
+                props.spacing.pad_top,
                 props.gap / 2,
+                props.spacing.pad_bottom,
                 props.gap - props.gap / 2
             );
         }
@@ -1546,6 +1601,22 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
                     r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
                     fill_attr(cell.shading_color)
                 );
+            }
+            // A cell's own padding, on the sides it sets.
+            let pad = &cell.pad;
+            if pad != &quill_core::CellPad::default() {
+                out.push_str("<w:tcMar>");
+                for (name, side) in [
+                    ("top", pad.top),
+                    ("left", pad.left),
+                    ("bottom", pad.bottom),
+                    ("right", pad.right),
+                ] {
+                    if let Some(t) = side {
+                        let _ = write!(out, r#"<w:{name} w:w="{t}" w:type="dxa"/>"#);
+                    }
+                }
+                out.push_str("</w:tcMar>");
             }
             match cell.valign {
                 quill_core::props::VAlign::Top => {}

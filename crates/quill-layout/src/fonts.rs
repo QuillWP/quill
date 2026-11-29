@@ -5,6 +5,7 @@
 //! Mac's read-only system fonts are memory-mapped.
 
 use ab_glyph::{Font, FontRef, GlyphId, VariableFont};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,15 +20,73 @@ pub struct FontVariant {
     pub italic: bool,
 }
 
-/// One visible system font family and the installed styles Quill can express.
+/// One visible system font family and its installed faces, for menus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontFamilyInfo {
     pub name: String,
-    pub variants: Vec<FontVariant>,
+    /// Each face the family has, lightest first, upright before slanted.
+    pub faces: Vec<FaceChoice>,
     /// The family's name reads as words in its own face. False for symbol
     /// fonts and fonts with no Latin letters, whose names a menu shows in
     /// ordinary text.
     pub draws_name: bool,
+}
+
+/// One face of a family as a menu offers it: what it is called, and the
+/// font name, Bold and Italic that choose it. That is how Word names a face
+/// in a document: Avenir's Light Oblique is the font "Avenir Light" in
+/// italic, so a document made in Quill opens the same in Word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaceChoice {
+    /// The face's own name in its family: "Book", "Light Oblique", "Bold".
+    pub label: String,
+    pub font: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// The face's PostScript name, which draws exactly this face in a
+    /// menu. Empty for faces given by hand.
+    pub postscript: String,
+}
+
+impl FontFamilyInfo {
+    /// What a font list shows for a font that is not installed, so a
+    /// dialog can show it and keep it: the name, as one plain face.
+    pub fn missing(name: &str) -> FontFamilyInfo {
+        FontFamilyInfo {
+            name: name.to_string(),
+            faces: vec![FaceChoice {
+                label: "Regular".into(),
+                font: name.to_string(),
+                bold: false,
+                italic: false,
+                postscript: String::new(),
+            }],
+            draws_name: false,
+        }
+    }
+
+    /// The family with no faces listed, for a pop-up that chooses the
+    /// family alone (a Style pop-up beside it chooses the face).
+    pub fn without_faces(&self) -> FontFamilyInfo {
+        FontFamilyInfo {
+            faces: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The place in `faces` of the face that font `font` in `bold` and
+    /// `italic` chooses, if it is one of this family's.
+    pub fn face_of(&self, font: &str, bold: bool, italic: bool) -> Option<usize> {
+        self.faces
+            .iter()
+            .position(|f| f.font.eq_ignore_ascii_case(font) && f.bold == bold && f.italic == italic)
+    }
+
+    /// Whether font name `font` names this family or one of its faces.
+    pub fn has_font(&self, font: &str) -> bool {
+        self.name.eq_ignore_ascii_case(font)
+            || self.faces.iter().any(|f| f.font.eq_ignore_ascii_case(font))
+    }
 }
 
 /// A loaded face plus the styling we have to fake because the family has
@@ -61,6 +120,88 @@ struct FaceSource {
     /// The face's PostScript name, such as "HelveticaNeue-Bold". Empty
     /// for faces given by hand.
     postscript: String,
+    /// The face's family in the font's older naming (name ID 1), which is
+    /// the name Word writes in a document: "Avenir Book" for Avenir's Book
+    /// and Book Oblique. Up to four faces share one, told apart by `role`.
+    legacy: String,
+    /// The face's part in its `legacy` family: plain, bold, italic or both.
+    role: FontVariant,
+    /// What the face is called within its family, for menus: "Book",
+    /// "Light Oblique", "Bold Italic".
+    label: String,
+    /// The face's full name (name ID 4): "Avenir Book Oblique".
+    full: String,
+}
+
+/// A face's names from its `name` table, in English where it has several
+/// languages: its older family (ID 1), subfamily (ID 2), typographic
+/// subfamily (ID 17) and full name (ID 4).
+#[derive(Default)]
+struct FaceNames {
+    family: String,
+    subfamily: String,
+    typographic: String,
+    full: String,
+}
+
+fn face_names(data: &[u8], index: u32) -> Option<FaceNames> {
+    let face = ttf_parser::Face::parse(data, index).ok()?;
+    let get = |id: u16| {
+        let mut best: Option<(u8, String)> = None;
+        for name in face.names() {
+            if name.name_id != id {
+                continue;
+            }
+            let Some(text) = name.to_string() else {
+                continue;
+            };
+            let rank = match (name.platform_id, name.language_id) {
+                (ttf_parser::PlatformId::Windows, 0x409) => 0,
+                (ttf_parser::PlatformId::Macintosh, 0) => 1,
+                (ttf_parser::PlatformId::Unicode, _) => 2,
+                _ => 3,
+            };
+            if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+                best = Some((rank, text));
+            }
+        }
+        best.map(|(_, text)| text.trim().to_string())
+            .unwrap_or_default()
+    };
+    Some(FaceNames {
+        family: get(1),
+        subfamily: get(2),
+        typographic: get(17),
+        full: get(4),
+    })
+}
+
+/// A face's part in its older family, from its subfamily name ("Bold
+/// Italic", "Oblique", "Regular"), or from its weight and slant when it has
+/// none.
+fn role_of(subfamily: &str, weight: u16, italic: bool) -> FontVariant {
+    let s = subfamily.to_lowercase();
+    if s.is_empty() {
+        return FontVariant {
+            bold: weight >= 600,
+            italic,
+        };
+    }
+    FontVariant {
+        bold: s.contains("bold"),
+        italic: s.contains("italic") || s.contains("oblique"),
+    }
+}
+
+/// What a face without names of its own is called in a menu.
+fn plain_label(weight: u16, italic: bool) -> String {
+    match (weight >= 600, italic) {
+        (false, false) => "Regular",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (true, true) => "Bold Italic",
+    }
+    .to_string()
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +223,12 @@ pub struct Catalog {
     /// The search of the extra font sources stopped at its folder or file
     /// limit, so some of their fonts may be missing.
     sources_cut_short: bool,
+    /// Each older family name (lower case) and its faces, by family and
+    /// face. See `FaceSource::legacy`.
+    legacy: HashMap<String, Vec<(usize, usize)>>,
+    /// Each face's full and PostScript names (lower case), for a document
+    /// that names one face.
+    exact: HashMap<String, (usize, usize)>,
 }
 
 impl Catalog {
@@ -95,7 +242,8 @@ impl Catalog {
     }
 
     /// This catalog plus the fonts found in `folders`, each searched down
-    /// `levels` folder levels below it. Families already here (the system's)
+    /// `levels` folder levels below it. A source that is a font file gives
+    /// that file alone. Families already here (the system's)
     /// come first, then each folder in the order given, so the oldest source
     /// wins. A family keeps the faces of the first place that has it, and a
     /// later copy of it is left out whole, so two versions of a font never
@@ -107,7 +255,7 @@ impl Catalog {
         let mut scan = FontScan::default();
         for folder in folders {
             let start = scan.files.len();
-            collect_font_files(folder, levels, &mut scan);
+            collect_source(folder, levels, &mut scan);
             if scan.files.len() == start {
                 continue;
             }
@@ -174,6 +322,25 @@ impl Catalog {
                 face.style != fontdb::Style::Normal,
                 face.stretch != fontdb::Stretch::Normal,
             );
+            let names = db
+                .with_face_data(face.id, face_names)
+                .flatten()
+                .unwrap_or_default();
+            let legacy = if names.family.is_empty() {
+                name.clone()
+            } else {
+                names.family
+            };
+            let label = [&names.typographic, &names.subfamily]
+                .into_iter()
+                .find(|l| !l.is_empty())
+                .cloned()
+                .unwrap_or_else(|| plain_label(style.weight, style.italic));
+            let role = role_of(
+                label_or(&names.subfamily, &label),
+                style.weight,
+                style.italic,
+            );
             self.families[fam].faces.push(FaceSource {
                 path: path.clone(),
                 index: face.index,
@@ -181,9 +348,34 @@ impl Catalog {
                 italic: style.italic,
                 oddity: style.oddity,
                 postscript: face.post_script_name.clone(),
+                role,
+                legacy,
+                label,
+                full: names.full,
             });
         }
         self.families.sort_by_key(|f| f.name.to_lowercase());
+        self.reindex();
+    }
+
+    /// Rebuild the indexes of older family names and face names, after the
+    /// family list changes.
+    fn reindex(&mut self) {
+        self.legacy.clear();
+        self.exact.clear();
+        for (f, family) in self.families.iter().enumerate() {
+            for (k, face) in family.faces.iter().enumerate() {
+                self.legacy
+                    .entry(face.legacy.to_lowercase())
+                    .or_default()
+                    .push((f, k));
+                for name in [&face.full, &face.postscript] {
+                    if !name.is_empty() {
+                        self.exact.entry(name.to_lowercase()).or_insert((f, k));
+                    }
+                }
+            }
+        }
     }
 
     /// A catalog of specific font files, for tests and for bundled fonts.
@@ -197,6 +389,13 @@ impl Catalog {
                 italic: *italic,
                 oddity: 0,
                 postscript: String::new(),
+                legacy: name.to_string(),
+                role: FontVariant {
+                    bold: *weight >= 600,
+                    italic: *italic,
+                },
+                label: plain_label(*weight, *italic),
+                full: String::new(),
             };
             match catalog.families.iter_mut().find(|f| f.name == *name) {
                 Some(f) => f.faces.push(source),
@@ -207,6 +406,7 @@ impl Catalog {
                 }),
             }
         }
+        catalog.reindex();
         catalog
     }
 
@@ -229,26 +429,25 @@ impl Catalog {
             .collect()
     }
 
-    /// The family and style each installed face's PostScript name stands
+    /// The font name and style each installed face's PostScript name stands
     /// for, keyed in lower case: "helveticaneue-bold" is Helvetica Neue in
-    /// bold. Rich text copied from other Mac apps names its fonts this way.
+    /// bold, and "avenir-lightoblique" is Avenir Light in italic (see
+    /// `choice`). Rich text copied from other Mac apps names its fonts this
+    /// way.
     /// Names that are also a family's own name are left out, as are the
     /// system's hidden interface fonts.
     pub fn postscript_names(&self) -> HashMap<String, (String, FontVariant)> {
         let families = self.family_keys();
         let mut out = HashMap::new();
-        for family in self.families.iter().filter(|f| !f.hidden) {
-            for face in &family.faces {
+        for (f, family) in self.families.iter().enumerate().filter(|(_, f)| !f.hidden) {
+            for (k, face) in family.faces.iter().enumerate() {
                 let key = face.postscript.to_lowercase();
                 if key.is_empty() || families.contains(&key) {
                     continue;
                 }
-                let variant = FontVariant {
-                    bold: face.weight >= 600,
-                    italic: face.italic,
-                };
+                let (font, bold, italic) = self.choice(f, k);
                 out.entry(key)
-                    .or_insert_with(|| (family.name.clone(), variant));
+                    .or_insert_with(|| (font, FontVariant { bold, italic }));
             }
         }
         out
@@ -258,6 +457,116 @@ impl Catalog {
         self.families
             .iter()
             .find(|f| f.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The faces a font name chooses among, as `resolve` reads a name:
+    ///
+    /// - An older family name (name ID 1), as Word writes in a document:
+    ///   "Avenir Book" is Avenir's Book and Book Oblique, and Bold and
+    ///   Italic choose among those by their part in it. A part it lacks is
+    ///   drawn by slanting or thickening, as Word does.
+    /// - Else a family as the system lists it: "Avenir", every face.
+    /// - Else a face's full or PostScript name: that face alone.
+    fn find_named(&self, name: &str) -> Option<Cow<'_, Family>> {
+        let key = name.to_lowercase();
+        if let Some(members) = self.legacy.get(&key) {
+            let mut faces: Vec<(u16, FaceSource)> = members
+                .iter()
+                .map(|&(f, k)| {
+                    let mut face = self.families[f].faces[k].clone();
+                    let weight = if face.role.bold { 700 } else { 400 };
+                    // How far the face is from what its part stands for, so
+                    // that of two faces with one part the nearer is chosen.
+                    let off = face.weight.abs_diff(weight);
+                    face.weight = weight;
+                    face.italic = face.role.italic;
+                    (off, face)
+                })
+                .collect();
+            faces.sort_by_key(|(off, face)| (*off, face.oddity));
+            let (f, _) = members[0];
+            return Some(Cow::Owned(Family {
+                name: name.to_string(),
+                faces: faces.into_iter().map(|(_, face)| face).collect(),
+                hidden: self.families[f].hidden,
+            }));
+        }
+        if let Some(family) = self.find(name) {
+            return Some(Cow::Borrowed(family));
+        }
+        let &(f, k) = self.exact.get(&key)?;
+        let mut face = self.families[f].faces[k].clone();
+        // One face is the plain one; Bold and Italic thicken and slant it.
+        face.weight = 400;
+        face.italic = false;
+        Some(Cow::Owned(Family {
+            name: name.to_string(),
+            faces: vec![face],
+            hidden: self.families[f].hidden,
+        }))
+    }
+
+    /// Whether `find_named` finds anything for `name`, without copying.
+    fn knows(&self, name: &str) -> bool {
+        let key = name.to_lowercase();
+        self.legacy.contains_key(&key) || self.find(name).is_some() || self.exact.contains_key(&key)
+    }
+
+    /// The font name, Bold and Italic that choose face `k` of family `f`
+    /// exactly: its older family and its part in it, as Word names it, or
+    /// where that family has two faces with the same part, its full name or
+    /// else its PostScript name, whichever names it alone (a full name can
+    /// also be an older family's, which `find_named` reads first).
+    fn choice(&self, f: usize, k: usize) -> (String, bool, bool) {
+        let face = &self.families[f].faces[k];
+        let alike = self
+            .legacy
+            .get(&face.legacy.to_lowercase())
+            .map_or(0, |members| {
+                members
+                    .iter()
+                    .filter(|&&(g, j)| self.families[g].faces[j].role == face.role)
+                    .count()
+            });
+        if alike <= 1 {
+            return (face.legacy.clone(), face.role.bold, face.role.italic);
+        }
+        let alone = |n: &&String| {
+            !n.is_empty() && !self.legacy.contains_key(&n.to_lowercase()) && self.find(n).is_none()
+        };
+        match [&face.full, &face.postscript].into_iter().find(alone) {
+            Some(name) => (name.clone(), false, false),
+            None => (
+                self.families[f].name.clone(),
+                face.weight >= 600,
+                face.italic,
+            ),
+        }
+    }
+}
+
+/// The face of `family` nearest to `bold` and `italic`: the right slant
+/// first, then the nearest weight, then the plainest design. The first of
+/// equals wins, so the order of a family's faces settles a tie.
+fn best_face(family: &Family, bold: bool, italic: bool) -> &FaceSource {
+    let want: i32 = if bold { 700 } else { 400 };
+    family
+        .faces
+        .iter()
+        .min_by_key(|f| {
+            let w = (f.weight as i32 - want).unsigned_abs();
+            let i = if f.italic == italic { 0 } else { 10_000 };
+            (w + i, f.oddity)
+        })
+        .expect("families have faces")
+}
+
+/// `subfamily` if the font has one, else `label`.
+fn label_or<'a>(subfamily: &'a str, label: &'a str) -> &'a str {
+    if subfamily.is_empty() {
+        label
+    } else {
+        subfamily
     }
 }
 
@@ -398,6 +707,23 @@ fn is_bundle(dir: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("app"))
 }
 
+/// The font files of one source: the file itself when the source is a
+/// font file, or what `collect_font_files` finds in a folder or app.
+pub fn collect_source(source: &Path, levels: u8, scan: &mut FontScan) {
+    if source.is_file() {
+        if scan.cut_short || !is_font_file(source) {
+            return;
+        }
+        if scan.files.len() >= MAX_SOURCE_FONT_FILES {
+            scan.cut_short = true;
+            return;
+        }
+        scan.files.push(source.to_path_buf());
+        return;
+    }
+    collect_font_files(source, levels, scan);
+}
+
 /// Font files in `dir` and in folders up to `levels` below it (0 means the
 /// folder itself only). Shortcuts to folders are not followed, so a loop can't
 /// trap the search; hidden files and folders are skipped. Inside an
@@ -450,8 +776,9 @@ pub fn collect_font_files(dir: &Path, levels: u8, scan: &mut FontScan) {
     }
 }
 
-/// Why `path` cannot be a font source, or None when it can. A source may
-/// not be the top of a disk, the home folder or a folder holding it, a
+/// Why `path` cannot be a font source, or None when it can. A file must be
+/// a font file, anywhere but in a folder the system already loads fonts from.
+/// A folder source may not be the top of a disk, the home folder or a folder holding it, a
 /// folder the system already loads fonts from (or one holding such a
 /// folder), or one of the big program and system folders. Those would take
 /// a long search for little, or load the system's fonts twice.
@@ -460,7 +787,19 @@ pub fn source_refusal(path: &Path) -> Option<&'static str> {
         .iter()
         .find_map(std::env::var_os)
         .map(PathBuf::from);
-    refusal(&real(path), home.map(|h| real(&h)).as_deref())
+    let home = home.map(|h| real(&h));
+    if path.is_file() {
+        if !is_font_file(path) {
+            return Some("It is not a font file (.ttf, .otf, .ttc or .otc).");
+        }
+        let (fonts, _) = system_folders(home.as_deref());
+        let path = real(path);
+        return fonts
+            .iter()
+            .any(|f| path.starts_with(f))
+            .then_some("The system already loads this font.");
+    }
+    refusal(&real(path), home.as_deref())
 }
 
 /// The path with links and `..` worked out, so the comparisons below see
@@ -559,9 +898,11 @@ pub const UI_FONT: &str = "Quill UI";
 /// Installed look-alikes for the classic Mac fonts the original's documents use,
 /// for the fonts current Office documents use (which Office carries inside
 /// itself, so other apps don't have them), and the usual cross-platform
-/// stand-ins. Tried in order after the name itself. Carlito and Caladea,
-/// free fonts with Calibri's and Cambria's widths, come first when someone
-/// has installed them, so lines break where they did in Word.
+/// stand-ins. Tried in order after the name itself. Free fonts with the
+/// same widths (Carlito for Calibri, Caladea for Cambria, Arimo, Tinos,
+/// Cousine and Gelasio for Arial, Times New Roman, Courier New and Georgia)
+/// come first when someone has installed them, so lines break where they
+/// did in Word.
 fn aliases(name: &str) -> &'static [&'static str] {
     match name.to_ascii_lowercase().as_str() {
         "quill ui" | ".applesystemuifont" | ".sfns-regular" | ".sf ns" | ".sf compact" => {
@@ -593,6 +934,7 @@ fn aliases(name: &str) -> &'static [&'static str] {
         ],
         "georgia" => &[
             "Georgia",
+            "Gelasio",
             "Charter",
             "Noto Serif",
             "Liberation Serif",
@@ -624,11 +966,11 @@ fn aliases(name: &str) -> &'static [&'static str] {
         ],
         "monaco" => &["Menlo", "Consolas", "DejaVu Sans Mono", "Courier New"],
         "times" => &["Times New Roman", "Liberation Serif", "DejaVu Serif"],
-        "times new roman" => &["Times", "Liberation Serif", "DejaVu Serif"],
+        "times new roman" => &["Tinos", "Times", "Liberation Serif", "DejaVu Serif"],
         "helvetica" => &["Arial", "Liberation Sans", "DejaVu Sans"],
-        "arial" => &["Helvetica", "Liberation Sans", "DejaVu Sans"],
+        "arial" => &["Arimo", "Helvetica", "Liberation Sans", "DejaVu Sans"],
         "courier" => &["Courier New", "Liberation Mono", "DejaVu Sans Mono"],
-        "courier new" => &["Courier", "Liberation Mono", "DejaVu Sans Mono"],
+        "courier new" => &["Cousine", "Courier", "Liberation Mono", "DejaVu Sans Mono"],
         "palatino" => &[
             "Palatino Linotype",
             "Book Antiqua",
@@ -1165,24 +1507,35 @@ impl Fonts {
             .collect()
     }
 
-    /// Visible installed families and their real regular/bold/italic faces.
-    /// Multiple weights on the same side of bold are one variant until Quill's
-    /// document model grows named weight support.
+    /// The visible installed families, each with every one of its faces
+    /// and the font name, Bold and Italic that choose it (see `choice`).
     pub fn family_info(&self) -> Vec<FontFamilyInfo> {
-        self.catalog
+        let catalog = &self.catalog;
+        catalog
             .families
             .iter()
-            .filter(|f| !f.hidden || self.show_private)
-            .map(|f| {
-                let mut variants = Vec::new();
-                for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-                    if f.faces
-                        .iter()
-                        .any(|face| (face.weight >= 600) == bold && face.italic == italic)
-                    {
-                        variants.push(FontVariant { bold, italic });
-                    }
-                }
+            .enumerate()
+            .filter(|(_, f)| !f.hidden || self.show_private)
+            .map(|(i, f)| {
+                let mut order: Vec<usize> = (0..f.faces.len()).collect();
+                order.sort_by_key(|&k| {
+                    let face = &f.faces[k];
+                    (face.weight, face.italic, face.oddity, face.label.clone())
+                });
+                let faces = order
+                    .into_iter()
+                    .map(|k| {
+                        let face = &f.faces[k];
+                        let (font, bold, italic) = catalog.choice(i, k);
+                        FaceChoice {
+                            label: face.label.clone(),
+                            font,
+                            bold,
+                            italic,
+                            postscript: face.postscript.clone(),
+                        }
+                    })
+                    .collect();
                 // The plain face is the one a menu shows the name in.
                 let face = f
                     .faces
@@ -1190,7 +1543,7 @@ impl Fonts {
                     .min_by_key(|face| (face.italic, face.oddity, face.weight.abs_diff(400)));
                 FontFamilyInfo {
                     name: f.name.clone(),
-                    variants,
+                    faces,
                     draws_name: face
                         .is_some_and(|face| draws_name(&face.path, face.index, &f.name)),
                 }
@@ -1200,7 +1553,7 @@ impl Fonts {
 
     /// True when a family by this name (or a look-alike) is installed.
     pub fn has_family(&self, name: &str) -> bool {
-        self.catalog.find(name).is_some()
+        self.catalog.knows(name)
     }
 
     pub fn face(&self, id: FaceId) -> &LoadedFace {
@@ -1226,7 +1579,7 @@ impl Fonts {
     /// stand-in is the same design under a private name (macOS keeps New
     /// York as ".New York").
     pub fn substitute(&self, name: &str) -> Option<&str> {
-        if self.catalog.find(name).is_some() {
+        if self.catalog.knows(name) {
             return None;
         }
         // A private system font a Mac app named in copied text is the Mac's
@@ -1254,9 +1607,15 @@ impl Fonts {
         if let Some(k) = self.resolved.get(&key) {
             return *k;
         }
-        let found = std::iter::once(name)
-            .chain(aliases(name).iter().copied())
-            .find_map(|n| self.catalog.find(n).cloned())
+        let found = self
+            .catalog
+            .find_named(name)
+            .map(Cow::into_owned)
+            .or_else(|| {
+                aliases(name)
+                    .iter()
+                    .find_map(|n| self.catalog.find(n).cloned())
+            })
             .or_else(|| self.last_resort().cloned());
         let result = match found {
             Some(family) => {
@@ -1297,15 +1656,7 @@ impl Fonts {
 
     fn pick_face(&mut self, family: &Family, bold: bool, italic: bool, interface: bool) -> FaceKey {
         let want = if bold { 700 } else { 400 };
-        let best = family
-            .faces
-            .iter()
-            .min_by_key(|f| {
-                let w = (f.weight as i32 - want).unsigned_abs();
-                let i = if f.italic == italic { 0 } else { 10_000 };
-                (w + i, f.oddity)
-            })
-            .expect("families have faces");
+        let best = best_face(family, bold, italic);
         let mut real_bold = best.weight >= 600;
         let real_italic = best.italic;
         let mut weight_axis = 0;
@@ -1658,6 +2009,54 @@ mod tests {
     }
 
     #[test]
+    fn a_font_file_source_loads_that_file_alone() {
+        let base = Catalog::scan_system();
+        let Some(source) = base
+            .families
+            .iter()
+            .flat_map(|f| f.faces.iter())
+            .map(|f| f.path.clone())
+            .find(|p| is_font_file(p))
+        else {
+            return;
+        };
+        let root = font_folder_tree("file-source");
+        let ext = source.extension().unwrap().to_string_lossy().into_owned();
+        let chosen = root.join(format!("chosen.{ext}"));
+        let other = root.join(format!("other.{ext}"));
+        std::fs::copy(&source, &chosen).unwrap();
+        std::fs::copy(&source, &other).unwrap();
+        std::fs::write(root.join("notes.txt"), "not a font").unwrap();
+
+        let mut scan = FontScan::default();
+        collect_source(&chosen, 4, &mut scan);
+        assert_eq!(scan.files, std::slice::from_ref(&chosen));
+        let mut scan = FontScan::default();
+        collect_source(&root.join("notes.txt"), 4, &mut scan);
+        assert!(
+            scan.files.is_empty(),
+            "a file that is not a font gives nothing"
+        );
+        assert!(source_refusal(&root.join("notes.txt")).is_some());
+
+        let loaded = Catalog::default().with_folders(std::slice::from_ref(&chosen), 0);
+        let paths: Vec<_> = loaded
+            .families
+            .iter()
+            .flat_map(|f| &f.faces)
+            .map(|f| f.path.clone())
+            .collect();
+        assert!(paths.contains(&chosen));
+        assert!(!paths.contains(&other));
+        assert_eq!(source_refusal(&chosen), None);
+        if cfg!(target_os = "macos") {
+            // The system's own copy is loaded already.
+            assert!(source_refusal(&source).is_some(), "{}", source.display());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn extra_folders_add_families_and_dropping_them_takes_them_away() {
         let base = Catalog::scan_system();
         let Some(source) = base
@@ -1902,6 +2301,255 @@ mod tests {
         assert_eq!(fonts.substitute("Zapfino"), Some("Zebra Sans"));
     }
 
+    /// Some of Avenir's faces as macOS has them: each with its older
+    /// family (name ID 1), subfamily (ID 2) and own name (ID 17).
+    fn avenir() -> Catalog {
+        let face = |legacy: &str, sub: &str, label: &str, weight: u16, italic: bool, ps: &str| {
+            FaceSource {
+                path: PathBuf::from("unused.ttf"),
+                index: 0,
+                weight,
+                italic,
+                oddity: 0,
+                postscript: ps.to_string(),
+                legacy: legacy.to_string(),
+                role: role_of(sub, weight, italic),
+                label: label.to_string(),
+                full: format!("{legacy} {}", if sub == "Regular" { "" } else { sub })
+                    .trim()
+                    .to_string(),
+            }
+        };
+        let mut catalog = Catalog {
+            families: vec![Family {
+                name: "Avenir".into(),
+                faces: vec![
+                    face("Avenir Book", "Regular", "Book", 400, false, "Avenir-Book"),
+                    face(
+                        "Avenir Book",
+                        "Oblique",
+                        "Book Oblique",
+                        400,
+                        true,
+                        "Avenir-BookOblique",
+                    ),
+                    face(
+                        "Avenir Black",
+                        "Regular",
+                        "Black",
+                        800,
+                        false,
+                        "Avenir-Black",
+                    ),
+                    face(
+                        "Avenir Heavy",
+                        "Regular",
+                        "Heavy",
+                        900,
+                        false,
+                        "Avenir-Heavy",
+                    ),
+                    face(
+                        "Avenir Heavy",
+                        "Oblique",
+                        "Heavy Oblique",
+                        900,
+                        true,
+                        "Avenir-HeavyOblique",
+                    ),
+                    face("Avenir", "Oblique", "Oblique", 400, true, "Avenir-Oblique"),
+                    face("Avenir", "Roman", "Roman", 400, false, "Avenir-Roman"),
+                ],
+                hidden: false,
+            }],
+            ..Default::default()
+        };
+        catalog.reindex();
+        catalog
+    }
+
+    /// The PostScript name of the face `name` draws in, and whether it is
+    /// thickened or slanted to look bold or italic.
+    fn drawn(catalog: &Catalog, name: &str, bold: bool, italic: bool) -> (String, bool, bool) {
+        let family = catalog.find_named(name).expect("a font by that name");
+        let face = best_face(&family, bold, italic);
+        (
+            face.postscript.clone(),
+            bold && face.weight < 600,
+            italic && !face.italic,
+        )
+    }
+
+    #[test]
+    fn a_document_naming_a_face_as_word_does_gets_that_face() {
+        let catalog = avenir();
+        let ps = |name, bold, italic| drawn(&catalog, name, bold, italic);
+        // Word writes the older family name, and Bold and Italic choose
+        // within it.
+        assert_eq!(
+            ps("Avenir Book", false, false),
+            ("Avenir-Book".into(), false, false)
+        );
+        assert_eq!(
+            ps("avenir book", false, true),
+            ("Avenir-BookOblique".into(), false, false)
+        );
+        assert_eq!(
+            ps("Avenir Heavy", false, true),
+            ("Avenir-HeavyOblique".into(), false, false)
+        );
+        // A part the family lacks is drawn by thickening or slanting, as in
+        // Word: Avenir Book has no bold, Avenir Black no italic.
+        assert_eq!(
+            ps("Avenir Book", true, false),
+            ("Avenir-Book".into(), true, false)
+        );
+        assert_eq!(
+            ps("Avenir Black", false, true),
+            ("Avenir-Black".into(), false, true)
+        );
+        // "Avenir" is also an older family: its Roman and Oblique.
+        assert_eq!(
+            ps("Avenir", false, false),
+            ("Avenir-Roman".into(), false, false)
+        );
+        assert_eq!(
+            ps("Avenir", false, true),
+            ("Avenir-Oblique".into(), false, false)
+        );
+        // A face's own PostScript or full name is that face alone.
+        assert_eq!(
+            ps("Avenir-HeavyOblique", false, false),
+            ("Avenir-HeavyOblique".into(), false, false)
+        );
+        assert_eq!(
+            ps("Avenir Heavy Oblique", false, false),
+            ("Avenir-HeavyOblique".into(), false, false)
+        );
+        assert!(catalog.find_named("Avenir Light").is_none());
+        let fonts = Fonts::new(catalog);
+        assert!(fonts.has_family("Avenir Book"));
+        assert_eq!(fonts.substitute("Avenir Book"), None);
+        assert_eq!(fonts.substitute("Avenir Light"), Some("Avenir"));
+    }
+
+    #[test]
+    fn the_font_menu_lists_each_real_face_and_how_to_choose_it() {
+        let fonts = Fonts::new(avenir());
+        let family = &fonts.family_info()[0];
+        let listed: Vec<(&str, &str, bool, bool)> = family
+            .faces
+            .iter()
+            .map(|f| (f.label.as_str(), f.font.as_str(), f.bold, f.italic))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Book", "Avenir Book", false, false),
+                ("Roman", "Avenir", false, false),
+                ("Book Oblique", "Avenir Book", false, true),
+                ("Oblique", "Avenir", false, true),
+                ("Black", "Avenir Black", false, false),
+                ("Heavy", "Avenir Heavy", false, false),
+                ("Heavy Oblique", "Avenir Heavy", false, true),
+            ]
+        );
+        // Each choice draws the face it is listed as.
+        for f in &family.faces {
+            assert_eq!(
+                drawn(&fonts.catalog, &f.font, f.bold, f.italic),
+                (f.postscript.clone(), false, false),
+                "{}",
+                f.label
+            );
+        }
+        assert_eq!(family.face_of("avenir heavy", false, true), Some(6));
+        assert!(family.has_font("Avenir Book") && !family.has_font("Avenir Light"));
+        // A face its older family cannot tell from another is named by its
+        // full name, which chooses it alone.
+        let mut catalog = avenir();
+        catalog.families[0].faces[2].legacy = "Avenir Heavy".into();
+        catalog.reindex();
+        let fonts = Fonts::new(catalog);
+        let faces = &fonts.family_info()[0].faces;
+        let black = &faces[4];
+        assert_eq!(
+            (black.label.as_str(), black.font.as_str()),
+            ("Black", "Avenir Black")
+        );
+        // Heavy's full name, "Avenir Heavy", is that older family's name,
+        // so its PostScript name is the one that names it alone.
+        let heavy = &faces[5];
+        assert_eq!(
+            (heavy.label.as_str(), heavy.font.as_str()),
+            ("Heavy", "Avenir-Heavy")
+        );
+        for f in faces {
+            assert_eq!(
+                drawn(&fonts.catalog, &f.font, f.bold, f.italic).0,
+                f.postscript,
+                "{}",
+                f.label
+            );
+        }
+    }
+
+    #[test]
+    fn installed_avenir_is_found_by_the_names_word_writes() {
+        let catalog = Catalog::scan_system();
+        if catalog.find("Avenir").is_none() {
+            return;
+        }
+        for name in [
+            "Avenir Book",
+            "Avenir Heavy",
+            "Avenir Light",
+            "Avenir Black",
+        ] {
+            assert!(catalog.knows(name), "{name}");
+        }
+        assert_eq!(
+            drawn(&catalog, "Avenir Book", false, true).0,
+            "Avenir-BookOblique"
+        );
+        assert_eq!(
+            drawn(&catalog, "Avenir Heavy", false, false).0,
+            "Avenir-Heavy"
+        );
+        let fonts = Fonts::new(catalog);
+        let avenir = fonts
+            .family_info()
+            .into_iter()
+            .find(|f| f.name == "Avenir")
+            .unwrap();
+        let labels: Vec<&str> = avenir.faces.iter().map(|f| f.label.as_str()).collect();
+        assert!(
+            labels.contains(&"Light Oblique") && labels.contains(&"Book"),
+            "{labels:?}"
+        );
+        for f in &avenir.faces {
+            assert_eq!(
+                drawn(&fonts.catalog, &f.font, f.bold, f.italic).0,
+                f.postscript
+            );
+        }
+    }
+
+    #[test]
+    fn every_installed_face_a_menu_lists_draws_itself() {
+        let fonts = Fonts::new(Catalog::scan_system());
+        let mut wrong = Vec::new();
+        for family in fonts.family_info() {
+            for f in &family.faces {
+                let drew = drawn(&fonts.catalog, &f.font, f.bold, f.italic);
+                if (drew.0.as_str(), drew.1, drew.2) != (f.postscript.as_str(), false, false) {
+                    wrong.push(format!("{} {}: {drew:?}", family.name, f.label));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn substitutes_name_the_font_shown_instead() {
         let path = PathBuf::from("unused.ttf");
@@ -1932,24 +2580,20 @@ mod tests {
         ]));
         let families = fonts.family_info();
         assert_eq!(families[0].name, "Arial");
+        let faces: Vec<(&str, &str, bool, bool)> = families[0]
+            .faces
+            .iter()
+            .map(|f| (f.label.as_str(), f.font.as_str(), f.bold, f.italic))
+            .collect();
         assert_eq!(
-            families[0].variants,
-            vec![
-                FontVariant {
-                    bold: false,
-                    italic: false
-                },
-                FontVariant {
-                    bold: true,
-                    italic: false
-                },
-                FontVariant {
-                    bold: false,
-                    italic: true
-                },
+            faces,
+            [
+                ("Regular", "Arial", false, false),
+                ("Italic", "Arial", false, true),
+                ("Bold", "Arial", true, false),
             ]
         );
-        assert_eq!(families[1].variants.len(), 1);
+        assert_eq!(families[1].faces.len(), 1);
     }
 
     #[test]

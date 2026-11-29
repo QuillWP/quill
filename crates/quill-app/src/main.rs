@@ -19,10 +19,10 @@ mod color_glyph;
 mod commands;
 mod contents_dialogs;
 mod crash_log;
-mod customize;
 mod dialog;
 mod document_styles;
 mod docview;
+mod editable_toolbar;
 mod events;
 mod file_dialog;
 mod find_dialog;
@@ -306,6 +306,12 @@ fn snapshot(args: &[String]) {
         .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
         .unwrap_or((720, 820));
     let scale = opt("--scale").and_then(|s| s.parse().ok()).unwrap_or(2.0);
+    // Refused before anything is loaded: a bad size or scale would
+    // otherwise reach the pixel buffer.
+    if let Err(why) = app::snapshot_pixels(w, h, scale) {
+        eprintln!("quill: cannot draw a snapshot: {why}");
+        std::process::exit(2);
+    }
     let doc = opt("--open").map(|p| {
         quill_formats::load(std::path::Path::new(p)).unwrap_or_else(|e| {
             eprintln!("quill: cannot open {p}: {e}");

@@ -309,8 +309,15 @@ impl Story {
     /// Plain text of a range, paragraphs separated by `\n`.
     pub fn text_of(&self, start: Position, end: Position) -> String {
         let mut out = String::new();
-        for p in start.para..=end.para.min(self.paras.len() - 1) {
-            let text = &self.paras[p].text;
+        let last = end.para.min(self.paras.len() - 1);
+        for (p, para) in self
+            .paras
+            .iter()
+            .enumerate()
+            .take(last + 1)
+            .skip(start.para)
+        {
+            let text = &para.text;
             let s = if p == start.para { start.offset } else { 0 };
             let e = if p == end.para {
                 end.offset

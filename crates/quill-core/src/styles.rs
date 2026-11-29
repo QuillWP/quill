@@ -1,7 +1,9 @@
 //! Style sheets. In the original, a style is a paragraph style that carries both
 //! paragraph and character formatting.
 
-use crate::props::{CharProps, ParaProps, StyleId, TabAlign, TabLeader, TabStop, Twips, Underline};
+use crate::props::{
+    Align, CharProps, ParaProps, StyleId, TabAlign, TabLeader, TabStop, Twips, Underline,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Style {
@@ -231,26 +233,52 @@ impl StyleSheet {
     }
 
     /// Add missing title styles at the end so saved style IDs stay valid.
+    /// Title and Subtitle, then Caption (the line under a picture) and List
+    /// Item (a paragraph of a list); the palette shows the last two only
+    /// once a document uses them.
     pub fn ensure_title_styles(&mut self) {
-        for (name, size, bold, italic) in
-            [("Title", 56, true, false), ("Subtitle", 32, false, true)]
-        {
+        for (name, size, bold, italic) in [
+            ("Title", 56, true, false),
+            ("Subtitle", 32, false, true),
+            ("Caption", 20, false, true),
+            ("List Item", 0, false, false),
+        ] {
             if self.find(name).is_some() || self.styles.len() >= StyleId::MAX as usize {
                 continue;
             }
             let normal = self.get(NORMAL);
             let mut pap = normal.pap.clone();
-            pap.keep_with_next = true;
-            pap.after = 120;
-            let props = CharProps {
-                size,
+            let mut props = CharProps {
                 bold,
                 italic,
                 ..normal.chp
             };
+            match name {
+                "Caption" => {
+                    pap.align = Align::Center;
+                    pap.before = 60;
+                    pap.after = 120;
+                }
+                // A list item keeps Normal's look, hangs its mark a quarter
+                // inch out and sits close to the next item.
+                "List Item" => {
+                    pap.left = 360;
+                    pap.first = -360;
+                    pap.after = 40;
+                }
+                _ => {
+                    pap.keep_with_next = true;
+                    pap.after = 120;
+                }
+            }
+            if size > 0 {
+                props.size = size;
+            }
             let id = self.add(name, NORMAL, pap, props);
             self.styles[id as usize].builtin = true;
-            self.styles[id as usize].next = NORMAL;
+            // Return in a list starts another item; the list ends with
+            // Return on an empty one.
+            self.styles[id as usize].next = if name == "List Item" { id } else { NORMAL };
         }
     }
 
@@ -401,11 +429,13 @@ mod tests {
             "PostScript",
             "Title",
             "Subtitle",
+            "Caption",
+            "List Item",
         ] {
             assert!(s.find(name).is_some(), "missing {name}");
         }
         assert_eq!(s.find("Normal"), Some(NORMAL));
-        assert_eq!(s.styles.len(), 1 + 9 + 2 + 2 + 2 + 7 + 9 + 1 + 2);
+        assert_eq!(s.styles.len(), 1 + 9 + 2 + 2 + 2 + 7 + 9 + 1 + 2 + 2);
     }
 
     #[test]

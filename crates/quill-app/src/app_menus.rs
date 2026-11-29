@@ -7,7 +7,7 @@ use crate::commands::{Cmd, shortcut_label};
 use crate::docview::DocView;
 use crate::menu::{Item, ItemStyle, Menu};
 use quill_core::{StoryId, Underline};
-use quill_layout::{FontFamilyInfo, FontVariant};
+use quill_layout::FontFamilyInfo;
 use std::path::PathBuf;
 
 pub(crate) const ZOOM_FILL_HORIZONTAL: u8 = 6;
@@ -40,6 +40,10 @@ pub enum Action {
     ToggleRuler,
     /// Show or hide the Style Sheets palette.
     ToggleStylesPalette,
+    /// Edit the toolbar where it is, with a palette of controls under it.
+    EditToolbar,
+    /// Take the control at this place in this row off the toolbar.
+    RemoveToolbarItem(u8, u8),
     ToggleMissingFonts,
     /// View > Hidden Text: show hidden text on screen and print it.
     ToggleHidden,
@@ -109,9 +113,9 @@ fn grouped_fonts(
                 children.push(item);
             }
         }
-        let selected = families.iter().any(|f| {
-            coverage_group(&f.name) == Some(group) && f.name.eq_ignore_ascii_case(current)
-        });
+        let selected = families
+            .iter()
+            .any(|f| coverage_group(&f.name) == Some(group) && f.has_font(current));
         items.push(b.item(group, Action::None).checked(selected).submenu(Menu {
             title: group.into(),
             items: children,
@@ -175,52 +179,50 @@ impl Builder {
     }
 }
 
-fn variant_label(v: FontVariant) -> &'static str {
-    match (v.bold, v.italic) {
-        (false, false) => "Normal",
-        (true, false) => "Bold",
-        (false, true) => "Italic",
-        (true, true) => "Bold Italic",
-    }
-}
-
 fn font_item(
     b: &mut Builder,
     family: &FontFamilyInfo,
     current: &str,
     chp: quill_core::CharProps,
 ) -> Item {
-    let selected = family.name.eq_ignore_ascii_case(current);
+    // The text's font is this family, or one of its faces ("Avenir Light").
+    let selected = family.has_font(current);
+    let face = family.face_of(current, chp.bold, chp.italic);
     let mut item = b
         .item(
             family.name.clone(),
             Action::FontVariant(family.name.clone(), false, false),
         )
-        .checked(selected && !chp.bold && !chp.italic);
+        .checked(selected);
     // A symbol font's name, or one in letters the font lacks, would come
     // out as pictures or boxes: it is shown in ordinary text.
     if family.draws_name {
         item = item.font(family.name.clone());
     }
-    if family.variants.len() > 1 {
+    // Each of the family's faces by its own name, drawn in that face.
+    if family.faces.len() > 1 {
         let items = family
-            .variants
+            .faces
             .iter()
-            .map(|&v| {
+            .enumerate()
+            .map(|(k, f)| {
                 let item = b
                     .item(
-                        variant_label(v),
-                        Action::FontVariant(family.name.clone(), v.bold, v.italic),
+                        f.label.clone(),
+                        Action::FontVariant(f.font.clone(), f.bold, f.italic),
                     )
-                    .checked(selected && chp.bold == v.bold && chp.italic == v.italic);
+                    .checked(face == Some(k));
                 if !family.draws_name {
-                    return item;
+                    item
+                } else if f.postscript.is_empty() {
+                    item.font(family.name.clone()).style(ItemStyle {
+                        bold: f.bold,
+                        italic: f.italic,
+                        ..Default::default()
+                    })
+                } else {
+                    item.font(f.postscript.clone())
                 }
-                item.font(family.name.clone()).style(ItemStyle {
-                    bold: v.bold,
-                    italic: v.italic,
-                    ..Default::default()
-                })
             })
             .collect();
         item = item.submenu(Menu {
@@ -419,6 +421,8 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             b.cmd("Hyperlink…", Cmd::Hyperlink).key("⌘⌥K"),
             b.cmd("Remove Link", Cmd::RemoveHyperlink)
                 .enabled(v.has_link()),
+            sep(),
+            b.item("Customize Toolbar…", Action::EditToolbar),
         ],
     };
 
@@ -526,6 +530,7 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             sep(),
             b.cmd("Date", Cmd::InsertDate),
             b.cmd("Bullet", Cmd::Bullet),
+            b.cmd("Numbered List", Cmd::NumberedList),
             sep(),
             b.cmd("Index Entry", Cmd::IndexEntry),
             b.cmd("Index…", Cmd::InsertIndex),
@@ -714,7 +719,10 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     let insert = Menu {
         title: "Insert".into(),
         items: vec![
+            b.cmd("Picture\u{2026}", Cmd::InsertPicture),
+            Item::separator(),
             b.cmd("Page Break", Cmd::PageBreak),
+            Item::separator(),
             b.cmd("Section Break (Next Page)", Cmd::SectionBreakNextPage),
             b.cmd("Section Break (Continuous)", Cmd::SectionBreakContinuous),
             b.cmd("Section Break (Odd Page)", Cmd::SectionBreakOddPage),
@@ -740,6 +748,15 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         toc_items.push(b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation));
         toc_items.push(b.cmd("Resolve Annotation", Cmd::ResolveAnnotation));
         toc_items.push(b.cmd("Delete Annotation", Cmd::DeleteAnnotation));
+        toc_items.push(Item::separator());
+    }
+    // In a list: turn it into the other kind.
+    if view.in_list() {
+        if view.list_is_numbered() {
+            toc_items.push(b.cmd("Change to Bulleted List", Cmd::ListToBulleted));
+        } else {
+            toc_items.push(b.cmd("Change to Numbered List", Cmd::ListToNumbered));
+        }
         toc_items.push(Item::separator());
     }
     // On a picture: its size and crop.
@@ -858,6 +875,8 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         menu.items.push(Item::separator());
         menu.items
             .push(b.cmd("Properties\u{2026}", Cmd::PictureProperties));
+        menu.items
+            .push(b.cmd("Edit Metadata\u{2026}", Cmd::PictureMetadata));
     }
     (menu, b.actions)
 }
@@ -1047,9 +1066,21 @@ pub fn bar_overflow(
             items.push(b.item(bar_label(hit), Action::None).submenu(submenu));
             continue;
         }
-        let enabled =
-            !matches!(hit, BarHit::Tool(name) if crate::bars::tool_command(name).is_none());
-        let mut item = b.item(bar_label(hit), Action::Bar(hit)).enabled(enabled);
+        let (action, enabled) = if let BarHit::Tool(name) = hit {
+            let command = crate::bars::tool_command(name);
+            let enabled = crate::toolbar::enabled(
+                command,
+                &crate::toolbar::ToolState {
+                    has_selection: !cx.view.sel.is_empty(),
+                    can_undo: cx.view.can_undo(),
+                    show_marks: cx.view.show_marks,
+                },
+            );
+            (command.map_or(Action::None, Action::Cmd), enabled)
+        } else {
+            (Action::Bar(hit), true)
+        };
+        let mut item = b.item(bar_label(hit), action).enabled(enabled);
         if bar_checkable(hit) {
             item = item.checked(bar_checked(cx, hit, tab_type));
         }
@@ -1217,12 +1248,22 @@ mod tests {
             .submenu
             .as_ref()
             .unwrap();
+        // Picture first, then a divider, Page Break, a divider and the section
+        // breaks.
+        let labels: Vec<&str> = insert.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels[0], "Picture\u{2026}");
+        assert!(insert.items[1].separator);
         assert_eq!(
             actions[insert.items[0].id as usize],
-            Action::Cmd(Cmd::PageBreak)
+            Action::Cmd(Cmd::InsertPicture)
         );
         assert_eq!(
-            actions[insert.items[1].id as usize],
+            actions[insert.items[2].id as usize],
+            Action::Cmd(Cmd::PageBreak)
+        );
+        assert!(insert.items[3].separator);
+        assert_eq!(
+            actions[insert.items[4].id as usize],
             Action::Cmd(Cmd::SectionBreakNextPage)
         );
         assert!(
@@ -1340,6 +1381,57 @@ mod tests {
         assert_eq!(actions_in_menu[1], Action::Licenses);
     }
 
+    fn face(
+        label: &str,
+        font: &str,
+        bold: bool,
+        italic: bool,
+        ps: &str,
+    ) -> quill_layout::FaceChoice {
+        quill_layout::FaceChoice {
+            label: label.into(),
+            font: font.into(),
+            bold,
+            italic,
+            postscript: ps.into(),
+        }
+    }
+
+    #[test]
+    fn a_font_submenu_names_each_face_and_draws_it_in_that_face() {
+        let avenir = FontFamilyInfo {
+            name: "Avenir".into(),
+            draws_name: true,
+            faces: vec![
+                face("Book", "Avenir Book", false, false, "Avenir-Book"),
+                face(
+                    "Light Oblique",
+                    "Avenir Light",
+                    false,
+                    true,
+                    "Avenir-LightOblique",
+                ),
+            ],
+        };
+        let mut b = Builder { actions: vec![] };
+        let chp = quill_core::CharProps {
+            italic: true,
+            ..Default::default()
+        };
+        let item = font_item(&mut b, &avenir, "Avenir Light", chp);
+        assert!(item.checked, "Avenir Light is a face of Avenir");
+        let faces = &item.submenu.as_ref().unwrap().items;
+        let labels: Vec<&str> = faces.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Book", "Light Oblique"]);
+        assert_eq!(faces[1].font.as_deref(), Some("Avenir-LightOblique"));
+        assert!(!faces[1].style.bold && !faces[1].style.italic);
+        assert!(faces[1].checked && !faces[0].checked);
+        assert_eq!(
+            b.actions[faces[1].id as usize],
+            Action::FontVariant("Avenir Light".into(), false, true)
+        );
+    }
+
     #[test]
     fn coverage_groups_preserve_exact_font_and_style_actions() {
         let families = [
@@ -1353,15 +1445,9 @@ mod tests {
         .map(|name| FontFamilyInfo {
             name: name.into(),
             draws_name: false,
-            variants: vec![
-                FontVariant {
-                    bold: false,
-                    italic: false,
-                },
-                FontVariant {
-                    bold: true,
-                    italic: false,
-                },
+            faces: vec![
+                face("Regular", name, false, false, ""),
+                face("Bold", name, true, false, ""),
             ],
         });
         let mut b = Builder { actions: vec![] };
@@ -1395,35 +1481,19 @@ mod tests {
     }
 
     #[test]
-    fn font_families_get_only_their_installed_variants() {
+    fn font_families_list_their_own_faces() {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let families = vec![
             FontFamilyInfo {
                 name: "Arial".into(),
                 draws_name: true,
-                variants: vec![
-                    FontVariant {
-                        bold: false,
-                        italic: false,
-                    },
-                    FontVariant {
-                        bold: true,
-                        italic: false,
-                    },
-                    FontVariant {
-                        bold: false,
-                        italic: true,
-                    },
+                faces: vec![
+                    face("Regular", "Arial", false, false, ""),
+                    face("Bold", "Arial", true, false, ""),
+                    face("Italic", "Arial", false, true, ""),
                 ],
             },
-            FontFamilyInfo {
-                name: "Wingdings".into(),
-                draws_name: false,
-                variants: vec![FontVariant {
-                    bold: false,
-                    italic: false,
-                }],
-            },
+            FontFamilyInfo::missing("Wingdings"),
         ];
         let cx = MenuContext {
             view: &view,
@@ -1444,7 +1514,7 @@ mod tests {
                 .iter()
                 .map(|i| i.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Normal", "Bold", "Italic"]
+            ["Regular", "Bold", "Italic"]
         );
         assert_eq!(
             actions[arial.id as usize],

@@ -1483,12 +1483,26 @@ impl<'a> Reader<'a> {
                     } else {
                         self.report.note(notes::DRAWINGS);
                     }
-                    if let Some(pic) = picture {
+                    if let Some(mut pic) = picture {
+                        // Its text, and a link around it, belong to the
+                        // picture, so copying it keeps them.
+                        pic.caption = x.child("title").map(|t| t.text()).unwrap_or_default();
+                        pic.description = x.child("desc").map(|t| t.text()).unwrap_or_default();
+                        pic.link = quill_core::link::url(chp.link);
+                        quill_core::limits::clip_picture_text(&mut pic.description);
+                        quill_core::limits::clip_picture_text(&mut pic.caption);
+                        if pic.link.len() > quill_core::link::MAX_URL_BYTES {
+                            pic.link.clear();
+                        }
                         let id = self.doc.add_object(Object::Picture(pic));
                         append(
                             p,
                             &chars::OBJECT.to_string(),
-                            CharProps { object: id, ..chp },
+                            CharProps {
+                                object: id,
+                                link: 0,
+                                ..chp
+                            },
                         );
                         ws.0 = false;
                     }
@@ -2238,6 +2252,8 @@ impl<'a> Reader<'a> {
             })
             .collect();
         let mut gap = None;
+        // The table's own padding above and below, from its first cell.
+        let mut pad_tb: Option<(Twips, Twips)> = None;
         // Cells spanning rows down: by grid column, how many more rows they
         // cover, how many columns wide, and their settings, which the cells
         // under them take.
@@ -2302,16 +2318,35 @@ impl<'a> Reader<'a> {
                     .attr("style-name")
                     .and_then(|s| self.style("table-cell", s))
                     .and_then(|s| s.child("table-cell-properties"));
+                let pad = |side: &str| {
+                    cp.and_then(|p| p.attr(&format!("padding-{side}")).or(p.attr("padding")))
+                        .and_then(length)
+                };
                 if gap.is_none() {
-                    let pad = |side: &str| {
-                        cp.and_then(|p| p.attr(&format!("padding-{side}")).or(p.attr("padding")))
-                            .and_then(length)
-                    };
                     gap = Some(match (pad("left"), pad("right")) {
                         (Some(l), Some(r)) => l + r,
                         _ => 114,
                     });
+                    pad_tb = Some((
+                        pad("top").unwrap_or(0).max(0),
+                        pad("bottom").unwrap_or(0).max(0),
+                    ));
                 }
+                // What a cell sets that the table's padding does not say.
+                let table_gap = gap.unwrap_or(114);
+                let (table_top, table_bottom) = pad_tb.unwrap_or((0, 0));
+                let own = quill_core::CellPad {
+                    left: pad("left")
+                        .map(|v| v.max(0))
+                        .filter(|&v| v != table_gap / 2),
+                    right: pad("right")
+                        .map(|v| v.max(0))
+                        .filter(|&v| v != table_gap - table_gap / 2),
+                    top: pad("top").map(|v| v.max(0)).filter(|&v| v != table_top),
+                    bottom: pad("bottom")
+                        .map(|v| v.max(0))
+                        .filter(|&v| v != table_bottom),
+                };
                 for _ in 0..repeat {
                     if !self.budget.note_paragraph_count(out.len()) {
                         break;
@@ -2361,6 +2396,7 @@ impl<'a> Reader<'a> {
                         continue;
                     }
                     cells.push(CellProps {
+                        pad: own,
                         width,
                         borders: cp.map(borders).unwrap_or_default(),
                         shading_color: cp
@@ -2421,6 +2457,11 @@ impl<'a> Reader<'a> {
                 },
                 height,
                 align,
+                spacing: quill_core::props::TableSpacing {
+                    pad_top: pad_tb.map_or(0, |p| p.0),
+                    pad_bottom: pad_tb.map_or(0, |p| p.1),
+                    ..Default::default()
+                },
             }));
             self.budget.add_paragraph(&row_end);
             out.push(row_end);

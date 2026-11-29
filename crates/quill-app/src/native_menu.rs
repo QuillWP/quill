@@ -112,15 +112,26 @@ fn shape(menus: &[Menu]) -> Vec<(String, usize)> {
 /// model requests a font preview. AppKit still supplies the menu behavior,
 /// scrolling, accessibility and selection highlighting.
 fn font_preview(model: &Item) -> Option<Retained<NSAttributedString>> {
-    let Some(font_name) = &model.font else {
-        return None;
-    };
-    let mut font = NSFont::fontWithName_size(&NSString::from_str(font_name), 14.0)?;
+    let font = model.font.as_deref()?;
+    font_title(&model.label, font, model.style.bold, model.style.italic)
+}
+
+/// `title` drawn in the font named `font` (a family, or a face by its
+/// PostScript name) at menu size, made bold or italic where asked, for a
+/// menu item or a font pop-up in a dialog. None when AppKit has no such
+/// font.
+pub(crate) fn font_title(
+    title: &str,
+    font: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<Retained<NSAttributedString>> {
+    let mut font = NSFont::fontWithName_size(&NSString::from_str(font), 14.0)?;
     let mut traits = NSFontTraitMask::empty();
-    if model.style.bold {
+    if bold {
         traits |= NSFontTraitMask::BoldFontMask;
     }
-    if model.style.italic {
+    if italic {
         traits |= NSFontTraitMask::ItalicFontMask;
     }
     if !traits.is_empty()
@@ -132,9 +143,7 @@ fn font_preview(model: &Item) -> Option<Retained<NSAttributedString>> {
     let attrs = NSDictionary::from_retained_objects(&[unsafe { NSFontAttributeName }], &values);
     // SAFETY: NSFontAttributeName's value is the NSFont above, which is the
     // attribute type AppKit requires.
-    Some(unsafe {
-        NSAttributedString::new_with_attributes(&NSString::from_str(&model.label), &attrs)
-    })
+    Some(unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(title), &attrs) })
 }
 
 enum NativeItem {

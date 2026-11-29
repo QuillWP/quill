@@ -783,8 +783,9 @@ fn fill_glyph_positions(g: &mut Geometry, view: &DocView, map: &MirrorMap) {
     for &(a, b) in view.drawn_paragraphs() {
         let paras = a.saturating_sub(NEAR_DRAWN)..(b + NEAR_DRAWN).min(n);
         for para in paras {
-            for li in g.first_line[para]..g.first_line[para + 1] {
-                if (top..bottom).contains(&g.lines[li].y) {
+            let (first, end) = (g.first_line[para], g.first_line[para + 1]);
+            for (li, line) in g.lines.iter().enumerate().take(end).skip(first) {
+                if (top..bottom).contains(&line.y) {
                     wanted.push((li, para));
                 }
             }

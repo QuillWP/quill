@@ -17,6 +17,17 @@ impl App {
             return;
         };
         let w = &mut self.windows[i].1;
+        // While the toolbar is edited the document is off: Escape puts the
+        // old layout back, Return keeps the new one and nothing else types.
+        if w.st.toolbar_edit.is_some() && w.st.dialogs.is_empty() && w.st.menu.is_none() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => w.st.end_toolbar_edit(false),
+                Key::Named(NamedKey::Enter) => w.st.end_toolbar_edit(true),
+                _ => {}
+            }
+            w.window.request_redraw();
+            return;
+        }
         if w.st.zoom_edit.is_some() {
             let mods = Mods::from_winit(w.mods);
             if let Key::Character(c) = &event.logical_key
@@ -138,8 +149,10 @@ impl App {
             }
         }
         if w.st.tool_pal.is_some() {
-            if event.logical_key == Key::Named(NamedKey::Escape) {
-                w.st.tool_pal = None;
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => w.st.tool_pal = None,
+                Key::Named(NamedKey::Enter) => w.st.tool_palette_ok(),
+                _ => {}
             }
             w.window.request_redraw();
             return;
@@ -289,6 +302,9 @@ impl App {
         let Some(i) = self.index(id) else {
             return;
         };
+        if self.windows[i].1.st.toolbar_edit.is_some() {
+            return;
+        }
         let clip = self.clipboard.get_or_insert_with(Clipboard::new);
         let w = &mut self.windows[i].1;
         if w.st.zoom_edit.is_some() {
@@ -363,6 +379,11 @@ impl App {
             return;
         }
         if context {
+            // While the toolbar is edited the document and palette are off:
+            // a right-click (or Control-click) there does nothing.
+            if w.st.toolbar_edit.is_some() {
+                return;
+            }
             if state == ElementState::Pressed && w.st.palette_context(x / w.st.ui, y / w.st.ui) {
                 w.window.request_redraw();
                 return;

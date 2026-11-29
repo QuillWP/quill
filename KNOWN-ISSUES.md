@@ -10,7 +10,7 @@ what is missing or different today, so you do not have to find it yourself.
   There is no universal build.
 - Windows and Linux builds exist in the source but are not supported. The
   Windows build is unreliable and the Linux build is untested.
-- Beta builds are not signed or notarized. See the README for the one-time
+- Beta builds are ad hoc signed and are not notarized. See the README for the one-time
   steps to open one.
 - The regular Mac app runs in the App Sandbox (a build from source or the
   debug package does not). It arrived in 0.30.0, so settings saved by
@@ -28,6 +28,11 @@ what is missing or different today, so you do not have to find it yourself.
   VoiceOver every day. Reports from VoiceOver users are welcome. Voice
   Control and other accessibility tools see the text only while VoiceOver
   is running.
+- Toolbar customization uses drag and drop. Adding, removing and reordering
+  commands do not have keyboard equivalents yet.
+- Lists are stored as paragraphs with visible markers. Quill's own format
+  remembers the prior paragraph style so it can restore it when a list ends.
+  Other formats do not preserve that return style.
 - Text shaping: letters are placed one at a time with kerning. Standard
   ligatures (fi, fl, ff) are an experimental option in Preferences.
   Right-to-left and complex scripts (Arabic, Hebrew, Indic) do not display

@@ -46,6 +46,9 @@ impl Edit {
 
 impl WinState {
     pub(super) fn zoom_box(&self) -> Option<Rect> {
+        if self.editable_toolbar.is_some() {
+            return self.editable_item_rect(crate::editable_toolbar::Item::Zoom);
+        }
         let (top, height) = if self.show_toolbar {
             (self.toolbar_top(), toolbar::thickness(false))
         } else if self.show_formatting_toolbar {
@@ -252,6 +255,28 @@ impl WinState {
         if !self.commit_zoom() {
             return true;
         }
+        let (m, actions) = self.zoom_menu();
+        let open = menu::place(
+            label,
+            &m,
+            r,
+            Rect::new(0.0, 0.0, self.width, self.height),
+            true,
+        );
+        self.menu = Some(MenuTrack {
+            source: MenuSource::Zoom,
+            menus: vec![m],
+            actions,
+            open,
+            submenu: None,
+            typed: (String::new(), None),
+            opened: Instant::now(),
+            held: true,
+        });
+        true
+    }
+
+    pub(super) fn zoom_menu(&self) -> (Menu, Vec<Action>) {
         let labels = [
             "50%",
             "75%",
@@ -281,24 +306,7 @@ impl WinState {
             title: "Zoom".into(),
             items,
         };
-        let open = menu::place(
-            label,
-            &m,
-            r,
-            Rect::new(0.0, 0.0, self.width, self.height),
-            true,
-        );
-        self.menu = Some(MenuTrack {
-            source: MenuSource::Zoom,
-            menus: vec![m],
-            actions,
-            open,
-            submenu: None,
-            typed: (String::new(), None),
-            opened: Instant::now(),
-            held: true,
-        });
-        true
+        (m, actions)
     }
 
     pub(super) fn draw_zoom(&self, c: &mut Canvas, label: &mut Label) {
@@ -306,10 +314,12 @@ impl WinState {
             return;
         };
         let font = quill_layout::fonts::UI_FONT;
-        c.fill(
-            Rect::new(r.x - 8.0, r.y - 3.0, self.width - r.x + 8.0, r.h + 6.0),
-            bars::background(),
-        );
+        if self.editable_toolbar.is_none() {
+            c.fill(
+                Rect::new(r.x - 8.0, r.y - 3.0, self.width - r.x + 8.0, r.h + 6.0),
+                bars::background(),
+            );
+        }
         round_rect(
             c,
             r,
@@ -520,8 +530,6 @@ mod tests {
             },
         );
         assert_eq!(cmd, Some(Cmd::PrintPreview));
-        crate::settings::update(|s| s.toolbar_buttons = vec![(0, 20, "PrintPreview".into())]);
-        assert_eq!(toolbar::command(0), Some(Cmd::PrintPreview));
         assert_eq!(view.exec(Cmd::Print, false, &mut clip), Effect::Print);
         assert_eq!(view.exec(Cmd::SavePdf, false, &mut clip), Effect::SavePdf);
     }

@@ -21,6 +21,48 @@ pub const DEFAULT_PAGE_SURROUND: u32 = 0xE4E4E4;
 pub const DEFAULT_PAGE_BORDER: u32 = 0xBBBBBB;
 
 /// The view documents open in (Preferences > View).
+/// A message the person can turn off with "Don't show this again". Each has
+/// a fixed key for the settings file, so a new one needs only a new entry
+/// here, in `key` and in `ALL`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Warning {
+    /// Where to deal with missing fonts, after going on without them.
+    MissingFontReminder,
+    /// A font link leaves Quill for another website.
+    FontLink,
+    /// A recovery copy could not be written.
+    AutosaveFailed,
+    /// A file link is shown in the Finder, not opened.
+    FileLink,
+}
+
+impl Warning {
+    const ALL: [Warning; 4] = [
+        Warning::MissingFontReminder,
+        Warning::FontLink,
+        Warning::AutosaveFailed,
+        Warning::FileLink,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Warning::MissingFontReminder => "missing_font_reminder",
+            Warning::FontLink => "font_link",
+            Warning::AutosaveFailed => "autosave_failed",
+            Warning::FileLink => "file_link",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Warning> {
+        Self::ALL.into_iter().find(|w| w.key() == key)
+    }
+
+    /// Turned off only until Quill quits, so it is never saved.
+    pub fn session_only(self) -> bool {
+        self == Warning::AutosaveFailed
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DefaultView {
     #[default]
@@ -206,18 +248,19 @@ pub const MAX_RECENT_DOCUMENTS: usize = 100;
 /// Quill remembers this many folders the person allowed it into.
 pub const MAX_ALLOWED_FOLDERS: usize = 50;
 /// How many colors Preferences saves for every document.
-pub const MAX_NAMED_COLORS: usize = 8;
+pub const MAX_NAMED_COLORS: usize = 256;
 
 /// How many documents' kept fonts are remembered, newest last.
 pub const MAX_ACCEPTED_DOCUMENTS: usize = 200;
 
-/// Maximum sources in Preferences > Fonts > Additional Font Sources.
-pub const MAX_FONT_FOLDERS: usize = 10;
+/// Maximum sources in Settings > Font Sources.
+pub const MAX_FONT_FOLDERS: usize = 8;
 pub const DEFAULT_FONT_LEVELS: u8 = 4;
 pub const MAX_FONT_LEVELS: u8 = 7;
 pub const DEFAULT_AUTOSAVE_SECS: u32 = 30;
 
-/// One extra font folder, which can be switched on and off.
+/// One extra font source (a folder, an app or a single font file), which
+/// can be switched on and off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFolder {
     pub path: PathBuf,
@@ -324,8 +367,11 @@ pub struct Settings {
     pub styles_palette_docked: bool,
     pub styles_palette_tab: u8,
     pub styles_palette_all: bool,
-    /// Customized buttons: position, picture and command name.
-    pub toolbar_buttons: Vec<(usize, usize, String)>,
+    /// Where the floating palette's window was last, in screen pixels, for
+    /// the next time it floats.
+    pub styles_palette_at: Option<(i32, i32)>,
+    pub editable_toolbar: Option<String>,
+    pub use_standard_toolbar: bool,
     /// Colors saved for every document, each with its name.
     pub named_colors: Vec<(u32, String)>,
     /// Each document's missing fonts the person chose to keep: opening
@@ -339,8 +385,9 @@ pub struct Settings {
     pub ligatures: bool,
     /// Edit > Missing Fonts > Highlight Missing Fonts.
     pub highlight_missing_fonts: bool,
-    /// Say where to deal with missing fonts after going on without them.
-    pub missing_font_reminder: bool,
+    /// The messages the person turned off. Session-only ones are kept
+    /// here too but not saved.
+    pub suppressed: std::collections::BTreeSet<Warning>,
     /// Markdown source and display fonts, sizes in half-points.
     pub markdown_source_font: String,
     pub markdown_source_size: u16,
@@ -411,13 +458,15 @@ impl Default for Settings {
             styles_palette_docked: true,
             styles_palette_tab: 0,
             styles_palette_all: false,
-            toolbar_buttons: Vec::new(),
+            styles_palette_at: None,
+            editable_toolbar: None,
+            use_standard_toolbar: false,
             named_colors: Vec::new(),
             accepted_fonts: Vec::new(),
             show_private_fonts: false,
             ligatures: true,
             highlight_missing_fonts: false,
-            missing_font_reminder: true,
+            suppressed: Default::default(),
             markdown_source_font: "Courier New".into(),
             markdown_source_size: 20,
             markdown_display_font: quill_core::default_font().into(),
@@ -652,20 +701,22 @@ impl Settings {
             self.styles_palette_tab.to_string(),
         );
         put(&mut out, "styles_palette_all", b(self.styles_palette_all));
-        put(
-            &mut out,
-            "toolbar_buttons",
-            self.toolbar_buttons
-                .iter()
-                .map(|(p, i, c)| format!("{p}|{i}|{c}"))
-                .collect::<Vec<_>>()
-                .join(";"),
-        );
+        if let Some((x, y)) = self.styles_palette_at {
+            put(&mut out, "styles_palette_at", format!("{x},{y}"));
+        }
+        if let Some(layout) = &self.editable_toolbar {
+            put(&mut out, "editable_toolbar", layout.clone());
+            put(
+                &mut out,
+                "use_standard_toolbar",
+                b(self.use_standard_toolbar),
+            );
+        }
 
         section(
             &mut out,
             "Colors",
-            Some("The custom colors of the color palette, newest first, as HTML codes"),
+            Some("Saved colors in Settings order, as HTML codes, each with its name"),
         );
         for (path, fonts) in &self.accepted_fonts {
             let line = format!("{}\t{}", escape_path(path), fonts.join("\t"));
@@ -678,11 +729,13 @@ impl Settings {
             "highlight_missing_fonts",
             b(self.highlight_missing_fonts),
         );
-        put(
-            &mut out,
-            "missing_font_reminder",
-            b(self.missing_font_reminder),
-        );
+        let suppressed: Vec<&str> = self
+            .suppressed
+            .iter()
+            .filter(|w| !w.session_only())
+            .map(|w| w.key())
+            .collect();
+        put(&mut out, "suppressed_warnings", suppressed.join(", "));
         put(
             &mut out,
             "markdown_source_font",
@@ -866,20 +919,14 @@ impl Settings {
                 "show_styles_palette" => s.show_styles_palette = flag,
                 "styles_palette_docked" => s.styles_palette_docked = flag,
                 "styles_palette_all" => s.styles_palette_all = flag,
-                "styles_palette_tab" => s.styles_palette_tab = v.parse().unwrap_or(0u8).min(2),
-                "toolbar_buttons" => {
-                    s.toolbar_buttons = v
-                        .split(';')
-                        .filter_map(|b| {
-                            let mut f = b.split('|');
-                            Some((
-                                f.next()?.parse().ok()?,
-                                f.next()?.parse().ok()?,
-                                f.next()?.to_string(),
-                            ))
-                        })
-                        .collect()
+                "styles_palette_at" => {
+                    s.styles_palette_at = v
+                        .split_once(',')
+                        .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
                 }
+                "styles_palette_tab" => s.styles_palette_tab = v.parse().unwrap_or(0u8).min(2),
+                "use_standard_toolbar" => s.use_standard_toolbar = flag,
+                "editable_toolbar" => s.editable_toolbar = Some(v.to_owned()),
                 "accepted_fonts" => {
                     let mut parts = v.split('\t');
                     if let Some(path) = parts.next()
@@ -894,7 +941,13 @@ impl Settings {
                 "show_private_fonts" => s.show_private_fonts = flag,
                 "ligatures" => s.ligatures = flag,
                 "highlight_missing_fonts" => s.highlight_missing_fonts = flag,
-                "missing_font_reminder" => s.missing_font_reminder = flag,
+                "suppressed_warnings" => {
+                    s.suppressed = v
+                        .split(',')
+                        .filter_map(|k| Warning::from_key(k.trim()))
+                        .filter(|w| !w.session_only())
+                        .collect();
+                }
                 "markdown_source_font" if !v.is_empty() => s.markdown_source_font = v.into(),
                 "markdown_source_size" => {
                     s.markdown_source_size = v.parse().unwrap_or(20u16).clamp(2, 3276)
@@ -1319,6 +1372,25 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// Whether `warning` is still shown, not turned off by the person.
+pub fn shows(warning: Warning) -> bool {
+    with(|s| !s.suppressed.contains(&warning))
+}
+
+/// The person ticked "Don't show this again" for `warning`.
+pub fn suppress(warning: Warning) {
+    update(|s| {
+        s.suppressed.insert(warning);
+    });
+}
+
+/// Bring back every message the person turned off with "Don't show this
+/// again", and the missing-font warning for documents whose fonts they kept.
+pub fn reset_warnings(s: &mut Settings) {
+    s.suppressed.clear();
+    s.accepted_fonts.clear();
+}
+
 /// Take out the extra font sources that are no longer there: moved,
 /// renamed or deleted. Checked at launch and then at most every few
 /// seconds, since it looks at the disk and is asked on every wake.
@@ -1469,10 +1541,59 @@ mod tests {
         s.styles_palette_docked = false;
         s.styles_palette_tab = 2;
         s.styles_palette_all = true;
+        s.styles_palette_at = Some((-1200, 40));
         s.section.columns = 3;
         s.section.start = SectionStart::OddPage;
         s.section.page_number_format = PageNumberFormat::UpperLetter;
+        s.suppressed.insert(Warning::FontLink);
+        s.suppressed.insert(Warning::MissingFontReminder);
         assert_eq!(Settings::from_text(&s.to_text()), s);
+    }
+
+    #[test]
+    fn reset_warnings_brings_back_every_turned_off_message() {
+        let mut s = Settings {
+            suppressed: [Warning::FontLink, Warning::AutosaveFailed].into(),
+            accepted_fonts: vec![(PathBuf::from("/a.qwp"), vec!["Gone".into()])],
+            smart_quotes: false,
+            ..Default::default()
+        };
+        reset_warnings(&mut s);
+        assert!(s.suppressed.is_empty());
+        assert!(s.accepted_fonts.is_empty());
+        assert!(!s.smart_quotes, "other settings stay as they are");
+    }
+
+    #[test]
+    fn turned_off_messages_save_as_one_line_without_session_ones() {
+        let s = Settings {
+            suppressed: [
+                Warning::FontLink,
+                Warning::MissingFontReminder,
+                Warning::AutosaveFailed,
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let text = s.to_text();
+        assert!(text.contains("suppressed_warnings = missing_font_reminder, font_link\n"));
+        let back = Settings::from_text(&text);
+        assert_eq!(
+            back.suppressed,
+            [Warning::FontLink, Warning::MissingFontReminder].into()
+        );
+        let typed =
+            Settings::from_text("suppressed_warnings = font_link, nonsense, autosave_failed\n");
+        assert_eq!(typed.suppressed, [Warning::FontLink].into());
+    }
+
+    #[test]
+    fn every_warning_has_its_own_key() {
+        for w in Warning::ALL {
+            assert_eq!(Warning::from_key(w.key()), Some(w));
+        }
+        let keys: std::collections::BTreeSet<_> = Warning::ALL.map(Warning::key).into();
+        assert_eq!(keys.len(), Warning::ALL.len());
     }
 
     #[test]
@@ -1609,10 +1730,9 @@ mod tests {
     #[test]
     fn saved_colors_keep_their_names() {
         let s = Settings {
-            named_colors: vec![
-                (0xFF0000, "Company Color".into()),
-                (0x00FF00, String::new()),
-            ],
+            named_colors: std::iter::once((0x00FF00, String::new()))
+                .chain((1..MAX_NAMED_COLORS).map(|i| (i as u32, format!("Color {i}"))))
+                .collect(),
             ..Default::default()
         };
         let back = Settings::from_text(&s.to_text());

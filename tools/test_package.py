@@ -45,7 +45,9 @@ class PackageTests(unittest.TestCase):
             names = set(bundle.namelist())
             for name in ["assets/quill.png", "tests/visual/example.png", "data/language.dat",
                          "data/licenses/notice.txt", "crates/new-uncommitted.rs", "Cargo.lock",
-                         "fuzz/fuzz_targets/example.rs", "fuzz/support/oracle.rs"]:
+                         "fuzz/fuzz_targets/example.rs", "fuzz/support/oracle.rs",
+                         "BUILD_INSTRUCTIONS_MAC.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
+                         "SECURITY.md", "VERSION-HISTORY.md"]:
                 self.assertIn("Quill/" + name, names)
             self.assertFalse(any("huge.bin" in name or "corpus/" in name or ".git/" in name
                                  or ".DS_Store" in name or "__pycache__" in name

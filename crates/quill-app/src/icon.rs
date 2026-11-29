@@ -485,16 +485,21 @@ pub fn render(spec: &str, w: u32, h: u32, n: f32, face: u32) -> Image<'_> {
 /// `spec` rendered on a `w` x `h` grid at `n` device pixels a point, kept
 /// for the next time it is asked for.
 pub fn cached(spec: &'static str, w: u32, h: u32, n: f32) -> Rc<Image<'static>> {
+    cached_on(spec, w, h, n, 0)
+}
+
+/// Render an icon whose overlap fills use the button's background.
+pub fn cached_on(spec: &'static str, w: u32, h: u32, n: f32, face: u32) -> Rc<Image<'static>> {
     thread_local! {
-        static CACHE: RefCell<HashMap<(usize, u32), Rc<Image<'static>>>> =
+        static CACHE: RefCell<HashMap<(usize, u32, u32), Rc<Image<'static>>>> =
             RefCell::new(HashMap::new());
     }
     // A spec is a static string, so its address names it.
-    let key = (spec.as_ptr() as usize, n.to_bits());
+    let key = (spec.as_ptr() as usize, n.to_bits(), face);
     CACHE.with(|c| {
         c.borrow_mut()
             .entry(key)
-            .or_insert_with(|| Rc::new(render(spec, w, h, n, 0)))
+            .or_insert_with(|| Rc::new(render(spec, w, h, n, face)))
             .clone()
     })
 }

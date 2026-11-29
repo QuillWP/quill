@@ -38,11 +38,17 @@ impl DocView {
                 self.doc
                     .objects
                     .iter()
-                    .map(|o| match o {
-                        quill_core::Object::Picture(p) => {
-                            (p.size.0 as f32 / 20.0, p.size.1 as f32 / 20.0)
-                        }
-                        quill_core::Object::Vacant => (0.0, 0.0),
+                    .enumerate()
+                    .map(|(i, o)| match o {
+                        quill_core::Object::Picture(p) => (
+                            p.size.0 as f32 / 20.0,
+                            p.size.1 as f32 / 20.0,
+                            match self.caption_lines.get(i).copied().unwrap_or(0) {
+                                0 => 0.0,
+                                lines => self.caption_look.below(lines),
+                            },
+                        ),
+                        quill_core::Object::Vacant => (0.0, 0.0, 0.0),
                     })
                     .collect(),
             ),
@@ -52,11 +58,53 @@ impl DocView {
         }
     }
 
+    /// Find how captions are drawn from the Caption style and how many
+    /// lines each takes, and lay the document out again if either changed.
+    fn refresh_caption_look(&mut self, fonts: &mut Fonts) {
+        let chp = self
+            .doc
+            .styles
+            .find("Caption")
+            .map(|id| self.doc.styles.get(id).chp)
+            .unwrap_or_default();
+        let size = if chp.size > 0 {
+            chp.size as f32 / 2.0
+        } else {
+            10.0
+        };
+        let name = self.doc.font_name(chp.font).to_string();
+        let look = drawing::CaptionLook {
+            face: Some(fonts.resolve(&name, chp.bold, chp.italic)),
+            size,
+            color: chp.color.0,
+        };
+        let lines: Vec<usize> = self
+            .doc
+            .objects
+            .iter()
+            .map(|o| match o {
+                quill_core::Object::Picture(p) if !p.caption.is_empty() => {
+                    look.lines(fonts, &p.caption, p.size.0 as f32 / 20.0).len()
+                }
+                _ => 0,
+            })
+            .collect();
+        let same_look = self.caption_look.face == look.face
+            && self.caption_look.size == look.size
+            && self.caption_look.color == look.color;
+        if !same_look || self.caption_lines != lines {
+            self.caption_look = look;
+            self.caption_lines = lines;
+            self.invalidate_layout();
+        }
+    }
+
     /// Bring the layout cache up to date with the document.
     pub fn update_layout(&mut self, fonts: &mut Fonts) {
         // Break guides are drawn in the interface font, which drawing cannot
         // load, so load it here.
         fonts.resolve(quill_layout::fonts::UI_FONT, false, false);
+        self.refresh_caption_look(fonts);
         self.layout_pass(fonts);
         // Hyphenate All reads every paragraph's glyphs.
         if self.hyph_job.is_some() {
@@ -157,7 +205,7 @@ impl DocView {
             };
             let props = table::row_props(paras, &row, self.column_twips(i));
             for (k, &(a, b)) in row.cells.iter().enumerate() {
-                let avail = props.cells[k].width - props.gap;
+                let avail = props.cells[k].width - props.padding(k).across();
                 want[a..=b].fill((avail as f32 / 20.0).max(12.0));
                 size_nested(paras, a, b, 1, avail, &mut want);
             }
@@ -481,6 +529,7 @@ impl DocView {
                     false,
                     self.laid_out_width,
                     &self.doc.objects,
+                    &self.caption_look,
                     self.ligatures(),
                 );
                 y += l.height;
@@ -667,6 +716,11 @@ impl DocView {
             let props = table::row_props(paras, &row, text_width);
             let lefts = props.lefts(text_width);
             let pad = props.gap as f32 / 40.0;
+            // Room above a table, which its first row carries.
+            let space_after = props.spacing.after as f32 / 20.0;
+            if i == 0 || !paras[i - 1].pap.in_table {
+                y += props.spacing.before as f32 / 20.0;
+            }
             let mut tallest: f32 = 0.0;
             let mut cells = Vec::new();
             let mut used = Vec::new();
@@ -674,6 +728,7 @@ impl DocView {
             for (k, &(a, b)) in row.cells.iter().enumerate() {
                 let x0 = lefts[k] as f32 / 20.0;
                 let x1 = x0 + props.cells[k].width as f32 / 20.0;
+                let cell_pad = props.padding(k);
                 let end = place_cell(
                     paras,
                     &height,
@@ -681,11 +736,11 @@ impl DocView {
                     &mut xs,
                     (a, b),
                     1,
-                    x0 + pad,
-                    props.cells[k].width - props.gap,
-                    y,
+                    x0 + cell_pad.left as f32 / 20.0,
+                    props.cells[k].width - cell_pad.across(),
+                    y + cell_pad.top as f32 / 20.0,
                     &mut nested,
-                );
+                ) + cell_pad.bottom as f32 / 20.0;
                 // The top of a vertical merge has the rows below for its
                 // text: it asks of this row only its first line, and the
                 // last row of the merge grows for the rest, as in the original.
@@ -694,7 +749,7 @@ impl DocView {
                         .as_ref()
                         .and_then(|l| l.lines.first().map(|line| line.top + line.height))
                         .unwrap_or_else(|| height(a));
-                    first_line.min(end - y)
+                    (first_line + cell_pad.top as f32 / 20.0).min(end - y)
                 } else {
                     end - y
                 };
@@ -766,6 +821,10 @@ impl DocView {
                 }),
             });
             y += h;
+            // Room below a table, which its last row carries.
+            if row.end + 1 >= n || !paras[row.end + 1].pap.in_table {
+                y += space_after;
+            }
             i = row.end + 1;
         }
         // A merge in a table's last row ends with the document.
@@ -982,7 +1041,7 @@ fn size_nested(paras: &[Paragraph], a: usize, b: usize, level: u8, avail: Twips,
         {
             let props = fitted_row(paras, &row, avail);
             for (k, &(ia, ib)) in row.cells.iter().enumerate() {
-                let w = props.cells[k].width - props.gap;
+                let w = props.cells[k].width - props.padding(k).across();
                 want[ia..=ib].fill((w as f32 / 20.0).max(12.0));
                 size_nested(paras, ia, ib, level + 1, w, want);
             }
@@ -1028,6 +1087,7 @@ fn place_cell(
             for (k, &(ia, ib)) in row.cells.iter().enumerate() {
                 let x0 = left + lefts[k] as f32 / 20.0;
                 let x1 = x0 + props.cells[k].width as f32 / 20.0;
+                let cell_pad = props.padding(k);
                 let end = place_cell(
                     paras,
                     height,
@@ -1035,11 +1095,11 @@ fn place_cell(
                     xs,
                     (ia, ib),
                     level + 1,
-                    x0 + pad,
-                    props.cells[k].width - props.gap,
-                    cy,
+                    x0 + cell_pad.left as f32 / 20.0,
+                    props.cells[k].width - cell_pad.across(),
+                    cy + cell_pad.top as f32 / 20.0,
                     nested,
-                );
+                ) + cell_pad.bottom as f32 / 20.0;
                 tallest = tallest.max(end - cy);
                 used.push(end - cy);
                 cells.push((ia, ib, x0, x1));
