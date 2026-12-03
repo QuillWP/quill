@@ -6,6 +6,7 @@
 //! Word checks.
 
 use super::names;
+use super::sources as docsrc;
 use crate::zip;
 use quill_core::document::{FootnotePosition, SavedView, blank_header};
 use quill_core::para::Mark;
@@ -125,10 +126,54 @@ fn drawing(id: u32, pic: &quill_core::Picture, out: &mut String) {
     );
 }
 
+/// What the paragraphs being written need to know about citations: what each
+/// shows, and where the bibliography is. Worked out once per `write`.
+#[derive(Default)]
+struct Citing {
+    labels: std::collections::HashMap<u32, String>,
+    /// The bibliography's paragraphs, and the first of its entries (after
+    /// its heading).
+    bibliography: Option<(std::ops::Range<usize>, usize)>,
+}
+
+thread_local! {
+    static CITING: std::cell::RefCell<Citing> = std::cell::RefCell::new(Citing::default());
+}
+
+/// Clears `CITING` when `write` is done with it.
+struct CitingGuard;
+
+impl Drop for CitingGuard {
+    fn drop(&mut self) {
+        CITING.with(|c| *c.borrow_mut() = Citing::default());
+    }
+}
+
+fn set_citing(doc: &Document) -> CitingGuard {
+    let mut c = Citing::default();
+    if !doc.citations.is_empty() {
+        c.labels = doc.citation_labels();
+    }
+    if doc.props.bibliography.is_some()
+        && let Some(range) = doc.existing_bibliography()
+    {
+        let entry = doc.styles.find("bibliography");
+        let first = if Some(doc.main.paras[range.start].pap.style) == entry {
+            range.start
+        } else {
+            range.start + 1
+        };
+        c.bibliography = Some((range, first));
+    }
+    CITING.with(|slot| *slot.borrow_mut() = c);
+    CitingGuard
+}
+
 /// Write `doc` as a .docx file's bytes. `now` is Unix time for the zip
 /// entry dates and the document's modified date.
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     let ids = names::style_ids(doc);
+    let _citing = set_citing(doc);
     let mut z = zip::Writer::new(now);
     let parts = header_parts(doc);
     let mut types = CONTENT_TYPES.to_string();
@@ -161,6 +206,20 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             &format!(
                 r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{name}"/>"#
             ),
+        );
+    }
+    // The lists.
+    let lists = !doc.styles.numbering.definitions.is_empty();
+    if lists {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
+        );
+        let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
+        rels.insert_str(
+            at,
+            r#"<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
         );
     }
     // Footnotes, as endnotes when they go at the end of sections or of
@@ -199,6 +258,20 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdCommentsEx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#,
         );
     }
+    // The sources, as Word keeps them in a custom XML part.
+    let sources = !doc.sources.is_empty();
+    if sources {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#,
+        );
+        let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
+        rels.insert_str(
+            at,
+            r#"<Relationship Id="rIdSources" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>"#,
+        );
+    }
     z.add("[Content_Types].xml", types.as_bytes());
     z.add("_rels/.rels", ROOT_RELS.as_bytes());
     z.add("word/_rels/document.xml.rels", rels.as_bytes());
@@ -207,6 +280,9 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
         body = body.replace("<w:footnoteReference ", "<w:endnoteReference ");
     }
     z.add("word/document.xml", body.as_bytes());
+    if lists {
+        z.add("word/numbering.xml", numbering_xml(doc, &ids).as_bytes());
+    }
     if comments {
         z.add("word/comments.xml", comments_xml(doc, &ids).as_bytes());
         z.add(
@@ -253,6 +329,20 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             z.add(&format!("word/{name}"), &p.data);
             written.push(name.clone());
         }
+    }
+    if sources {
+        z.add(
+            "customXml/item1.xml",
+            docsrc::sources_xml(&doc.sources, doc.props.citation_style).as_bytes(),
+        );
+        z.add(
+            "customXml/itemProps1.xml",
+            docsrc::item_props_xml().as_bytes(),
+        );
+        z.add(
+            "customXml/_rels/item1.xml.rels",
+            docsrc::ITEM_RELS.as_bytes(),
+        );
     }
     z.add("word/styles.xml", styles_xml(doc, &ids).as_bytes());
     z.add("word/settings.xml", settings_xml(doc).as_bytes());
@@ -544,6 +634,20 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
     {
         frame_pr(&mut o, f);
     }
+    // The list (w:numPr, 17.3.1.19); numId 0 takes the paragraph out of
+    // its style's list.
+    if p.list != base.list {
+        match p.list {
+            Some(r) => {
+                let _ = write!(
+                    o,
+                    r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
+                    r.level, r.list
+                );
+            }
+            None => o.push_str(r#"<w:numPr><w:numId w:val="0"/></w:numPr>"#),
+        }
+    }
     on_off(
         &mut o,
         "suppressLineNumbers",
@@ -588,17 +692,34 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
         }
         o.push_str("</w:tabs>");
     }
-    if p.before != base.before || p.after != base.after || p.line != base.line {
+    let autos = (p.auto_before(), p.auto_after());
+    let base_autos = (base.auto_before(), base.auto_after());
+    if p.before != base.before
+        || p.after != base.after
+        || p.line != base.line
+        || autos != base_autos
+    {
         let (line, rule) = match p.line {
             LineSpacing::Auto => (240, "auto"),
             LineSpacing::AtLeast(t) => (t, "atLeast"),
             LineSpacing::Exactly(t) => (t, "exact"),
             LineSpacing::Multiple(m) => (m as i32, "auto"),
         };
+        // Automatic spacing is written on, or off where the style has it
+        // and the paragraph no longer does, since Word would otherwise
+        // take it from the style and ignore the value.
+        let auto = |name: &str, on: bool, base_on: bool| match (on, base_on) {
+            (true, _) => format!(r#" w:{name}="1""#),
+            (false, true) => format!(r#" w:{name}="0""#),
+            (false, false) => String::new(),
+        };
         let _ = write!(
             o,
-            r#"<w:spacing w:before="{}" w:after="{}" w:line="{line}" w:lineRule="{rule}"/>"#,
-            p.before, p.after
+            r#"<w:spacing w:before="{}"{} w:after="{}"{} w:line="{line}" w:lineRule="{rule}"/>"#,
+            p.before,
+            auto("beforeAutospacing", autos.0, base_autos.0),
+            p.after,
+            auto("afterAutospacing", autos.1, base_autos.1),
         );
     }
     if p.left != base.left || p.right != base.right || p.first != base.first {
@@ -676,45 +797,35 @@ fn rpr_tracked(doc: &Document, c: &CharProps, base: &CharProps) -> String {
 
 fn paragraph(doc: &Document, ids: &[String], p: &Paragraph, out: &mut String) {
     let style = doc.styles.get(p.pap.style);
-    out.push_str("<w:p><w:pPr>");
-    if p.pap.style != 0 {
-        let _ = write!(
-            out,
-            r#"<w:pStyle w:val="{}"/>"#,
-            esc(&ids[p.pap.style as usize])
+    let main = main_index(doc, p);
+    // The bibliography is a content control holding its heading and a
+    // second one with the BIBLIOGRAPHY field around its entries, as Word's
+    // own is.
+    let bibliography = CITING.with(|c| c.borrow().bibliography.clone());
+    if let (Some((range, first)), Some(at)) = (&bibliography, main) {
+        if at == range.start {
+            let _ = write!(
+                out,
+                r#"<w:sdt><w:sdtPr><w:id w:val="{}"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>"#,
+                docsrc::BIBLIOGRAPHY_PART_ID
+            );
+        }
+        if at == *first {
+            let _ = write!(
+                out,
+                r#"<w:sdt><w:sdtPr><w:id w:val="{}"/><w:bibliography/></w:sdtPr><w:sdtContent>"#,
+                docsrc::BIBLIOGRAPHY_ID
+            );
+        }
+    }
+    paragraph_properties(doc, ids, p, out);
+    if let (Some((_, first)), Some(at)) = (&bibliography, main)
+        && at == *first
+    {
+        out.push_str(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> BIBLIOGRAPHY </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
         );
     }
-    let mut base = style.pap.clone();
-    base.in_table = p.pap.in_table;
-    out.push_str(&ppr(&p.pap, &base));
-    // A tracked change to the mark itself comes first.
-    let mut mark = String::new();
-    if let Some(r) = quill_core::revision::get(p.mark_chp.rev) {
-        if let Some(by) = &r.inserted {
-            let _ = write!(mark, "<w:ins{}/>", change_attrs(by));
-        }
-        if let Some(by) = &r.deleted {
-            let _ = write!(mark, "<w:del{}/>", change_attrs(by));
-        }
-    }
-    mark.push_str(&rpr_tracked(doc, &p.mark_chp, &style.chp));
-    if !mark.is_empty() {
-        let _ = write!(out, "<w:rPr>{mark}</w:rPr>");
-    }
-    // A section break: the settings of the section it ends.
-    if p.mark == Mark::SectionBreak {
-        // Which section it ends: breaks before it in the main text.
-        let k = doc
-            .main
-            .paras
-            .iter()
-            .take_while(|q| !std::ptr::eq(*q, p))
-            .filter(|q| q.mark == Mark::SectionBreak)
-            .count();
-        section_props(doc, k, p.section.as_deref().unwrap_or(&doc.section), out);
-    }
-    out.push_str("</w:pPr>");
-    let main = main_index(doc, p);
     // A live table of contents is a TOC field, so Word can update it too.
     // Only a paragraph of the main text can start or end one, and finding
     // them reads the whole document, so it is done once per save.
@@ -743,167 +854,369 @@ fn paragraph(doc: &Document, ids: &[String], p: &Paragraph, out: &mut String) {
             toc_instruction(o)
         );
     }
-    // Hyperlinks become HYPERLINK fields around their runs: these work the
-    // same in every part, with no relationships to keep.
-    let mut link = 0;
-    for (s, e, chp) in p.run_bounds() {
-        comment_marks(out, main.map(|i| (i, s)), true);
-        if chp.link != link {
-            if link != 0 {
-                out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
-            }
-            link = chp.link;
-            if let Some(l) = quill_core::link::get(link) {
-                let target = if l.new_window { r#" \t "_blank""# } else { "" };
-                let _ = write!(
-                    out,
-                    r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "{}"{} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
-                    esc(&field_quote(&l.url)),
-                    esc(target)
-                );
-            } else {
-                link = 0;
-            }
-        }
-        let (open, close, deleted) = change_wrap(chp.rev);
-        if chp.object != 0 && p.text[s..e].contains(chars::OBJECT) {
-            if let Some(pic) = doc.picture(chp.object) {
-                let props = rpr_tracked(doc, chp, &style.chp);
-                for _ in p.text[s..e].chars() {
-                    out.push_str(&open);
-                    out.push_str("<w:r>");
-                    if !props.is_empty() {
-                        let _ = write!(out, "<w:rPr>{props}</w:rPr>");
-                    }
-                    drawing(chp.object, pic, out);
-                    out.push_str("</w:r>");
-                    out.push_str(&close);
-                }
-            }
-            comment_marks(out, main.map(|i| (i, e)), false);
-            continue;
-        }
-        let (t, instr_text) = if deleted {
-            ("delText", "delInstrText")
-        } else {
-            ("t", "instrText")
-        };
-        let props = rpr_tracked(doc, chp, &style.chp);
-        out.push_str(&open);
-        out.push_str("<w:r>");
-        if !props.is_empty() {
-            let _ = write!(out, "<w:rPr>{props}</w:rPr>");
-        }
-        let mut text = String::new();
-        let flush = |text: &mut String, out: &mut String| {
-            if !text.is_empty() {
-                let _ = write!(out, r#"<w:{t} xml:space="preserve">{}</w:{t}>"#, esc(text));
-                text.clear();
-            }
-        };
-        for (offset, c) in p.text[s..e].char_indices() {
-            let offset = s + offset;
-            if let Some(mark) = marks
-                .iter()
-                .find(|m| offset >= m.start && offset < m.end.max(m.start + 1))
-            {
-                // The marker, entry text and ';' of an index entry are one
-                // XE field. Visible text between them stays in the text.
-                if offset + c.len_utf8() >= mark.end {
-                    flush(&mut text, out);
-                    out.push_str("</w:r>");
-                    if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text) {
-                        out.push_str(&xe);
-                    }
-                    out.push_str("<w:r>");
-                    if !props.is_empty() {
-                        let _ = write!(out, "<w:rPr>{props}</w:rPr>");
-                    }
-                }
-                if chp.hidden {
-                    continue;
-                }
-            }
-            let instr = match c {
-                chars::FIELD_PAGE => Some((" PAGE ", "1")),
-                chars::FIELD_DATE => Some((r#" DATE \@ "M/d/yy" "#, "")),
-                chars::FIELD_TIME => Some((r#" TIME \@ "h:mm AM/PM" "#, "")),
-                _ => None,
-            };
-            if let Some((instr, shown)) = instr {
-                // Close this run, write the field as Word's own runs, and
-                // start the run again after it.
-                flush(&mut text, out);
-                out.push_str("</w:r>");
-                let r = if props.is_empty() {
-                    String::new()
-                } else {
-                    format!("<w:rPr>{props}</w:rPr>")
-                };
-                let _ = write!(
-                    out,
-                    r#"<w:r>{r}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{r}<w:{instr_text} xml:space="preserve">{}</w:{instr_text}></w:r><w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{r}<w:{t}>{}</w:{t}></w:r><w:r>{r}<w:fldChar w:fldCharType="end"/></w:r><w:r>{r}"#,
-                    esc(instr),
-                    shown
-                );
-                continue;
-            }
-            let special = match c {
-                chars::TAB => "<w:tab/>",
-                chars::LINE_BREAK => "<w:br/>",
-                chars::PAGE_BREAK => r#"<w:br w:type="page"/>"#,
-                chars::OPTIONAL_HYPHEN => "<w:softHyphen/>",
-                chars::NONBREAKING_HYPHEN => "<w:noBreakHyphen/>",
-                chars::OBJECT => "",
-                chars::FOOTNOTE => {
-                    // A footnote reference; in the note itself this
-                    // becomes its own mark (see `notes_xml`).
-                    flush(&mut text, out);
-                    match doc.note_marks.get(&chp.object) {
-                        Some(m) => {
-                            let _ = write!(
-                                out,
-                                r#"<w:footnoteReference w:customMarkFollows="1" w:id="{}"/><w:{t} xml:space="preserve">{}</w:{t}>"#,
-                                chp.object,
-                                esc(m)
-                            );
-                        }
-                        None => {
-                            let _ = write!(out, r#"<w:footnoteReference w:id="{}"/>"#, chp.object);
-                        }
-                    }
-                    continue;
-                }
-                chars::ANNOTATION => {
-                    // An annotation mark; in the annotation itself this
-                    // becomes its own mark (see `comments_xml`).
-                    flush(&mut text, out);
-                    let _ = write!(out, r#"<w:commentReference w:id="{}"/>"#, chp.object);
-                    continue;
-                }
-                _ => {
-                    text.push(c);
-                    continue;
-                }
-            };
-            flush(&mut text, out);
-            out.push_str(special);
-        }
-        flush(&mut text, out);
-        out.push_str("</w:r>");
-        out.push_str(&close);
-        comment_marks(out, main.map(|i| (i, e)), false);
+    RunWriter {
+        doc,
+        p,
+        base: &style.chp,
+        main,
+        marks,
     }
-    if link != 0 {
-        out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
-    }
+    .runs(out);
     if toc.is_some_and(|(_, range)| main == Some(range.end - 1)) {
         out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
     }
     if index.as_ref().is_some_and(|r| main == Some(r.end - 1)) {
         out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
     }
+    let last_entry = bibliography
+        .as_ref()
+        .is_some_and(|(range, _)| main == Some(range.end - 1));
+    if last_entry {
+        out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    }
     out.push_str("</w:p>");
+    if last_entry {
+        out.push_str("</w:sdtContent></w:sdt></w:sdtContent></w:sdt>");
+    }
+}
+
+/// The start of a paragraph: `<w:p>` and its properties, with the paragraph
+/// mark's own tracked change and look, and the settings of the section a
+/// section break ends.
+fn paragraph_properties(doc: &Document, ids: &[String], p: &Paragraph, out: &mut String) {
+    let style = doc.styles.get(p.pap.style);
+    out.push_str("<w:p><w:pPr>");
+    if p.pap.style != 0 {
+        let _ = write!(
+            out,
+            r#"<w:pStyle w:val="{}"/>"#,
+            esc(&ids[p.pap.style as usize])
+        );
+    }
+    let mut base = style.pap.clone();
+    base.in_table = p.pap.in_table;
+    // A list paragraph takes its level's indents unless it has its own.
+    if let Some(level) = p
+        .pap
+        .list
+        .and_then(|r| {
+            Some(
+                doc.styles
+                    .numbering
+                    .levels(r.list)?
+                    .get(r.level as usize)?
+                    .clone(),
+            )
+        })
+        .filter(|l| l.left != 0 || l.hanging != 0)
+    {
+        base.left = level.left;
+        base.first = -level.hanging;
+    }
+    out.push_str(&ppr(&p.pap, &base));
+    // A tracked change to the mark itself comes first.
+    let mut mark = String::new();
+    if let Some(r) = quill_core::revision::get(p.mark_chp.rev) {
+        if let Some(by) = &r.inserted {
+            let _ = write!(mark, "<w:ins{}/>", change_attrs(by));
+        }
+        if let Some(by) = &r.deleted {
+            let _ = write!(mark, "<w:del{}/>", change_attrs(by));
+        }
+    }
+    mark.push_str(&rpr_tracked(doc, &p.mark_chp, &style.chp));
+    if !mark.is_empty() {
+        let _ = write!(out, "<w:rPr>{mark}</w:rPr>");
+    }
+    // A section break: the settings of the section it ends.
+    if p.mark == Mark::SectionBreak {
+        // Which section it ends: breaks before it in the main text.
+        let k = doc
+            .main
+            .paras
+            .iter()
+            .take_while(|q| !std::ptr::eq(*q, p))
+            .filter(|q| q.mark == Mark::SectionBreak)
+            .count();
+        section_props(doc, k, p.section.as_deref().unwrap_or(&doc.section), out);
+    }
+    out.push_str("</w:pPr>");
+}
+
+/// Writes a paragraph's runs. `base` is the paragraph style's character
+/// look, `main` the paragraph's index in the main text, and `marks` its
+/// index and table of contents entries.
+struct RunWriter<'a> {
+    doc: &'a Document,
+    p: &'a Paragraph,
+    base: &'a CharProps,
+    main: Option<usize>,
+    marks: Vec<quill_core::contents::EntrySpan>,
+}
+
+/// A run being written: its properties, the text not yet put out, and the
+/// element names its tracked state calls for (`t` or `delText`, `instrText`
+/// or `delInstrText`).
+struct RunText {
+    props: String,
+    t: &'static str,
+    instr_text: &'static str,
+    text: String,
+}
+
+impl RunText {
+    /// Puts out the text so far as a `w:t` element.
+    fn flush(&mut self, out: &mut String) {
+        if !self.text.is_empty() {
+            let t = self.t;
+            let _ = write!(
+                out,
+                r#"<w:{t} xml:space="preserve">{}</w:{t}>"#,
+                esc(&self.text)
+            );
+            self.text.clear();
+        }
+    }
+
+    /// Starts a run with this run's properties.
+    fn open(&self, out: &mut String) {
+        out.push_str("<w:r>");
+        if !self.props.is_empty() {
+            let _ = write!(out, "<w:rPr>{}</w:rPr>", self.props);
+        }
+    }
+
+    /// The properties as an `rPr` element to repeat in runs written by hand.
+    fn rpr(&self) -> String {
+        if self.props.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{}</w:rPr>", self.props)
+        }
+    }
+}
+
+impl RunWriter<'_> {
+    fn runs(&self, out: &mut String) {
+        // Hyperlinks become HYPERLINK fields around their runs: these work the
+        // same in every part, with no relationships to keep.
+        let mut link = 0;
+        for (s, e, chp) in self.p.run_bounds() {
+            comment_marks(out, self.main.map(|i| (i, s)), true);
+            if chp.link != link {
+                end_link(link, out);
+                link = start_link(chp.link, out);
+            }
+            let (open, close, deleted) = change_wrap(chp.rev);
+            if chp.object != 0 && self.p.text[s..e].contains(chars::OBJECT) {
+                self.pictures(chp, (s, e), (&open, &close), out);
+            } else {
+                out.push_str(&open);
+                self.text_run(chp, (s, e), deleted, out);
+                out.push_str(&close);
+            }
+            comment_marks(out, self.main.map(|i| (i, e)), false);
+        }
+        end_link(link, out);
+    }
+
+    /// The pictures of a run, one for each object character.
+    fn pictures(
+        &self,
+        chp: &CharProps,
+        (s, e): (usize, usize),
+        (open, close): (&str, &str),
+        out: &mut String,
+    ) {
+        if let Some(pic) = self.doc.picture(chp.object) {
+            let props = rpr_tracked(self.doc, chp, self.base);
+            for _ in self.p.text[s..e].chars() {
+                out.push_str(open);
+                out.push_str("<w:r>");
+                if !props.is_empty() {
+                    let _ = write!(out, "<w:rPr>{props}</w:rPr>");
+                }
+                drawing(chp.object, pic, out);
+                out.push_str("</w:r>");
+                out.push_str(close);
+            }
+        }
+    }
+
+    /// The text `s..e` of a paragraph in one look, as a run, or runs where
+    /// a field or an index entry interrupts it.
+    fn text_run(&self, chp: &CharProps, (s, e): (usize, usize), deleted: bool, out: &mut String) {
+        let (t, instr_text) = if deleted {
+            ("delText", "delInstrText")
+        } else {
+            ("t", "instrText")
+        };
+        let mut run = RunText {
+            props: rpr_tracked(self.doc, chp, self.base),
+            t,
+            instr_text,
+            text: String::new(),
+        };
+        run.open(out);
+        for (offset, c) in self.p.text[s..e].char_indices() {
+            let offset = s + offset;
+            if let Some(mark) = self
+                .marks
+                .iter()
+                .find(|m| offset >= m.start && offset < m.end.max(m.start + 1))
+            {
+                // The marker, entry text and ';' of an index entry are one
+                // XE field. Visible text between them stays in the text.
+                if offset + c.len_utf8() >= mark.end {
+                    run.flush(out);
+                    out.push_str("</w:r>");
+                    if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text) {
+                        out.push_str(&xe);
+                    }
+                    run.open(out);
+                }
+                if chp.hidden {
+                    continue;
+                }
+            }
+            if c == chars::CITATION {
+                self.citation(&mut run, chp, out);
+            } else if !date_or_page_field(&mut run, c, out) {
+                self.character(&mut run, chp, c, out);
+            }
+        }
+        run.flush(out);
+        out.push_str("</w:r>");
+    }
+
+    /// A citation: the CITATION field in its content control, with the
+    /// text it shows as the stored result. One whose source is gone has no
+    /// field to keep, only its text.
+    fn citation(&self, run: &mut RunText, chp: &CharProps, out: &mut String) {
+        run.flush(out);
+        out.push_str("</w:r>");
+        let r = run.rpr();
+        let (t, instr_text) = (run.t, run.instr_text);
+        let shown = CITING
+            .with(|ci| ci.borrow().labels.get(&chp.object).cloned())
+            .unwrap_or_else(|| "(?)".to_string());
+        let live = self.doc.citation(chp.object).filter(|c| {
+            c.entries
+                .first()
+                .is_some_and(|e| self.doc.source(&e.tag).is_some())
+        });
+        match live {
+            Some(c) => {
+                let _ = write!(
+                    out,
+                    r#"<w:sdt><w:sdtPr><w:id w:val="{}"/><w:citation/></w:sdtPr><w:sdtEndPr/><w:sdtContent><w:r>{r}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{r}<w:{instr_text} xml:space="preserve">{}</w:{instr_text}></w:r><w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{r}<w:{t} xml:space="preserve">{}</w:{t}></w:r><w:r>{r}<w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt>"#,
+                    docsrc::citation_control_id(chp.object),
+                    esc(&docsrc::citation_instruction(c)),
+                    esc(&shown)
+                );
+            }
+            None => {
+                let _ = write!(
+                    out,
+                    r#"<w:r>{r}<w:{t} xml:space="preserve">{}</w:{t}></w:r>"#,
+                    esc(&shown)
+                );
+            }
+        }
+        let _ = write!(out, "<w:r>{r}");
+    }
+
+    /// One character of a run: a tab or break, a note or annotation mark,
+    /// or text to add to the run.
+    fn character(&self, run: &mut RunText, chp: &CharProps, c: char, out: &mut String) {
+        let special = match c {
+            chars::TAB => "<w:tab/>",
+            chars::LINE_BREAK => "<w:br/>",
+            chars::PAGE_BREAK => r#"<w:br w:type="page"/>"#,
+            chars::OPTIONAL_HYPHEN => "<w:softHyphen/>",
+            chars::NONBREAKING_HYPHEN => "<w:noBreakHyphen/>",
+            chars::OBJECT => "",
+            chars::FOOTNOTE => {
+                // A footnote reference; in the note itself this
+                // becomes its own mark (see `notes_xml`).
+                run.flush(out);
+                match self.doc.note_marks.get(&chp.object) {
+                    Some(m) => {
+                        let t = run.t;
+                        let _ = write!(
+                            out,
+                            r#"<w:footnoteReference w:customMarkFollows="1" w:id="{}"/><w:{t} xml:space="preserve">{}</w:{t}>"#,
+                            chp.object,
+                            esc(m)
+                        );
+                    }
+                    None => {
+                        let _ = write!(out, r#"<w:footnoteReference w:id="{}"/>"#, chp.object);
+                    }
+                }
+                return;
+            }
+            chars::ANNOTATION => {
+                // An annotation mark; in the annotation itself this
+                // becomes its own mark (see `comments_xml`).
+                run.flush(out);
+                let _ = write!(out, r#"<w:commentReference w:id="{}"/>"#, chp.object);
+                return;
+            }
+            _ => {
+                run.text.push(c);
+                return;
+            }
+        };
+        run.flush(out);
+        out.push_str(special);
+    }
+}
+
+/// Ends a hyperlink field, if `link` is one.
+fn end_link(link: u32, out: &mut String) {
+    if link != 0 {
+        out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    }
+}
+
+/// Starts the HYPERLINK field for `link`. Returns the link, or 0 when it
+/// is gone and the text stays plain.
+fn start_link(link: u32, out: &mut String) -> u32 {
+    let Some(l) = quill_core::link::get(link) else {
+        return 0;
+    };
+    let target = if l.new_window { r#" \t "_blank""# } else { "" };
+    let _ = write!(
+        out,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "{}"{} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        esc(&field_quote(&l.url)),
+        esc(target)
+    );
+    link
+}
+
+/// A page number, date or time character: written as Word's own field
+/// runs. Closes the run so far and starts it again after the field. False
+/// when `c` is not one.
+fn date_or_page_field(run: &mut RunText, c: char, out: &mut String) -> bool {
+    let (instr, shown) = match c {
+        chars::FIELD_PAGE => (" PAGE ", "1"),
+        chars::FIELD_DATE => (r#" DATE \@ "M/d/yy" "#, ""),
+        chars::FIELD_TIME => (r#" TIME \@ "h:mm AM/PM" "#, ""),
+        _ => return false,
+    };
+    run.flush(out);
+    out.push_str("</w:r>");
+    let r = run.rpr();
+    let (t, instr_text) = (run.t, run.instr_text);
+    let _ = write!(
+        out,
+        r#"<w:r>{r}<w:fldChar w:fldCharType="begin"/></w:r><w:r>{r}<w:{instr_text} xml:space="preserve">{}</w:{instr_text}></w:r><w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r><w:r>{r}<w:{t}>{}</w:{t}></w:r><w:r>{r}<w:fldChar w:fldCharType="end"/></w:r><w:r>{r}"#,
+        esc(instr),
+        shown
+    );
+    true
 }
 
 /// The hidden entry Quill keeps for an XE (index) or TC (table of contents)
@@ -1236,6 +1549,148 @@ fn ends_notes(doc: &Document) -> bool {
 
 /// comments.xml: each annotation with who wrote it and when, its own
 /// mark written as `annotationRef`.
+/// The lists as Word's numbering part (ECMA-376 Part 1, 17.9): each list
+/// definition as a w:abstractNum numbered by its place, and each list as
+/// a w:num numbered from one, in the order the schema gives their parts.
+fn numbering_xml(doc: &Document, ids: &[String]) -> String {
+    use quill_core::numbering::ListKind;
+    let numbering = &doc.styles.numbering;
+    let mut out =
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W_NS}>"#);
+    for (i, d) in numbering.definitions.iter().enumerate() {
+        let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{i}">"#);
+        if d.nsid != 0 {
+            let _ = write!(out, r#"<w:nsid w:val="{:08X}"/>"#, d.nsid);
+        }
+        let kind = match d.kind {
+            ListKind::SingleLevel => "singleLevel",
+            ListKind::HybridMultilevel => "hybridMultilevel",
+            ListKind::Multilevel => "multilevel",
+        };
+        let _ = write!(out, r#"<w:multiLevelType w:val="{kind}"/>"#);
+        if d.template != 0 {
+            let _ = write!(out, r#"<w:tmpl w:val="{:08X}"/>"#, d.template);
+        }
+        if !d.name.is_empty() {
+            let _ = write!(out, r#"<w:name w:val="{}"/>"#, esc(&d.name));
+        }
+        if let Some(s) = &d.style_link {
+            let _ = write!(out, r#"<w:styleLink w:val="{}"/>"#, esc(s));
+        }
+        if let Some(s) = &d.num_style_link {
+            let _ = write!(out, r#"<w:numStyleLink w:val="{}"/>"#, esc(s));
+        }
+        for (k, l) in d.levels.iter().enumerate() {
+            list_level_xml(doc, ids, &mut out, k, l);
+        }
+        out.push_str("</w:abstractNum>");
+    }
+    for (i, l) in numbering.lists.iter().enumerate() {
+        let _ = write!(
+            out,
+            r#"<w:num w:numId="{}"><w:abstractNumId w:val="{}"/>"#,
+            i + 1,
+            l.definition
+        );
+        for o in &l.overrides {
+            let _ = write!(out, r#"<w:lvlOverride w:ilvl="{}">"#, o.level);
+            if let Some(start) = o.start {
+                let _ = write!(out, r#"<w:startOverride w:val="{start}"/>"#);
+            }
+            if let Some(level) = &o.definition {
+                list_level_xml(doc, ids, &mut out, o.level as usize, level);
+            }
+            out.push_str("</w:lvlOverride>");
+        }
+        out.push_str("</w:num>");
+    }
+    out.push_str("</w:numbering>");
+    out
+}
+
+/// One list level (w:lvl, 17.9.6), its parts in the schema's order. Its
+/// paragraph format is only what Word allows there: the number's tab and
+/// the indents ([MS-OI29500], the note on 17.9.22).
+fn list_level_xml(
+    doc: &Document,
+    ids: &[String],
+    out: &mut String,
+    k: usize,
+    l: &quill_core::numbering::ListLevel,
+) {
+    use quill_core::numbering::{LevelAlign, LevelSuffix};
+    let _ = write!(
+        out,
+        r#"<w:lvl w:ilvl="{k}"><w:start w:val="{}"/>"#,
+        l.start.max(0)
+    );
+    match &l.custom {
+        Some(f) => {
+            let _ = write!(
+                out,
+                r#"<w:numFmt w:val="{}" w:format="{}"/>"#,
+                esc(&l.format),
+                esc(f)
+            );
+        }
+        None => {
+            let _ = write!(out, r#"<w:numFmt w:val="{}"/>"#, esc(&l.format));
+        }
+    }
+    if let Some(r) = l.restart {
+        let _ = write!(out, r#"<w:lvlRestart w:val="{}"/>"#, r.min(7));
+    }
+    if let Some(id) = l.style.and_then(|id| ids.get(id as usize)) {
+        let _ = write!(out, r#"<w:pStyle w:val="{}"/>"#, esc(id));
+    }
+    if l.legal {
+        out.push_str("<w:isLgl/>");
+    }
+    match l.suffix {
+        LevelSuffix::Tab => {}
+        LevelSuffix::Space => out.push_str(r#"<w:suff w:val="space"/>"#),
+        LevelSuffix::Nothing => out.push_str(r#"<w:suff w:val="nothing"/>"#),
+    }
+    let _ = write!(out, r#"<w:lvlText w:val="{}"/>"#, esc(&l.text));
+    let jc = match l.align {
+        LevelAlign::Start => "left",
+        LevelAlign::Center => "center",
+        LevelAlign::End => "right",
+    };
+    let _ = write!(out, r#"<w:lvlJc w:val="{jc}"/>"#);
+    let mut ppr = String::new();
+    if let Some(t) = l.tab {
+        let _ = write!(ppr, r#"<w:tabs><w:tab w:val="num" w:pos="{t}"/></w:tabs>"#);
+    }
+    if l.left != 0 || l.hanging != 0 {
+        if l.hanging >= 0 {
+            let _ = write!(
+                ppr,
+                r#"<w:ind w:left="{}" w:hanging="{}"/>"#,
+                l.left, l.hanging
+            );
+        } else {
+            let _ = write!(
+                ppr,
+                r#"<w:ind w:left="{}" w:firstLine="{}"/>"#,
+                l.left, -l.hanging
+            );
+        }
+    }
+    if !ppr.is_empty() {
+        let _ = write!(out, "<w:pPr>{ppr}</w:pPr>");
+    }
+    if l.chp.mask != 0 {
+        let mut c = CharProps::default();
+        quill_core::character_styles::CharacterFormat::copy_fields(&mut c, l.chp.props, l.chp.mask);
+        let r = rpr(doc, &c, &CharProps::default());
+        if !r.is_empty() {
+            let _ = write!(out, "<w:rPr>{r}</w:rPr>");
+        }
+    }
+    out.push_str("</w:lvl>");
+}
+
 fn comments_xml(doc: &Document, ids: &[String]) -> String {
     let ns = W_NS.replace(
         r#"mc:Ignorable="quill""#,
@@ -1254,7 +1709,8 @@ fn comments_xml(doc: &Document, ids: &[String]) -> String {
         };
         let info = doc.annotation_info.get(&id).cloned().unwrap_or_default();
         let mut body = String::new();
-        blocks(doc, ids, &doc.annotations.paras[range.clone()], &mut body);
+        let paras = crate::export::annotation_paras(&doc.annotations.paras[range.clone()]);
+        blocks(doc, ids, &paras, &mut body);
         let own = format!(r#"<w:commentReference w:id="{id}"/>"#);
         let mut body = body.replace(&own, "<w:annotationRef/>");
         // Replies and resolved state name a comment by its last

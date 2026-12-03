@@ -18,12 +18,26 @@ docs/user-guide.md for how it behaves and docs/release.md for releases.
 ```sh
 python3 tools/package.py --debug   # builds target/debug/Quill Debug.app
 cargo fmt --all
-cargo clippy -p quill-core -p quill-layout -p quill-app -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
 Quit any running Quill before running `package.py`. Do not run `cargo clean`
 without asking. macOS is the primary target; Windows and Linux come second.
+
+## Windows toolbars
+
+- Add toolbar icons, commands and default positions to the shared toolbar
+  model. The Windows adapter uses the same model for standard and saved
+  layouts. An icon that uses an existing button type needs no Windows copy.
+- Keep Windows-specific appearance in `win_toolbar.rs`. Use the native
+  toolbar and split-button controls, and apply icon opacity and alignment
+  there. A new kind of control may need support in `app/windows_toolbars.rs`.
+- If Windows gets its own icon artwork, select it in the Windows renderer
+  and keep the commands and layout in the shared model.
+- From macOS, check the Windows code with
+  `cargo check --target x86_64-pc-windows-msvc -p quill-app`. Verify layout,
+  display scaling and interaction in a Windows build.
 
 ## Rules
 

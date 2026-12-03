@@ -1,8 +1,10 @@
 //! Tracked changes in the window: Track Changes on and off, moving from
 //! one change to the next, and accepting or rejecting them.
 
-use super::*;
+use super::{DocView, MAIN};
+use quill_core::props::CharProps;
 use quill_core::revision;
+use quill_core::{Position, Selection};
 
 impl DocView {
     /// Revision starts in window coordinates, after the visible layout is prepared.
@@ -14,7 +16,7 @@ impl DocView {
             .changes_in(MAIN)
             .into_iter()
             .filter_map(|(a, b, id)| {
-                self.layouts.get(a.para)?.as_ref()?;
+                self.layout_cache.layouts.get(a.para)?.as_ref()?;
                 if self.outline_hidden(a.para) {
                     return None;
                 }
@@ -215,6 +217,8 @@ fn format_differences(old: &CharProps, new: &CharProps, doc: &quill_core::Docume
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::Cmd;
+    use crate::docview::Clipboard;
 
     fn tracked(text: &str) -> DocView {
         let mut v = DocView::new(quill_core::Document::new(), "t".into());

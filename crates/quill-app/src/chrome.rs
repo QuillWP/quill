@@ -1,6 +1,6 @@
 //! Flat fallback scroll controls and status bar. Native host controls take precedence.
 
-use crate::canvas::{Canvas, Label, Rect, color, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
 
 /// Width of a scroll bar and height of the status bar, in points.
 pub const BAR: f32 = 16.0;
@@ -160,9 +160,7 @@ pub fn draw_status(c: &mut Canvas, label: &mut Label, r: Rect, status: Status<'_
     let ink = crate::icon::INK;
     label.draw(
         c,
-        quill_layout::fonts::UI_FONT,
-        10.0,
-        false,
+        LabelFont::new(quill_layout::fonts::UI_FONT, 10.0, false),
         r.x + 6.0,
         base,
         message.unwrap_or(page),
@@ -183,7 +181,14 @@ pub fn draw_status(c: &mut Canvas, label: &mut Label, r: Rect, status: Status<'_
             continue;
         }
         c.fill(Rect::new(x, r.y + 3.0, h, r.h - 6.0), EDGE);
-        label.draw(c, font, size, false, x + 6.0, base, text, ink);
+        label.draw(
+            c,
+            LabelFont::new(font, size, false),
+            x + 6.0,
+            base,
+            text,
+            ink,
+        );
         x += w;
     }
     c.fill(Rect::new(x, r.y + 3.0, h, r.h - 6.0), EDGE);
@@ -236,9 +241,7 @@ pub fn draw_tip(c: &mut Canvas, label: &mut Label, text: &str, x: f32, y: f32, w
     for (i, line) in lines.iter().enumerate() {
         label.draw(
             c,
-            quill_layout::fonts::UI_FONT,
-            size,
-            false,
+            LabelFont::new(quill_layout::fonts::UI_FONT, size, false),
             bx + 5.0,
             by + 13.0 + i as f32 * 14.0,
             line,

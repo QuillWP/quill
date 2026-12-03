@@ -170,11 +170,40 @@ impl RichContent {
             let mapped = target.import_character_style(source, &self.fonts, true);
             characters.insert(id, mapped);
         }
+        // Lists: the same document's mean the same here; another's are
+        // copied in, each used one once.
+        let same_lists = self.styles.numbering == target.styles.numbering;
+        let mut lists: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+        if !same_lists {
+            let mut used_lists = BTreeSet::new();
+            each_para(&mut fragment, &mut |p| {
+                used_lists.extend(p.pap.list.map(|r| r.list));
+            });
+            // And those of the styles they bring.
+            used_lists.extend(
+                used.iter()
+                    .filter_map(|&s| self.styles.get(s).pap.list.map(|r| r.list)),
+            );
+            for id in used_lists {
+                lists.insert(id, target.import_list(&self.styles.numbering, id));
+            }
+        }
+        let map_list = |r: Option<quill_core::numbering::ListRef>| {
+            if same_lists {
+                return r;
+            }
+            let r = r?;
+            Some(quill_core::numbering::ListRef {
+                list: lists.get(&r.list).copied().flatten()?,
+                ..r
+            })
+        };
         let mut styles = BTreeMap::new();
         for id in used {
             let source = self.styles.get(id);
             let mut pap = source.pap.clone();
             pap.style = 0;
+            pap.list = map_list(pap.list);
             let mut chp = source.chp;
             font(&mut chp);
             let mut name = source.name.clone();
@@ -204,6 +233,7 @@ impl RichContent {
         each_para(&mut fragment, &mut |p| {
             p.pap.style = styles.get(&p.pap.style).copied().unwrap_or(0);
             p.pap.list_back = styles.get(&p.pap.list_back).copied().unwrap_or(0);
+            p.pap.list = map_list(p.pap.list);
             let mut remap = |c: &mut CharProps| {
                 font(c);
                 c.character_style = characters.get(&c.character_style).copied().unwrap_or(0);
@@ -533,7 +563,7 @@ mod tests {
         assert_eq!(target.styles.get(back).name, "Quote");
         assert_eq!(
             target.styles.get(pasted.paras[0].pap.style).name,
-            "List Item"
+            "List Paragraph"
         );
     }
 

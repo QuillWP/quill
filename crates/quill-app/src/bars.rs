@@ -9,7 +9,7 @@
 //! Quill's own icons on a 16 x 16 grid (see `icon`): a button that is on
 //! has a darker rounded backing, the one under the pointer a lighter one.
 
-use crate::canvas::{self, Canvas, Label, Rect, color};
+use crate::canvas::{self, Canvas, Label, LabelFont, Rect, color};
 use crate::commands::Cmd;
 use crate::icon;
 use quill_core::CharProps;
@@ -24,12 +24,25 @@ fn zoom() -> f32 {
 
 /// The look every toolbar and the ruler share.
 pub fn background() -> u32 {
-    0xF8F9FB
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColor};
+        let bgr = unsafe { GetSysColor(COLOR_BTNFACE) };
+        (bgr & 0xFF) << 16 | (bgr & 0xFF00) | (bgr >> 16) & 0xFF
+    }
+    #[cfg(not(windows))]
+    {
+        0xF8F9FB
+    }
 }
 
 /// Blank points before the first control and above and below the controls.
 pub fn padding() -> (f32, f32) {
-    (14.0, 7.0)
+    if cfg!(windows) {
+        (8.0, 4.0)
+    } else {
+        (14.0, 7.0)
+    }
 }
 
 /// A quiet hover surface. Blue is reserved for a selected or pressed tool.
@@ -82,8 +95,19 @@ pub fn paragraph_toolbar_height() -> f32 {
     formatting_toolbar_height()
 }
 
-/// The ruler: just the measuring scale.
-pub const SCALE_HEIGHT: f32 = 30.0;
+/// The indent markers: a point on a square shoulder, about the size of
+/// other word processors' markers.
+const ARROW_WIDTH: f32 = 10.0;
+const ARROW_HEIGHT: f32 = 8.0;
+const ARROW_POINT: f32 = 5.0;
+/// The ruler is one band, as in other word processors: the numbers and
+/// ticks run along its middle, the first-line marker hangs from its top
+/// and the left and right indent markers stand on its bottom, the points
+/// meeting in the middle.
+const UPPER_ARROW_TOP: f32 = 1.0;
+const LOWER_ARROW_TOP: f32 = UPPER_ARROW_TOP + ARROW_HEIGHT;
+const RULER_MIDDLE: f32 = LOWER_ARROW_TOP;
+pub const SCALE_HEIGHT: f32 = LOWER_ARROW_TOP + ARROW_HEIGHT + 1.0;
 const UI: &str = quill_layout::fonts::UI_FONT;
 
 /// A control on the formatting or paragraph toolbar.
@@ -357,6 +381,28 @@ pub fn paragraph_toolbar_hit(top: f32, width: f32, x: f32, y: f32) -> Option<Hit
         .map(|(h, _)| h)
 }
 
+#[cfg(windows)]
+pub(crate) fn visible_controls(paragraph: bool, top: f32, width: f32) -> Vec<(Hit, Rect)> {
+    let (items, overflow) = if paragraph {
+        (paragraph_toolbar_items(), Hit::ParagraphOverflow)
+    } else {
+        (formatting_toolbar_items(), Hit::FormattingOverflow)
+    };
+    let hidden = hidden_from(&items, top, width);
+    let mut controls: Vec<_> = items
+        .into_iter()
+        .filter(|(hit, _)| !hidden.contains(hit))
+        .map(|(hit, r)| (hit, Rect::new(r.x, r.y + top, r.w, r.h)))
+        .collect();
+    if let Some(r) = overflow_rect(paragraph, top, width) {
+        controls.push((overflow, r));
+    }
+    controls
+}
+
+#[cfg(windows)]
+pub(crate) const OVERFLOW_ICON: &str = OVERFLOW;
+
 /// Whether `y` is on the ruler that starts at `top`.
 pub fn on_ruler(top: f32, y: f32) -> bool {
     y >= top && y < top + SCALE_HEIGHT
@@ -431,7 +477,14 @@ fn popup_field_font(
         let caret = label.width(font, size, false, &text[..edit.caret]);
         c.vline(r.x + 5.0 + caret, r.y + 3.0, r.bottom() - 3.0, icon::INK);
     }
-    label.draw(c, font, size, false, r.x + 5.0, base, text, icon::INK);
+    label.draw(
+        c,
+        LabelFont::new(font, size, false),
+        r.x + 5.0,
+        base,
+        text,
+        icon::INK,
+    );
     c.restore_clip(clip);
     let n = c.scale;
     let im = icon::cached(CHEVRON, 9, 6, n);
@@ -448,7 +501,6 @@ fn popup_field_font(
 
 /// A flat button showing `spec`: `on` gets a darker backing, `hot` (under
 /// the pointer) a lighter one, and a button that does nothing yet is faded.
-#[allow(clippy::too_many_arguments)]
 fn button(
     c: &mut Canvas,
     label: &mut Label,
@@ -597,7 +649,7 @@ pub fn draw_formatting_control(
     s: &FormattingToolbarState,
     hot: bool,
 ) -> bool {
-    let (spec, on, live) = match hit {
+    match hit {
         Hit::FontPopup => {
             let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
             popup_field_font(c, label, r, s.font, hot, s.font, edit);
@@ -616,23 +668,28 @@ pub fn draw_formatting_control(
             c.fill(swatch.inset(1.0), s.chp.color.0);
             return true;
         }
-        Hit::Bold => (BOLD, s.chp.bold, true),
-        Hit::Italic => (ITALIC, s.chp.italic, true),
-        Hit::Underline => (
-            UNDERLINE,
-            s.chp.underline != quill_core::Underline::None,
-            true,
-        ),
-        Hit::Superscript => (SUPERSCRIPT, s.chp.script == quill_core::Script::Super, true),
-        Hit::Subscript => (SUBSCRIPT, s.chp.script == quill_core::Script::Sub, true),
         Hit::Tool(name) => {
             tool_button(c, label, r, name, hot);
             return true;
         }
-        _ => return false,
+        _ => {}
+    }
+    let Some((spec, on)) = character_button(hit, s.chp) else {
+        return false;
     };
-    button(c, label, r, spec, on, hot, live);
+    button(c, label, r, spec, on, hot, true);
     true
+}
+
+pub(crate) fn character_button(hit: Hit, chp: CharProps) -> Option<(&'static str, bool)> {
+    Some(match hit {
+        Hit::Bold => (BOLD, chp.bold),
+        Hit::Italic => (ITALIC, chp.italic),
+        Hit::Underline => (UNDERLINE, chp.underline != quill_core::Underline::None),
+        Hit::Superscript => (SUPERSCRIPT, chp.script == quill_core::Script::Super),
+        Hit::Subscript => (SUBSCRIPT, chp.script == quill_core::Script::Sub),
+        _ => return None,
+    })
 }
 
 /// What the paragraph toolbar shows: the paragraph's formatting.
@@ -658,6 +715,8 @@ pub struct RulerState<'a> {
     /// copy), and the one it has chosen, drawn inverted.
     pub tabs: Option<&'a [TabStop]>,
     pub chosen: Option<Twips>,
+    /// The handle held by the pointer, until mouse-up.
+    pub dragging: Option<ScaleGrab>,
     /// In a table: the row's cell boundaries, drawn as T markers.
     pub columns: Vec<f32>,
 }
@@ -701,11 +760,29 @@ pub fn draw_paragraph_control(
     s: &ParagraphToolbarState,
     hot: bool,
 ) -> bool {
-    let (spec, on, live) = match hit {
+    match hit {
         Hit::StylePopup => {
             popup_field(c, label, r, &s.style, hot, None);
             return true;
         }
+        Hit::Tool(name) => {
+            tool_button(c, label, r, name, hot);
+            return true;
+        }
+        _ => {}
+    }
+    let Some((spec, on)) = paragraph_button(hit, s) else {
+        return false;
+    };
+    button(c, label, r, spec, on, hot, true);
+    true
+}
+
+pub(crate) fn paragraph_button(
+    hit: Hit,
+    s: &ParagraphToolbarState<'_>,
+) -> Option<(&'static str, bool)> {
+    Some(match hit {
         Hit::Align(a) => {
             let spec = match a {
                 Align::Left => ALIGN_LEFT,
@@ -713,7 +790,7 @@ pub fn draw_paragraph_control(
                 Align::Right => ALIGN_RIGHT,
                 Align::Justify => JUSTIFY,
             };
-            (spec, s.pap.align == a, true)
+            (spec, s.pap.align == a)
         }
         Hit::Spacing(i) => {
             let on = matches!(
@@ -722,16 +799,11 @@ pub fn draw_paragraph_control(
                     | (1, LineSpacing::AtLeast(360))
                     | (2, LineSpacing::AtLeast(480))
             );
-            (
-                [SINGLE, ONE_AND_A_HALF, DOUBLE][i.min(2) as usize],
-                on,
-                true,
-            )
+            ([SINGLE, ONE_AND_A_HALF, DOUBLE][i.min(2) as usize], on)
         }
         Hit::SpaceBefore(open) => (
             if open { OPEN_SPACE } else { CLOSED_SPACE },
             (s.pap.before > 0) == open,
-            true,
         ),
         Hit::TabType(t) => {
             let spec = match t {
@@ -741,22 +813,15 @@ pub fn draw_paragraph_control(
                 TabAlign::Decimal => TAB_DECIMAL,
                 TabAlign::Bar => TAB_BAR,
             };
-            (spec, s.tab_type == t, true)
+            (spec, s.tab_type == t)
         }
-        Hit::Scale => (INDENT_SCALE, true, true),
+        Hit::Scale => (INDENT_SCALE, true),
         Hit::Columns(k) => (
             [ONE_COLUMN, TWO_COLUMNS, THREE_COLUMNS][(k as usize).clamp(1, 3) - 1],
             s.columns == k as u16,
-            true,
         ),
-        Hit::Tool(name) => {
-            tool_button(c, label, r, name, hot);
-            return true;
-        }
-        _ => return false,
-    };
-    button(c, label, r, spec, on, hot, live);
-    true
+        _ => return None,
+    })
 }
 
 /// Draw the ruler: inches from the left margin, the indent markers and the
@@ -765,32 +830,36 @@ pub fn draw_ruler(c: &mut Canvas, label: &mut Label, top: f32, width: f32, s: &R
     let r = Rect::new(0.0, top, width, SCALE_HEIGHT);
     let (paper, ink) = crate::settings::with(|s| (s.ruler_background, s.ruler_foreground));
     c.fill(r, paper);
-    c.hline(0.0, width, r.bottom() - c.hair(), line_color());
     let x0 = s.text_left;
-    let base = top + 9.0;
-    c.hline(0.0, width, base, ink);
-    // Ticks every eighth of an inch, longer at quarters and halves.
+    // Outside the text, beyond the left and right margins, the ruler is
+    // gray, as in other word processors.
+    let margin = toward(paper, ink, 0.1);
+    let text_right = x0 + s.text_width / 72.0 * s.inch;
+    c.fill(Rect::new(0.0, top, x0, SCALE_HEIGHT), margin);
+    c.fill(
+        Rect::new(text_right, top, width - text_right, SCALE_HEIGHT),
+        margin,
+    );
+    c.hline(0.0, width, r.bottom() - c.hair(), line_color());
+    let middle = top + RULER_MIDDLE;
+    // Across the middle: a number at each inch, a long tick at each half
+    // and a short one at each quarter.
     let mut i = 0;
     loop {
-        let x = x0 + i as f32 * s.inch / 8.0;
+        let x = x0 + i as f32 * s.inch / 4.0;
         if x > width {
             break;
         }
-        let len = if i % 8 == 0 {
-            8.0
-        } else if i % 4 == 0 {
-            4.0
-        } else if i % 2 == 0 {
-            2.0
-        } else {
-            0.0
-        };
-        if len > 0.0 {
-            c.vline(x, base - len, base, ink);
-        }
-        if i % 8 == 0 {
-            let n = (i / 8).to_string();
-            label.draw(c, UI, 9.0, false, x + 2.0, top + 8.0, &n, ink);
+        if i % 4 != 0 {
+            let len = if i % 2 == 0 { 5.0 } else { 2.0 };
+            c.vline(x, middle - len / 2.0, middle + len / 2.0, ink);
+        } else if i > 0 {
+            // No 0: the indent markers sit there, as in other word
+            // processors.
+            let n = (i / 4).to_string();
+            let w = label.width(UI, 9.0, false, &n);
+            let font = LabelFont::new(UI, 9.0, false);
+            label.draw(c, font, x - w / 2.0, middle + 3.25, &n, ink);
         }
         i += 1;
     }
@@ -801,36 +870,105 @@ pub fn draw_ruler(c: &mut Canvas, label: &mut Label, top: f32, width: f32, s: &R
     }
     let pt = |t: Twips| x0 + t as f32 / 1440.0 * s.inch;
     let p = s.pap;
-    // First-line and remaining-paragraph indents occupy separate lanes.
-    triangle(c, pt(p.left + p.first), base + 1.0, false, ink);
-    let left = pt(p.left);
-    triangle(c, left, base + 12.0, true, ink);
-    // The box below the lower triangle moves both left indents together.
-    let both = Rect::new(left - 4.0, base + 15.0, 9.0, 5.0);
-    c.fill(both, ink);
-    c.fill(both.inset(1.0), paper);
-    let right = pt((s.text_width * 20.0) as Twips - p.right);
-    triangle(c, right, base + 12.0, true, ink);
+    let markers = [
+        (
+            p.left + p.first,
+            UPPER_ARROW_TOP,
+            false,
+            ScaleGrab::FirstIndent,
+        ),
+        (p.left, LOWER_ARROW_TOP, true, ScaleGrab::LeftIndent),
+        (
+            (s.text_width * 20.0) as Twips - p.right,
+            LOWER_ARROW_TOP,
+            true,
+            ScaleGrab::RightIndent,
+        ),
+    ];
+    for (at, y, up, grab) in markers {
+        let look = (ink, paper, s.dragging == Some(grab));
+        triangle(c, (pt(at), top + y), up, look);
+    }
     for t in s.tabs.unwrap_or(&p.tabs) {
         let x = pt(t.pos);
+        // Tab stops stand in the ruler's lower half, beside the indent
+        // markers.
+        let foot = top + SCALE_HEIGHT - 2.0;
         if s.chosen == Some(t.pos) {
-            c.fill(Rect::new(x - 5.0, base, 11.0, 9.0), ink);
-            tab_glyph(c, x, base + 8.0, t.align, paper);
+            c.fill(Rect::new(x - 5.0, foot - 8.0, 11.0, 9.0), ink);
+            tab_glyph(c, x, foot, t.align, paper);
         } else {
-            tab_glyph(c, x, base + 8.0, t.align, ink);
+            tab_glyph(c, x, foot, t.align, ink);
         }
     }
 }
 
-/// A five-point triangle pointing up (standing on `y`) or down (hanging
-/// from `y`), centered on `x`.
-fn triangle(c: &mut Canvas, x: f32, y: f32, up: bool, col: u32) {
-    for i in 0..5 {
-        let i = i as f32;
-        let w = 2.0 * i + 1.0;
-        let yy = if up { y - 5.0 + i } else { y + 4.0 - i };
-        c.fill(Rect::new(x - i, yy, w, 1.0), col);
+/// An indent marker centered on `x` with its top at `top`: a point on a
+/// square shoulder, pointing up or down. It is outlined in `edge` and
+/// filled with `fill`, or filled with `edge` while it is dragged.
+fn triangle(
+    c: &mut Canvas,
+    (x, top): (f32, f32),
+    up: bool,
+    (edge, fill, selected): (u32, u32, bool),
+) {
+    // Whole device pixels keep the sides and the flat end sharp.
+    let snap = |v: f32| (v * c.scale).round() / c.scale;
+    let (x, top) = (snap(x), snap(top));
+    let outer = marker_corners(x, top, up, 0.0);
+    if selected {
+        c.polygon(&outer, edge);
+        return;
     }
+    c.polygon(&outer, toward(fill, edge, 0.7));
+    // A one-pixel outline at 1x, a pixel and a half on Retina.
+    let line = (0.75f32).max(1.0 / c.scale);
+    let inner = marker_corners(x, top, up, line);
+    // Lit from above: nearly the ruler's color at the top, a little gray
+    // at the bottom, so the marker looks slightly raised. Each row of
+    // device pixels is filled in its own shade. Dark mode turns the
+    // ruler's colors around, so the shades run the other way there.
+    let rows = (ARROW_HEIGHT * c.scale).ceil() as usize;
+    for row in 0..rows {
+        let y = top + row as f32 / c.scale;
+        let down = row as f32 / (rows - 1).max(1) as f32;
+        let shade = 0.04 + 0.22 * if c.dark { 1.0 - down } else { down };
+        let band = Rect::new(x - ARROW_WIDTH, y, 2.0 * ARROW_WIDTH, 1.0 / c.scale);
+        let clip = c.set_clip(band);
+        c.polygon(&inner, toward(fill, edge, shade));
+        c.restore_clip(clip);
+    }
+}
+
+/// `from` moved the fraction `k` of the way to `to`, channel by channel.
+fn toward(from: u32, to: u32, k: f32) -> u32 {
+    let channel = |shift: u32| {
+        let (a, b) = (((from >> shift) & 255) as f32, ((to >> shift) & 255) as f32);
+        ((a + (b - a) * k).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// The corners of an indent marker, moved `inset` points inward on every
+/// side.
+fn marker_corners(x: f32, top: f32, up: bool, inset: f32) -> [(f32, f32); 5] {
+    let w = ARROW_WIDTH / 2.0;
+    let half = w - inset;
+    // Each sloped side moves `inset` along its normal, which moves the
+    // point down the axis by `tip`; the shoulder is where that side meets
+    // the straight side, itself moved in.
+    let tip = inset * w.hypot(ARROW_POINT) / w;
+    let shoulder = ARROW_POINT - inset * ARROW_POINT / w + tip;
+    let end = ARROW_HEIGHT - inset;
+    // Distances from the pointed end; flipped for a marker pointing down.
+    let y = |d: f32| if up { top + d } else { top + ARROW_HEIGHT - d };
+    [
+        (x, y(tip)),
+        (x + half, y(shoulder)),
+        (x + half, y(end)),
+        (x - half, y(end)),
+        (x - half, y(shoulder)),
+    ]
 }
 
 /// The small glyph the original draws for each kind of tab stop, standing on `y`.
@@ -870,10 +1008,8 @@ pub fn format_size(half_points: u16) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScaleGrab {
     FirstIndent,
-    /// The remaining-paragraph indent, leaving the first line where it is.
+    /// Move the whole paragraph, keeping its first-line offset.
     LeftIndent,
-    /// The box below the left indent; both left indents move together.
-    BothIndents,
     RightIndent,
     /// An existing tab stop, by position.
     Tab(Twips),
@@ -887,10 +1023,10 @@ pub enum ScaleGrab {
 pub fn scale_grab(s: &RulerState, top: f32, x: f32, y: f32) -> ScaleGrab {
     let x0 = s.text_left;
     let p = s.pap;
-    let base = top + 9.0;
+    let middle = top + RULER_MIDDLE;
     let near = |pos: f32| (x - pos).abs() <= 4.0;
-    // T markers sit in the scale's top half.
-    if y < base - 3.0
+    // T markers sit in the ruler's top half.
+    if y < middle - 1.0
         && let Some(k) = s.columns.iter().position(|&c| near(c))
     {
         return ScaleGrab::Column(k);
@@ -899,20 +1035,17 @@ pub fn scale_grab(s: &RulerState, top: f32, x: f32, y: f32) -> ScaleGrab {
     let first = at(p.left + p.first);
     let left = at(p.left);
     let right = at((s.text_width * 20.0) as Twips - p.right);
-    if near(first) && y < base + 6.0 {
+    let near_arrow = |pos: f32| (x - pos).abs() <= ARROW_WIDTH / 2.0;
+    if near_arrow(first) && y < middle {
         return ScaleGrab::FirstIndent;
     }
-    if near(left) && y >= base + 13.0 {
-        return ScaleGrab::BothIndents;
-    }
-    if near(left) && y >= base + 6.0 {
-        return ScaleGrab::LeftIndent;
-    }
-    if near(first) {
-        return ScaleGrab::FirstIndent;
-    }
-    if near(right) {
-        return ScaleGrab::RightIndent;
+    if y >= middle && y < middle + ARROW_HEIGHT {
+        if near_arrow(left) {
+            return ScaleGrab::LeftIndent;
+        }
+        if near_arrow(right) {
+            return ScaleGrab::RightIndent;
+        }
     }
     if let Some(t) = p.tabs.iter().find(|t| near(at(t.pos))) {
         return ScaleGrab::Tab(t.pos);
@@ -941,20 +1074,16 @@ pub fn apply_grab(
     off: bool,
     text_width: Twips,
 ) {
+    let at = at.max(0);
     match grab {
-        ScaleGrab::FirstIndent => pap.first = at - start.left,
+        ScaleGrab::FirstIndent => pap.first = at.saturating_sub(start.left),
         ScaleGrab::LeftIndent => {
-            pap.left = at.max(-1440);
-            pap.first = start
-                .left
-                .saturating_add(start.first)
-                .saturating_sub(pap.left);
-        }
-        ScaleGrab::BothIndents => {
-            pap.left = at.max(-1440);
+            // Stop the leading handle at zero and keep the distance
+            // between the two handles, including a hanging indent.
+            pap.left = at.max(start.first.saturating_neg());
             pap.first = start.first;
         }
-        ScaleGrab::RightIndent => pap.right = (text_width - at).max(-1440),
+        ScaleGrab::RightIndent => pap.right = text_width.saturating_sub(at).max(0),
         ScaleGrab::Tab(old) => {
             *pap = start.clone();
             let t = start
@@ -965,10 +1094,7 @@ pub fn apply_grab(
                 .unwrap_or_default();
             pap.clear_tab(old);
             if !off {
-                pap.set_tab(TabStop {
-                    pos: at.max(0),
-                    ..t
-                });
+                pap.set_tab(TabStop { pos: at, ..t });
             }
         }
         ScaleGrab::Column(_) => {}
@@ -976,7 +1102,7 @@ pub fn apply_grab(
             *pap = start.clone();
             if !off {
                 pap.set_tab(TabStop {
-                    pos: at.max(0),
+                    pos: at,
                     align: kind,
                     ..Default::default()
                 });
@@ -1175,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn the_three_left_indent_handles_have_separate_lanes() {
+    fn the_two_left_indent_arrows_have_separate_lanes() {
         let mut pap = ParaProps {
             left: 720,
             first: 0,
@@ -1188,21 +1314,22 @@ mod tests {
             inch: 72.0,
             tabs: None,
             chosen: None,
+            dragging: None,
             columns: Vec::new(),
         };
         let top = 40.0;
         let x = 56.0;
         assert_eq!(
-            scale_grab(&state, top, x, top + 10.0),
+            scale_grab(&state, top, x, top + 5.0),
             ScaleGrab::FirstIndent
         );
         assert_eq!(
-            scale_grab(&state, top, x, top + 18.0),
+            scale_grab(&state, top, x + 4.0, top + LOWER_ARROW_TOP + 4.0),
             ScaleGrab::LeftIndent
         );
         assert_eq!(
-            scale_grab(&state, top, x, top + 26.0),
-            ScaleGrab::BothIndents
+            scale_grab(&state, top, x, top + SCALE_HEIGHT - 0.5),
+            ScaleGrab::NewTab
         );
 
         let start = pap.clone();
@@ -1215,19 +1342,61 @@ mod tests {
             false,
             10_000,
         );
-        assert_eq!((pap.left, pap.left + pap.first), (1440, 720));
-
-        pap = start.clone();
-        apply_grab(
-            &mut pap,
-            &start,
-            ScaleGrab::BothIndents,
-            1440,
-            TabAlign::Left,
-            false,
-            10_000,
-        );
         assert_eq!((pap.left, pap.first), (1440, 0));
+    }
+
+    #[test]
+    fn ruler_drags_stop_at_zero_without_changing_the_hanging_offset() {
+        let mut start = ParaProps {
+            left: 720,
+            first: -360,
+            ..Default::default()
+        };
+        start.set_tab(TabStop {
+            pos: 1440,
+            ..Default::default()
+        });
+        let drag = |grab, at| {
+            let mut pap = start.clone();
+            apply_grab(&mut pap, &start, grab, at, TabAlign::Left, false, 10_000);
+            pap
+        };
+        let first = drag(ScaleGrab::FirstIndent, -90);
+        assert_eq!((first.left, first.left + first.first), (720, 0));
+        assert_eq!(drag(ScaleGrab::FirstIndent, 360).first, -360);
+        assert_eq!(drag(ScaleGrab::FirstIndent, 1080).first, 360);
+        let left = drag(ScaleGrab::LeftIndent, -90);
+        assert_eq!((left.left, left.left + left.first), (360, 0));
+        assert_eq!(drag(ScaleGrab::RightIndent, 10_090).right, 0);
+        assert_eq!(drag(ScaleGrab::RightIndent, -90).right, 10_000);
+        assert_eq!(drag(ScaleGrab::Tab(1440), -90).tabs[0].pos, 0);
+        assert_eq!(drag(ScaleGrab::NewTab, -90).tabs[0].pos, 0);
+    }
+
+    #[test]
+    fn ruler_marker_is_outlined_and_shaded_until_dragged() {
+        let gray = |px: u32| px & 255;
+        for up in [false, true] {
+            for selected in [false, true] {
+                let mut pixels = [color::WHITE; 20 * 20];
+                let mut canvas = Canvas::new(&mut pixels, 20, 20, 1.0);
+                let look = (color::BLACK, color::WHITE, selected);
+                triangle(&mut canvas, (10.0, 6.0), up, look);
+                // The square end's row: dark edge at the side.
+                let row = if up { 13 } else { 6 };
+                assert!(gray(pixels[row * 20 + 5]) < 0x60);
+                // Inside, light gray, darker lower down; solid when dragged.
+                let (high, low) = (pixels[8 * 20 + 10], pixels[11 * 20 + 10]);
+                if selected {
+                    assert_eq!((high, low), (color::BLACK, color::BLACK));
+                } else {
+                    assert!(gray(low) < gray(high) && gray(high) < 0xFF);
+                    assert!(gray(low) > 0xB0);
+                }
+                // Nothing outside its width.
+                assert_eq!(pixels[10 * 20 + 3], color::WHITE);
+            }
+        }
     }
 
     #[test]

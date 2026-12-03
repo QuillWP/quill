@@ -25,14 +25,14 @@ pub fn thickness(vertical: bool) -> f32 {
 
 /// Button pitch from one icon to the next.
 pub(crate) fn pitch() -> f32 {
-    34.0
+    if cfg!(windows) { 27.0 } else { 34.0 }
 }
 pub(crate) const ICON_W: u32 = 19;
 pub(crate) const ICON_H: u32 = 18;
 const OVERFLOW_W: f32 = 24.0;
 
 pub(crate) fn group_gap() -> f32 {
-    15.0
+    if cfg!(windows) { 10.0 } else { 15.0 }
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +350,21 @@ fn cell(at: Place, r: Rect) -> Rect {
         let x = r.x - (pitch() - r.w) / 2.0;
         Rect::new(x, r.y - vert, pitch(), thickness(false) - 1.0)
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn visible_buttons(at: Place, length: f32) -> Vec<(usize, Rect)> {
+    let hidden = hidden_slots(at, length);
+    let mut buttons: Vec<_> = rects(at)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !hidden.contains(index))
+        .map(|(index, rect)| (index, cell(at, rect).inset(2.0)))
+        .collect();
+    if let Some(rect) = overflow_rect(at, length) {
+        buttons.push((overflow_index(), rect.inset(2.0)));
+    }
+    buttons
 }
 
 /// Draw the toolbar at `at`, `length` long (its width across the window,

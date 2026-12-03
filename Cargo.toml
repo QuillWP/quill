@@ -4,7 +4,7 @@ members = ["crates/quill-core", "crates/quill-layout", "crates/quill-formats", "
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.32.0"
+version = "0.33.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 homepage = "https://quillwp.com"
@@ -15,6 +15,19 @@ publish = false
 # before upgrading or removing it.
 [patch.crates-io]
 winit = { path = "vendor/winit" }
+
+# Lints every crate takes with `[lints] workspace = true`.
+[workspace.lints.rust]
+# Native integrations must mark each unsafe operation explicitly.
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# List imports explicitly outside tests so each module shows its dependencies.
+wildcard_imports = "warn"
+# Function length, capped in clippy.toml.
+too_many_lines = "warn"
+# Functions taking several bools, which read as `f(x, true, false)`.
+fn_params_excessive_bools = "warn"
 
 [workspace.dependencies]
 quill-core = { path = "crates/quill-core" }

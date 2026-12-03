@@ -6,7 +6,11 @@
 //! under them, and what is under a heading can be collapsed out of view.
 //! Measurements are the original's.
 
-use super::*;
+use super::{DocView, MAIN};
+use crate::canvas::{Rect, Surface, color};
+use crate::commands::Cmd;
+use quill_core::para::{Mark, Paragraph};
+use quill_core::{Position, Selection};
 
 /// Each level of heading is indented this much more, in points.
 pub const LEVEL: f32 = 40.0;
@@ -30,7 +34,11 @@ impl DocView {
     /// typed in, while it is still empty in Outline view.
     pub(super) fn outline_heading_to_come(&self) -> Option<u16> {
         let paras = &self.doc.main.paras;
-        if !(self.outline && self.outline_start && paras.len() == 1 && paras[0].is_empty()) {
+        if !(self.outline
+            && self.outline_state.outline_start
+            && paras.len() == 1
+            && paras[0].is_empty())
+        {
             return None;
         }
         let h = self.doc.styles.find("heading 1")?;
@@ -65,7 +73,13 @@ impl DocView {
 
     /// Whether paragraph `i` is hidden in Outline view.
     pub(super) fn outline_hidden(&self, i: usize) -> bool {
-        self.outline && self.collapsed.get(i).copied().unwrap_or(false)
+        self.outline
+            && self
+                .outline_state
+                .collapsed
+                .get(i)
+                .copied()
+                .unwrap_or(false)
     }
 
     /// The paragraphs a command acts on: the selected ones, with what is
@@ -78,7 +92,7 @@ impl DocView {
         }
         let sub = self.subtext(last);
         let hidden_end = sub
-            .take_while(|&j| self.collapsed.get(j) == Some(&true))
+            .take_while(|&j| self.outline_state.collapsed.get(j) == Some(&true))
             .last();
         s.para..=hidden_end.unwrap_or(last).max(last)
     }
@@ -173,8 +187,14 @@ impl DocView {
         let block: Vec<Paragraph> = paras[a..=b].to_vec();
         let rest: Vec<Paragraph> = paras[other.clone()].to_vec();
         let hidden = |r: std::ops::RangeInclusive<usize>| -> Vec<bool> {
-            r.map(|j| self.collapsed.get(j).copied().unwrap_or(false))
-                .collect()
+            r.map(|j| {
+                self.outline_state
+                    .collapsed
+                    .get(j)
+                    .copied()
+                    .unwrap_or(false)
+            })
+            .collect()
         };
         let (hb, hr) = (hidden(a..=b), hidden(other.clone()));
         let new: Vec<Paragraph>;
@@ -198,7 +218,7 @@ impl DocView {
         let moved = |p: Position| Position::new((p.para as isize + shift) as usize, p.offset);
         let after = Selection::new(moved(sel.anchor), moved(sel.focus));
         self.doc.commit(after);
-        self.collapse_after = Some((first, flags));
+        self.outline_state.collapse_after = Some((first, flags));
         self.set_selection(after);
     }
 
@@ -210,7 +230,9 @@ impl DocView {
     /// − Collapse: hide the lowest level showing under each selected
     /// heading.
     pub fn collapse(&mut self) {
-        self.collapsed.resize(self.doc.main.paras.len(), false);
+        self.outline_state
+            .collapsed
+            .resize(self.doc.main.paras.len(), false);
         let (s, e) = self.sel.range();
         for i in s.para..=e.para {
             if self.outline_hidden(i) {
@@ -225,7 +247,7 @@ impl DocView {
             if let Some(m) = lowest {
                 for j in sub {
                     if self.level(j) == m {
-                        self.collapsed[j] = true;
+                        self.outline_state.collapsed[j] = true;
                     }
                 }
             }
@@ -236,7 +258,9 @@ impl DocView {
     /// Show what is hidden under the selected headings: the next level, or
     /// everything.
     fn reveal(&mut self, all: bool) {
-        self.collapsed.resize(self.doc.main.paras.len(), false);
+        self.outline_state
+            .collapsed
+            .resize(self.doc.main.paras.len(), false);
         let (s, e) = self.sel.range();
         for i in s.para..=e.para {
             if self.outline_hidden(i) {
@@ -251,7 +275,7 @@ impl DocView {
             if let Some(m) = next {
                 for j in sub {
                     if all || self.level(j) <= m {
-                        self.collapsed[j] = false;
+                        self.outline_state.collapsed[j] = false;
                     }
                 }
             }
@@ -261,9 +285,11 @@ impl DocView {
 
     /// Show headings down to `level` and hide the rest; 0 shows all.
     pub fn show_level(&mut self, level: u8) {
-        self.collapsed.resize(self.doc.main.paras.len(), false);
-        for i in 0..self.collapsed.len() {
-            self.collapsed[i] = level > 0 && self.level(i) > level;
+        self.outline_state
+            .collapsed
+            .resize(self.doc.main.paras.len(), false);
+        for i in 0..self.outline_state.collapsed.len() {
+            self.outline_state.collapsed[i] = level > 0 && self.level(i) > level;
         }
         self.after_outline_change();
     }
@@ -271,14 +297,16 @@ impl DocView {
     /// A double-click on a heading's symbol: open everything under it, or
     /// close it if it is all showing.
     pub(super) fn toggle_subtext(&mut self, i: usize) {
-        self.collapsed.resize(self.doc.main.paras.len(), false);
+        self.outline_state
+            .collapsed
+            .resize(self.doc.main.paras.len(), false);
         let sub = self.subtext(i);
         if sub.is_empty() {
             return;
         }
         let any_hidden = sub.clone().any(|j| self.outline_hidden(j));
         for j in sub {
-            self.collapsed[j] = !any_hidden;
+            self.outline_state.collapsed[j] = !any_hidden;
         }
         self.after_outline_change();
     }
@@ -298,7 +326,7 @@ impl DocView {
         let a = fix(self, self.sel.anchor);
         let f = fix(self, self.sel.focus);
         self.sel = Selection::new(a, f);
-        self.outline_dirty = true;
+        self.outline_state.outline_dirty = true;
     }
 
     /// Switch Outline view on or off.
@@ -340,6 +368,17 @@ impl DocView {
         }
     }
 
+    /// View > Normal, Outline or Page Layout.
+    pub fn set_view(&mut self, cmd: Cmd) {
+        if cmd == Cmd::OutlineView {
+            self.set_outline(true);
+        } else {
+            self.set_outline(false);
+            self.page_view = cmd == Cmd::PageLayoutView;
+        }
+        self.scroll_to_caret();
+    }
+
     pub fn set_outline(&mut self, on: bool) {
         if self.outline == on {
             return;
@@ -350,9 +389,9 @@ impl DocView {
             // An empty document starts its outline with a heading, but only
             // once something is typed: switching views is not an edit, and
             // the empty paragraph keeps the document's own font till then.
-            self.outline_start = true;
+            self.outline_state.outline_start = true;
         }
-        self.outline_dirty = true;
+        self.outline_state.outline_dirty = true;
         self.invalidate_layout();
     }
 
@@ -361,7 +400,7 @@ impl DocView {
         if !self.outline {
             return None;
         }
-        let b = &self.blocks[self.block_at(y)];
+        let b = &self.layout_cache.blocks[self.block_at(y)];
         if b.row.is_some() {
             return None;
         }
@@ -449,6 +488,7 @@ impl DocView {
 mod tests {
     use super::*;
     use crate::commands::Cmd;
+    use crate::docview::Clipboard;
 
     /// An outline: Chapter One > Section A > body, Section B, Chapter Two.
     fn outline() -> (DocView, Clipboard) {
@@ -508,22 +548,28 @@ mod tests {
     #[test]
     fn collapse_hides_the_lowest_level_first() {
         let (mut v, _) = outline();
-        v.collapsed.resize(5, false);
+        v.outline_state.collapsed.resize(5, false);
         v.set_selection(Selection::caret(Position::new(0, 0)));
         v.collapse();
-        assert_eq!(v.collapsed, [false, false, true, false, false]);
+        assert_eq!(
+            v.outline_state.collapsed,
+            [false, false, true, false, false]
+        );
         v.collapse();
-        assert_eq!(v.collapsed, [false, true, true, true, false]);
+        assert_eq!(v.outline_state.collapsed, [false, true, true, true, false]);
         v.expand();
-        assert_eq!(v.collapsed, [false, false, true, false, false]);
+        assert_eq!(
+            v.outline_state.collapsed,
+            [false, false, true, false, false]
+        );
         v.show_level(0);
-        assert!(v.collapsed.iter().all(|c| !c));
+        assert!(v.outline_state.collapsed.iter().all(|c| !c));
     }
 
     #[test]
     fn moving_a_collapsed_heading_takes_its_text() {
         let (mut v, _) = outline();
-        v.collapsed.resize(5, false);
+        v.outline_state.collapsed.resize(5, false);
         // Section A with its body hidden moves below Section B.
         v.set_selection(Selection::caret(Position::new(1, 0)));
         v.collapse();

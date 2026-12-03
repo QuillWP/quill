@@ -2,6 +2,7 @@
 //! processor since reads.
 
 use quill_core::document::SavedView;
+use quill_core::numbering::{LevelAlign, LevelSuffix, ListKind, ListLabel, ListLevel};
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, Rgb, RowHeight, RowProps,
@@ -61,6 +62,9 @@ struct Tables {
     authors: Vec<String>,
     /// Where each comment's text starts and ends in the main text.
     comments: crate::docx::write::CommentEdges,
+    /// Each annotation's place among the annotation marks, for Word's
+    /// `\\atnparent`.
+    atn_order: std::collections::HashMap<u32, usize>,
 }
 
 impl Tables {
@@ -343,6 +347,10 @@ fn frame(out: &mut String, f: &quill_core::Frame) {
 
 fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
     let _ = write!(out, "\\s{}", p.style);
+    // The list and level, by the list's number in \\listoverridetable.
+    if let Some(r) = p.list {
+        let _ = write!(out, "\\ls{}\\ilvl{}", r.list, r.level);
+    }
     if p.in_table {
         out.push_str("\\intbl");
         if p.nest > 0 {
@@ -363,6 +371,12 @@ fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
         "\\li{}\\ri{}\\fi{}\\sb{}\\sa{}",
         p.left, p.right, p.first, p.before, p.after
     );
+    if p.auto_before() {
+        out.push_str("\\sbauto1");
+    }
+    if p.auto_after() {
+        out.push_str("\\saauto1");
+    }
     match p.line {
         LineSpacing::Auto => {}
         LineSpacing::AtLeast(t) => {
@@ -487,6 +501,7 @@ fn paragraph(
     out: &mut String,
     doc: &Document,
     p: &Paragraph,
+    label: Option<&ListLabel>,
     tables: &Tables,
     in_note: bool,
     nested: Option<&RowProps>,
@@ -508,6 +523,9 @@ fn paragraph(
             None => out.push_str("\\row\n"),
         }
         return;
+    }
+    if let Some(label) = label {
+        list_text(out, label, tables);
     }
     out.push_str("\\pard\\plain");
     pap(out, &p.pap, tables);
@@ -632,7 +650,8 @@ fn annotation_ref(out: &mut String, doc: &Document, id: u32, tables: &Tables, in
     out.push_str("}{\\*\\quillatndate ");
     text(out, &info.date);
     out.push('}');
-    // Replies and resolved state are Quill's own: Word's RTF has neither.
+    // Quill's own reply link names the parent; Word's (below) counts back.
+    // Resolved state is Quill's alone: Word's RTF has none.
     if let Some(parent) = info.parent {
         let _ = write!(out, "{{\\*\\quillatnparent {parent}}}");
     }
@@ -640,8 +659,26 @@ fn annotation_ref(out: &mut String, doc: &Document, id: u32, tables: &Tables, in
         out.push_str("{\\*\\quillatndone}");
     }
     let _ = write!(out, "\\chatn {{\\*\\annotation{{\\*\\atnref {id}}}");
+    // Word's date, packed to the minute, and its reply link: how many
+    // annotations back the parent is, as Word writes them.
+    let packed = dttm(&info.date);
+    if packed != 0 {
+        let _ = write!(out, "{{\\*\\atndate {packed}}}");
+    }
+    if let Some(parent) = info.parent
+        && let (Some(me), Some(them)) = (tables.atn_order.get(&id), tables.atn_order.get(&parent))
+        && them < me
+    {
+        let _ = write!(out, "{{\\*\\atnparent -{}}}", me - them);
+    }
     if let Some(r) = doc.annotation_ranges().get(&id) {
-        story(out, doc, &doc.annotations.paras[r.clone()], tables, true);
+        let paras = crate::export::annotation_paras(&doc.annotations.paras[r.clone()]);
+        story(out, doc, &paras, tables, true);
+        // Word ends an annotation's text without a \\par, and reads one
+        // there as another, empty, paragraph.
+        if out.ends_with("\\par\n") {
+            out.truncate(out.len() - "\\par\n".len());
+        }
     }
     out.push('}');
 }
@@ -880,13 +917,209 @@ fn nested_row(doc: &Document, paras: &[Paragraph], i: usize) -> Option<RowProps>
 
 /// The paragraphs of a header, footer, note or annotation, with their
 /// tables' rows defined as in the main text.
+/// A list paragraph's number as text (`\\listtext`), for programs that
+/// do not keep lists. Those that do, Quill included, drop it.
+fn list_text(out: &mut String, label: &ListLabel, tables: &Tables) {
+    out.push_str("{\\listtext\\pard\\plain");
+    chp(out, &label.chp, tables);
+    out.push(' ');
+    text(out, &label.text);
+    text(
+        out,
+        match label.suffix {
+            LevelSuffix::Tab => "\t",
+            LevelSuffix::Space => " ",
+            LevelSuffix::Nothing => "",
+        },
+    );
+    out.push('}');
+}
+
+/// `\\levelnfc`: a level's number format, from the name .docx gives it.
+fn number_format_code(format: &str) -> u8 {
+    match format {
+        "upperRoman" => 1,
+        "lowerRoman" => 2,
+        "upperLetter" => 3,
+        "lowerLetter" => 4,
+        "ordinal" => 5,
+        "cardinalText" => 6,
+        "ordinalText" => 7,
+        "decimalZero" => 22,
+        "bullet" => 23,
+        "none" => 255,
+        _ => 0,
+    }
+}
+
+/// One level of a list definition (`\\listlevel`). Its text is a count
+/// and then the text, each `%1` to `%9` as the character 0 to 8, and
+/// `\\levelnumbers` says where those are.
+fn list_level(out: &mut String, l: &ListLevel, tables: &Tables) {
+    let nfc = number_format_code(&l.format);
+    let jc = match l.align {
+        LevelAlign::Start => 0,
+        LevelAlign::Center => 1,
+        LevelAlign::End => 2,
+    };
+    let follow = match l.suffix {
+        LevelSuffix::Tab => 0,
+        LevelSuffix::Space => 1,
+        LevelSuffix::Nothing => 2,
+    };
+    let _ = write!(
+        out,
+        "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc{jc}\\leveljcn{jc}\\levelfollow{follow}\\levelstartat{}",
+        l.start
+    );
+    if l.restart == Some(0) {
+        out.push_str("\\levelnorestart1");
+    }
+    if l.legal {
+        out.push_str("\\levellegal1");
+    }
+    let mut body = String::new();
+    let mut numbers = String::new();
+    let mut count = 0usize;
+    let mut chars = l.text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if count >= 255 {
+            break;
+        }
+        if c == '%'
+            && let Some(n) = chars
+                .peek()
+                .and_then(|d| d.to_digit(10))
+                .filter(|n| (1..=9).contains(n))
+        {
+            chars.next();
+            count += 1;
+            let _ = write!(body, "\\'{:02x}", n - 1);
+            let _ = write!(numbers, "\\'{count:02x}");
+            continue;
+        }
+        let units = c.len_utf16();
+        if count + units > 255 {
+            break;
+        }
+        count += units;
+        match c {
+            ';' => body.push_str("\\'3b"),
+            c => text(&mut body, &c.to_string()),
+        }
+    }
+    let _ = write!(
+        out,
+        "\\levelspace0\\levelindent0{{\\leveltext\\'{count:02x}{body};}}{{\\levelnumbers{numbers};}}"
+    );
+    character_values(out, &l.chp.props, l.chp.mask, tables);
+    let _ = write!(out, " \\fi{}\\li{}\\lin{}", -l.hanging, l.left, l.left);
+    if let Some(tab) = l.tab {
+        let _ = write!(out, "\\jclisttab\\tx{tab}");
+    }
+    out.push('}');
+}
+
+/// The document's lists: their definitions in `\\listtable`, by
+/// `\\listid`, and the lists themselves in `\\listoverridetable`, which
+/// paragraphs name with `\\ls`. A list that replaces whole levels of its
+/// definition gets a definition of its own with those levels, since RTF
+/// readers do not take level formats from an override.
+fn list_tables(out: &mut String, doc: &Document, tables: &Tables) {
+    let numbering = &doc.styles.numbering;
+    if numbering.lists.is_empty() {
+        return;
+    }
+    let mut definitions: Vec<(u32, &str, ListKind, Vec<ListLevel>)> = numbering
+        .definitions
+        .iter()
+        .map(|d| (d.template, d.name.as_str(), d.kind, d.levels.clone()))
+        .collect();
+    let mut uses = Vec::new();
+    for (i, list) in numbering.lists.iter().enumerate() {
+        let own = list.overrides.iter().any(|o| o.definition.is_some());
+        match numbering.levels(i as u32 + 1) {
+            Some(levels) if own => {
+                let kind = numbering
+                    .definitions
+                    .get(list.definition as usize)
+                    .map_or(ListKind::HybridMultilevel, |d| d.kind);
+                definitions.push((0, "", kind, levels));
+                uses.push(definitions.len());
+            }
+            _ => uses.push(list.definition as usize + 1),
+        }
+    }
+    out.push_str("\n{\\*\\listtable");
+    for (i, (template, name, kind, levels)) in definitions.iter().enumerate() {
+        let _ = write!(out, "\n{{\\list\\listtemplateid{}", *template as i32);
+        let count = match kind {
+            ListKind::SingleLevel => {
+                out.push_str("\\listsimple1");
+                1
+            }
+            ListKind::HybridMultilevel => {
+                out.push_str("\\listhybrid");
+                levels.len()
+            }
+            ListKind::Multilevel => levels.len(),
+        };
+        for l in levels.iter().take(count) {
+            list_level(out, l, tables);
+        }
+        out.push_str("{\\listname ");
+        for (k, part) in name.split(';').enumerate() {
+            if k > 0 {
+                out.push_str("\\u59?");
+            }
+            text(out, part);
+        }
+        let _ = write!(out, ";}}\\listid{}}}", i + 1);
+    }
+    out.push_str("}\n{\\*\\listoverridetable");
+    for (i, list) in numbering.lists.iter().enumerate() {
+        // Levels started again at a number. One entry covers the first
+        // level; any other needs an entry for each level, in order.
+        let starts: Vec<(usize, i32)> = list
+            .overrides
+            .iter()
+            .filter_map(|o| Some((o.level as usize, o.start?)))
+            .collect();
+        let count = match starts.iter().map(|s| s.0).max() {
+            None => 0,
+            Some(0) => 1,
+            Some(_) => quill_core::numbering::LEVELS,
+        };
+        let _ = write!(
+            out,
+            "\n{{\\listoverride\\listid{}\\listoverridecount{count}",
+            uses[i]
+        );
+        for level in 0..count {
+            match starts.iter().find(|s| s.0 == level) {
+                Some((_, start)) => {
+                    let _ = write!(
+                        out,
+                        "{{\\lfolevel\\listoverridestartat\\levelstartat{start}}}"
+                    );
+                }
+                None => out.push_str("{\\lfolevel}"),
+            }
+        }
+        let _ = write!(out, "\\ls{}}}", i + 1);
+    }
+    out.push('}');
+}
+
 fn story(out: &mut String, doc: &Document, paras: &[Paragraph], tables: &Tables, in_note: bool) {
+    let labels = quill_core::numbering::labels(&doc.styles.numbering, paras);
     for (i, p) in paras.iter().enumerate() {
         row_start(out, doc, paras, i, tables);
         paragraph(
             out,
             doc,
             p,
+            labels[i].as_ref(),
             tables,
             in_note,
             nested_row(doc, paras, i).as_ref(),
@@ -923,6 +1156,46 @@ fn headers(out: &mut String, doc: &Document, section: usize, tables: &Tables) {
 }
 
 pub fn write(doc: &Document) -> Vec<u8> {
+    let tables = collect_tables(doc);
+    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0\n");
+    font_table(&mut out, doc);
+    out.push('\n');
+    color_table(&mut out, &tables);
+    out.push('\n');
+    stylesheet(&mut out, doc, &tables);
+    list_tables(&mut out, doc, &tables);
+    revision_table(&mut out, &tables);
+    info_group(&mut out, doc);
+    let landscape = page_settings(&mut out, doc);
+    // Each section's settings come before its text.
+    let mut section_index = 0;
+    section(&mut out, doc.section_props_at(0), landscape);
+    headers(&mut out, doc, section_index, &tables);
+    let labels = quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras);
+    for (i, para) in doc.main.paras.iter().enumerate() {
+        row_start(&mut out, doc, &doc.main.paras, i, &tables);
+        paragraph(
+            &mut out,
+            doc,
+            para,
+            labels[i].as_ref(),
+            &tables,
+            false,
+            nested_row(doc, &doc.main.paras, i).as_ref(),
+        );
+        if para.mark == Mark::SectionBreak && i + 1 < doc.main.paras.len() {
+            section_index += 1;
+            section(&mut out, doc.section_props_at(i + 1), landscape);
+            headers(&mut out, doc, section_index, &tables);
+        }
+    }
+    out.push('}');
+    out.into_bytes()
+}
+
+/// The colors and tracked-change authors the document uses, which the
+/// color and revision tables list, and the comment and annotation order.
+fn collect_tables(doc: &Document) -> Tables {
     let mut colors: Vec<Rgb> = Vec::new();
     let mut authors = vec!["Unknown".to_string()];
     let mut note = |c: &CharProps| {
@@ -988,44 +1261,59 @@ pub fn write(doc: &Document) -> Vec<u8> {
             colors.push(c);
         }
     }
-    let tables = Tables {
+    Tables {
         colors,
         authors,
         comments: crate::docx::write::comment_edges(doc),
-    };
+        atn_order: quill_core::notes::annotation_ids(&doc.main.paras)
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect(),
+    }
+}
 
-    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0\n{\\fonttbl");
+/// `name` for a table entry that a semicolon ends: one in it is written
+/// escaped. `put` writes each part.
+fn semicolon_safe(out: &mut String, name: &str, put: fn(&mut String, &str)) {
+    for (k, part) in name.split(';').enumerate() {
+        if k > 0 {
+            out.push_str("\\u59?");
+        }
+        put(out, part);
+    }
+}
+
+fn font_table(out: &mut String, doc: &Document) {
+    out.push_str("{\\fonttbl");
     for (i, f) in doc.fonts.iter().enumerate() {
         let _ = write!(out, "{{\\f{i}\\fnil ");
-        // A semicolon ends the name, so one in it is written escaped.
-        for (k, part) in f.split(';').enumerate() {
-            if k > 0 {
-                out.push_str("\\u59?");
-            }
-            font_name(&mut out, part);
-        }
+        semicolon_safe(out, f, font_name);
         out.push_str(";}");
     }
-    out.push_str("}\n{\\colortbl;");
+    out.push('}');
+}
+
+fn color_table(out: &mut String, tables: &Tables) {
+    out.push_str("{\\colortbl;");
     for c in &tables.colors {
         let _ = write!(out, "\\red{}\\green{}\\blue{};", c.r(), c.g(), c.b());
     }
-    out.push_str("}\n{\\stylesheet");
+    out.push('}');
+}
+
+/// The paragraph and character styles.
+fn stylesheet(out: &mut String, doc: &Document, tables: &Tables) {
+    out.push_str("{\\stylesheet");
     for s in &doc.styles.styles {
         out.push('{');
-        pap(&mut out, &s.pap, &tables);
+        pap(out, &s.pap, tables);
         if let Some(b) = s.based_on {
             let _ = write!(out, "\\sbasedon{b}");
         }
         let _ = write!(out, "\\snext{}", s.next);
-        chp(&mut out, &s.chp, &tables);
-        // A semicolon ends the name, so one in it is written escaped.
-        for (k, part) in s.name.split(';').enumerate() {
-            if k > 0 {
-                out.push_str("\\u59?");
-            }
-            text(&mut out, part);
-        }
+        chp(out, &s.chp, tables);
+        semicolon_safe(out, &s.name, text);
         out.push_str(";}\n");
     }
     for (i, style) in doc.styles.characters.iter().enumerate() {
@@ -1034,32 +1322,28 @@ pub fn write(doc: &Document) -> Vec<u8> {
             "{{\\*\\cs{}\\additive",
             doc.styles.styles.len() + i + 1
         );
-        character_values(&mut out, &style.format.props, style.format.mask, &tables);
+        character_values(out, &style.format.props, style.format.mask, tables);
         out.push(' ');
-        for (k, part) in style.name.split(';').enumerate() {
-            if k > 0 {
-                out.push_str("\\u59?");
-            }
-            text(&mut out, part);
-        }
+        semicolon_safe(out, &style.name, text);
         out.push_str(";}\n");
     }
     out.push('}');
+}
+
+/// The tracked-change authors, when there are any besides "Unknown".
+fn revision_table(out: &mut String, tables: &Tables) {
     if tables.authors.len() > 1 {
         out.push_str("\n{\\*\\revtbl ");
         for a in &tables.authors {
             out.push('{');
-            // A semicolon ends the name, so one in it is written escaped.
-            for (k, part) in a.split(';').enumerate() {
-                if k > 0 {
-                    out.push_str("\\u59?");
-                }
-                text(&mut out, part);
-            }
+            semicolon_safe(out, a, text);
             out.push_str(";}");
         }
         out.push('}');
     }
+}
+
+fn info_group(out: &mut String, doc: &Document) {
     out.push_str("\n{\\info");
     let s = &doc.summary;
     for (tag, value) in [
@@ -1070,15 +1354,21 @@ pub fn write(doc: &Document) -> Vec<u8> {
     ] {
         if !value.is_empty() {
             let _ = write!(out, "{{\\{tag} ");
-            text(&mut out, value);
+            text(out, value);
             out.push('}');
         }
     }
     if !s.version.is_empty() {
         out.push_str("{\\*\\quillversion ");
-        text(&mut out, &s.version);
+        text(out, &s.version);
         out.push('}');
     }
+    out.push('}');
+}
+
+/// The page size, margins, view and footnote settings. Returns whether the
+/// page is landscape, which each section's settings need.
+fn page_settings(out: &mut String, doc: &Document) -> bool {
     let p = &doc.props;
     // Word takes the orientation from these flags, not from the sizes, so
     // without them it calls a wide page portrait.
@@ -1095,7 +1385,7 @@ pub fn write(doc: &Document) -> Vec<u8> {
     };
     let _ = write!(
         out,
-        "}}\n\\paperw{}\\paperh{}{}\\margl{}\\margr{}\\margt{top}\\margb{bottom}\\gutter{}\\deftab{}\\widowctrl{}\n",
+        "\n\\paperw{}\\paperh{}{}\\margl{}\\margr{}\\margt{top}\\margb{bottom}\\gutter{}\\deftab{}\\widowctrl{}\n",
         p.page_width,
         p.page_height,
         if landscape { "\\landscape" } else { "" },
@@ -1131,26 +1421,5 @@ pub fn write(doc: &Document) -> Vec<u8> {
         out.push_str("\\ftnrstpg");
     }
     out.push('\n');
-    // Each section's settings come before its text.
-    let mut section_index = 0;
-    section(&mut out, doc.section_props_at(0), landscape);
-    headers(&mut out, doc, section_index, &tables);
-    for (i, para) in doc.main.paras.iter().enumerate() {
-        row_start(&mut out, doc, &doc.main.paras, i, &tables);
-        paragraph(
-            &mut out,
-            doc,
-            para,
-            &tables,
-            false,
-            nested_row(doc, &doc.main.paras, i).as_ref(),
-        );
-        if para.mark == Mark::SectionBreak && i + 1 < doc.main.paras.len() {
-            section_index += 1;
-            section(&mut out, doc.section_props_at(i + 1), landscape);
-            headers(&mut out, doc, section_index, &tables);
-        }
-    }
-    out.push('}');
-    out.into_bytes()
+    landscape
 }

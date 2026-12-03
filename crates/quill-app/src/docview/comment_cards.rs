@@ -1,12 +1,16 @@
-//! The comments pane: each comment is its own box. A box holds one comment's
-//! text and nothing else: the selection cannot leave it, so a drag or a
-//! select-all can never take in a second comment, and its icon is drawn
-//! beside the box instead of being a character in the text, so it cannot be
-//! selected, copied or deleted. Dotted lines join each box to the text it is
-//! about.
+//! The comments view: every comment laid out one after another, each its
+//! own box. A box holds one comment's text and nothing else: the selection
+//! cannot leave it, so a drag or a select-all can never take in a second
+//! comment, and its mark is not a character that can be selected, copied or
+//! deleted. The Review list shows one box at a time, as the open
+//! annotation's text field.
 
-use super::*;
+use super::DocView;
 use crate::canvas::round_rect;
+use crate::canvas::{Canvas, Rect};
+use crate::commands::Cmd;
+use quill_core::para::chars;
+use quill_core::{Position, Selection};
 
 /// Size of a comment's text in the pane, in points at the window's own
 /// scale; the document's zoom does not change it.
@@ -18,20 +22,10 @@ pub(super) const INTERFACE_FONT: u16 = u16::MAX;
 pub(super) const CARD_GAP: f32 = 12.0;
 /// How far a box reaches above and below its text.
 const CARD_PAD: f32 = 3.0;
-/// Space between the pane's edge and a box.
-const CARD_MARGIN: f32 = 6.0;
 const NOTE: u32 = 0xF6D26B;
 const NOTE_EDGE: u32 = 0xC9A227;
-const CARD_EDGE: u32 = 0xD4D4D4;
-const CARD_HERE: u32 = 0x0A84FF;
-pub(super) const PANE_BACKGROUND: u32 = 0xF5F5F5;
-
-/// One comment's box, in window points.
-#[derive(Clone, Copy, Debug)]
-pub struct Card {
-    pub id: u32,
-    pub rect: Rect,
-}
+/// The Mac's light window background, shared with the Review sidebar.
+pub const PANE_BACKGROUND: u32 = 0xF0F0F0;
 
 impl DocView {
     /// Set how large the comments pane's text is drawn, laying it out again
@@ -89,7 +83,7 @@ impl DocView {
         let sel = Selection::new(clamp(self.sel.anchor), clamp(self.sel.focus));
         if sel != self.sel {
             self.sel = sel;
-            self.goal_x = None;
+            self.editing.goal_x = None;
         }
     }
 
@@ -137,101 +131,26 @@ impl DocView {
             .collect()
     }
 
-    /// The comment boxes, in window points, for painting and for the lines
-    /// to the text they are about.
-    pub fn comment_cards(&self) -> Vec<Card> {
-        if !self.captions {
-            return Vec::new();
-        }
-        let paras = &self.doc.main.paras;
-        let mut out = Vec::new();
-        let mut first = None;
-        for i in 0..=paras.len() {
-            let starts = paras
-                .get(i)
-                .is_some_and(|p| p.text.starts_with(chars::ANNOTATION));
-            if i == paras.len() || starts {
-                if let Some(a) = first.take()
-                    && let Some(card) = self.card_rect(a, i - 1)
-                {
-                    out.push(card);
-                }
-                if starts {
-                    first = Some(i);
-                }
-            }
-        }
-        out
-    }
-
     /// A box's top and bottom in document points: its text's first and last
     /// line, and a little round them.
     fn card_extent(&self, first: usize, last: usize) -> Option<(f32, f32)> {
-        let a = self.layouts.get(first)?.as_ref()?;
-        let b = self.layouts.get(last)?.as_ref()?;
-        let top = self.tops.get(first)? + a.lines.first()?.top;
+        let a = self.layout_cache.layouts.get(first)?.as_ref()?;
+        let b = self.layout_cache.layouts.get(last)?.as_ref()?;
+        let top = self.layout_cache.tops.get(first)? + a.lines.first()?.top;
         let end = b.lines.last()?;
-        let bottom = self.tops.get(last)? + end.top + end.height;
+        let bottom = self.layout_cache.tops.get(last)? + end.top + end.height;
         let pad = CARD_PAD * self.comment_scale;
         Some((top - pad, bottom + pad))
     }
 
-    fn card_rect(&self, first: usize, last: usize) -> Option<Card> {
-        let id = self.doc.main.paras[first].chp_of_char(0).object;
-        let (top, bottom) = self.card_extent(first, last)?;
-        let (_, y) = self.to_window(0.0, top);
-        let (_, y2) = self.to_window(0.0, bottom);
-        let x = self.area.x + CARD_MARGIN;
-        let w = (self.area.w - 2.0 * CARD_MARGIN).max(0.0);
-        Some(Card {
-            id,
-            rect: Rect::new(x, y, w, y2 - y),
-        })
-    }
-
-    /// The pane's comments in order, with where each one's icon sits, in
-    /// document points.
-    pub fn comment_tops(&self) -> Vec<(u32, f32)> {
-        if !self.captions {
-            return Vec::new();
-        }
+    /// Comment `id`'s box, its top and bottom in document points.
+    pub fn comment_extent(&self, id: u32) -> Option<(f32, f32)> {
         let paras = &self.doc.main.paras;
-        let mut out = Vec::new();
-        for (i, p) in paras.iter().enumerate() {
-            if p.text.starts_with(chars::ANNOTATION) {
-                let (_, last) = self.comment_span(i);
-                if let Some((top, _)) = self.card_extent(i, last) {
-                    out.push((p.chp_of_char(0).object, top + self.icon_inset()));
-                }
-            }
-        }
-        out
-    }
-
-    /// How far below the box's top its icon, and so its dotted line, sits.
-    fn icon_inset(&self) -> f32 {
-        3.0 * self.comment_scale
-    }
-
-    /// Paint each comment's box behind its text, and its icon on the box's
-    /// top left corner.
-    pub(super) fn draw_comment_cards(&self, c: &mut Canvas, focused: bool) {
-        let here = self.annotation_here().filter(|_| focused);
-        let s = self.comment_scale;
-        for card in self.comment_cards() {
-            let r = card.rect;
-            if r.bottom() < self.area.y - 8.0 || r.y > self.area.bottom() + 8.0 {
-                continue;
-            }
-            let edge = if here == Some(card.id) {
-                CARD_HERE
-            } else {
-                CARD_EDGE
-            };
-            round_rect(c, r, 6.0 * s, edge);
-            round_rect(c, r.inset(s), 5.0 * s, color::WHITE);
-            draw_comment_icon(c, r.x - 5.0 * s, r.y - 1.0 * s, s);
-        }
+        let first = paras
+            .iter()
+            .position(|p| p.text.starts_with(chars::ANNOTATION) && p.chp_of_char(0).object == id)?;
+        let (_, last) = self.comment_span(first);
+        self.card_extent(first, last)
     }
 
     /// Where the comment marks are in this text: each one's id and place.
@@ -254,7 +173,7 @@ impl DocView {
     /// document y at the middle of the line, and its window point if that
     /// is in view.
     pub fn mark_point(&self, at: Position) -> Option<(f32, (f32, f32))> {
-        self.layouts.get(at.para)?.as_ref()?;
+        self.layout_cache.layouts.get(at.para)?.as_ref()?;
         let (x, y, h) = self.caret_geometry(at, false);
         let (wx, wy) = self.to_window(x, y + h / 2.0);
         Some((y + h / 2.0, (wx, wy)))
@@ -272,16 +191,11 @@ impl DocView {
     pub fn scroll_to_align(&mut self, y: f32, wy: f32) {
         self.scroll_y = (self.area.y + self.to_view(y) - wy).clamp(0.0, self.max_scroll());
     }
-
-    /// Window y of document y `y`.
-    pub fn window_y(&self, y: f32) -> f32 {
-        self.to_window(0.0, y).1
-    }
 }
 
 /// A small speech bubble with its tail at the lower left, 10 x 8 points
 /// at scale 1, its top left corner at (`x`, `y`).
-pub(super) fn draw_comment_icon(c: &mut Canvas, x: f32, y: f32, s: f32) {
+pub fn draw_comment_icon(c: &mut Canvas, x: f32, y: f32, s: f32) {
     round_rect(c, Rect::new(x, y, 10.0 * s, 8.0 * s), 2.0 * s, NOTE_EDGE);
     round_rect(
         c,
@@ -313,6 +227,7 @@ pub const LINK: u32 = NOTE_EDGE;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docview::Clipboard;
 
     /// A comments pane holding two comments, the first of two paragraphs.
     fn pane() -> DocView {

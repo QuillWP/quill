@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "quill-app"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "arboard",
@@ -1682,6 +1682,8 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.2.2",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.2.2",
  "objc2-foundation 0.3.2",
  "quill-core",
@@ -1698,14 +1700,14 @@ dependencies = [
 
 [[package]]
 name = "quill-core"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "quill-formats"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "gif",
  "image-webp",
@@ -1718,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "quill-layout"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",

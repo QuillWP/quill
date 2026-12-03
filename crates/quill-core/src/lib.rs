@@ -1,6 +1,12 @@
 //! Quill's document model and editing engine. No UI, no files: just the
 //! text, its formatting, and every edit the original can make to them.
 
+#![forbid(unsafe_code)]
+
+pub mod bibstyle;
+mod bibstyle_chicago;
+mod bibstyle_ieee;
+mod bibstyle_mla;
 pub mod character_styles;
 pub mod contents;
 pub mod document;
@@ -10,10 +16,13 @@ pub mod limits;
 pub mod link;
 pub mod merge;
 pub mod notes;
+pub mod numbering;
+pub mod numfmt;
 pub mod para;
 pub mod picture;
 pub mod props;
 pub mod revision;
+pub mod sources;
 pub mod spell;
 pub mod story;
 pub mod styles;

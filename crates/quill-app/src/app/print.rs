@@ -1,6 +1,9 @@
 //! Printing a document from its window.
 
-use super::*;
+use super::doc_windows::strip_ext;
+use super::{App, UserEvent, alert};
+use crate::docview::DocView;
+use quill_layout::{Fonts, GlyphCache};
 
 impl App {
     /// Print a window's document, or save it as PDF.
@@ -28,7 +31,7 @@ impl App {
         };
         #[cfg(windows)]
         if !job.pdf {
-            let count = w.st.main_view().pages.len();
+            let count = w.st.main_view().page_count();
             let choice = match crate::win_print::Job::choose(&w.window, count) {
                 Ok(Some(job)) => job,
                 Ok(None) => return,
@@ -98,7 +101,7 @@ impl App {
                 let mut view = DocView::new(doc, title).into_print();
                 view.print_ligatures = ligatures;
                 view.update_layout(&mut fonts);
-                let n = view.pages.len();
+                let n = view.page_count();
                 let range = match job.pages {
                     Some((from, to)) => (from - 1).min(n)..to.min(n),
                     None => 0..n,

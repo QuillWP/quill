@@ -579,23 +579,8 @@ impl NativeDialog {
                 Some((&mut *state as *mut State).cast()),
             )
             .ok()?;
-            let mut metrics = NONCLIENTMETRICSW {
-                cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
-                ..Default::default()
-            };
-            let font = if windows::Win32::UI::HiDpi::SystemParametersInfoForDpi(
-                SPI_GETNONCLIENTMETRICS.0,
-                metrics.cbSize,
-                Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
-                0,
-                (parent.scale_factor() * 96.0).round() as u32,
-            )
-            .is_ok()
-            {
-                CreateFontIndirectW(&metrics.lfMessageFont)
-            } else {
-                HFONT::default()
-            };
+            let dpi = (parent.scale_factor() * 96.0).round() as u32;
+            let font = message_font(dpi);
             let mut result = Self {
                 hwnd,
                 owner,
@@ -606,7 +591,7 @@ impl NativeDialog {
                 modal: !d.modeless,
                 font,
                 scale,
-                dpi: (parent.scale_factor() * 96.0).round() as u32,
+                dpi,
                 instance: instance.into(),
                 popup: None,
             };
@@ -899,6 +884,28 @@ impl Drop for NativeDialog {
                 let _ = DeleteObject(self.font.into());
             }
             let _ = SetForegroundWindow(self.owner);
+        }
+    }
+}
+
+pub(crate) fn message_font(dpi: u32) -> HFONT {
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if windows::Win32::UI::HiDpi::SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS.0,
+            metrics.cbSize,
+            Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
+            0,
+            dpi,
+        )
+        .is_ok()
+        {
+            CreateFontIndirectW(&metrics.lfMessageFont)
+        } else {
+            HFONT::default()
         }
     }
 }

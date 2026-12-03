@@ -228,393 +228,15 @@ pub fn preferences_with(
     let content_start = d.items.len();
     let mut p = Rows::new(&mut d, PANELS[panel].0);
     match panel {
-        0 => {
-            p.section("Identity");
-            let y = p.row("Your Name", &[], 220.0);
-            p.d.field("name", &s.name, RIGHT - 220.0, y, 220.0);
-            let y = p.row("Your Initials", &[], 60.0);
-            p.d.field("initials", &s.initials, RIGHT - 60.0, y, 60.0);
-            p.section("Editing");
-            let names = Unit::ALL.iter().map(|u| u.label().to_owned()).collect();
-            let at = Unit::ALL.iter().position(|u| *u == s.unit).unwrap_or(0);
-            p.popup("unit", "Measurement Unit", &[], names, at, 120.0);
-            p.toggle(
-                "autolinks",
-                "Make Typed Web and Mail Addresses Links",
-                &[],
-                s.auto_links,
-            );
-            p.toggle(
-                "fmtclip",
-                "Include Formatted Text in Clipboard",
-                &[],
-                s.formatted_clipboard,
-            );
-            p.toggle(
-                "autolists",
-                "Start Lists from Typed Markers",
-                &[("", "Typing *, -, 1. or 1) and a space starts a list.")],
-                s.auto_lists,
-            );
-            p.section("New Documents");
-            let y = p.row(
-                "Default Paper",
-                &[(
-                    "paper_help",
-                    "For new documents. Page Setup changes the current document.",
-                )],
-                280.0,
-            );
-            let papers = crate::page_dialogs::paper_choices(false);
-            let current = crate::page_dialogs::paper_row(
-                &papers,
-                s.document.page_width,
-                s.document.page_height,
-            );
-            p.d.popup_owned(
-                "paper",
-                papers.into_iter().map(|x| x.0).collect(),
-                current,
-                RIGHT - 280.0,
-                y,
-                160.0,
-            );
-            crate::page_dialogs::custom_size_fields(p.d, RIGHT - 112.0, y, &s.document);
-            p.d.focus("name");
-        }
-        1 => {
-            p.section("Display");
-            p.toggle("hidden", "Hidden Text", &[], s.show_hidden);
-            p.toggle("gridlines", "Table Gridlines", &[], s.table_gridlines);
-            p.toggle(
-                "boundaries",
-                "Text Boundaries in Page Layout View",
-                &[],
-                s.text_boundaries,
-            );
-            p.section("When Opening Documents");
-            let views = settings::DefaultView::ALL
-                .iter()
-                .map(|v| v.label().to_owned())
-                .collect();
-            let at = settings::DefaultView::ALL
-                .iter()
-                .position(|v| *v == s.default_view)
-                .unwrap_or(0);
-            p.popup("defaultview", "Document View", &[], views, at, POPUP_W);
-            let (zooms, at) = zoom_choices(s.document_zoom);
-            let names = zooms.iter().map(|z| format!("{z}%")).collect();
-            p.popup("defaultzoom", "Document Zoom", &[], names, at, POPUP_W);
-            p.toggle(
-                "formatting",
-                "Show Formatting Toolbar",
-                &[],
-                s.open_with_formatting_toolbar,
-            );
-            p.toggle(
-                "paragraph",
-                "Show Paragraph Toolbar",
-                &[],
-                s.open_with_paragraph_toolbar,
-            );
-            p.toggle("ruler", "Show Ruler", &[], s.open_with_ruler);
-            p.section("Interface");
-            let names = settings::Appearance::ALL
-                .iter()
-                .map(|a| a.label().to_owned())
-                .collect();
-            let at = settings::Appearance::ALL
-                .iter()
-                .position(|a| *a == s.appearance)
-                .unwrap_or(0);
-            p.popup("appearance", "Appearance", &[], names, at, POPUP_W);
-            let names = INTERFACE_SIZES.iter().map(|z| format!("{z}%")).collect();
-            let at = INTERFACE_SIZES
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, z)| z.abs_diff(s.interface_scale))
-                .map_or(0, |(i, _)| i);
-            p.popup("ui_size", "Interface Size", &[], names, at, POPUP_W);
-            p.toggle("recent", "List Recent Documents", &[], s.recent_files);
-        }
-        2 => {
-            p.section("Opening");
-            p.toggle("rtf", "Always Interpret RTF", &[], s.interpret_rtf);
-            let choices = settings::Reopen::ALL
-                .iter()
-                .map(|r| r.label().to_owned())
-                .collect();
-            let at = settings::Reopen::ALL
-                .iter()
-                .position(|r| *r == s.reopen)
-                .unwrap_or(2);
-            p.popup(
-                "reopen",
-                "Reopen Last Session's Documents",
-                &[],
-                choices,
-                at,
-                POPUP_W,
-            );
-            p.section("Saving");
-            p.toggle("backup", "Always Make Backup", &[], s.make_backup);
-            p.toggle(
-                "foreign_quill",
-                "Save Foreign Files in Quill Format by Default",
-                &[("foreign_help", "Highly recommended.")],
-                s.foreign_as_quill,
-            );
-        }
-        SPELLING_PANEL => {
-            p.section("Checking");
-            p.toggle(
-                "live_spelling",
-                "Check Spelling as You Type",
-                &[],
-                s.spelling_as_you_type,
-            );
-            p.toggle("suggest", "Always Suggest", &[], s.always_suggest);
-            p.section("Ignore");
-            p.toggle("upper", "Words in Uppercase", &[], s.ignore_uppercase);
-            p.toggle("numbers", "Words with Numbers", &[], s.ignore_numbers);
-            let y = p.row("Words Added with Ignore All", &[], 100.0);
-            p.d.button("reset", "Reset List", RIGHT - 100.0, y, 100.0, false);
-            p.section("Dictionary");
-            let path = s
-                .custom_dictionary
-                .clone()
-                .or_else(crate::local_dictionary::path);
-            let name = path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Quill Dictionary".into());
-            let y = p.row(
-                "Custom Dictionary",
-                &[("dictionary_path", &format!("Current: {name}"))],
-                174.0,
-            );
-            p.d.button("dictionary_new", "New…", RIGHT - 174.0, y, 80.0, false);
-            p.d.button("dictionary_choose", "Choose…", RIGHT - 86.0, y, 86.0, false);
-            p.popup(
-                "add_words",
-                "Add New Words To",
-                &[(
-                    "dictionary_help",
-                    "Custom words stay in Quill. System words are shared with other apps.",
-                )],
-                vec!["Custom Dictionary".into(), "System Dictionary".into()],
-                usize::from(s.words_to_system),
-                POPUP_W + 20.0,
-            );
-        }
-        TOOLBAR_PANEL => {
-            p.section("Visibility");
-            p.toggle("viewtb", "View Toolbar", &[], s.view_toolbar);
-            p.toggle(
-                "tabbuttons",
-                "Tab Buttons on the Paragraph Toolbar",
-                &[],
-                s.paragraph_toolbar_tabs,
-            );
-            p.section("Layout");
-            let custom = toolbar_customized(s);
-            // While a window customizes the toolbar, Reset waits: Done
-            // there would undo it.
-            let editing = crate::editable_toolbar::editing();
-            p.d.note(
-                "toolbar_state",
-                if editing {
-                    TOOLBAR_BEING_EDITED
-                } else {
-                    toolbar_state_text(custom)
-                },
-                LEFT,
-                p.y,
-                RIGHT - LEFT,
-            );
-            p.y += HELP_LINE + 2.0;
-            p.buttons(&[("restore_toolbar", "Reset Toolbar", 120.0)]);
-            p.d.enable("restore_toolbar", custom && !editing);
-        }
+        0 => general_panel(&mut p, s),
+        1 => view_panel(&mut p, s),
+        2 => open_save_panel(&mut p, s),
+        SPELLING_PANEL => spelling_panel(&mut p, s),
+        TOOLBAR_PANEL => toolbar_panel(&mut p, s),
         FONT_SOURCES_PANEL => font_sources_panel(&mut p, s),
         COLORS_PANEL => colors_panel(&mut p, s),
-        ADVANCED_PANEL => {
-            p.section("Recovery");
-            let at = AUTOSAVE
-                .iter()
-                .position(|a| a.1 == s.autosave_secs)
-                .unwrap_or(1);
-            let names = AUTOSAVE.iter().map(|a| a.0.to_owned()).collect();
-            p.popup(
-                "autosave",
-                "Save a Recovery Copy",
-                &[],
-                names,
-                at,
-                POPUP_W + 20.0,
-            );
-            let names = settings::AutosaveAlert::ALL
-                .iter()
-                .map(|a| a.label().to_owned())
-                .collect();
-            let at = settings::AutosaveAlert::ALL
-                .iter()
-                .position(|a| *a == s.autosave_failures)
-                .unwrap_or(0);
-            p.popup(
-                "autosave_alert",
-                "If a Recovery Copy Can't Be Saved, Show",
-                &[],
-                names,
-                at,
-                POPUP_W + 40.0,
-            );
-            p.section("Editing");
-            p.toggle("smart", "\u{201C}Smart\u{201D} Quotes", &[], s.smart_quotes);
-            p.section("Recent Documents");
-            let y = p.row("Documents in Open Recent", &[("", "From 1 to 50.")], 48.0);
-            p.d.field(
-                "recent_count",
-                &s.recent_count.to_string(),
-                RIGHT - 48.0,
-                y,
-                48.0,
-            );
-            p.section("Warnings");
-            let y = p.row(
-                "Messages Turned Off",
-                &[
-                    (
-                        "reset_warnings_help",
-                        "Shows again every message turned off with \u{201C}Don't show this again\u{201D},",
-                    ),
-                    (
-                        "reset_warnings_help2",
-                        "and the missing-font warning for documents whose fonts were kept.",
-                    ),
-                ],
-                130.0,
-            );
-            p.d.button(
-                "reset_warnings",
-                "Reset Warnings",
-                RIGHT - 130.0,
-                y,
-                130.0,
-                false,
-            );
-            p.d.enable("reset_warnings", has_warnings_to_reset(s));
-        }
-        _ => {
-            p.section("New Documents");
-            // Each row previews its face. Bold and Italic are in the Style
-            // pop-up beside it, which lists the faces the chosen family
-            // has. A saved font that is not installed stays listed first
-            // so saving does not change it.
-            let mut list = families.to_vec();
-            if !list.iter().any(|f| f.has_font(&s.font)) {
-                list.insert(0, quill_layout::FontFamilyInfo::missing(&s.font));
-            }
-            // The saved font is a family, or one of its faces ("Avenir
-            // Light" is a face of Avenir).
-            let at = list.iter().position(|f| f.has_font(&s.font)).unwrap_or(0);
-            let style: Vec<&str> = list[at].faces.iter().map(|f| f.label.as_str()).collect();
-            let chosen = list[at]
-                .face_of(&s.font, s.font_bold, s.font_italic)
-                .unwrap_or(0);
-            let plain: Vec<quill_layout::FontFamilyInfo> =
-                list.iter().map(|f| f.without_faces()).collect();
-            // Font, style and size side by side, the size a field with its
-            // list of common sizes against it.
-            let y = p.row("Default Font", &[], 318.0);
-            p.d.font_popup("font", &plain, at, RIGHT - 318.0, y, 150.0);
-            p.d.popup("style", &style, chosen, RIGHT - 162.0, y, 96.0);
-            p.d.field(
-                "size",
-                &crate::bars::format_size(s.size),
-                RIGHT - 60.0,
-                y,
-                40.0,
-            );
-            let at = SIZES
-                .iter()
-                .position(|z| crate::bars::format_size(s.size) == *z)
-                .unwrap_or(2);
-            p.d.popup("sizes", &SIZES, at, RIGHT - 18.0, y, 18.0);
-            let sc = s.document.scripts;
-            p.section("Superscript and Subscript");
-            p.note("For new documents. Format > Document changes the current one.");
-            let rows = [
-                (
-                    "Superscript",
-                    "raised",
-                    "raise",
-                    sc.raise,
-                    "supsize",
-                    sc.super_size,
-                ),
-                (
-                    "Subscript",
-                    "lowered",
-                    "drop",
-                    sc.drop,
-                    "subsize",
-                    sc.sub_size,
-                ),
-            ];
-            for (label, verb, offset_id, offset, size_id, size) in rows {
-                let y = p.row(label, &[], 280.0);
-                p.d.text_in(verb, RIGHT - 280.0, y + 3.0, 52.0);
-                p.d.field(offset_id, &offset.to_string(), RIGHT - 226.0, y, 40.0);
-                p.d.text_in("% of the size,", RIGHT - 182.0, y + 3.0, 90.0);
-                p.d.field(size_id, &size.to_string(), RIGHT - 96.0, y, 40.0);
-                p.d.text_in("% as big", RIGHT - 52.0, y + 3.0, 52.0);
-            }
-            p.section("Options");
-            p.toggle(
-                "private_fonts",
-                "Show Private System Fonts",
-                &[],
-                s.show_private_fonts,
-            );
-            p.toggle("ligatures", "Ligatures (fi, fl, ff)", &[], s.ligatures);
-            // Fonts for Markdown: the plain text of Source view, and the
-            // formatted document made from a Markdown file.
-            if SHOW_MARKDOWN_FONTS {
-                p.section("Markdown");
-                let rows = [
-                    (
-                        "Source",
-                        "md_source_font",
-                        "md_source_size",
-                        &s.markdown_source_font,
-                        s.markdown_source_size,
-                    ),
-                    (
-                        "Display",
-                        "md_display_font",
-                        "md_display_size",
-                        &s.markdown_display_font,
-                        s.markdown_display_size,
-                    ),
-                ];
-                for (label, font_id, size_id, name, size) in rows {
-                    let (list, at) = plain_families(families, name);
-                    let y = p.row(label, &[], 318.0);
-                    p.d.font_popup(font_id, &list, at, RIGHT - 318.0, y, 242.0);
-                    p.d.text_in("Size", RIGHT - 66.0, y + 3.0, 30.0);
-                    p.d.field(
-                        size_id,
-                        &crate::bars::format_size(size),
-                        RIGHT - 40.0,
-                        y,
-                        40.0,
-                    );
-                }
-            }
-            p.d.focus("size");
-        }
+        ADVANCED_PANEL => advanced_panel(&mut p, s),
+        _ => fonts_panel(&mut p, s, families),
     }
     for item in &mut d.items[content_start..] {
         item.rect.x += SIDEBAR_WIDTH;
@@ -626,6 +248,423 @@ pub fn preferences_with(
         ("ok", "Save and Close", 130.0, true),
     ]);
     d
+}
+
+/// Settings > General: who you are, editing behavior and the paper for new documents.
+fn general_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Identity");
+    let y = p.row("Your Name", &[], 220.0);
+    p.d.field("name", &s.name, RIGHT - 220.0, y, 220.0);
+    let y = p.row("Your Initials", &[], 60.0);
+    p.d.field("initials", &s.initials, RIGHT - 60.0, y, 60.0);
+    p.section("Editing");
+    let names = Unit::ALL.iter().map(|u| u.label().to_owned()).collect();
+    let at = Unit::ALL.iter().position(|u| *u == s.unit).unwrap_or(0);
+    p.popup("unit", "Measurement Unit", &[], names, at, 120.0);
+    p.toggle(
+        "autolinks",
+        "Make Typed Web and Mail Addresses Links",
+        &[],
+        s.auto_links,
+    );
+    p.toggle(
+        "fmtclip",
+        "Include Formatted Text in Clipboard",
+        &[],
+        s.formatted_clipboard,
+    );
+    p.toggle(
+        "autolists",
+        "Start Lists from Typed Markers",
+        &[(
+            "",
+            "Typing *, -, 1. or 1) and a space or Tab starts a list.",
+        )],
+        s.auto_lists,
+    );
+    p.section("New Documents");
+    let y = p.row(
+        "Default Paper",
+        &[(
+            "paper_help",
+            "For new documents. Page Setup changes the current document.",
+        )],
+        280.0,
+    );
+    let papers = crate::page_dialogs::paper_choices(false);
+    let current =
+        crate::page_dialogs::paper_row(&papers, s.document.page_width, s.document.page_height);
+    p.d.popup_owned(
+        "paper",
+        papers.into_iter().map(|x| x.0).collect(),
+        current,
+        RIGHT - 280.0,
+        y,
+        160.0,
+    );
+    crate::page_dialogs::custom_size_fields(p.d, RIGHT - 112.0, y, &s.document);
+    p.d.focus("name");
+}
+
+/// Settings > View: what is shown, and how documents open.
+fn view_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Display");
+    p.toggle("hidden", "Hidden Text", &[], s.show_hidden);
+    p.toggle("gridlines", "Table Gridlines", &[], s.table_gridlines);
+    p.toggle(
+        "boundaries",
+        "Text Boundaries in Page Layout View",
+        &[],
+        s.text_boundaries,
+    );
+    p.section("When Opening Documents");
+    let views = settings::DefaultView::ALL
+        .iter()
+        .map(|v| v.label().to_owned())
+        .collect();
+    let at = settings::DefaultView::ALL
+        .iter()
+        .position(|v| *v == s.default_view)
+        .unwrap_or(0);
+    p.popup("defaultview", "Document View", &[], views, at, POPUP_W);
+    let (zooms, at) = zoom_choices(s.document_zoom);
+    let names = zooms.iter().map(|z| format!("{z}%")).collect();
+    p.popup("defaultzoom", "Document Zoom", &[], names, at, POPUP_W);
+    p.toggle(
+        "formatting",
+        "Show Formatting Toolbar",
+        &[],
+        s.open_with_formatting_toolbar,
+    );
+    p.toggle(
+        "paragraph",
+        "Show Paragraph Toolbar",
+        &[],
+        s.open_with_paragraph_toolbar,
+    );
+    p.toggle("ruler", "Show Ruler", &[], s.open_with_ruler);
+    p.section("Interface");
+    let names = settings::Appearance::ALL
+        .iter()
+        .map(|a| a.label().to_owned())
+        .collect();
+    let at = settings::Appearance::ALL
+        .iter()
+        .position(|a| *a == s.appearance)
+        .unwrap_or(0);
+    p.popup("appearance", "Appearance", &[], names, at, POPUP_W);
+    let names = INTERFACE_SIZES.iter().map(|z| format!("{z}%")).collect();
+    let at = INTERFACE_SIZES
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, z)| z.abs_diff(s.interface_scale))
+        .map_or(0, |(i, _)| i);
+    p.popup("ui_size", "Interface Size", &[], names, at, POPUP_W);
+    p.toggle("recent", "List Recent Documents", &[], s.recent_files);
+}
+
+/// Settings > Open and Save.
+fn open_save_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Opening");
+    p.toggle("rtf", "Always Interpret RTF", &[], s.interpret_rtf);
+    let choices = settings::Reopen::ALL
+        .iter()
+        .map(|r| r.label().to_owned())
+        .collect();
+    let at = settings::Reopen::ALL
+        .iter()
+        .position(|r| *r == s.reopen)
+        .unwrap_or(2);
+    p.popup(
+        "reopen",
+        "Reopen Last Session's Documents",
+        &[],
+        choices,
+        at,
+        POPUP_W,
+    );
+    p.section("Saving");
+    p.toggle("backup", "Always Make Backup", &[], s.make_backup);
+    p.toggle(
+        "foreign_quill",
+        "Save Foreign Files in Quill Format by Default",
+        &[("foreign_help", "Highly recommended.")],
+        s.foreign_as_quill,
+    );
+}
+
+/// Settings > Spelling: checking, what to ignore and the custom dictionary.
+fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Checking");
+    p.toggle(
+        "live_spelling",
+        "Check Spelling as You Type",
+        &[],
+        s.spelling_as_you_type,
+    );
+    p.toggle("suggest", "Always Suggest", &[], s.always_suggest);
+    p.section("Ignore");
+    p.toggle("upper", "Words in Uppercase", &[], s.ignore_uppercase);
+    p.toggle("numbers", "Words with Numbers", &[], s.ignore_numbers);
+    let y = p.row("Words Added with Ignore All", &[], 100.0);
+    p.d.button("reset", "Reset List", RIGHT - 100.0, y, 100.0, false);
+    p.section("Dictionary");
+    let path = s
+        .custom_dictionary
+        .clone()
+        .or_else(crate::local_dictionary::path);
+    let name = path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Quill Dictionary".into());
+    let y = p.row(
+        "Custom Dictionary",
+        &[("dictionary_path", &format!("Current: {name}"))],
+        174.0,
+    );
+    p.d.button("dictionary_new", "New…", RIGHT - 174.0, y, 80.0, false);
+    p.d.button("dictionary_choose", "Choose…", RIGHT - 86.0, y, 86.0, false);
+    p.popup(
+        "add_words",
+        "Add New Words To",
+        &[(
+            "dictionary_help",
+            "Custom words stay in Quill. System words are shared with other apps.",
+        )],
+        vec!["Custom Dictionary".into(), "System Dictionary".into()],
+        usize::from(s.words_to_system),
+        POPUP_W + 20.0,
+    );
+}
+
+/// Settings > Toolbar: which toolbars show, and resetting a customized one.
+fn toolbar_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Visibility");
+    p.toggle("viewtb", "View Toolbar", &[], s.view_toolbar);
+    p.toggle(
+        "tabbuttons",
+        "Tab Buttons on the Paragraph Toolbar",
+        &[],
+        s.paragraph_toolbar_tabs,
+    );
+    p.section("Layout");
+    let custom = toolbar_customized(s);
+    // While a window customizes the toolbar, Reset waits: Done
+    // there would undo it.
+    let editing = crate::editable_toolbar::editing();
+    p.d.note(
+        "toolbar_state",
+        if editing {
+            TOOLBAR_BEING_EDITED
+        } else {
+            toolbar_state_text(custom)
+        },
+        LEFT,
+        p.y,
+        RIGHT - LEFT,
+    );
+    p.y += HELP_LINE + 2.0;
+    p.buttons(&[("restore_toolbar", "Reset Toolbar", 120.0)]);
+    p.d.enable("restore_toolbar", custom && !editing);
+}
+
+/// Settings > Advanced: recovery copies, quotes, Open Recent and warnings.
+fn advanced_panel(p: &mut Rows, s: &settings::Settings) {
+    p.section("Recovery");
+    let at = AUTOSAVE
+        .iter()
+        .position(|a| a.1 == s.autosave_secs)
+        .unwrap_or(1);
+    let names = AUTOSAVE.iter().map(|a| a.0.to_owned()).collect();
+    p.popup(
+        "autosave",
+        "Save a Recovery Copy",
+        &[],
+        names,
+        at,
+        POPUP_W + 20.0,
+    );
+    let names = settings::AutosaveAlert::ALL
+        .iter()
+        .map(|a| a.label().to_owned())
+        .collect();
+    let at = settings::AutosaveAlert::ALL
+        .iter()
+        .position(|a| *a == s.autosave_failures)
+        .unwrap_or(0);
+    p.popup(
+        "autosave_alert",
+        "If a Recovery Copy Can't Be Saved, Show",
+        &[],
+        names,
+        at,
+        POPUP_W + 40.0,
+    );
+    p.section("Editing");
+    p.toggle("smart", "\u{201C}Smart\u{201D} Quotes", &[], s.smart_quotes);
+    p.section("Recent Documents");
+    let y = p.row("Documents in Open Recent", &[("", "From 1 to 50.")], 48.0);
+    p.d.field(
+        "recent_count",
+        &s.recent_count.to_string(),
+        RIGHT - 48.0,
+        y,
+        48.0,
+    );
+    p.section("Warnings");
+    let y = p.row(
+        "Messages Turned Off",
+        &[
+            (
+                "reset_warnings_help",
+                "Shows again every message turned off with \u{201C}Don't show this again\u{201D},",
+            ),
+            (
+                "reset_warnings_help2",
+                "and the missing-font warning for documents whose fonts were kept.",
+            ),
+        ],
+        130.0,
+    );
+    p.d.button(
+        "reset_warnings",
+        "Reset Warnings",
+        RIGHT - 130.0,
+        y,
+        130.0,
+        false,
+    );
+    p.d.enable("reset_warnings", has_warnings_to_reset(s));
+}
+
+/// Settings > Fonts: the default font for new documents, superscript and
+/// subscript, and font options.
+fn fonts_panel(p: &mut Rows, s: &settings::Settings, families: &[quill_layout::FontFamilyInfo]) {
+    p.section("New Documents");
+    default_font_row(p, s, families);
+    script_rows(p, s);
+    p.section("Options");
+    p.toggle(
+        "private_fonts",
+        "Show Private System Fonts",
+        &[],
+        s.show_private_fonts,
+    );
+    p.toggle("ligatures", "Ligatures (fi, fl, ff)", &[], s.ligatures);
+    if SHOW_MARKDOWN_FONTS {
+        markdown_fonts(p, s, families);
+    }
+    p.d.focus("size");
+}
+
+/// The Default Font row: family, face and size side by side.
+fn default_font_row(
+    p: &mut Rows,
+    s: &settings::Settings,
+    families: &[quill_layout::FontFamilyInfo],
+) {
+    // Each row previews its face. Bold and Italic are in the Style
+    // pop-up beside it, which lists the faces the chosen family
+    // has. A saved font that is not installed stays listed first
+    // so saving does not change it.
+    let mut list = families.to_vec();
+    if !list.iter().any(|f| f.has_font(&s.font)) {
+        list.insert(0, quill_layout::FontFamilyInfo::missing(&s.font));
+    }
+    // The saved font is a family, or one of its faces ("Avenir
+    // Light" is a face of Avenir).
+    let at = list.iter().position(|f| f.has_font(&s.font)).unwrap_or(0);
+    let style: Vec<&str> = list[at].faces.iter().map(|f| f.label.as_str()).collect();
+    let chosen = list[at]
+        .face_of(&s.font, s.font_bold, s.font_italic)
+        .unwrap_or(0);
+    let plain: Vec<quill_layout::FontFamilyInfo> = list.iter().map(|f| f.without_faces()).collect();
+    // Font, style and size side by side, the size a field with its
+    // list of common sizes against it.
+    let y = p.row("Default Font", &[], 318.0);
+    p.d.font_popup("font", &plain, at, RIGHT - 318.0, y, 150.0);
+    p.d.popup("style", &style, chosen, RIGHT - 162.0, y, 96.0);
+    p.d.field(
+        "size",
+        &crate::bars::format_size(s.size),
+        RIGHT - 60.0,
+        y,
+        40.0,
+    );
+    let at = SIZES
+        .iter()
+        .position(|z| crate::bars::format_size(s.size) == *z)
+        .unwrap_or(2);
+    p.d.popup("sizes", &SIZES, at, RIGHT - 18.0, y, 18.0);
+}
+
+/// How far superscript and subscript move text, and how big they make it.
+fn script_rows(p: &mut Rows, s: &settings::Settings) {
+    let sc = s.document.scripts;
+    p.section("Superscript and Subscript");
+    p.note("For new documents. Format > Document changes the current one.");
+    let rows = [
+        (
+            "Superscript",
+            "raised",
+            "raise",
+            sc.raise,
+            "supsize",
+            sc.super_size,
+        ),
+        (
+            "Subscript",
+            "lowered",
+            "drop",
+            sc.drop,
+            "subsize",
+            sc.sub_size,
+        ),
+    ];
+    for (label, verb, offset_id, offset, size_id, size) in rows {
+        let y = p.row(label, &[], 280.0);
+        p.d.text_in(verb, RIGHT - 280.0, y + 3.0, 52.0);
+        p.d.field(offset_id, &offset.to_string(), RIGHT - 226.0, y, 40.0);
+        p.d.text_in("% of the size,", RIGHT - 182.0, y + 3.0, 90.0);
+        p.d.field(size_id, &size.to_string(), RIGHT - 96.0, y, 40.0);
+        p.d.text_in("% as big", RIGHT - 52.0, y + 3.0, 52.0);
+    }
+}
+
+/// Fonts for Markdown: the plain text of Source view, and the formatted
+/// document made from a Markdown file.
+fn markdown_fonts(p: &mut Rows, s: &settings::Settings, families: &[quill_layout::FontFamilyInfo]) {
+    p.section("Markdown");
+    let rows = [
+        (
+            "Source",
+            "md_source_font",
+            "md_source_size",
+            &s.markdown_source_font,
+            s.markdown_source_size,
+        ),
+        (
+            "Display",
+            "md_display_font",
+            "md_display_size",
+            &s.markdown_display_font,
+            s.markdown_display_size,
+        ),
+    ];
+    for (label, font_id, size_id, name, size) in rows {
+        let (list, at) = plain_families(families, name);
+        let y = p.row(label, &[], 318.0);
+        p.d.font_popup(font_id, &list, at, RIGHT - 318.0, y, 242.0);
+        p.d.text_in("Size", RIGHT - 66.0, y + 3.0, 30.0);
+        p.d.field(
+            size_id,
+            &crate::bars::format_size(size),
+            RIGHT - 40.0,
+            y,
+            40.0,
+        );
+    }
 }
 
 thread_local! {
@@ -663,10 +702,7 @@ fn font_sources_panel(p: &mut Rows, s: &settings::Settings) {
         rows,
         icons,
         0,
-        LEFT,
-        p.y + 22.0,
-        RIGHT - LEFT,
-        LIST_H,
+        Rect::new(LEFT, p.y + 22.0, RIGHT - LEFT, LIST_H),
     );
     let y = p.y + 30.0 + LIST_H;
     p.d.button("source_add", "Add…", LEFT, y, 76.0, false);
@@ -1108,10 +1144,7 @@ fn colors_panel(p: &mut Rows, s: &settings::Settings) {
     p.d.text_in("Use these colors in any document.", LEFT, p.y, RIGHT - LEFT);
     p.d.swatch_list(
         "saved_colors",
-        LEFT,
-        p.y + 22.0,
-        RIGHT - LEFT,
-        LIST_H,
+        Rect::new(LEFT, p.y + 22.0, RIGHT - LEFT, LIST_H),
         "saved_color_edit",
     );
     let y = p.y + 30.0 + LIST_H;

@@ -14,7 +14,7 @@
 //! operators. Before each page is drawn its paragraphs are given their
 //! glyphs back, and the ones before are let go (see `docview::memory`).
 
-use crate::canvas::{Rect, Surface};
+use crate::canvas::{PlacedGlyph, Rect, Surface};
 use crate::docview::DocView;
 use crate::pdf_font::{self, Subset};
 use quill_layout::ab_glyph::Font as _;
@@ -341,15 +341,16 @@ impl Page<'_> {
     }
 
     /// A glyph as an outline form, for fonts that cannot be embedded.
-    #[allow(clippy::too_many_arguments)]
     fn outline_glyph(
         &mut self,
         fonts: &Fonts,
-        face: FaceKey,
-        id: GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
         if self.clipped_out(baseline) {
@@ -402,11 +403,13 @@ impl Surface for Page<'_> {
         &mut self,
         fonts: &Fonts,
         _cache: &mut GlyphCache,
-        face: FaceKey,
-        id: GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
         if self.clipped_out(baseline) {
@@ -417,7 +420,19 @@ impl Surface for Page<'_> {
             return;
         }
         let (fi, cid, w) = match self.glyphs.text_glyph(fonts, face.face, id) {
-            None => return self.outline_glyph(fonts, face, id, size, x, baseline, color),
+            None => {
+                return self.outline_glyph(
+                    fonts,
+                    PlacedGlyph {
+                        face,
+                        id,
+                        size,
+                        x,
+                        baseline,
+                    },
+                    color,
+                );
+            }
             // Nothing to draw (a space).
             Some(None) => return,
             Some(Some(g)) => g,
@@ -486,14 +501,26 @@ impl Surface for Page<'_> {
         &mut self,
         fonts: &Fonts,
         _cache: &mut GlyphCache,
-        face: FaceKey,
-        id: GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
-        self.outline_glyph(fonts, face, id, size, x, baseline, color);
+        self.outline_glyph(
+            fonts,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline,
+            },
+            color,
+        );
     }
 
     fn push_clip(&mut self, r: Rect) {
@@ -622,7 +649,7 @@ pub fn write_sheets_with_progress(
     g.file.bytes = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     // 1 catalog, 2 page tree, 3 resources: written last, numbered first.
     let (catalog, tree, resources) = (g.file.alloc(), g.file.alloc(), g.file.alloc());
-    let pages: Vec<usize> = range.filter(|&k| k < view.pages.len()).collect();
+    let pages: Vec<usize> = range.filter(|&k| k < view.page_count()).collect();
     // One sheet per page; a range with no pages still makes one blank sheet.
     let page_count = pages.len().max(1);
     let mut kids = Vec::with_capacity(page_count);
@@ -636,7 +663,17 @@ pub fn write_sheets_with_progress(
         };
         if let Some(&k) = pages.get(page_index) {
             view.prepare_pages(fonts, &[k]);
-            view.draw_page(&mut page, fonts, cache, false, k, 0.0, 0.0);
+            view.draw_page(
+                &mut crate::docview::Painter {
+                    c: &mut page,
+                    fonts,
+                    cache,
+                },
+                false,
+                k,
+                0.0,
+                0.0,
+            );
         }
         let content = page.finish();
         let (page_num, content_num) = (g.file.alloc(), g.file.alloc());
@@ -966,7 +1003,7 @@ pub mod tests {
             let mut view = DocView::new(doc, "Cache isolation".into());
             view.headers_wanted = true;
             view.update_layout(fonts);
-            let pages = view.pages.len();
+            let pages = view.page_count();
             write(&mut view, fonts, cache, 0..pages)
         }
 
@@ -1033,10 +1070,32 @@ pub mod tests {
         };
         page.push_clip(Rect::new(0.0, 100.0, 612.0, 100.0));
         // A line of the page before, its baseline above the clip.
-        page.glyph(&fonts, &mut cache, key, id, 12.0, 72.0, 95.0, 0);
+        page.glyph(
+            &fonts,
+            &mut cache,
+            PlacedGlyph {
+                face: key,
+                id,
+                size: 12.0,
+                x: 72.0,
+                baseline: 95.0,
+            },
+            0,
+        );
         assert!(!page.out.contains("Tm"), "{}", page.out);
         // And one inside it.
-        page.glyph(&fonts, &mut cache, key, id, 12.0, 72.0, 150.0, 0);
+        page.glyph(
+            &fonts,
+            &mut cache,
+            PlacedGlyph {
+                face: key,
+                id,
+                size: 12.0,
+                x: 72.0,
+                baseline: 150.0,
+            },
+            0,
+        );
         assert!(page.out.contains("Tm [<0001"), "{}", page.out);
         page.pop_clip();
         let out = page.finish();
@@ -1066,7 +1125,18 @@ pub mod tests {
         let id = fonts.glyph_in(key, '\u{1f600}');
         let mut pixels = vec![0xffffff; 96 * 96];
         let mut c = crate::canvas::Canvas::new(&mut pixels, 96, 96, 1.0);
-        c.glyph(&fonts, &mut GlyphCache::new(), key, id, 48.0, 12.0, 64.0, 0);
+        c.glyph(
+            &fonts,
+            &mut GlyphCache::new(),
+            PlacedGlyph {
+                face: key,
+                id,
+                size: 48.0,
+                x: 12.0,
+                baseline: 64.0,
+            },
+            0,
+        );
         assert!(
             pixels
                 .iter()

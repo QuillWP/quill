@@ -1660,7 +1660,6 @@ unsafe fn make_control(
                 panel,
                 delegate,
                 content,
-                false,
                 double.is_some(),
                 *state,
             )
@@ -2188,14 +2187,12 @@ fn sidebar_cell_class() -> &'static AnyClass {
 /// A one-column table in a scroll view. `double` makes a double-click on a
 /// row send the action again, with the click count to tell it apart.
 /// A tall list has two-line rows with an icon column before the text.
-#[allow(clippy::too_many_arguments)]
 unsafe fn make_table(
     id: &'static str,
     mut frame: NSRect,
     panel: *mut AnyObject,
     delegate: *mut AnyObject,
     content: *mut AnyObject,
-    allow_empty: bool,
     double: bool,
     state: crate::listbox::ListBox,
 ) -> Option<(
@@ -2274,7 +2271,8 @@ unsafe fn make_table(
         let _: () = msg_send![table_ptr, addTableColumn: column_ptr];
         let _: () = msg_send![table_ptr, setHeaderView: std::ptr::null::<AnyObject>()];
         let _: () = msg_send![table_ptr, setAllowsMultipleSelection: false];
-        let _: () = msg_send![table_ptr, setAllowsEmptySelection: allow_empty];
+        // A list always has a row chosen.
+        let _: () = msg_send![table_ptr, setAllowsEmptySelection: false];
         if double {
             let _: () = msg_send![table_ptr, setTarget: delegate];
             let _: () = msg_send![table_ptr, setDoubleAction: sel!(quillDialogAction:)];
@@ -2486,7 +2484,7 @@ mod tests {
     #[test]
     fn the_character_dialog_with_its_color_button_is_native() {
         let view = crate::docview::DocView::new(quill_core::Document::new(), "t".into());
-        let (dialog, _) = crate::format_dialogs::build_character_with_button(&view);
+        let (dialog, _) = crate::format_dialogs::character(&view, &[]);
         assert!(supported(&dialog));
         let mut swatch = Dialog::new("Colors", 200.0, 100.0);
         swatch.swatch("preview", 10.0, 10.0, 40.0, 40.0, 0);

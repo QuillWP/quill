@@ -1,7 +1,19 @@
 //! Window chrome geometry and rendering.
 
-use super::*;
-use quill_core::StoryId;
+use super::menu_track::{MenuSource, MenuTrack};
+use super::{Env, WinState};
+use crate::app_menus::{Action, MenuContext};
+use crate::bars::{Hit, RulerState, SCALE_HEIGHT};
+use crate::canvas::{Label, Rect};
+use crate::chrome::BAR;
+use crate::commands::Cmd;
+use crate::docview::{Clipboard, Effect};
+use crate::menu::{MENU_BAR_HEIGHT, Menu};
+use crate::pane::PaneHit;
+use crate::toolbar::ToolState;
+use crate::{app_menus, bars, menu, pane, toolbar};
+use std::time::{Duration, Instant};
+use winit::keyboard::{Key, NamedKey};
 
 impl WinState {
     pub(super) fn open_context(&mut self, x: f32, y: f32, label: &mut Label, clip: &mut Clipboard) {
@@ -56,7 +68,7 @@ impl WinState {
     ) -> Option<(crate::menu::Menu, Vec<Action>)> {
         // A modal dialog, or the toolbar being edited, has the window: the
         // document under it is left as it is.
-        if self.dialogs.iter().any(|(_, d)| !d.modeless) || self.toolbar_edit.is_some() {
+        if self.dialogs.iter().any(|(_, d)| !d.modeless) || self.toolbar.edit.is_some() {
             return None;
         }
         let (cx, cy) = (x / self.ui, y / self.ui);
@@ -110,7 +122,7 @@ impl WinState {
     }
 
     pub(super) fn toolbar_top(&self) -> f32 {
-        if self.own_menu_bar {
+        if self.native.own_menu_bar {
             MENU_BAR_HEIGHT
         } else {
             0.0
@@ -119,7 +131,7 @@ impl WinState {
 
     pub(super) fn formatting_toolbar_top(&self) -> f32 {
         self.toolbar_top()
-            + if self.show_toolbar {
+            + if self.toolbar.show {
                 toolbar::thickness(false)
             } else {
                 0.0
@@ -128,7 +140,7 @@ impl WinState {
 
     /// Where the toolbar is and how long it is, if it is showing.
     pub(super) fn toolbar_place(&self) -> Option<(toolbar::Place, f32)> {
-        if !self.show_toolbar || self.editable_toolbar.is_some() {
+        if !self.toolbar.show || self.toolbar.rows.is_some() {
             return None;
         }
         Some((
@@ -201,7 +213,7 @@ impl WinState {
 
     /// The formatting or paragraph toolbar control under a point.
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if self.editable_toolbar.is_some() {
+        if self.toolbar.rows.is_some() {
             return match self.editable_item_at(x, y) {
                 Some(crate::editable_toolbar::Item::Control(hit)) => Some(hit),
                 _ => None,
@@ -210,7 +222,7 @@ impl WinState {
         if y < self.formatting_toolbar_top() {
             return None;
         }
-        if self.show_formatting_toolbar && y < self.paragraph_toolbar_top() {
+        if self.toolbar.show_formatting && y < self.paragraph_toolbar_top() {
             return bars::formatting_toolbar_hit(
                 self.formatting_toolbar_top(),
                 self.formatting_controls_width(),
@@ -218,7 +230,7 @@ impl WinState {
                 y,
             );
         }
-        if self.show_paragraph_toolbar && y < self.ruler_top() {
+        if self.toolbar.show_paragraph && y < self.ruler_top() {
             return bars::paragraph_toolbar_hit(self.paragraph_toolbar_top(), self.width, x, y);
         }
         None
@@ -254,7 +266,7 @@ impl WinState {
 
     pub(super) fn paragraph_toolbar_top(&self) -> f32 {
         self.formatting_toolbar_top()
-            + if self.show_formatting_toolbar {
+            + if self.toolbar.show_formatting {
                 bars::formatting_toolbar_height()
             } else {
                 0.0
@@ -267,7 +279,7 @@ impl WinState {
             return self.toolbar_top() + crate::editable_toolbar::rows_height(rows);
         }
         self.paragraph_toolbar_top()
-            + if self.show_paragraph_toolbar {
+            + if self.toolbar.show_paragraph {
                 bars::paragraph_toolbar_height()
             } else {
                 0.0
@@ -278,11 +290,16 @@ impl WinState {
         if self.main_view().outline {
             return self.ruler_top() + crate::outline_bar::HEIGHT;
         }
-        self.ruler_top() + if self.show_ruler { SCALE_HEIGHT } else { 0.0 }
+        self.ruler_top()
+            + if self.toolbar.show_ruler {
+                SCALE_HEIGHT
+            } else {
+                0.0
+            }
     }
 
     pub(super) fn right_gutter(&self) -> f32 {
-        if self.native_scrollbars { 0.0 } else { BAR }
+        if self.native.scrollbars { 0.0 } else { BAR }
     }
 
     pub(super) fn ruler_state(&self) -> RulerState<'_> {
@@ -309,468 +326,22 @@ impl WinState {
             inch: 72.0 * z / self.ui,
             tabs: self.dialog_tabs().map(|t| t.0),
             chosen: self.dialog_tabs().and_then(|t| t.1),
+            dragging: self.toolbar.scale_drag.as_ref().map(|drag| drag.grab),
         }
     }
 
     pub(super) fn context<'a>(&'a self, env: &Env<'a>) -> MenuContext<'a> {
         MenuContext {
             view: &self.view,
+            main: self.main_view(),
             font_families: env.font_families,
-            show_formatting_toolbar: self.show_formatting_toolbar,
-            show_paragraph_toolbar: self.show_paragraph_toolbar,
-            show_ruler: self.show_ruler,
-            full_screen: self.full_screen,
+            show_formatting_toolbar: self.toolbar.show_formatting,
+            show_paragraph_toolbar: self.toolbar.show_paragraph,
+            show_ruler: self.toolbar.show_ruler,
+            full_screen: self.native.full_screen,
             recent: env.recent,
             windows: env.windows,
         }
-    }
-
-    /// Draw the whole window.
-    pub fn paint(
-        &mut self,
-        c: &mut Canvas,
-        fonts: &mut Fonts,
-        cache: &mut GlyphCache,
-        env: &Env,
-        focused: bool,
-    ) {
-        let (ww, wh) = c.size();
-        c.dark = self.dark;
-        let k = self.ui;
-        let z = self.view_zoom();
-        let (w, h) = (ww / k, wh / k);
-        self.width = w;
-        self.height = h;
-        self.ensure_review();
-        self.sync_pane();
-        if self.toolbar_edit.is_none() {
-            self.editable_toolbar = crate::editable_toolbar::current();
-        }
-        self.show_toolbar = crate::settings::with(|s| s.view_toolbar);
-        let top = self.text_top();
-        let bottom = h - BAR;
-        let (x0, narrower) = self.side_toolbar();
-        let gutter = self.right_gutter();
-        let sidebar = self
-            .pane
-            .as_ref()
-            .is_some_and(|p| p.story == StoryId::Annotations);
-        let available = Rect::new(
-            x0,
-            top,
-            w - if sidebar { BAR } else { gutter } - narrower,
-            (bottom - top).max(0.0),
-        );
-        let background_scale = c.zoom(k);
-        c.fill(
-            Rect::new(0.0, top, w, (bottom - top).max(0.0)),
-            color::WHITE,
-        );
-        c.set_scale(background_scale);
-        let panel = self.pane.as_ref().map(|p| {
-            if p.story == StoryId::Annotations {
-                self.review_bounds(available)
-            } else {
-                pane::bounds(p.story, available)
-            }
-        });
-        let split = panel.filter(|_| !sidebar).map_or(bottom, |r| r.y);
-        let main_right = panel
-            .filter(|_| sidebar)
-            .map_or(available.right(), |r| r.x - revisions::DIVIDER_WIDTH);
-        let badges = self.main_view().show_changes && self.main_view().doc.has_changes();
-        let badge_lane = if badges { revisions::BADGE_LANE } else { 0.0 };
-        let main_area = Rect::new(
-            x0 * k / z,
-            top * k / z,
-            (main_right - x0 - badge_lane).max(0.0) * k / z,
-            (split - top) * k / z,
-        );
-        let pane_text = if sidebar {
-            self.review_text_top(panel.unwrap())
-        } else {
-            pane::TITLE
-                + self
-                    .pane
-                    .as_ref()
-                    .map_or(pane::ICONS, |p| pane::icons(p.story))
-        };
-        let panel = panel.unwrap_or_default();
-        let pane_area = Rect::new(
-            panel.x * k / z,
-            (panel.y + pane_text) * k / z,
-            (panel.w - BAR).max(0.0) * k / z,
-            (panel.h - pane_text).max(0.0) * k / z,
-        );
-        self.main_view_mut().area = main_area;
-        if let Some(p) = &mut self.pane {
-            p.bounds = panel;
-        }
-        if let Some(v) = self.pane_view_mut() {
-            v.area = pane_area;
-        }
-        // Without a split, the split box sits above the scroll bar.
-        let split_box = !self.native_scrollbars && self.pane.is_none() && self.split.is_none();
-        let box_h = if split_box { SPLIT_BOX } else { 0.0 };
-        self.vscroll = Rect::new(
-            if sidebar {
-                w - narrower - BAR
-            } else {
-                main_right - if self.native_scrollbars { BAR } else { 0.0 }
-            },
-            top + box_h,
-            BAR,
-            split - top - box_h,
-        );
-        if self.pane.is_some() {
-            self.vscroll_other = Rect::new(
-                panel.right() - BAR,
-                panel.y + pane_text,
-                BAR,
-                (panel.h - pane_text).max(0.0),
-            );
-        }
-        let panes = self.active_rects();
-        if let Some((a, o)) = panes {
-            self.view.area = Rect::new(a.x * k / z, a.y * k / z, a.w * k / z, a.h * k / z);
-            self.vscroll = Rect::new(w - BAR, a.y, BAR, a.h);
-            self.vscroll_other = Rect::new(w - BAR, o.y, BAR, o.h);
-        }
-        let live = focused
-            && self.menu.is_none()
-            && !self.dialog_has_keys()
-            && self.zoom_edit.is_none()
-            && self.format_edit.is_none();
-        // Hyphenation looks for its next place once a change is laid out.
-        if let Some((Which::Hyphenation(st), d)) = self.dialogs.last_mut() {
-            self.view.update_layout(fonts);
-            // It reads the glyphs of paragraphs anywhere in the document.
-            self.view.restore_all(fonts);
-            crate::lang_dialogs::hyphenation_refresh(st, d, &mut self.view);
-        }
-        self.sync_comments(fonts, k / z);
-        let resize_text_width = self.review_resize.and(self.review_resize_text_width);
-        let mut views: Vec<(&mut DocView, bool)> = Vec::new();
-        match &mut self.pane {
-            Some(p) => {
-                let (a, b) = (&mut self.view, &mut p.other);
-                views.push((a, live));
-                views.push((b, false));
-            }
-            None => views.push((&mut self.view, live)),
-        }
-        let document_scale = c.zoom(z);
-        for (v, active) in views {
-            // Move and clip the pane immediately during a drag, reusing its
-            // existing wrapping. Reflow once at the final width on release.
-            let width = v.area.w;
-            if v.captions
-                && let Some(frozen) = resize_text_width
-            {
-                v.area.w = frozen;
-            }
-            if v.captions {
-                v.set_comment_scale(k / z);
-            }
-            v.update_layout(fonts);
-            v.scroll_y = v.scroll_y.clamp(0.0, v.max_scroll());
-
-            v.prepare(fonts);
-            v.area.w = width;
-            v.draw(c, fonts, cache, active);
-        }
-        // The other pane of a split window: the same view, scrolled and
-        // placed as that pane.
-        if let (Some((a, o)), Some(sp)) = (panes, &mut self.split) {
-            let v = &mut self.view;
-            sp.other_scroll = sp.other_scroll.clamp(0.0, v.max_scroll());
-            std::mem::swap(&mut v.scroll_y, &mut sp.other_scroll);
-            v.area = Rect::new(o.x * k / z, o.y * k / z, o.w * k / z, o.h * k / z);
-            v.prepare(fonts);
-            v.draw(c, fonts, cache, false);
-            v.area = Rect::new(a.x * k / z, a.y * k / z, a.w * k / z, a.h * k / z);
-            std::mem::swap(&mut v.scroll_y, &mut sp.other_scroll);
-        }
-        if let Some(d) = &self.frame_drag {
-            let view = self.main_view();
-            let clip = c.set_clip(view.area);
-            c.frame(view.frame_target_rect(d.page, d.target), 0x0A84FF);
-            c.restore_clip(clip);
-        }
-        c.set_scale(document_scale);
-
-        let old = c.zoom(k);
-        let max = self.main_view().max_scroll();
-        let frac = if max > 0.0 {
-            self.main_view().scroll_y / max
-        } else {
-            0.0
-        };
-        let pressed = self.scroll_press.map(|p| p.0);
-
-        let mut label = Label { fonts, cache };
-
-        if !self.native_scrollbars {
-            chrome::draw_scroll(c, self.vscroll, frac, true, max > 0.0, pressed);
-        }
-        if split_box {
-            // The split box: a grip to drag the window into two panes.
-            let r = Rect::new(w - BAR, top, BAR, SPLIT_BOX);
-            c.fill(r, chrome::TRACK);
-            c.fill(Rect::new(r.x, r.y, c.hair(), r.h), chrome::EDGE);
-            c.fill(Rect::new(r.x + 4.0, r.y + 2.0, r.w - 8.0, 1.0), 0xA0A0A0);
-            c.fill(Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, 1.0), 0xA0A0A0);
-        }
-        if let (Some((a, o)), Some(sp)) = (panes, &self.split) {
-            let of = if max > 0.0 {
-                sp.other_scroll / max
-            } else {
-                0.0
-            };
-            if !self.native_scrollbars {
-                chrome::draw_scroll(c, self.vscroll_other, of, true, max > 0.0, None);
-            }
-            // The bar between the panes, flat with hairline edges.
-            let y = a.y.min(o.y) + if sp.upper_active { a.h } else { o.h };
-            c.fill(Rect::new(0.0, y, w, DIVIDER), chrome::TRACK);
-            c.fill(Rect::new(0.0, y, w, c.hair()), chrome::EDGE);
-            c.fill(
-                Rect::new(0.0, y + DIVIDER - c.hair(), w, c.hair()),
-                chrome::EDGE,
-            );
-        }
-        if let Some(dy) = self.split_drag {
-            // The divider follows the pointer while it is dragged.
-            c.fill(Rect::new(0.0, dy - 1.0, w, 2.0), color::GRAY_DARK);
-        }
-        let style = self.view.style_name();
-        let status = Rect::new(0.0, h - BAR, w - gutter, BAR);
-        let main = self.main_view();
-        let page = format!(
-            "Page {} of {}",
-            main.caret_page() + 1,
-            main.pages.len().max(1)
-        );
-        let paragraphs = chrome::count_label(main.status_count.paragraphs, "paragraph");
-        let characters = chrome::count_label(main.status_count.characters, "character");
-        let message = self.view.status.clone();
-
-        if let Some(p) = &self.pane {
-            let title = if p.story == StoryId::Annotations {
-                "Comments".to_string()
-            } else if p.story.header_index_checked().is_some()
-                && self.main_view().doc.sections().len() > 1
-            {
-                format!("{} · Section {}", p.story.name(), p.section + 1)
-            } else {
-                p.story.name().to_string()
-            };
-            let same = self.same_as_previous_allowed();
-            if p.story != StoryId::Annotations {
-                pane::draw(
-                    c,
-                    &mut label,
-                    p.bounds,
-                    &title,
-                    p.focused && focused,
-                    p.story,
-                    same,
-                );
-            }
-            if !self.native_scrollbars {
-                let v = self.pane_view().unwrap();
-                let max = v.max_scroll();
-                let frac = if max > 0.0 { v.scroll_y / max } else { 0.0 };
-                chrome::draw_scroll(
-                    c,
-                    self.vscroll_other,
-                    frac,
-                    true,
-                    max > 0.0,
-                    if p.focused { pressed } else { None },
-                );
-            }
-        }
-        self.draw_revisions(c, &mut label);
-        self.draw_revision_badges(c, &mut label);
-        self.draw_comment_links(c, z / k);
-        let hbar = chrome::draw_status(
-            c,
-            &mut label,
-            status,
-            chrome::Status {
-                page: &page,
-                style: &style,
-                paragraphs: &paragraphs,
-                characters: &characters,
-                message: message.as_deref(),
-            },
-        );
-        if !self.native_scrollbars {
-            let v = self.main_view();
-            let max = v.max_scroll_x();
-            chrome::draw_scroll(
-                c,
-                hbar,
-                if max > 0.0 { v.scroll_x / max } else { 0.0 },
-                false,
-                max > 0.0,
-                self.horizontal_press.map(|p| p.0),
-            );
-            chrome::draw_grow_box(c, Rect::new(w - BAR, h - BAR, BAR, BAR));
-        }
-
-        if let Some((at, len)) = self.toolbar_place() {
-            let ts = self.tool_state();
-            let clip = c.set_clip(if at.vertical {
-                Rect::new(at.x, at.y, toolbar::thickness(true), len)
-            } else {
-                Rect::new(at.x, at.y, len, toolbar::thickness(false))
-            });
-            toolbar::draw(
-                c,
-                &mut label,
-                at,
-                len,
-                &ts,
-                self.toolbar_hover,
-                self.toolbar_press,
-            );
-            c.restore_clip(clip);
-        }
-        self.draw_palette(c, &mut label);
-        self.draw_editable_toolbar(c, &mut label);
-        if self.editable_toolbar.is_none() && self.show_formatting_toolbar {
-            let chp = self.view.current_chp();
-            let font = self.view.doc.font_name(chp.font).to_string();
-            let edit = self.format_edit.as_ref().map(|edit| bars::FieldEdit {
-                hit: match edit.kind {
-                    format_edit::Kind::Font => Hit::FontPopup,
-                    format_edit::Kind::Size => Hit::SizePopup,
-                },
-                text: &edit.text,
-                anchor: edit.anchor,
-                caret: edit.caret,
-            });
-            let rs = FormattingToolbarState {
-                font: &font,
-                chp,
-                edit,
-            };
-            bars::draw_formatting_toolbar(
-                c,
-                &mut label,
-                self.formatting_toolbar_top(),
-                self.formatting_controls_width(),
-                &rs,
-                self.bar_hover,
-            );
-            let toggle = self.styles_toggle_rect();
-            c.fill(
-                Rect::new(
-                    self.formatting_controls_width(),
-                    self.formatting_toolbar_top(),
-                    self.width - self.formatting_controls_width(),
-                    bars::formatting_toolbar_height(),
-                ),
-                bars::background(),
-            );
-            if let Some(undock) = self.styles_undock_rect() {
-                crate::styles_palette::draw_docking_icon(c, &mut label, undock, false);
-            }
-            if Self::palette_shown() {
-                crate::canvas::round_rect(c, toggle, 4.0, 0xD8E8FA);
-            }
-            let icon = Rect::new(
-                toggle.x + 5.0,
-                toggle.y + (toggle.h - 11.0) / 2.0,
-                14.0,
-                11.0,
-            );
-            c.frame(icon, 0x505058);
-            c.vline(icon.right() - 5.0, icon.y, icon.bottom(), 0x505058);
-        }
-        if self.editable_toolbar.is_none() && self.show_paragraph_toolbar {
-            let v = &self.view;
-            let ps = ParagraphToolbarState {
-                style: v.style_name().into(),
-                pap: v.current_pap(),
-                tab_type: self.tab_type,
-                columns: v.current_section().columns,
-            };
-            bars::draw_paragraph_toolbar(
-                c,
-                &mut label,
-                self.paragraph_toolbar_top(),
-                w,
-                &ps,
-                self.bar_hover,
-            );
-        }
-        let outline = self.main_view().outline;
-        if outline {
-            let v = self.main_view();
-            crate::outline_bar::draw(
-                c,
-                &mut label,
-                self.ruler_top(),
-                w,
-                v.first_line_only,
-                v.show_formatting,
-            );
-        } else if self.show_ruler {
-            let rs = self.ruler_state();
-            bars::draw_ruler(c, &mut label, self.ruler_top(), w, &rs);
-        }
-        self.draw_zoom(c, &mut label);
-        if self.own_menu_bar {
-            let open_title = match self.menu.as_ref().map(|t| t.source) {
-                Some(MenuSource::Bar(i)) => Some(i),
-                _ => None,
-            };
-            let titles = self.bar_menus(env);
-            menu::draw_bar(c, &mut label, &titles, w, open_title);
-        }
-        self.draw_toolbar_edit(c, &mut label);
-        if let Some(t) = &self.menu {
-            let draw = if t.source == MenuSource::Context {
-                menu::draw_context_menu
-            } else {
-                menu::draw_menu
-            };
-            draw(c, &mut label, t.menu(), &t.open);
-            if let Some((parent, open)) = &t.submenu
-                && let Some(submenu) = t.menu().items[*parent].submenu.as_ref()
-            {
-                draw(c, &mut label, submenu, open);
-            }
-        }
-        self.draw_tool_palette(c, &mut label);
-        let below_ruler = self.text_top() + 8.0;
-        for (which, d) in &mut self.dialogs {
-            #[cfg(target_os = "macos")]
-            if self.native_dialogs && crate::mac_dialog::supported(d) {
-                continue;
-            }
-            #[cfg(windows)]
-            if self.native_dialogs && crate::win_dialog::supported(d) {
-                continue;
-            }
-            if d.origin == (0.0, 0.0) {
-                d.place(w, h, below_ruler);
-            }
-            d.draw(c, &mut label, &mut |c, _, id, r| {
-                format_dialogs::draw_custom(which, id, r, c)
-            });
-        }
-        if let Some(t) = &self.tip
-            && t.shown
-            && self.menu.is_none()
-            && self.dialogs.is_empty()
-        {
-            chrome::draw_tip(c, &mut label, &t.text, t.x, t.y, w, h);
-        }
-        c.set_scale(old);
     }
 
     /// The bar's menus as they would open now.
@@ -782,7 +353,7 @@ impl WinState {
     }
 
     pub(super) fn title_at(&self, label: &mut Label, env: &Env, x: f32, y: f32) -> Option<usize> {
-        if !self.own_menu_bar || y >= MENU_BAR_HEIGHT {
+        if !self.native.own_menu_bar || y >= MENU_BAR_HEIGHT {
             return None;
         }
         let titles = menu::title_rects(label, &self.bar_menus(env), self.width);
@@ -876,7 +447,8 @@ impl WinState {
         } else {
             bars::hidden_formatting(width)
         };
-        let (menu, actions) = app_menus::bar_overflow(&self.context(env), &hits, self.tab_type);
+        let (menu, actions) =
+            app_menus::bar_overflow(&self.context(env), &hits, self.toolbar.tab_type);
         let bounds = Rect::new(0.0, 0.0, self.width, self.height);
         let open = menu::place(label, &menu, anchor, bounds, true);
         self.menu = Some(MenuTrack {

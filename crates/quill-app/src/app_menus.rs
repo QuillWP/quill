@@ -126,6 +126,9 @@ fn grouped_fonts(
 
 pub struct MenuContext<'a> {
     pub view: &'a DocView,
+    /// The main text's view, which is `view` unless a pane has the
+    /// keyboard. The View menu's checkmarks show its view.
+    pub main: &'a DocView,
     pub font_families: &'a [FontFamilyInfo],
     pub show_formatting_toolbar: bool,
     pub show_paragraph_toolbar: bool,
@@ -148,11 +151,6 @@ impl Builder {
 
     fn cmd(&mut self, label: &str, cmd: Cmd) -> Item {
         self.item(label, Action::Cmd(cmd)).key(shortcut_label(cmd))
-    }
-
-    /// An item whose feature is not built yet.
-    fn later(&mut self, label: &str, key: &str) -> Item {
-        self.item(label, Action::None).key(key).enabled(false)
     }
 
     /// Bring another menu's actions into this builder and rewrite its item
@@ -284,14 +282,37 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
     let mut b = Builder {
         actions: vec![Action::None],
     };
-    let sep = Item::separator;
-    let v = cx.view;
-    let has_sel = !v.sel.is_empty();
-    let chp = v.current_chp();
-    let in_table = v.current_pap().in_table;
-
-    // On the Mac, Quit lives in the application menu.
+    // Each item's action id is its place in `b.actions`, so the menus are
+    // built in this order whatever order they are shown in.
     let mac = cfg!(target_os = "macos");
+    let app = app_menu(&mut b, mac);
+    let file = file_menu(&mut b, cx, mac);
+    let edit = edit_menu(&mut b, cx.view);
+    let view = view_menu(&mut b, cx);
+    let insert = insert_menu(&mut b, cx.view);
+    let format = format_menu(&mut b, cx.view);
+    let chp = cx.view.current_chp();
+    let font_name = cx.view.doc.font_name(chp.font).to_string();
+    let font = Menu {
+        title: "Font".into(),
+        items: grouped_fonts(&mut b, cx.font_families, &font_name, chp),
+    };
+    let tools = tools_menu(&mut b, cx.view);
+    let window = window_menu(&mut b, cx);
+
+    let mut menus = vec![file, edit, view, insert, format, font, tools, window];
+    if mac {
+        menus.insert(0, app);
+    } else {
+        menus.push(app);
+    }
+    (menus, b.actions)
+}
+
+/// The application menu: About and Licenses, and on the Mac Settings and
+/// Quit. Elsewhere it is the Help menu.
+fn app_menu(b: &mut Builder, mac: bool) -> Menu {
+    let sep = Item::separator;
     let mut app_items = vec![
         b.item("About Quill…", Action::About),
         // (The Mac's menu bar leaves out an item titled just "Licenses…".)
@@ -303,56 +324,19 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
         app_items.push(b.cmd("Settings…", Cmd::Preferences).key("⌘,"));
         app_items.push(b.cmd("Quit Quill", Cmd::Quit));
     }
-    let app = Menu {
+    Menu {
         title: if mac { "Quill" } else { "Help" }.into(),
         items: app_items,
-    };
+    }
+}
 
+/// File, with Open Recent when it is turned on, and Settings and Quit
+/// when they are not in the application menu.
+fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
+    let sep = Item::separator;
     let mut file_items = vec![b.cmd("New", Cmd::New), b.cmd("Open…", Cmd::Open)];
     if crate::settings::with(|settings| settings.recent_files) {
-        let shown = crate::settings::with(|s| s.recent_count.clamp(1, 50));
-        let name_of = |path: &std::path::Path| {
-            path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        };
-        let mut items: Vec<Item> = cx
-            .recent
-            .iter()
-            .take(shown)
-            .enumerate()
-            .map(|(index, path)| b.item(name_of(path), Action::Recent(index)))
-            .collect();
-        if items.is_empty() {
-            items.push(b.item("No Recent Documents", Action::None).enabled(false));
-        }
-        items.push(sep());
-        // Quill remembers more documents than the menu shows. Taking one out
-        // here lets the next one in line move up into view.
-        let removals: Vec<Item> = cx
-            .recent
-            .iter()
-            .take(shown)
-            .enumerate()
-            .map(|(index, path)| b.item(name_of(path), Action::RemoveRecent(index)))
-            .collect();
-        items.push(
-            b.item("Remove from List", Action::None)
-                .enabled(!removals.is_empty())
-                .submenu(Menu {
-                    title: "Remove from List".into(),
-                    items: removals,
-                }),
-        );
-        items.push(
-            b.item("Clear Menu", Action::ClearRecent)
-                .enabled(!cx.recent.is_empty()),
-        );
-        file_items.push(b.item("Open Recent", Action::None).submenu(Menu {
-            title: "Open Recent".into(),
-            items,
-        }));
+        file_items.push(open_recent(b, cx));
     }
     file_items.extend([
         b.cmd("Close", Cmd::Close),
@@ -378,13 +362,68 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
         file.items.push(sep());
         file.items.push(b.cmd("Quit", Cmd::Quit));
     }
+    file
+}
 
+/// Open Recent: the recent documents, and a submenu to take one off
+/// the list.
+fn open_recent(b: &mut Builder, cx: &MenuContext) -> Item {
+    let sep = Item::separator;
+    let shown = crate::settings::with(|s| s.recent_count.clamp(1, 50));
+    let name_of = |path: &std::path::Path| {
+        path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    let mut items: Vec<Item> = cx
+        .recent
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(index, path)| b.item(name_of(path), Action::Recent(index)))
+        .collect();
+    if items.is_empty() {
+        items.push(b.item("No Recent Documents", Action::None).enabled(false));
+    }
+    items.push(sep());
+    // Quill remembers more documents than the menu shows. Taking one out
+    // here lets the next one in line move up into view.
+    let removals: Vec<Item> = cx
+        .recent
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(index, path)| b.item(name_of(path), Action::RemoveRecent(index)))
+        .collect();
+    items.push(
+        b.item("Remove from List", Action::None)
+            .enabled(!removals.is_empty())
+            .submenu(Menu {
+                title: "Remove from List".into(),
+                items: removals,
+            }),
+    );
+    items.push(
+        b.item("Clear Menu", Action::ClearRecent)
+            .enabled(!cx.recent.is_empty()),
+    );
+    b.item("Open Recent", Action::None).submenu(Menu {
+        title: "Open Recent".into(),
+        items,
+    })
+}
+
+/// Edit: undo, the clipboard, finding and links.
+fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
+    let sep = Item::separator;
+    let has_sel = !v.sel.is_empty();
     let undo = v.undo_label();
     let can_undo = v.can_undo();
     let redo = v.redo_label();
     let repeat = v.repeat_label();
     let can_repeat = !repeat.starts_with("Can't");
-    let edit = Menu {
+    Menu {
         title: "Edit".into(),
         items: vec![
             b.cmd(&undo, Cmd::Undo).enabled(can_undo),
@@ -424,10 +463,12 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             sep(),
             b.item("Customize Toolbar…", Action::EditToolbar),
         ],
-    };
+    }
+}
 
-    // Header and footer items: Odd and Even when they differ, First when
-    // the first page has its own.
+/// The header and footer items of the View menu: Odd and Even when they
+/// differ, First when the first page has its own.
+fn header_footer_items(b: &mut Builder, v: &DocView) -> Vec<Item> {
     let mut hf = Vec::new();
     let even = v.doc.props.even_odd_headers;
     let (h, f) = if even {
@@ -450,14 +491,23 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
         hf.push(b.item("First Header", Action::Pane(StoryId::FirstHeader)));
         hf.push(b.item("First Footer", Action::Pane(StoryId::FirstFooter)));
     }
+    hf
+}
+
+/// View: the views, toolbars, zoom, marks and panes.
+fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
+    let sep = Item::separator;
+    let v = cx.view;
+    // Made first, so their actions come before the rest of the menu's.
+    let hf = header_footer_items(b, v);
     let view = Menu {
         title: "View".into(),
         items: vec![
             b.cmd("Normal", Cmd::NormalView)
-                .checked(!v.page_view && !v.outline),
-            b.cmd("Outline", Cmd::OutlineView).checked(v.outline),
+                .checked(!cx.main.page_view && !cx.main.outline),
+            b.cmd("Outline", Cmd::OutlineView).checked(cx.main.outline),
             b.cmd("Page Layout", Cmd::PageLayoutView)
-                .checked(v.page_view),
+                .checked(cx.main.page_view),
             b.item(
                 if cx.full_screen {
                     "Exit Full Screen"
@@ -466,7 +516,7 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
                 },
                 Action::ToggleFullScreen,
             )
-            .key("⌃⌘F"),
+            .key(if cfg!(windows) { "" } else { "⌃⌘F" }),
             // No View > Markdown (Source and WYSIWYG) while Markdown is on
             // hold: see Format::SAVE_AS. The commands still exist.
             sep(),
@@ -506,8 +556,14 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
     let mut view = view;
     let at = view.items.len() - 2;
     view.items.splice(at..at, hf);
+    view
+}
 
-    let insert = Menu {
+/// Insert: breaks, notes and annotations, lists, indexes, citations and
+/// objects.
+fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
+    let sep = Item::separator;
+    Menu {
         title: "Insert".into(),
         items: vec![
             b.item("Break", Action::None).submenu(Menu {
@@ -537,12 +593,27 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             b.cmd("TOC Entry", Cmd::TocEntry),
             b.cmd("Table of Contents…", Cmd::InsertToc),
             sep(),
+            b.cmd("Citation…", Cmd::InsertCitation),
+            b.cmd("Manage Sources…", Cmd::ManageSources),
+            b.cmd("Bibliography…", Cmd::InsertBibliography),
+            b.cmd("Update Bibliography", Cmd::UpdateBibliography)
+                .enabled(v.doc.existing_bibliography().is_some()),
+            b.cmd("Convert Citations to Text", Cmd::ConvertCitationsToText)
+                .enabled(v.doc.has_citations()),
+            sep(),
             b.cmd("Frame…", Cmd::InsertFrame),
             b.cmd("Picture…", Cmd::InsertPicture),
             b.cmd("Drop Cap…", Cmd::DropCap),
         ],
-    };
+    }
+}
 
+/// Format: character, paragraph and document formatting, and tables.
+fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
+    let sep = Item::separator;
+    let has_sel = !v.sel.is_empty();
+    let chp = v.current_chp();
+    let in_table = v.current_pap().in_table;
     let mut plain = chp;
     plain.clear_styles();
     let style = |bold, italic, underline| ItemStyle {
@@ -551,7 +622,7 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
         underline,
         outline: false,
     };
-    let format = Menu {
+    Menu {
         title: "Format".into(),
         items: vec![
             b.cmd("Character…", Cmd::CharacterDialog),
@@ -584,6 +655,7 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
                 ],
             }),
             b.cmd("Paragraph…", Cmd::ParagraphDialog),
+            b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
             b.cmd("Stylesheets…", Cmd::StyleDialog),
             b.cmd("Section…", Cmd::SectionDialog),
             b.cmd("Document Setup…", Cmd::DocumentDialog),
@@ -592,8 +664,8 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             b.cmd("Table Cells…", Cmd::TableCells).enabled(in_table),
             b.cmd("Table Layout…", Cmd::TableLayout).enabled(in_table),
             b.cmd("Select Table", Cmd::SelectTable).enabled(in_table),
-            insert_menu(&mut b).enabled(in_table),
-            delete_menu(&mut b).enabled(in_table),
+            table_insert_menu(b).enabled(in_table),
+            table_delete_menu(b).enabled(in_table),
             b.cmd("Merge Cells", Cmd::MergeCells)
                 .enabled(cells_to_merge(v)),
             b.cmd("Split Cell", Cmd::SplitCell).enabled(in_table),
@@ -606,22 +678,25 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             sep(),
             b.cmd("Change Case…", Cmd::ChangeCase).enabled(has_sel),
         ],
-    };
+    }
+}
 
-    let font_name = v.doc.font_name(chp.font).to_string();
-    let font = Menu {
-        title: "Font".into(),
-        items: grouped_fonts(&mut b, cx.font_families, &font_name, chp),
-    };
-
-    let tools = Menu {
+/// Tools: proofing, tracked changes, and Renumber, Sort and Calculate.
+fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
+    let sep = Item::separator;
+    let has_sel = !v.sel.is_empty();
+    Menu {
         title: "Tools".into(),
         items: vec![
             b.cmd("Spelling…", Cmd::Spelling).key("⌘L"),
-            b.later("Grammar…", "⌘⇧G"),
+            #[cfg(target_os = "macos")]
+            b.cmd("Check Grammar…", Cmd::Grammar).key("⌘⇧G"),
+            #[cfg(not(target_os = "macos"))]
+            b.item("Grammar…", Action::None).key("⌘⇧G").enabled(false),
+            #[cfg(not(target_os = "macos"))]
             b.cmd("Thesaurus…", Cmd::Thesaurus),
             #[cfg(target_os = "macos")]
-            b.cmd("Look Up", Cmd::LookUp).key("⌃⌘D"),
+            b.cmd("Thesaurus (Look Up)", Cmd::Thesaurus).key("⌃⌘D"),
             b.cmd("Hyphenation…", Cmd::Hyphenation),
             b.cmd("Word Count…", Cmd::WordCount),
             #[cfg(target_os = "macos")]
@@ -642,8 +717,12 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
             b.cmd("Calculate", Cmd::Calculate).enabled(has_sel),
             sep(),
         ],
-    };
+    }
+}
 
+/// Window: the clipboard, window commands and the open windows.
+fn window_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
+    let sep = Item::separator;
     let mut window_items = vec![
         b.cmd("Show Clipboard", Cmd::ShowClipboard),
         #[cfg(target_os = "macos")]
@@ -656,22 +735,14 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
     for (i, (title, current)) in cx.windows.iter().enumerate() {
         window_items.push(b.item(title.clone(), Action::Window(i)).checked(*current));
     }
-    let window = Menu {
+    Menu {
         title: "Window".into(),
         items: window_items,
-    };
-
-    let mut menus = vec![file, edit, view, insert, format, font, tools, window];
-    if mac {
-        menus.insert(0, app);
-    } else {
-        menus.push(app);
     }
-    (menus, b.actions)
 }
 
 /// Insert, with what a table can gain.
-fn insert_menu(b: &mut Builder) -> Item {
+fn table_insert_menu(b: &mut Builder) -> Item {
     let items = vec![
         b.cmd("Row Above", Cmd::InsertRowAbove),
         b.cmd("Row Below", Cmd::InsertRowBelow),
@@ -688,7 +759,7 @@ fn insert_menu(b: &mut Builder) -> Item {
 }
 
 /// Delete, with what a table can lose.
-fn delete_menu(b: &mut Builder) -> Item {
+fn table_delete_menu(b: &mut Builder) -> Item {
     let items = vec![
         b.cmd("Row", Cmd::DeleteRows),
         b.cmd("Column", Cmd::DeleteColumns),
@@ -743,12 +814,29 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         }
         toc_items.push(Item::separator());
     }
+    // On a citation: change it or its source, or make it plain text.
+    if view.citation_here().is_some() {
+        toc_items.push(b.cmd("Edit Citation…", Cmd::InsertCitation));
+        toc_items.push(b.cmd("Edit Source…", Cmd::EditCitationSource));
+        toc_items.push(b.cmd("Convert Citation to Text", Cmd::ConvertCitationToText));
+        toc_items.push(Item::separator());
+    }
     // By an annotation or in the text it is about.
     if view.annotation_here().is_some() {
         toc_items.push(b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation));
         toc_items.push(b.cmd("Resolve Annotation", Cmd::ResolveAnnotation));
         toc_items.push(b.cmd("Delete Annotation", Cmd::DeleteAnnotation));
         toc_items.push(Item::separator());
+    }
+    // In a numbered list: start it again, go on from the one above, or
+    // give the item a number, as in Word.
+    if view.in_numbered_list() {
+        toc_items.push(b.cmd("Restart Numbering", Cmd::RestartNumbering));
+        toc_items.push(b.cmd("Continue Numbering", Cmd::ContinueNumbering));
+        toc_items.push(b.cmd("Set Numbering Value…", Cmd::SetNumberingValue));
+    }
+    if view.in_list() {
+        toc_items.push(b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering));
     }
     // In a list: turn it into the other kind.
     if view.in_list() {
@@ -796,8 +884,8 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     }
     // In a table: add a row or a column next to the selected cells.
     if in_table {
-        toc_items.push(insert_menu(&mut b));
-        toc_items.push(delete_menu(&mut b));
+        toc_items.push(table_insert_menu(&mut b));
+        toc_items.push(table_delete_menu(&mut b));
         if cells_to_merge(view) {
             toc_items.push(b.cmd("Merge Cells", Cmd::MergeCells));
         }
@@ -1289,6 +1377,7 @@ mod tests {
         let view = DocView::new(doc, String::new());
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1324,6 +1413,7 @@ mod tests {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1358,6 +1448,7 @@ mod tests {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1497,6 +1588,7 @@ mod tests {
         ];
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &families,
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1534,6 +1626,7 @@ mod tests {
         fn enabled(view: &DocView, title: &str, label: &str) -> bool {
             let cx = MenuContext {
                 view,
+                main: view,
                 font_families: &[],
                 show_formatting_toolbar: true,
                 show_paragraph_toolbar: true,
@@ -1571,6 +1664,7 @@ mod tests {
         let recent = vec![PathBuf::from("/Documents/First.qwp")];
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1612,6 +1706,7 @@ mod tests {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1670,6 +1765,7 @@ mod tests {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let (menus, actions) = build_menus(&MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,
@@ -1693,6 +1789,7 @@ mod tests {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
             view: &view,
+            main: &view,
             font_families: &[],
             show_formatting_toolbar: true,
             show_paragraph_toolbar: true,

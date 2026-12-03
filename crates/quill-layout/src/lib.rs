@@ -1,5 +1,7 @@
 //! Fonts, glyph rasterising and text layout for Quill.
 
+#![deny(unsafe_code)]
+
 pub mod fonts;
 pub mod layout;
 mod morx;
@@ -69,6 +71,51 @@ mod tests {
         let l = layout_paragraph(&p, &names, &mut f, &opts);
         assert_eq!((style_of(&l).size, style_of(&l).raise), (12.0, 3.0));
         assert_eq!(p.chp_of_char(1).size, 24);
+    }
+
+    #[test]
+    fn automatic_spacing_leaves_none_between_paragraphs_of_one_list() {
+        let Some(mut f) = fonts() else { return };
+        let mut auto = ParaProps::default();
+        auto.set_auto_before(true);
+        auto.set_auto_after(true);
+        let in_list = |list| ParaProps {
+            list: Some(quill_core::numbering::ListRef { list, level: 0 }),
+            ..auto.clone()
+        };
+        let paras = [
+            para("one", in_list(1)),
+            para("two", in_list(1)),
+            para("other list", in_list(2)),
+            para("plain", auto.clone()),
+        ];
+        let opts = LayoutOptions {
+            width: 400.0,
+            ..Default::default()
+        };
+        let lay = |i: usize, f: &mut Fonts| {
+            layout_paragraph_joined(&paras[i], &names, f, &opts, Joins::around(&paras, i))
+        };
+        let text = |l: &ParaLayout| l.lines.iter().map(|l| l.height).sum::<f32>();
+        // 14 pt round a list, none between its own items.
+        let first = lay(0, &mut f);
+        assert_eq!(first.before, 14.0);
+        assert!((first.height - first.before - text(&first)).abs() < 0.01);
+        let second = lay(1, &mut f);
+        assert_eq!(second.before, 0.0);
+        assert!((second.height - text(&second) - 14.0).abs() < 0.01);
+        // Between lists the 14 pt after one and before the next are one
+        // space.
+        assert_eq!(lay(2, &mut f).before, 0.0);
+        let mut plain = paras.clone();
+        plain[2].pap.after = 0;
+        let l = layout_paragraph_joined(&plain[3], &names, &mut f, &opts, Joins::around(&plain, 3));
+        assert_eq!(l.before, 14.0);
+        // A set value is laid out as it is, in a list or not.
+        let mut set = paras.clone();
+        set[1].pap.before = 120;
+        let l = layout_paragraph_joined(&set[1], &names, &mut f, &opts, Joins::around(&set, 1));
+        assert_eq!(l.before, 6.0);
     }
 
     #[test]

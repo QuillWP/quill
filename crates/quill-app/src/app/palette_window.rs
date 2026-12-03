@@ -3,12 +3,23 @@
 //! can be dragged anywhere on the screen, outside the document window too.
 //! What it shows and does belongs to the document window in front.
 
-use super::*;
+use super::doc_windows::{WindowSurface, set_window_appearance, window_surface};
+#[cfg(not(target_os = "macos"))]
+use super::window_icon;
+use super::{App, Env, Window, ui_scale};
+use crate::canvas::{Canvas, Label};
+use crate::docview::Clipboard;
 use crate::styles_palette::{self as sp, Palette};
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::WindowId;
 
 pub(super) struct PaletteWindow {
     pub window: Rc<Window>,
-    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    surface: WindowSurface,
     /// The palette's own hover, scroll and chosen row. It is swapped into
     /// the front document window's state while it draws or takes a click, so
     /// the window and the docked palette share their code.
@@ -117,8 +128,13 @@ impl App {
         let Ok(window) = created.map(Rc::new) else {
             return;
         };
-        let context = softbuffer::Context::new(window.clone()).expect("display connection");
-        let surface = softbuffer::Surface::new(&context, window.clone()).expect("window surface");
+        let surface = match window_surface(&window) {
+            Ok(surface) => surface,
+            Err(e) => {
+                eprintln!("quill: cannot draw the Style Sheets window: {e}");
+                return;
+            }
+        };
         #[cfg(target_os = "macos")]
         crate::mac_palette::style(&window);
         set_window_appearance(&window, crate::settings::with(|s| s.appearance));

@@ -1,7 +1,11 @@
 //! Turning pictures into pixels: our own PNG decoder (on the deflate code
-//! the app already has) and zune-jpeg for JPEG. Pictures are kept on hand
+//! the app already has), plus system JPEG decoding on Mac and zune-jpeg
+//! elsewhere. Pictures are kept on hand
 //! at about the size the screen shows them, not at full resolution, so a
 //! large photo does not hold tens of megabytes.
+
+#[cfg(target_os = "macos")]
+mod mac_jpeg;
 
 use quill_core::limits::MAX_DECODED_PICTURE_PIXELS;
 use quill_core::{Document, ImageFormat, Object, Picture};
@@ -27,6 +31,12 @@ pub fn decode_rgba(data: &[u8], format: ImageFormat) -> Option<(u32, u32, Vec<u8
     }
 }
 
+#[cfg(target_os = "macos")]
+fn jpeg(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    mac_jpeg::decode(data, None)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn jpeg(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -190,10 +200,7 @@ pub fn ensure_preview(pic: &mut Picture) {
     {
         return;
     }
-    let Some((w, h, rgba)) = decode_rgba(&pic.data, pic.format) else {
-        return;
-    };
-    let Some((w, h, rgba)) = preview_rgba(w, h, &rgba) else {
+    let Some((w, h, rgba)) = picture_preview(pic) else {
         return;
     };
     let Some(bytes) = crate::png::encode_rgba(w, h, &rgba) else {
@@ -201,6 +208,15 @@ pub fn ensure_preview(pic: &mut Picture) {
     };
     pic.preview = Some(bytes.into());
     pic.preview_pixels = Some((w, h));
+}
+
+fn picture_preview(pic: &Picture) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(target_os = "macos")]
+    if pic.format == ImageFormat::Jpeg {
+        return mac_jpeg::decode(&pic.data, Some(PREVIEW_MAX_EDGE));
+    }
+    let (w, h, rgba) = decode_rgba(&pic.data, pic.format)?;
+    preview_rgba(w, h, &rgba)
 }
 
 /// Share originals and proxies between every placement in a document.

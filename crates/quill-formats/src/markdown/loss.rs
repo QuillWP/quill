@@ -32,6 +32,8 @@ pub const TABLE_LAYOUT: &str =
     "Table column widths, cell shading, vertical alignment and row heights";
 pub const NESTED: &str = "Tables inside tables";
 pub const SUMMARY: &str = "Summary information (title, author, subject and keywords)";
+pub const LIST_NUMBERS: &str =
+    "List numbers other than 1., 2., 3. (letters and outline numbers go as 1, 2, 3)";
 
 fn note(found: &mut Vec<&'static str>, what: &'static str) {
     if !found.contains(&what) {
@@ -142,8 +144,17 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             .styles
             .heading_level(p.pap.style)
             .is_some_and(|l| l <= 6);
-        if p.pap.style != 0 && !heading {
+        // A list item's List Paragraph is what Markdown's lists come in as.
+        let list_style = p.pap.list.is_some() && style.name == "List Paragraph";
+        if p.pap.style != 0 && !heading && !list_style {
             note(&mut found, STYLES);
+        }
+        if let Some(level) = p.pap.list.and_then(|r| doc.list_level(r))
+            && !(level.is_bullet()
+                || (level.format == "decimal"
+                    && level.text == format!("%{}.", p.pap.list.map_or(0, |r| r.level) + 1)))
+        {
+            note(&mut found, LIST_NUMBERS);
         }
         if p.pap.keep_with_next != style.pap.keep_with_next
             || p.pap.keep_together != style.pap.keep_together
@@ -181,7 +192,7 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             note(&mut found, BORDERS);
         }
 
-        let item = list_label_of(&p.text).is_some();
+        let item = p.pap.list.is_some() || list_label_of(&p.text).is_some();
         let indent = p.pap.left - q * QUOTE_INDENT;
         let steps = indent >= 0 && indent % LIST_INDENT == 0;
         let fits = if item {

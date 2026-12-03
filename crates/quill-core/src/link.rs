@@ -5,8 +5,9 @@
 //! shared by all open documents, and runs hold its number. Equal links
 //! get the same number, so neighboring runs of one link still merge,
 //! and text copied from one window to another keeps its links with no
-//! renumbering. Entries are never removed, so the table is bounded
-//! instead: see `MAX_URL_BYTES`, `MAX_LINKS` and `MAX_TABLE_BYTES`.
+//! renumbering. Entries from successful reads stay for the process
+//! lifetime. See `MAX_URL_BYTES`, `MAX_LINKS` and `MAX_TABLE_BYTES` for
+//! the limits.
 
 use crate::props::Rgb;
 use std::cell::Cell;
@@ -118,19 +119,15 @@ fn table() -> &'static RwLock<Table> {
 /// limit, so a document cannot grow the table without bound. Links
 /// already in the table keep their numbers.
 pub fn intern(link: Link) -> u32 {
-    // Counted before the table is looked at, so a `rollback` that starts
-    // after this either sees the call or runs before the lookup.
-    CALLS.fetch_add(1, Ordering::SeqCst);
-    OWN_CALLS.set(OWN_CALLS.get() + 1);
-    if let Some(&id) = table()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .ids
-        .get(&link)
     {
-        return id;
+        let t = table().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(&id) = t.ids.get(&link) {
+            count_call();
+            return id;
+        }
     }
     let mut t = table().write().unwrap_or_else(|e| e.into_inner());
+    count_call();
     if let Some(&id) = t.ids.get(&link) {
         return id;
     }
@@ -147,13 +144,24 @@ pub fn dropped() -> usize {
     DROPPED.get()
 }
 
+/// Count only while holding the table lock, so a lookup waiting for the
+/// lock cannot be counted in a checkpoint taken before it sees the table.
+fn count_call() {
+    CALLS.fetch_add(1, Ordering::SeqCst);
+    OWN_CALLS.set(OWN_CALLS.get().wrapping_add(1));
+}
+
 /// Where the table stood, so the links of a file Quill then refuses can be
 /// taken out again (`rollback`).
-#[derive(Clone, Copy, Debug)]
+///
+/// Keep the checkpoint on the reader thread. Roll it back only after
+/// discarding all IDs acquired by the failed read on that thread.
+#[derive(Debug)]
 pub struct Mark {
     len: usize,
     calls: u64,
     own: u64,
+    same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 pub fn mark() -> Mark {
@@ -162,6 +170,7 @@ pub fn mark() -> Mark {
         len: t.links.len(),
         calls: CALLS.load(Ordering::SeqCst),
         own: OWN_CALLS.get(),
+        same_thread: std::marker::PhantomData,
     }
 }
 
@@ -171,8 +180,9 @@ pub fn mark() -> Mark {
 /// then, since it could hold one of the numbers. True if it was done.
 pub fn rollback(mark: Mark) -> bool {
     let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    let others = CALLS.load(Ordering::SeqCst) - mark.calls - (OWN_CALLS.get() - mark.own);
-    if others != 0 {
+    let calls = CALLS.load(Ordering::SeqCst).wrapping_sub(mark.calls);
+    let own = OWN_CALLS.get().wrapping_sub(mark.own);
+    if calls != own {
         return false;
     }
     t.truncate(mark.len);

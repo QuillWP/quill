@@ -1,4 +1,18 @@
 use super::*;
+use crate::atomic::{retry_io, transient_windows_replace_error, write_atomic_with};
+use std::path::PathBuf;
+
+/// Each paragraph's list label as Quill draws it, followed by its text.
+pub(crate) fn numbered_paragraphs(doc: &Document) -> Vec<String> {
+    quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras)
+        .into_iter()
+        .zip(&doc.main.paras)
+        .map(|(label, para)| match label {
+            Some(label) => format!("{}|{}", label.text, para.text),
+            None => para.text.clone(),
+        })
+        .collect()
+}
 
 #[test]
 fn a_qwp_save_must_read_back_unchanged() {
@@ -53,14 +67,18 @@ fn files_that_are_not_what_their_names_say_get_a_clear_answer() {
         std::fs::write(&path, bytes).unwrap();
         path
     };
-    let error = |path: &Path| load(path).err().unwrap_or_default();
+    let error = |path: &Path| load(path).unwrap_err().to_string();
 
     // Text with a Word document's name: refused, but it can open as text.
     let fake = file("notes.docx", b"Just some text\r\non two lines\r\n");
     assert!(error(&fake).contains("isn't a Word document: it holds plain text"));
-    assert!(holds_text_not_its_format(&fake));
+    assert!(matches!(load(&fake), Err(LoadError::PlainTextInstead(_))));
     let doc = load_as_text(&fake).unwrap();
     assert_eq!(doc.main.paras[0].text, "Just some text");
+    assert!(matches!(
+        load(&file("empty.docx", b"")),
+        Err(LoadError::InvalidDocument(_))
+    ));
 
     // An old .doc, whatever its name.
     let mut old = OLD_OFFICE.to_vec();
@@ -76,11 +94,13 @@ fn files_that_are_not_what_their_names_say_get_a_clear_answer() {
     // A zip that isn't a document, and a file that isn't text.
     let mut zip = crate::zip::Writer::new(0);
     zip.add("readme.txt", b"hello");
-    assert!(error(&file("bundle.zip", &zip.finish())).contains("zip archive"));
+    let archive = file("bundle.zip", &zip.finish());
+    let failure = load(&archive).unwrap_err();
+    assert!(matches!(failure, LoadError::Unsupported(_)));
+    assert!(failure.to_string().contains("zip archive"));
     assert!(
         error(&file("photo.txt", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")).contains("isn't a document")
     );
-    assert!(!holds_text_not_its_format(&file("real.txt", b"text")));
 
     // Windows Notepad's Unicode text.
     let mut utf16 = vec![0xFF, 0xFE];
@@ -408,7 +428,6 @@ fn save_and_load_files() {
     let doc = text::from_plain_text("One\nTwo");
     for (name, fmt) in [
         ("a.qwp", Format::Quill),
-        ("a.docx", Format::Docx),
         ("a.rtf", Format::Rtf),
         ("a.txt", Format::Text),
     ] {
@@ -429,10 +448,18 @@ fn bounded_file_read_refuses_oversized_input() {
     let path = dir.join("large.txt");
     std::fs::write(&path, b"12345").unwrap();
 
-    let error = read_file_with_limit(&path, 4).unwrap_err();
-
+    let error = read_bounded(&path, 4).unwrap_err();
+    assert!(matches!(error, LoadError::TooLarge(_)));
+    let error = error.to_string();
     assert!(error.contains("too large"), "{error}");
     assert!(error.contains("large.txt"), "{error}");
+    assert_eq!(read_file_with_limit(&path, 4).unwrap_err(), error);
+
+    let missing = dir.join("missing.qwp");
+    let error = load(&missing).unwrap_err();
+    assert!(matches!(error, LoadError::Io { ref source, .. }
+        if source.kind() == std::io::ErrorKind::NotFound));
+    assert!(error.to_string().contains("missing.qwp"), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -444,6 +471,8 @@ fn damaged_document_errors_name_the_file_and_format() {
     std::fs::write(&path, b"{\\rtf1 \\'zz}").unwrap();
 
     let error = load(&path).unwrap_err();
+    assert!(matches!(error, LoadError::InvalidDocument(_)));
+    let error = error.to_string();
 
     assert!(error.contains("damaged.rtf"), "{error}");
     assert!(error.contains("RTF"), "{error}");
@@ -455,7 +484,6 @@ fn damaged_document_errors_name_the_file_and_format() {
 fn document_reading_refuses_devices_before_reading() {
     let error = read_file_with_limit(Path::new("/dev/zero"), 8).unwrap_err();
     assert!(error.contains("Not a regular file"), "{error}");
-    assert!(!holds_text_not_its_format(Path::new("/dev/null")));
 }
 
 #[test]
@@ -464,16 +492,16 @@ fn picture_files_are_created_once_and_never_overwritten() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("image.png");
-    write_picture_file(&path, b"first", &mut false).unwrap();
-    write_picture_file(&path, b"first", &mut false).unwrap();
+    write_picture_file(&path, b"first").unwrap();
+    write_picture_file(&path, b"first").unwrap();
     // Same length deliberately exercises the content comparison.
-    assert!(write_picture_file(&path, b"other", &mut false).is_err());
+    assert!(write_picture_file(&path, b"other").is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"first");
     #[cfg(unix)]
     {
         let link = dir.join("linked.png");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(write_picture_file(&link, b"first", &mut false).is_err());
+        assert!(write_picture_file(&link, b"first").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1546,15 +1574,18 @@ fn only_a_refused_pictures_folder_is_flagged_as_one() {
     // The pictures folder cannot be made here: the one failure that asks
     // for the folder.
     let failure = save_checked(&with_picture, &dir.join("Trip.md"), Format::Markdown).unwrap_err();
-    assert!(failure.picture_folder_denied, "{}", failure.message);
+    assert!(
+        matches!(failure, SaveFailure::PictureFolderDenied(_)),
+        "{failure}"
+    );
     // The same folder refusing the file itself (nothing to keep beside it)
     // is not that failure, and says so in its own words.
     let failure = save_checked(&text_only, &dir.join("Plain.md"), Format::Markdown).unwrap_err();
-    assert!(!failure.picture_folder_denied);
-    assert!(failure.message.contains("Plain.md"), "{}", failure.message);
+    assert!(!matches!(failure, SaveFailure::PictureFolderDenied(_)));
+    assert!(failure.to_string().contains("Plain.md"), "{failure}");
     // Nor is any other format's.
     let failure = save_checked(&with_picture, &dir.join("Trip.docx"), Format::Docx).unwrap_err();
-    assert!(!failure.picture_folder_denied);
+    assert!(!matches!(failure, SaveFailure::PictureFolderDenied(_)));
     forget_read_only_folder(&dir);
     // And a save that works is not one.
     let dir = std::env::temp_dir().join(format!("quill-picture-ok-{}", std::process::id()));
@@ -1862,6 +1893,7 @@ fn a_nested_list_keeps_its_levels_through_every_format() {
 
 #[cfg(unix)]
 #[test]
+#[allow(unsafe_code)]
 fn a_named_pipe_is_refused_at_once_not_waited_on() {
     let dir = std::env::temp_dir().join(format!("quill-pipe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1882,4 +1914,1013 @@ fn a_named_pipe_is_refused_at_once_not_waited_on() {
     std::fs::write(&file, "hello").unwrap();
     assert_eq!(super::read_file_with_limit(&file, 1024).unwrap(), b"hello");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every annotation fact a format must keep, one line each, in the order
+/// of the marks: the text it is about, who and when, its parent and
+/// resolved state, and its text paragraph by paragraph with bold runs in
+/// asterisks.
+fn annotation_facts(doc: &Document) -> Vec<String> {
+    use quill_core::notes::annotation_ids;
+    let ids = annotation_ids(&doc.main.paras);
+    let order = |id: u32| ids.iter().position(|&i| i == id);
+    let ranges = doc.annotation_ranges();
+    let mut out = vec![format!(
+        "body: {}",
+        doc.main
+            .paras
+            .iter()
+            .map(|p| p.text.replace(quill_core::para::chars::ANNOTATION, "^"))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    )];
+    for (n, &id) in ids.iter().enumerate() {
+        let about: String = doc
+            .main
+            .paras
+            .iter()
+            .flat_map(|p| {
+                p.run_bounds()
+                    .filter(|(_, _, c)| c.comment == id)
+                    .map(|(a, b, _)| p.text[a..b].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let info = doc.annotation_info.get(&id).cloned().unwrap_or_default();
+        let mut text: Vec<String> = ranges
+            .get(&id)
+            .map(|r| {
+                doc.annotations.paras[r.clone()]
+                    .iter()
+                    .map(|p| {
+                        p.run_bounds()
+                            .map(|(a, b, c)| {
+                                let t =
+                                    p.text[a..b].replace(quill_core::para::chars::ANNOTATION, "");
+                                if c.bold { format!("*{t}*") } else { t }
+                            })
+                            .collect::<String>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The space after the mark separates it from the text; it is not
+        // part of the text, and the writers leave it out.
+        if let Some(first) = text.first_mut()
+            && first.starts_with(' ')
+        {
+            first.remove(0);
+        }
+        out.push(format!(
+            "#{n} about {about:?} by {:?} ({:?}) at {:?} parent {:?} done {} text {:?}",
+            info.author,
+            info.initials,
+            info.date,
+            info.parent.and_then(order),
+            info.done,
+            text
+        ));
+    }
+    out
+}
+
+/// A document with every kind of annotation Quill makes.
+fn annotated_document() -> Document {
+    use quill_core::notes::AnnotationInfo;
+    let mut doc = text::from_plain_text("First paragraph here.\nSecond paragraph there.\nThird.");
+    let first = doc.insert_annotation_on(
+        Position::new(0, 6),
+        Position::new(1, 6),
+        Default::default(),
+        AnnotationInfo {
+            initials: "AL".into(),
+            author: "Ada Lovelace".into(),
+            date: "2026-10-14T14:05:00Z".into(),
+            ..Default::default()
+        },
+    );
+    let at = doc.annotation_text_start(first).unwrap();
+    doc.insert_text(
+        StoryId::Annotations,
+        at,
+        "Is this right?",
+        Default::default(),
+    );
+    let reply = doc
+        .insert_reply(
+            first,
+            AnnotationInfo {
+                initials: "JN".into(),
+                author: "José Núñez".into(),
+                date: "2026-10-15T09:30:00Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let at = doc.annotation_text_start(reply).unwrap();
+    doc.insert_text(StoryId::Annotations, at, "Yes, it is.", Default::default());
+    let point = doc.insert_annotation(
+        Position::new(2, 5),
+        Default::default(),
+        AnnotationInfo {
+            initials: "CT".into(),
+            author: "Cy Twombly".into(),
+            date: "2026-10-16T16:45:00Z".into(),
+            done: true,
+            ..Default::default()
+        },
+    );
+    let at = doc.annotation_text_start(point).unwrap();
+    doc.insert_plain(
+        StoryId::Annotations,
+        at,
+        "Two paragraphs\nand bold",
+        Default::default(),
+    );
+    let end = doc.annotation_text_start(point).unwrap();
+    let para = end.para + 1;
+    let len = doc.annotations.paras[para].text.len();
+    doc.format_chars(
+        StoryId::Annotations,
+        Position::new(para, len - 4),
+        Position::new(para, len),
+        |c| c.bold = true,
+    );
+    doc
+}
+
+#[test]
+fn annotations_round_trip_in_every_format() {
+    let doc = annotated_document();
+    let want = annotation_facts(&doc);
+    let formats: Vec<(&str, Document)> = vec![
+        (
+            "qwp",
+            super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+        (
+            "odt",
+            super::odt_read::read(&super::odt::write(&doc, 0)).unwrap(),
+        ),
+    ];
+    // QUILL_ANNOTATION_SAMPLES=dir also saves the three files, to open in
+    // Word and LibreOffice by hand.
+    if let Ok(dir) = std::env::var("QUILL_ANNOTATION_SAMPLES") {
+        let _ = std::fs::write(format!("{dir}/annotated.docx"), super::docx::write(&doc, 0));
+        let _ = std::fs::write(format!("{dir}/annotated.rtf"), super::rtf::write(&doc));
+        let _ = std::fs::write(format!("{dir}/annotated.odt"), super::odt::write(&doc, 0));
+    }
+    let mut wrong = Vec::new();
+    for (name, back) in &formats {
+        let got = annotation_facts(back);
+        if got != want {
+            wrong.push(format!("{name}:\n  want {want:#?}\n  got  {got:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A format's reader and writer, for the corpus check.
+type Codec = (
+    fn(&[u8]) -> Result<Document, String>,
+    fn(&Document) -> Vec<u8>,
+);
+
+/// The annotations of every file listed (one path a line) in the file
+/// QUILL_ANNOTATION_CORPUS names survive a save in the file's own format
+/// and a reopen. Run by hand:
+/// QUILL_ANNOTATION_CORPUS=list cargo test -p quill-formats -- --ignored annotation_corpus --nocapture
+#[test]
+#[ignore = "needs QUILL_ANNOTATION_CORPUS"]
+fn annotation_corpus_round_trip() {
+    let Ok(list) = std::env::var("QUILL_ANNOTATION_CORPUS") else {
+        return;
+    };
+    let (mut checked, mut lost) = (0, 0);
+    for path in std::fs::read_to_string(list).unwrap().lines() {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let (read, write): Codec = match ext.as_str() {
+            "docx" => (super::docx::read, |d| super::docx::write(d, 0)),
+            "rtf" => (super::rtf::read, super::rtf::write),
+            "odt" => (super::odt_read::read, |d| super::odt::write(d, 0)),
+            _ => continue,
+        };
+        let Ok(doc) = read(&bytes) else {
+            continue;
+        };
+        let want = annotation_facts(&doc);
+        if want.len() < 2 {
+            continue;
+        }
+        let replies = want.iter().filter(|f| f.contains(" parent Some")).count();
+        let resolved = want.iter().filter(|f| f.contains(" done true")).count();
+        if replies + resolved > 0 {
+            println!("READ {path} replies {replies} resolved {resolved}");
+        }
+        checked += 1;
+        let got = read(&write(&doc)).map(|d| annotation_facts(&d));
+        if got.as_ref() != Ok(&want) {
+            lost += 1;
+            println!("LOST {path}");
+            if let Ok(got) = got {
+                for (w, g) in want.iter().zip(got.iter()).filter(|(w, g)| w != g).take(2) {
+                    println!("  want {w}\n  got  {g}");
+                }
+                if want.len() != got.len() {
+                    println!("  count {} -> {}", want.len(), got.len());
+                }
+            }
+        }
+    }
+    println!("checked {checked}, lost something in {lost}");
+}
+
+#[test]
+fn tracked_changes_inside_comments_are_accepted_on_open() {
+    use quill_core::revision::{Revision, Stamp, intern};
+    let mut doc = annotated_document();
+    // Quill no longer makes these, but another program's file can hold
+    // them: an insertion and a deletion in the first annotation's text.
+    let by = Stamp::new("Ada", "2026-10-14T14:05:00Z");
+    let inserted = intern(Revision {
+        inserted: Some(by.clone()),
+        ..Default::default()
+    });
+    let deleted = intern(Revision {
+        deleted: Some(by),
+        ..Default::default()
+    });
+    let first = quill_core::notes::annotation_ids(&doc.main.paras)[0];
+    let at = doc.annotation_text_start(first).unwrap();
+    let to = |n| Position::new(at.para, at.offset + n);
+    doc.format_chars(StoryId::Annotations, at, to(3), |c| c.rev = inserted);
+    doc.format_chars(StoryId::Annotations, to(3), to(8), |c| c.rev = deleted);
+    // ODT is left out: Quill writes no tracked changes to it.
+    for (name, (back, report)) in [
+        (
+            "docx",
+            super::docx::read::read_reported(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "rtf",
+            super::rtf::read::read_reported(&super::rtf::write(&doc)).unwrap(),
+        ),
+    ] {
+        let id = quill_core::notes::annotation_ids(&back.main.paras)[0];
+        assert_eq!(back.annotation_text(id), "Is right?", "{name}");
+        assert!(
+            !quill_core::tracking::any_changes(&back.annotations.paras),
+            "{name}"
+        );
+        assert!(
+            report.notes().contains(&super::report::COMMENT_CHANGES),
+            "{name}"
+        );
+    }
+}
+
+/// Files another program saved after opening the sample annotations
+/// (`annotated_document`) hold what it did. Run by hand with the paths in
+/// a file: QUILL_ANNOTATION_FILES=list cargo test -p quill-formats --
+/// --ignored annotation_files --nocapture
+#[test]
+#[ignore = "needs QUILL_ANNOTATION_FILES"]
+fn annotation_files_match_the_sample() {
+    let Ok(list) = std::env::var("QUILL_ANNOTATION_FILES") else {
+        return;
+    };
+    let want = annotation_facts(&annotated_document());
+    for path in std::fs::read_to_string(list).unwrap().lines() {
+        let bytes = std::fs::read(path).unwrap();
+        let back = match path.rsplit('.').next() {
+            Some("docx") => super::docx::read(&bytes),
+            Some("rtf") => super::rtf::read(&bytes),
+            Some("odt") => super::odt_read::read(&bytes),
+            _ => continue,
+        };
+        let Ok(back) = back else {
+            println!("UNREADABLE {path}");
+            continue;
+        };
+        let got = annotation_facts(&back);
+        if got == want {
+            println!("SAME {path}");
+        } else {
+            println!("DIFFERENT {path}");
+            for (w, g) in want.iter().zip(&got).filter(|(w, g)| w != g) {
+                println!("  want {w}\n  got  {g}");
+            }
+            if want.len() != got.len() {
+                println!("  count {} -> {}", want.len(), got.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn lists_survive_qwp() {
+    use quill_core::numbering::{LevelSuffix, ListRef};
+    let mut doc = text::from_plain_text("One\nTwo\nNested\nOther");
+    let numbering = &mut doc.styles.numbering;
+    let id = numbering.add_standard(false);
+    let dots = numbering.add_standard(true);
+    numbering.definitions[0].levels[1].suffix = LevelSuffix::Space;
+    numbering.definitions[0].levels[1].restart = Some(0);
+    numbering.definitions[0].name = "Outline".into();
+    let again = numbering.restart(id, 0, 5).unwrap();
+    for (i, r) in [(0, (id, 0)), (1, (id, 0)), (2, (again, 1)), (3, (dots, 0))] {
+        doc.main.paras[i].pap.list = Some(ListRef {
+            list: r.0,
+            level: r.1,
+        });
+    }
+    let back = super::native::read(&super::native::write(&doc, 0)).unwrap();
+    assert_eq!(back.styles.numbering, doc.styles.numbering);
+    let lists: Vec<_> = back.main.paras.iter().map(|p| p.pap.list).collect();
+    let want: Vec<_> = doc.main.paras.iter().map(|p| p.pap.list).collect();
+    assert_eq!(lists, want);
+}
+
+#[test]
+fn lists_survive_docx_as_lists() {
+    use quill_core::numbering::{LevelSuffix, ListRef, labels};
+    let mut doc = text::from_plain_text("One\nTwo\nNested\nAgain\nDot");
+    let numbering = &mut doc.styles.numbering;
+    let id = numbering.add_standard(false);
+    let dots = numbering.add_standard(true);
+    numbering.definitions[0].levels[1].suffix = LevelSuffix::Space;
+    let again = numbering.restart(id, 0, 7).unwrap();
+    for (i, (list, level)) in [(id, 0), (id, 0), (id, 1), (again, 0), (dots, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        let level_def = doc.styles.numbering.levels(list).unwrap()[level as usize].clone();
+        let p = &mut doc.main.paras[i];
+        p.pap.list = Some(ListRef { list, level });
+        p.pap.left = level_def.left;
+        p.pap.first = -level_def.hanging;
+    }
+    let shown = |d: &Document| -> Vec<Option<String>> {
+        labels(&d.styles.numbering, &d.main.paras)
+            .into_iter()
+            .map(|l| l.map(|l| l.text))
+            .collect()
+    };
+    let back = super::docx::read(&super::docx::write(&doc, 0)).unwrap();
+    assert_eq!(
+        shown(&back),
+        ["1.", "2.", "a.", "7.", "\u{2022}"].map(|s| Some(s.to_string()))
+    );
+    // The text is the text: no number typed into it.
+    assert_eq!(back.main.paras[0].text, "One");
+    for (a, b) in doc.main.paras.iter().zip(&back.main.paras) {
+        assert_eq!(a.pap.list, b.pap.list);
+        assert_eq!((a.pap.left, a.pap.first), (b.pap.left, b.pap.first));
+    }
+    assert_eq!(
+        back.styles.numbering.definitions[0].levels,
+        doc.styles.numbering.definitions[0].levels
+    );
+    assert_eq!(back.styles.numbering.lists, doc.styles.numbering.lists);
+}
+
+/// Quill's list numbers match Word's own, as Word's Save As Plain Text
+/// writes them (a number, or "*" for a bullet, then a space, then the
+/// text). Run by hand with pairs of paths, a .docx and Word's .txt of it,
+/// one pair a line, tab between, in the file QUILL_LIST_PAIRS names:
+/// QUILL_LIST_PAIRS=list cargo test -p quill-formats -- --ignored word_list_numbers --nocapture
+#[test]
+#[ignore = "needs QUILL_LIST_PAIRS"]
+fn word_list_numbers() {
+    use quill_core::para::Mark;
+    let Ok(list) = std::env::var("QUILL_LIST_PAIRS") else {
+        return;
+    };
+    let (mut files, mut same, mut checked, mut wrong) = (0, 0, 0, 0);
+    for line in std::fs::read_to_string(list).unwrap().lines() {
+        let Some((docx, txt)) = line.split_once('\t') else {
+            continue;
+        };
+        let (Ok(bytes), Ok(word)) = (std::fs::read(docx), std::fs::read(txt)) else {
+            continue;
+        };
+        let Ok(doc) = super::docx::read(&bytes) else {
+            continue;
+        };
+        files += 1;
+        let word = String::from_utf8_lossy(&word).replace("\r\n", "\r");
+        let word: Vec<&str> = word.split(['\r', '\n']).collect();
+        let labels = quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras);
+        let mut misses = Vec::new();
+        let mut at: usize = 0;
+        for (p, label) in doc.main.paras.iter().zip(&labels) {
+            if p.mark == Mark::RowEnd {
+                continue;
+            }
+            let Some(label) = label else {
+                at += 1;
+                continue;
+            };
+            let bullet = label.text.chars().all(|c| !c.is_alphanumeric());
+            let want = if bullet {
+                "*".to_string()
+            } else {
+                label.text.clone()
+            };
+            // Word's plain text writes what it cannot encode as "?" (or
+            // U+FFFD), labels and text alike, so lines are found by the
+            // plain ASCII words of their text, and a paragraph with too
+            // few of them is not checked.
+            let text: String = p
+                .text
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+                .take(30)
+                .collect();
+            let text = text.trim();
+            if text.len() < 6 {
+                at += 1;
+                continue;
+            }
+            let fits = |k: &usize| {
+                let ascii: String = word[*k]
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+                    .collect();
+                ascii.contains(text)
+            };
+            let found = (at..(at + 8).min(word.len()))
+                .find(fits)
+                .or_else(|| (at.saturating_sub(3)..at.min(word.len())).find(fits));
+            checked += 1;
+            let unencoded = bullet || !want.is_ascii();
+            match found {
+                Some(k)
+                    if word[k].starts_with(&format!("{want} "))
+                        || word[k].starts_with(&format!("{want}\t"))
+                        || (unencoded
+                            && (word[k].starts_with('?') || word[k].starts_with('\u{FFFD}'))) => {}
+                Some(k) => misses.push(format!("    quill {want:?}  word {:?}", word[k])),
+                None => misses.push(format!("    quill {want:?}  no line for {text:?}")),
+            }
+            at = found.map_or(at + 1, |k| k + 1);
+        }
+        if misses.is_empty() {
+            same += 1;
+        } else {
+            wrong += misses.len();
+            println!("DIFFERENT {docx}");
+            for m in misses.iter().take(5) {
+                println!("{m}");
+            }
+        }
+    }
+    println!(
+        "files {files}, all numbers the same in {same}; {checked} numbers checked, {wrong} differ"
+    );
+}
+
+#[test]
+fn formats_without_lists_get_the_numbers_as_text() {
+    use quill_core::numbering::ListRef;
+    let mut doc = text::from_plain_text("One\nTwo");
+    let id = doc.styles.numbering.add_standard(false);
+    for p in &mut doc.main.paras {
+        p.pap.list = Some(ListRef { list: id, level: 0 });
+    }
+    // RTF, ODT, HTML and Markdown keep lists as lists (see their tests).
+    let plain = quill_core::text::to_plain_text(&doc.with_list_numbers_as_text(), "\n");
+    assert_eq!(plain.trim_end(), "1.\tOne\n2.\tTwo");
+    // The document itself keeps its list.
+    assert!(doc.main.paras[0].pap.list.is_some());
+    assert_eq!(doc.main.paras[0].text, "One");
+}
+
+#[test]
+fn automatic_spacing_survives_docx_rtf_and_qwp() {
+    let mut doc = text::from_plain_text("Auto\nChanged\nSet");
+    doc.format_paras(StoryId::Main, 0, 1, |p| {
+        p.set_auto_before(true);
+        p.set_auto_after(true);
+    });
+    // Spacing changed after it was automatic is a set value from then on.
+    doc.format_paras(StoryId::Main, 1, 1, |p| p.before = 120);
+    doc.format_paras(StoryId::Main, 2, 2, |p| {
+        p.before = quill_core::props::AUTO_SPACING
+    });
+    let spacing = |d: &Document| -> Vec<_> {
+        d.main
+            .paras
+            .iter()
+            .map(|p| (p.pap.before, p.pap.auto_before(), p.pap.auto_after()))
+            .collect()
+    };
+    let expected = [(280, true, true), (120, false, true), (280, false, false)];
+    assert_eq!(spacing(&doc), expected);
+    let docx = super::docx::read(&super::docx::write(&doc, 0)).unwrap();
+    let rtf = super::rtf::read(&super::rtf::write(&doc)).unwrap();
+    let qwp = native::read(&native::write(&doc, 0)).unwrap();
+    for (format, back) in [("docx", docx), ("rtf", rtf), ("qwp", qwp)] {
+        assert_eq!(spacing(&back), expected, "{format}");
+    }
+    // Word writes the value after \sbauto, which must not end it.
+    let rtf = br"{\rtf1\ansi\pard\sbauto1\sb100\saauto1\sa100 One\par}";
+    let doc = super::rtf::read(rtf).unwrap();
+    assert!(doc.main.paras[0].pap.auto_before() && doc.main.paras[0].pap.auto_after());
+}
+
+/// A document with two sources, a citation of each, and a bibliography.
+fn cited_document() -> Document {
+    use quill_core::sources::{
+        BibliographyOptions, Citation, CitationEntry, Name, Source, SourceKind,
+    };
+    let mut doc = quill_core::text::from_plain_text("As shown ");
+    doc.add_source(Source {
+        tag: "smith20".into(),
+        kind: SourceKind::JournalArticle,
+        authors: vec![
+            Name::Person {
+                last: "Smith".into(),
+                first: "Jane".into(),
+                middle: "Ann".into(),
+            },
+            Name::Org("Acme Labs".into()),
+        ],
+        editors: vec![Name::person("Park", "Sam")],
+        title: "On writing".into(),
+        container: "Journal of Prose".into(),
+        volume: "12".into(),
+        issue: "3".into(),
+        pages: "45-67".into(),
+        year: "2020".into(),
+        doi: "10.1000/xyz".into(),
+        ..Source::default()
+    })
+    .unwrap();
+    doc.add_source(Source {
+        authors: vec![Name::person("Zed", "Al")],
+        title: "Home page".into(),
+        ..Source::new("zed", SourceKind::Website)
+    })
+    .unwrap();
+    let chp = doc.main.paras[0].chp_at(0);
+    let mut entry = CitationEntry::new("smith20");
+    entry.pages = "5".into();
+    entry.prefix = "see".into();
+    entry.no_title = true;
+    doc.insert_citation(
+        quill_core::Position::new(0, 9),
+        chp,
+        Citation {
+            entries: vec![entry, CitationEntry::new("zed")],
+        },
+    )
+    .unwrap();
+    doc.make_bibliography(BibliographyOptions {
+        title: "Works".into(),
+        cited_only: false,
+    });
+    doc
+}
+
+#[test]
+fn sources_citations_and_bibliography_survive_a_qwp_round_trip() {
+    let doc = cited_document();
+    let back = native::read(&native::write(&doc, 0)).unwrap();
+    assert_eq!(native_loss(&doc, &back), None);
+    assert_eq!(back.sources, doc.sources);
+    assert_eq!(back.citations, doc.citations);
+    assert_eq!(back.props.bibliography, doc.props.bibliography);
+    assert_eq!(back.citation_labels(), doc.citation_labels());
+    assert!(back.existing_bibliography().is_some());
+}
+
+#[test]
+fn a_qwp_does_not_keep_citations_no_text_names() {
+    let mut doc = cited_document();
+    let id = doc.citation_ids()[0];
+    let n = doc.main.paras[0]
+        .text
+        .find(quill_core::para::chars::CITATION)
+        .unwrap();
+    doc.delete(
+        quill_core::StoryId::Main,
+        quill_core::Position::new(0, n),
+        quill_core::Position::new(0, n + quill_core::para::chars::CITATION.len_utf8()),
+    );
+    assert!(doc.citation(id).is_some(), "kept in memory for Undo");
+    let back = native::read(&native::write(&doc, 0)).unwrap();
+    assert!(back.citations.is_empty());
+    assert_eq!(native_loss(&doc, &back), None);
+}
+
+#[test]
+fn a_damaged_or_oversized_source_list_is_repaired() {
+    use quill_core::limits::*;
+    use quill_core::sources::{Source, SourceKind};
+    let mut doc = Document::new();
+    doc.sources = (0..MAX_SOURCES + 10)
+        .map(|i| Source::new(&format!("s{i}"), SourceKind::Misc))
+        .collect();
+    doc.sources[3].title = "x".repeat(MAX_SOURCE_FIELD * 2);
+    let back = native::read(&native::write(&doc, 0)).unwrap();
+    assert_eq!(back.sources.len(), MAX_SOURCES);
+    assert_eq!(back.sources[3].title.chars().count(), MAX_SOURCE_FIELD);
+}
+
+#[test]
+fn other_formats_save_the_text_a_citation_shows() {
+    let dir = std::env::temp_dir().join(format!("quill-cite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = cited_document();
+    let shown = doc.citation_labels().into_values().next().unwrap();
+    assert!(shown.starts_with("(see Smith"), "{shown}");
+    for (name, format) in [
+        ("a.rtf", Format::Rtf),
+        ("a.html", Format::Html),
+        ("a.md", Format::Markdown),
+        ("a.txt", Format::Text),
+    ] {
+        let path = dir.join(name);
+        save(&doc, &path, format).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let back = load(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let text = quill_core::text::to_plain_text(&back, "\n");
+        assert!(
+            text.contains("As shown (see Smith"),
+            "{name} lost the citation: {text:?}"
+        );
+        assert!(
+            !text.contains(quill_core::para::chars::CITATION),
+            "{name} wrote the citation mark"
+        );
+        assert!(text.contains("Works"), "{name} lost the bibliography");
+    }
+    // .odt does too.
+    let path = dir.join("a.odt");
+    save(&doc, &path, Format::Odt).unwrap();
+    let back = load(&path).unwrap();
+    assert!(back.has_citations());
+    // .docx keeps the citation as one, with the same text.
+    let path = dir.join("a.docx");
+    save(&doc, &path, Format::Docx).unwrap();
+    let back = load(&path).unwrap();
+    assert!(back.has_citations());
+    assert!(
+        back.citation_labels()
+            .into_values()
+            .next()
+            .unwrap()
+            .starts_with("(see Smith")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn docx_part(bytes: &[u8], name: &str) -> Option<String> {
+    let z = crate::zip::Archive::open(bytes).unwrap();
+    z.read(name)
+        .unwrap()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+#[test]
+fn docx_keeps_sources_citations_and_the_bibliography() {
+    let doc = cited_document();
+    let bytes = docx::write(&doc, 0);
+    // The parts Word looks for.
+    let item = docx_part(&bytes, "customXml/item1.xml").expect("sources part");
+    assert!(item.contains("<b:Tag>smith20</b:Tag>") && item.contains("StyleName=\"APA\""));
+    assert!(docx_part(&bytes, "customXml/itemProps1.xml").is_some());
+    assert!(docx_part(&bytes, "customXml/_rels/item1.xml.rels").is_some());
+    let types = docx_part(&bytes, "[Content_Types].xml").unwrap();
+    assert!(types.contains("/customXml/itemProps1.xml"));
+    let rels = docx_part(&bytes, "word/_rels/document.xml.rels").unwrap();
+    assert!(rels.contains("relationships/customXml\" Target=\"../customXml/item1.xml\""));
+    let body = docx_part(&bytes, "word/document.xml").unwrap();
+    assert!(body.contains("<w:citation/>"));
+    assert!(body.contains("CITATION smith20 \\p 5 \\f see \\t \\m zed \\l 1033"));
+    assert!(body.contains("<w:bibliography/>") && body.contains("BIBLIOGRAPHY"));
+    assert!(body.contains(r#"<w:docPartGallery w:val="Bibliographies"/>"#));
+
+    let back = docx::read(&bytes).unwrap();
+    // Word's name lists hold people only, so an organization listed among
+    // people comes back as a name with only a family name, which every
+    // style shows the same way.
+    let mut expected = doc.sources.clone();
+    for s in &mut expected {
+        for n in &mut s.authors {
+            if let quill_core::sources::Name::Org(o) = n {
+                *n = quill_core::sources::Name::person(o, "");
+            }
+        }
+    }
+    assert_eq!(back.sources, expected);
+    assert_eq!(back.props.citation_style, doc.props.citation_style);
+    assert_eq!(back.props.bibliography, doc.props.bibliography);
+    let ids = |d: &Document| d.citation_ids();
+    assert_eq!(ids(&back).len(), 1);
+    assert_eq!(
+        back.citation(ids(&back)[0]),
+        doc.citation(ids(&doc)[0]),
+        "the pages, prefix, no-title flag and second source"
+    );
+    assert_eq!(
+        back.citation_labels().into_values().collect::<Vec<_>>(),
+        doc.citation_labels().into_values().collect::<Vec<_>>()
+    );
+    // The bibliography is still one Quill can make again, and the text of
+    // the document is the same.
+    assert_eq!(back.existing_bibliography(), doc.existing_bibliography());
+    let text = |d: &Document| {
+        d.main
+            .paras
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(text(&back), text(&doc));
+    // And writing it again gives the same file.
+    let again = docx::write(&back, 0);
+    for part in [
+        "word/document.xml",
+        "customXml/item1.xml",
+        "word/styles.xml",
+        "[Content_Types].xml",
+        "word/_rels/document.xml.rels",
+    ] {
+        assert_eq!(
+            docx_part(&again, part),
+            docx_part(&bytes, part),
+            "{part} differs after a round trip"
+        );
+    }
+}
+
+#[test]
+fn docx_without_sources_has_no_sources_part() {
+    let doc = quill_core::text::from_plain_text("Plain");
+    let bytes = docx::write(&doc, 0);
+    assert!(docx_part(&bytes, "customXml/item1.xml").is_none());
+    assert!(
+        !docx_part(&bytes, "[Content_Types].xml")
+            .unwrap()
+            .contains("customXml")
+    );
+}
+
+#[test]
+fn a_citation_whose_source_is_gone_is_saved_as_its_text() {
+    let mut doc = cited_document();
+    doc.remove_source("smith20");
+    doc.remove_source("zed");
+    let bytes = docx::write(&doc, 0);
+    let body = docx_part(&bytes, "word/document.xml").unwrap();
+    assert!(!body.contains("CITATION"), "no field for a missing source");
+    assert!(docx_part(&bytes, "customXml/item1.xml").is_none());
+    let back = docx::read(&bytes).unwrap();
+    let text = quill_core::text::to_plain_text(&back, "\n");
+    assert!(
+        text.contains("(smith20?; zed?)") || text.contains("smith20?"),
+        "{text}"
+    );
+}
+
+/// A body as Word wrote it: a citation, then a bibliography with Word's own
+/// APA 6 text, and Word's sources part.
+fn word_bibliography_file(style: &str) -> Vec<u8> {
+    let sources = format!(
+        r#"<b:Sources SelectedStyle="\{style}.XSL" StyleName="{style}" Version="6" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"><b:Source><b:Tag>Kra06</b:Tag><b:SourceType>Book</b:SourceType><b:Guid>{{631296E5-9735-4131-8E10-4ADCD634B588}}</b:Guid><b:Author><b:Author><b:NameList><b:Person><b:Last>Kramer</b:Last><b:First>James</b:First><b:Middle>D</b:Middle></b:Person><b:Person><b:Last>Chen</b:Last><b:First>Jackey</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>How to Write Bibliographies</b:Title><b:Year>2006</b:Year><b:City>Chicago</b:City><b:Publisher>Adventure Works Press</b:Publisher><b:RefOrder>1</b:RefOrder></b:Source><b:Source><b:Tag>Joh95</b:Tag><b:SourceType>Report</b:SourceType><b:Title>Suburbs</b:Title><b:Year>1995</b:Year><b:City>Paris</b:City><b:Publisher>McNose</b:Publisher><b:Author><b:Author><b:NameList><b:Person><b:Last>John</b:Last><b:First>Billie</b:First></b:Person></b:NameList></b:Author></b:Author><b:RefOrder>2</b:RefOrder></b:Source></b:Sources>"#
+    );
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t xml:space="preserve">The research </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="-1742860930"/><w:citation/></w:sdtPr><w:sdtEndPr/><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION Kra06 \p 12 \l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:noProof/></w:rPr><w:t>(Word's own text)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="5"/><w:citation/></w:sdtPr><w:sdtEndPr/><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION Nope99 \l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Nobody, 1999)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><w:r><w:t>.</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="-1310472653"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Bibliography</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="111145805"/><w:bibliography/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> BIBLIOGRAPHY </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t xml:space="preserve">John, B. (1995). </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Suburbs.</w:t></w:r><w:r><w:t xml:space="preserve"> Paris: McNose.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr><w:r><w:t>Kramer, J. D., &amp; Chen, J. (2006). How to Write Bibliographies. Chicago: Adventure Works Press.</w:t></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt><w:p/></w:body></w:document>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Bibliography"><w:name w:val="Bibliography"/><w:basedOn w:val="Normal"/></w:style></w:styles>"#;
+    let mut z = crate::zip::Writer::new(0);
+    z.add("word/document.xml", body.as_bytes());
+    z.add("word/styles.xml", styles.as_bytes());
+    z.add("customXml/item1.xml", sources.as_bytes());
+    z.finish()
+}
+
+#[test]
+fn a_word_bibliography_becomes_live_and_keeps_word_s_text_until_updated() {
+    let doc = docx::read(&word_bibliography_file("APA")).unwrap();
+    assert_eq!(doc.sources.len(), 2);
+    assert_eq!(doc.sources[0].kind, quill_core::sources::SourceKind::Book);
+    // The citation whose source is there is a citation, and the page is kept.
+    let ids = doc.citation_ids();
+    assert_eq!(ids.len(), 1);
+    let c = doc.citation(ids[0]).unwrap();
+    assert_eq!(
+        (c.entries[0].tag.as_str(), c.entries[0].pages.as_str()),
+        ("Kra06", "12")
+    );
+    assert_eq!(
+        doc.citation_labels()[&ids[0]],
+        "(Kramer & Chen, 2006, p. 12)"
+    );
+    let text = quill_core::text::to_plain_text(&doc, "\n");
+    // The one naming a source that is not there keeps Word's text.
+    assert!(text.contains("(Nobody, 1999)"), "{text}");
+    assert!(!text.contains("Word's own text"), "{text}");
+    // The bibliography is Word's, untouched, but can be updated.
+    assert!(text.contains("Paris: McNose."), "{text}");
+    let o = doc.props.bibliography.clone().unwrap();
+    assert_eq!((o.title.as_str(), o.cited_only), ("Bibliography", false));
+    let range = doc.existing_bibliography().expect("a bibliography");
+    assert_eq!(doc.main.paras[range.start].text, "Bibliography");
+    assert_eq!(range.len(), 3, "the heading and two entries");
+    let mut doc = doc;
+    assert!(doc.update_bibliography().is_some());
+    let text = quill_core::text::to_plain_text(&doc, "\n");
+    assert!(text.contains("John, B. (1995). Suburbs. McNose."), "{text}");
+    assert_eq!(text.matches("Bibliography").count(), 1, "one heading");
+}
+
+#[test]
+fn another_citation_style_is_left_as_word_stored_it() {
+    let doc = docx::read(&word_bibliography_file("ISO690")).unwrap();
+    assert!(doc.sources.is_empty());
+    assert!(!doc.has_citations());
+    let text = quill_core::text::to_plain_text(&doc, "\n");
+    assert!(text.contains("(Word's own text)"), "{text}");
+    assert!(doc.props.bibliography.is_none());
+}
+
+#[test]
+fn odt_keeps_citations_their_sources_and_the_bibliography() {
+    let doc = cited_document();
+    let bytes = odt::write(&doc, 0);
+    let content = {
+        let z = crate::zip::Archive::open(&bytes).unwrap();
+        String::from_utf8(z.read("content.xml").unwrap().unwrap()).unwrap()
+    };
+    assert!(content.contains("<text:bibliography-mark"));
+    assert!(content.contains(r#"text:identifier="smith20""#));
+    assert!(content.contains(r#"text:bibliography-type="article""#));
+    assert!(content.contains(r#"qref:cite-pages="5""#));
+    assert!(content.contains("<text:bibliography "));
+    assert!(content.contains("<text:index-title "));
+
+    let back = odt_read::read(&bytes).unwrap();
+    // Every source here is cited, so every one is in the file.
+    assert_eq!(back.sources, doc.sources);
+    let ids = |d: &Document| d.citation_ids();
+    assert_eq!(ids(&back).len(), 1);
+    assert_eq!(
+        back.citation(ids(&back)[0]),
+        doc.citation(ids(&doc)[0]),
+        "the pages, prefix, no-title flag and second source"
+    );
+    assert_eq!(
+        back.citation_labels().into_values().collect::<Vec<_>>(),
+        doc.citation_labels().into_values().collect::<Vec<_>>()
+    );
+    assert_eq!(back.props.bibliography, doc.props.bibliography);
+    assert_eq!(back.existing_bibliography(), doc.existing_bibliography());
+    let text = |d: &Document| {
+        d.main
+            .paras
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(text(&back), text(&doc));
+    assert_eq!(odt::write(&back, 0), bytes);
+}
+
+#[test]
+fn an_odt_drops_sources_nothing_cites_as_libreoffice_has_no_list_for_them() {
+    let mut doc = cited_document();
+    doc.add_source(quill_core::sources::Source::new(
+        "unused",
+        quill_core::sources::SourceKind::Misc,
+    ))
+    .unwrap();
+    let back = odt_read::read(&odt::write(&doc, 0)).unwrap();
+    assert!(back.source("unused").is_none());
+    assert!(back.source("smith20").is_some());
+}
+
+/// A body as LibreOffice writes one: a mark showing its identifier, and a
+/// bibliography index with its own templates and title.
+fn libreoffice_bibliography_file() -> Vec<u8> {
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Seen in <text:bibliography-mark text:identifier="ABC" text:bibliography-type="article" text:author="Author1" text:title="Title1" text:year="2017">[ABC]</text:bibliography-mark> and <text:bibliography-mark text:title="No identifier">[?]</text:bibliography-mark> and again <text:bibliography-mark text:identifier="ABC" text:bibliography-type="article" text:author="Author1" text:title="Title1" text:year="2017">[ABC]</text:bibliography-mark>.</text:p><text:bibliography text:name="Bibliography1"><text:bibliography-source><text:index-title-template text:style-name="Bibliography_20_Heading">Bibliography</text:index-title-template><text:bibliography-entry-template text:bibliography-type="article" text:style-name="Bibliography_20_1"><text:index-entry-bibliography text:bibliography-data-field="identifier"/></text:bibliography-entry-template></text:bibliography-source><text:index-body><text:index-title text:name="Bibliography1_Head"><text:p text:style-name="Bibliography_20_Heading">Bibliography</text:p></text:index-title><text:p text:style-name="Bibliography_20_1">[ABC] Author1, Title1, 2017</text:p></text:index-body></text:bibliography><text:p>After.</text:p></office:text></office:body></office:document-content>"#;
+    let mut z = crate::zip::Writer::new(0);
+    z.add("content.xml", content.as_bytes());
+    z.finish()
+}
+
+#[test]
+fn a_libreoffice_bibliography_becomes_live_and_can_be_updated() {
+    let mut doc = odt_read::read(&libreoffice_bibliography_file()).unwrap();
+    assert_eq!(doc.sources.len(), 1, "the same identifier is one source");
+    let ids = doc.citation_ids();
+    assert_eq!(ids.len(), 2, "the mark with no identifier is not one");
+    let labels = doc.citation_labels();
+    assert_eq!(labels[&ids[0]], "(Author1, 2017)");
+    let text = quill_core::text::to_plain_text(&doc, "\n");
+    // The mark with no identifier keeps the text it shows.
+    assert!(text.contains("[?]"), "{text}");
+    assert!(text.contains("[ABC] Author1, Title1, 2017"), "{text}");
+    let o = doc.props.bibliography.clone().unwrap();
+    assert_eq!((o.title.as_str(), o.cited_only), ("Bibliography", true));
+    let range = doc.existing_bibliography().unwrap();
+    assert_eq!(range.len(), 2);
+    assert!(doc.update_bibliography().is_some());
+    let text = quill_core::text::to_plain_text(&doc, "\n");
+    assert!(text.contains("Author1. (2017). Title1."), "{text}");
+    assert!(text.contains("After."), "text after it stays");
+    assert_eq!(text.matches("Bibliography").count(), 1);
+}
+
+#[test]
+fn reference_files_are_imported_by_content_and_sources_exported() {
+    let dir = std::env::temp_dir().join(format!("quill-refs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // BibTeX with a wrong extension, RIS with a .txt one, and RIS by extension.
+    let bib = dir.join("a.txt");
+    std::fs::write(
+        &bib,
+        "@book{k1, author={Smith, Jane}, title={One}, year={2020}}",
+    )
+    .unwrap();
+    let got = import_sources(&bib).unwrap();
+    assert_eq!(got.sources.len(), 1);
+    let ris = dir.join("b.txt");
+    std::fs::write(&ris, "TY  - BOOK\nAU  - Lee, Bo\nTI  - Two\nER  -\n").unwrap();
+    assert_eq!(import_sources(&ris).unwrap().sources[0].title, "Two");
+    let empty = dir.join("c.bib");
+    std::fs::write(&empty, "nothing here").unwrap();
+    assert!(
+        import_sources(&empty)
+            .unwrap_err()
+            .contains("no BibTeX or RIS")
+    );
+    assert!(import_sources(&dir.join("missing.bib")).is_err());
+    // Export, and read it back.
+    let out = dir.join("out.bib");
+    save_bibtex(&cited_document().sources, &out).unwrap();
+    let back = import_sources(&out).unwrap();
+    assert_eq!(back.skipped, 0);
+    assert_eq!(back.sources.len(), 2);
+    assert_eq!(back.sources[0].tag, "smith20");
+    assert_eq!(back.sources[0].container, "Journal of Prose");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_word_file_in_mla_reads_as_mla_and_every_style_survives_docx_odt_and_qwp() {
+    let doc = docx::read(&word_bibliography_file("MLA")).unwrap();
+    assert_eq!(
+        doc.props.citation_style,
+        quill_core::bibstyle::BibStyle::Mla
+    );
+    let ids = doc.citation_ids();
+    assert_eq!(doc.citation_labels()[&ids[0]], "(Kramer and Chen 12)");
+    for style in quill_core::bibstyle::BibStyle::ALL {
+        let mut doc = cited_document();
+        doc.props.citation_style = style;
+        doc.update_bibliography();
+        let shown = doc.citation_labels();
+        for (name, back) in [
+            ("docx", docx::read(&docx::write(&doc, 0)).unwrap()),
+            ("odt", odt_read::read(&odt::write(&doc, 0)).unwrap()),
+            ("qwp", native::read(&native::write(&doc, 0)).unwrap()),
+        ] {
+            assert_eq!(back.props.citation_style, style, "{name} {style:?}");
+            assert_eq!(
+                back.citation_labels().into_values().collect::<Vec<_>>(),
+                shown.clone().into_values().collect::<Vec<_>>(),
+                "{name} {style:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_qwp_keeps_lists_and_citations_together() {
+    // Lists and citations came from two lines of work that each took the
+    // same .qwp tags at first; a document with both must read back whole.
+    let mut doc = cited_document();
+    let chp = doc.main.paras[0].chp_at(0);
+    let pap = doc.main.paras[0].pap.clone();
+    let list = doc.styles.numbering.add_standard(false);
+    let mut item = quill_core::para::Paragraph::with_text("Item", chp, pap);
+    item.pap.list = Some(quill_core::numbering::ListRef { list, level: 0 });
+    doc.main.paras.insert(0, item);
+    let back = native::read(&native::write(&doc, 0)).unwrap();
+    assert_eq!(native_loss(&doc, &back), None);
+    assert_eq!(back.main.paras[0].pap.list, doc.main.paras[0].pap.list);
+    assert_eq!(back.styles.numbering, doc.styles.numbering);
+    assert_eq!(back.sources, doc.sources);
+    assert_eq!(back.citations, doc.citations);
 }

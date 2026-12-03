@@ -1,8 +1,18 @@
 //! Pagination, section geometry, headers, footers, and layout invalidation.
 
+use super::drawing::{Painter, draw_border_box, paint_paragraph};
 use super::sections::PageSections;
-use super::*;
+use super::{
+    Block, DocView, MAIN, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT, comment_cards, drawing,
+    fields, next_generation, notes,
+};
+use quill_core::document::StoryId;
+use quill_core::para::{Mark, Paragraph, chars};
+use quill_core::props::Align;
 use quill_core::props::Twips;
+use quill_core::table;
+use quill_layout::paginate::Keeps;
+use quill_layout::{Fonts, Joins, LayoutOptions, ParaLayout, layout_paragraph_joined, paginate};
 
 /// What a header or footer layout depends on besides its text and page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +42,9 @@ impl DocView {
             },
             show_marks: self.show_marks && !self.printing,
             show_changes: self.show_changes,
-            note_labels: self.note_labels.clone(),
-            annotation_labels: self.annotation_labels.clone(),
+            note_labels: self.story_layout.note_labels.clone(),
+            annotation_labels: self.story_layout.annotation_labels.clone(),
+            citation_labels: self.citation_labels.clone(),
             objects: std::sync::Arc::new(
                 self.doc
                     .objects
@@ -117,39 +128,70 @@ impl DocView {
         }
     }
 
+    /// Count the lists again and lay out the paragraphs whose number or
+    /// bullet changed: adding an item renumbers the ones after it.
+    pub(super) fn update_list_labels(&mut self) {
+        let paras = &self.doc.main.paras;
+        let labels = if self.doc.styles.numbering.lists.is_empty() {
+            vec![None; paras.len()]
+        } else {
+            quill_core::numbering::labels(&self.doc.styles.numbering, paras)
+        };
+        for (i, label) in labels.iter().enumerate() {
+            if self.list_labels.get(i) != Some(label)
+                && let Some(slot) = self.layout_cache.layouts.get_mut(i)
+            {
+                *slot = None;
+            }
+        }
+        self.list_labels = labels;
+    }
+
+    /// Paragraph `i`'s list number or bullet.
+    pub(super) fn list_label(&self, i: usize) -> Option<quill_core::numbering::ListLabel> {
+        self.list_labels.get(i).cloned().flatten()
+    }
+
     pub(super) fn layout_pass(&mut self, fonts: &mut Fonts) {
         let n = self.doc.main.paras.len();
         let mut main_changed = false;
         for ch in self.doc.take_changes() {
             if ch.story == StoryId::Notes {
-                self.notes_dirty = true;
+                self.story_layout.notes_dirty = true;
                 continue;
             }
             if ch.story != MAIN {
-                self.hf_dirty = true;
+                self.story_layout.hf_dirty = true;
                 continue;
             }
             main_changed = true;
             // Paragraph indices and spelling ranges may have changed. Reuse word
             // verdicts, but never paint ranges from before an edit or Undo.
             self.spelling.invalidate();
-            let end = (ch.first + ch.removed).min(self.layouts.len());
-            let first = ch.first.min(self.layouts.len());
-            self.layouts
+            let end = (ch.first + ch.removed).min(self.layout_cache.layouts.len());
+            let first = ch.first.min(self.layout_cache.layouts.len());
+            self.layout_cache
+                .layouts
                 .splice(first..end, std::iter::repeat_n(None, ch.inserted));
-            let cend = end.min(self.collapsed.len());
+            let cend = end.min(self.outline_state.collapsed.len());
             let cfirst = first.min(cend);
-            self.collapsed
+            self.outline_state
+                .collapsed
                 .splice(cfirst..cend, std::iter::repeat_n(false, ch.inserted));
-            let wend = end.min(self.wraps.len());
+            let wend = end.min(self.pagination.wraps.len());
             let wfirst = first.min(wend);
-            self.wraps
+            self.pagination
+                .wraps
                 .splice(wfirst..wend, std::iter::repeat_n(Vec::new(), ch.inserted));
+            let lend = end.min(self.list_labels.len());
+            let lfirst = first.min(lend);
+            self.list_labels
+                .splice(lfirst..lend, std::iter::repeat_n(None, ch.inserted));
             // Neighbors may join or leave a border box with the change.
             if first > 0 {
-                self.layouts[first - 1] = None;
+                self.layout_cache.layouts[first - 1] = None;
             }
-            if let Some(next) = self.layouts.get_mut(first + ch.inserted) {
+            if let Some(next) = self.layout_cache.layouts.get_mut(first + ch.inserted) {
                 *next = None;
             }
         }
@@ -157,36 +199,38 @@ impl DocView {
             self.status_count = quill_core::text::word_count(&self.doc);
             self.text_generation = next_generation();
         }
-        self.collapsed.resize(n, false);
-        if let Some((first, flags)) = self.collapse_after.take() {
+        self.outline_state.collapsed.resize(n, false);
+        if let Some((first, flags)) = self.outline_state.collapse_after.take() {
             for (k, f) in flags.into_iter().enumerate() {
-                if let Some(slot) = self.collapsed.get_mut(first + k) {
+                if let Some(slot) = self.outline_state.collapsed.get_mut(first + k) {
                     *slot = f;
                 }
             }
         }
         self.scroll_sideways(0.0);
         self.update_note_labels();
+        self.update_list_labels();
         let opts = self.options();
-        if self.layouts.len() != n
-            || (opts.width - self.laid_out_width).abs() > 0.01
-            || opts.show_hidden != self.laid_out_hidden
-            || opts.show_changes != self.laid_out_changes
+        if self.layout_cache.layouts.len() != n
+            || (opts.width - self.layout_cache.laid_out_width).abs() > 0.01
+            || opts.show_hidden != self.layout_cache.laid_out_hidden
+            || opts.show_changes != self.layout_cache.laid_out_changes
         {
-            self.layouts.clear();
-            self.layouts.resize(n, None);
-            self.wraps.clear();
-            self.laid_out_width = opts.width;
-            self.laid_out_hidden = opts.show_hidden;
-            self.laid_out_changes = opts.show_changes;
+            self.layout_cache.layouts.clear();
+            self.layout_cache.layouts.resize(n, None);
+            self.pagination.wraps.clear();
+            self.layout_cache.laid_out_width = opts.width;
+            self.layout_cache.laid_out_hidden = opts.show_hidden;
+            self.layout_cache.laid_out_changes = opts.show_changes;
             self.text_generation = next_generation();
         }
         let fonts_table = self.doc.fonts.clone();
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
-        let mut changed = self.tops.len() != n + 1 || std::mem::take(&mut self.outline_dirty);
+        let mut changed = self.layout_cache.tops.len() != n + 1
+            || std::mem::take(&mut self.outline_state.outline_dirty);
         let secs = self.section_list();
-        if secs != self.secs {
-            self.secs = secs;
+        if secs != self.pagination.secs {
+            self.pagination.secs = secs;
             changed = true;
         }
         // Paragraphs are as wide as their section's columns, and cells
@@ -237,30 +281,30 @@ impl DocView {
                 }
             }
         }
-        self.widths.resize(n, 0.0);
+        self.layout_cache.widths.resize(n, 0.0);
         for (i, &w) in want.iter().enumerate() {
-            let stale = match &self.layouts[i] {
-                Some(_) => (self.widths[i] - w).abs() > 0.01,
+            let stale = match &self.layout_cache.layouts[i] {
+                Some(_) => (self.layout_cache.widths[i] - w).abs() > 0.01,
                 None => true,
             };
             if stale {
-                self.widths[i] = w;
+                self.layout_cache.widths[i] = w;
                 let mut l = self.layout_one(i, fonts, &opts, &name);
                 if self.strip_now(i) {
                     l.strip();
                 }
-                self.layouts[i] = Some(l);
+                self.layout_cache.layouts[i] = Some(l);
                 changed = true;
             }
         }
-        self.wraps.resize(n, Vec::new());
-        if self.notes_dirty {
+        self.pagination.wraps.resize(n, Vec::new());
+        if self.story_layout.notes_dirty {
             self.layout_notes(fonts, &opts);
             changed = true;
         }
         if changed
-            || self.frames_on() != self.placed_frames_on
-            || self.page_view != self.placed_page_view
+            || self.frames_on() != self.pagination.placed_frames_on
+            || self.page_view != self.layout_cache.placed_page_view
         {
             self.place_and_wrap(fonts, &opts);
             self.repaginate();
@@ -272,7 +316,7 @@ impl DocView {
             }
         } else {
             let p = &self.doc.props;
-            if self.laid_out_page != (p.page_height, p.margin_top, p.margin_bottom) {
+            if self.pagination.laid_out_page != (p.page_height, p.margin_top, p.margin_bottom) {
                 self.repaginate();
                 self.toc_stale = true;
             }
@@ -284,15 +328,15 @@ impl DocView {
         self.layout_headers(fonts, &opts);
         for _ in 0..4 {
             let wanted = self.wanted_page_body_extra();
-            let same = wanted.len() == self.page_body_extra.len()
+            let same = wanted.len() == self.pagination.page_body_extra.len()
                 && wanted
                     .iter()
-                    .zip(&self.page_body_extra)
+                    .zip(&self.pagination.page_body_extra)
                     .all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
             if same {
                 break;
             }
-            self.page_body_extra = wanted;
+            self.pagination.page_body_extra = wanted;
             if self.frames_on() {
                 self.place_and_wrap(fonts, &opts);
             }
@@ -361,18 +405,18 @@ impl DocView {
             show_changes: opts.show_changes,
             scripts: opts.scripts,
         };
-        if self.hf_dirty || self.hf_basis != Some(basis) {
-            self.hf.clear();
-            self.hf_numbers.clear();
-            self.hf_basis = Some(basis);
-            self.hf_dirty = false;
+        if self.story_layout.hf_dirty || self.story_layout.hf_basis != Some(basis) {
+            self.story_layout.hf.clear();
+            self.story_layout.hf_numbers.clear();
+            self.story_layout.hf_basis = Some(basis);
+            self.story_layout.hf_dirty = false;
         }
         let fonts_table = self.doc.fonts.clone();
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         let pages = self.page_sections();
         let sets = self.doc.header_sets();
         let even_odd = self.doc.props.even_odd_headers;
-        for k in 0..self.pages.len() {
+        for k in 0..self.pagination.pages.len() {
             let (h, f) = page_header_stories(&pages, even_odd, k);
             let (source, set) = sets[pages.section[k].min(sets.len() - 1)];
             for story in [h, f] {
@@ -387,7 +431,8 @@ impl DocView {
                     Default::default()
                 };
                 if empty
-                    || (self.hf.contains_key(&key) && self.hf_numbers.get(&key) == Some(&shown))
+                    || (self.story_layout.hf.contains_key(&key)
+                        && self.story_layout.hf_numbers.get(&key) == Some(&shown))
                 {
                     continue;
                 }
@@ -400,8 +445,8 @@ impl DocView {
                     .iter()
                     .map(|p| layout_paragraph_joined(p, &name, fonts, &o, Joins::default()))
                     .collect();
-                self.hf.insert(key, ls);
-                self.hf_numbers.insert(key, shown);
+                self.story_layout.hf.insert(key, ls);
+                self.story_layout.hf_numbers.insert(key, shown);
             }
         }
     }
@@ -415,9 +460,10 @@ impl DocView {
             (p.margin_top as f32 / 20.0, p.margin_bottom as f32 / 20.0);
         let pages = self.page_sections();
         let sets = self.doc.header_sets();
-        (0..self.pages.len())
+        (0..self.pagination.pages.len())
             .map(|k| {
                 let sec = self
+                    .pagination
                     .secs
                     .get(pages.section[k])
                     .map_or(&self.doc.section, |(_, s)| s);
@@ -429,7 +475,8 @@ impl DocView {
                         source,
                         hf_page_key(&set[story.header_index()].paras, k),
                     );
-                    self.hf
+                    self.story_layout
+                        .hf
                         .get(&key)
                         .map(|layouts| layouts.iter().map(|layout| layout.height).sum::<f32>())
                 };
@@ -454,12 +501,20 @@ impl DocView {
 
     pub(super) fn page_body_top(&self, k: usize) -> f32 {
         self.doc.props.margin_top as f32 / 20.0
-            + self.page_body_extra.get(k).map_or(0.0, |extra| extra.0)
+            + self
+                .pagination
+                .page_body_extra
+                .get(k)
+                .map_or(0.0, |extra| extra.0)
     }
 
     pub(super) fn page_body_bottom_margin(&self, k: usize) -> f32 {
         self.doc.props.margin_bottom as f32 / 20.0
-            + self.page_body_extra.get(k).map_or(0.0, |extra| extra.1)
+            + self
+                .pagination
+                .page_body_extra
+                .get(k)
+                .map_or(0.0, |extra| extra.1)
     }
 
     pub(super) fn page_body_height(&self, k: usize) -> f32 {
@@ -473,7 +528,7 @@ impl DocView {
     /// the section of its page: a click above or below a page's text opens
     /// it, as in the original.
     pub fn header_at(&self, wx: f32, wy: f32) -> Option<(StoryId, usize)> {
-        if !self.page_view || self.pages.is_empty() || self.on_table_handle(wx, wy) {
+        if !self.page_view || self.pagination.pages.is_empty() || self.on_table_handle(wx, wy) {
             return None;
         }
         let (_, ph) = self.page_size();
@@ -492,20 +547,12 @@ impl DocView {
     }
 
     /// Draw page `k`'s header and footer, with the page's top at `top`.
-    pub(super) fn draw_headers(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        k: usize,
-        ox: f32,
-        top: f32,
-    ) {
+    pub(super) fn draw_headers(&self, paint: &mut Painter, k: usize, ox: f32, top: f32) {
         let (_, ph) = self.page_size();
         let (h, f) = self.headers_for_page(k);
         let sec = self.page_section(k);
         for story in [h, f] {
-            let Some(ls) = self.hf.get(&self.hf_key(story, k)) else {
+            let Some(ls) = self.story_layout.hf.get(&self.hf_key(story, k)) else {
                 continue;
             };
             let total: f32 = ls.iter().map(|l| l.height).sum();
@@ -516,22 +563,9 @@ impl DocView {
             };
             for (p, l) in self.page_header(story, k).paras.iter().zip(ls) {
                 if let Some(b) = &l.border {
-                    draw_border_box(c, b, ox, y);
+                    draw_border_box(paint.c, b, ox, y);
                 }
-                paint_paragraph(
-                    c,
-                    fonts,
-                    cache,
-                    p,
-                    l,
-                    ox,
-                    y,
-                    false,
-                    self.laid_out_width,
-                    &self.doc.objects,
-                    &self.caption_look,
-                    self.ligatures(),
-                );
+                paint_paragraph(paint, p, l, ox, y, &self.para_look(false));
                 y += l.height;
             }
         }
@@ -546,7 +580,7 @@ impl DocView {
         // A paragraph's height, less the empty line after a closing page
         // break unless it is the last paragraph (see `break_tail`).
         let height = |i: usize| {
-            self.layouts[i].as_ref().map_or(0.0, |l| {
+            self.layout_cache.layouts[i].as_ref().map_or(0.0, |l| {
                 l.height - if i + 1 < n { break_tail(l) } else { 0.0 }
             })
         };
@@ -590,16 +624,7 @@ impl DocView {
                 .flatten();
             // Merges this row does not continue end with the row above,
             // which grows if their text needs more room.
-            let lefts_here: Vec<f32> = row.as_ref().map_or(Vec::new(), |r| {
-                let props = table::row_props(paras, r, self.column_twips(i));
-                props
-                    .lefts(self.column_twips(i))
-                    .iter()
-                    .zip(&props.cells)
-                    .filter(|(_, c)| c.vmerge == quill_core::VMerge::Continue)
-                    .map(|(l, _)| *l as f32 / 20.0)
-                    .collect()
-            });
+            let lefts_here = self.merge_continues(paras, row.as_ref(), i);
             let continues = |s: &MergeSpan| lefts_here.iter().any(|l| (l - s.left).abs() < 1.0);
             let extra = spans
                 .iter()
@@ -631,7 +656,7 @@ impl DocView {
                 // A frame at the top of a page keeps no text out above it:
                 // that is the page before.
                 let mut clear = f.clear();
-                if !self.pages.is_empty() && self.on_page(f.y).2 <= 0.0 {
+                if !self.pagination.pages.is_empty() && self.on_page(f.y).2 <= 0.0 {
                     clear.top = clear.top.max(f.y);
                 }
                 clears.push(clear);
@@ -649,8 +674,8 @@ impl DocView {
             }
             if self.outline && row.is_none() {
                 xs[i] = self.outline_x(i).1;
-                let first_only = self.first_line_only && self.level(i) == 10;
-                let h = match self.layouts[i].as_ref() {
+                let first_only = self.outline_state.first_line_only && self.level(i) == 10;
+                let h = match self.layout_cache.layouts[i].as_ref() {
                     Some(l) if first_only && !l.lines.is_empty() => {
                         l.lines[0].top + l.lines[0].height
                     }
@@ -674,16 +699,7 @@ impl DocView {
             }
             let Some(row) = row else {
                 if !clears.is_empty() {
-                    let h = height(i);
-                    want_wrap[i] = clears
-                        .iter()
-                        .filter(|c| c.bottom > y && c.top < y + h.max(1.0))
-                        .map(|c| quill_layout::Clear {
-                            top: c.top - y,
-                            bottom: c.bottom - y,
-                            ..*c
-                        })
-                        .collect();
+                    want_wrap[i] = clears_over(&clears, y, height(i));
                 }
                 tops[i] = y;
                 blocks.push(Block {
@@ -712,119 +728,14 @@ impl DocView {
                 i += 1;
                 continue;
             };
-            let text_width = self.column_twips(i);
-            let props = table::row_props(paras, &row, text_width);
-            let lefts = props.lefts(text_width);
-            let pad = props.gap as f32 / 40.0;
-            // Room above a table, which its first row carries.
-            let space_after = props.spacing.after as f32 / 20.0;
-            if i == 0 || !paras[i - 1].pap.in_table {
-                y += props.spacing.before as f32 / 20.0;
-            }
-            let mut tallest: f32 = 0.0;
-            let mut cells = Vec::new();
-            let mut used = Vec::new();
-            let mut nested = Vec::new();
-            for (k, &(a, b)) in row.cells.iter().enumerate() {
-                let x0 = lefts[k] as f32 / 20.0;
-                let x1 = x0 + props.cells[k].width as f32 / 20.0;
-                let cell_pad = props.padding(k);
-                let end = place_cell(
-                    paras,
-                    &height,
-                    &mut tops,
-                    &mut xs,
-                    (a, b),
-                    1,
-                    x0 + cell_pad.left as f32 / 20.0,
-                    props.cells[k].width - cell_pad.across(),
-                    y + cell_pad.top as f32 / 20.0,
-                    &mut nested,
-                ) + cell_pad.bottom as f32 / 20.0;
-                // The top of a vertical merge has the rows below for its
-                // text: it asks of this row only its first line, and the
-                // last row of the merge grows for the rest, as in the original.
-                let wants = if props.cells[k].vmerge == quill_core::VMerge::Restart {
-                    let first_line = self.layouts[a]
-                        .as_ref()
-                        .and_then(|l| l.lines.first().map(|line| line.top + line.height))
-                        .unwrap_or_else(|| height(a));
-                    (first_line + cell_pad.top as f32 / 20.0).min(end - y)
-                } else {
-                    end - y
-                };
-                tallest = tallest.max(wants);
-                used.push(end - y);
-                cells.push((a, b, x0, x1));
-            }
-            let h = match props.height {
-                quill_core::RowHeight::Auto => tallest,
-                quill_core::RowHeight::AtLeast(t) => tallest.max(t as f32 / 20.0),
-                quill_core::RowHeight::Exactly(t) => t as f32 / 20.0,
+            let out = RowOut {
+                y: &mut y,
+                tops: &mut tops,
+                xs: &mut xs,
+                blocks: &mut blocks,
+                spans: &mut spans,
             };
-            // Cells set to Center or Bottom move their text down into the
-            // room the row has spare.
-            for (k, &(a, b)) in row.cells.iter().enumerate() {
-                let spare = (h - used[k]).max(0.0);
-                let down = match props.cells[k].valign {
-                    quill_core::props::VAlign::Top => 0.0,
-                    quill_core::props::VAlign::Center => (spare / 2.0).round(),
-                    quill_core::props::VAlign::Bottom => spare,
-                };
-                if down > 0.0 {
-                    tops[a..=b].iter_mut().for_each(|t| *t += down);
-                    for n in nested.iter_mut().filter(|n| n.first >= a && n.last <= b) {
-                        n.top += down;
-                    }
-                }
-            }
-            // This row's part of the merges it continues, and the merges it
-            // starts.
-            let mut joined_above = vec![false; cells.len()];
-            if let Some(Block {
-                row: Some(above), ..
-            }) = blocks.last_mut()
-            {
-                for s in &mut spans {
-                    s.have += h;
-                    above.joined_below[s.cell] = true;
-                    if let Some(k) = cells.iter().position(|c| (c.2 - s.left).abs() < 1.0) {
-                        s.cell = k;
-                        joined_above[k] = true;
-                    }
-                }
-            }
-            for (k, c) in cells.iter().enumerate() {
-                if props.cells[k].vmerge == quill_core::VMerge::Restart {
-                    spans.push(MergeSpan {
-                        left: c.2,
-                        cell: k,
-                        need: used[k],
-                        have: h,
-                    });
-                }
-            }
-            tops[row.end] = y;
-            xs[row.end] = cells.last().map_or(0.0, |c| c.3) + pad;
-            let joined_below = vec![false; cells.len()];
-            blocks.push(Block {
-                first: row.first,
-                last: row.end,
-                top: y,
-                height: h,
-                row: Some(RowGeom {
-                    cells,
-                    props,
-                    nested,
-                    joined_below,
-                    joined_above,
-                }),
-            });
-            y += h;
-            // Room below a table, which its last row carries.
-            if row.end + 1 >= n || !paras[row.end + 1].pap.in_table {
-                y += space_after;
-            }
+            self.place_row(paras, &height, &row, i, out);
             i = row.end + 1;
         }
         // A merge in a table's last row ends with the document.
@@ -837,23 +748,173 @@ impl DocView {
         }
         end_notes(&mut y, n - 1);
         tops[n] = y;
-        self.endnotes = endnotes;
-        self.tops = tops;
-        self.xs = xs;
-        self.blocks = blocks;
-        self.frames = frames;
-        self.want_wrap = want_wrap;
-        self.placed_frames_on = frames_on;
-        self.section_pads = pads;
-        self.placed_page_view = self.page_view;
+        self.story_layout.endnotes = endnotes;
+        self.layout_cache.tops = tops;
+        self.layout_cache.xs = xs;
+        self.layout_cache.blocks = blocks;
+        self.pagination.frames = frames;
+        self.pagination.want_wrap = want_wrap;
+        self.pagination.placed_frames_on = frames_on;
+        self.layout_cache.section_pads = pads;
+        self.layout_cache.placed_page_view = self.page_view;
+    }
+
+    /// The left edges (in points) of the cells in `row` that continue a
+    /// vertical merge from the row above.
+    fn merge_continues(&self, paras: &[Paragraph], row: Option<&table::Row>, i: usize) -> Vec<f32> {
+        row.map_or(Vec::new(), |r| {
+            let props = table::row_props(paras, r, self.column_twips(i));
+            props
+                .lefts(self.column_twips(i))
+                .iter()
+                .zip(&props.cells)
+                .filter(|(_, c)| c.vmerge == quill_core::VMerge::Continue)
+                .map(|(l, _)| *l as f32 / 20.0)
+                .collect()
+        })
+    }
+
+    /// Places one table row at `y`: each cell's paragraphs side by side, the
+    /// row as tall as its tallest cell, and the vertical merges it starts or
+    /// continues. `y` moves down past the row and the room a table carries.
+    fn place_row(
+        &self,
+        paras: &[Paragraph],
+        height: &dyn Fn(usize) -> f32,
+        row: &table::Row,
+        i: usize,
+        out: RowOut,
+    ) {
+        let RowOut {
+            y,
+            tops,
+            xs,
+            blocks,
+            spans,
+        } = out;
+        let n = paras.len();
+        let text_width = self.column_twips(i);
+        let props = table::row_props(paras, row, text_width);
+        let lefts = props.lefts(text_width);
+        let pad = props.gap as f32 / 40.0;
+        // Room above a table, which its first row carries.
+        let space_after = props.spacing.after as f32 / 20.0;
+        if i == 0 || !paras[i - 1].pap.in_table {
+            *y += props.spacing.before as f32 / 20.0;
+        }
+        let mut tallest: f32 = 0.0;
+        let mut cells = Vec::new();
+        let mut used = Vec::new();
+        let mut nested = Vec::new();
+        for (k, &(a, b)) in row.cells.iter().enumerate() {
+            let x0 = lefts[k] as f32 / 20.0;
+            let x1 = x0 + props.cells[k].width as f32 / 20.0;
+            let cell_pad = props.padding(k);
+            let end = place_cell(
+                paras,
+                &height,
+                tops,
+                xs,
+                (a, b),
+                1,
+                x0 + cell_pad.left as f32 / 20.0,
+                props.cells[k].width - cell_pad.across(),
+                *y + cell_pad.top as f32 / 20.0,
+                &mut nested,
+            ) + cell_pad.bottom as f32 / 20.0;
+            // The top of a vertical merge has the rows below for its
+            // text: it asks of this row only its first line, and the
+            // last row of the merge grows for the rest, as in the original.
+            let wants = if props.cells[k].vmerge == quill_core::VMerge::Restart {
+                let first_line = self.layout_cache.layouts[a]
+                    .as_ref()
+                    .and_then(|l| l.lines.first().map(|line| line.top + line.height))
+                    .unwrap_or_else(|| height(a));
+                (first_line + cell_pad.top as f32 / 20.0).min(end - *y)
+            } else {
+                end - *y
+            };
+            tallest = tallest.max(wants);
+            used.push(end - *y);
+            cells.push((a, b, x0, x1));
+        }
+        let h = match props.height {
+            quill_core::RowHeight::Auto => tallest,
+            quill_core::RowHeight::AtLeast(t) => tallest.max(t as f32 / 20.0),
+            quill_core::RowHeight::Exactly(t) => t as f32 / 20.0,
+        };
+        // Cells set to Center or Bottom move their text down into the
+        // room the row has spare.
+        for (k, &(a, b)) in row.cells.iter().enumerate() {
+            let spare = (h - used[k]).max(0.0);
+            let down = match props.cells[k].valign {
+                quill_core::props::VAlign::Top => 0.0,
+                quill_core::props::VAlign::Center => (spare / 2.0).round(),
+                quill_core::props::VAlign::Bottom => spare,
+            };
+            if down > 0.0 {
+                tops[a..=b].iter_mut().for_each(|t| *t += down);
+                for n in nested.iter_mut().filter(|n| n.first >= a && n.last <= b) {
+                    n.top += down;
+                }
+            }
+        }
+        // This row's part of the merges it continues, and the merges it
+        // starts.
+        let mut joined_above = vec![false; cells.len()];
+        if let Some(Block {
+            row: Some(above), ..
+        }) = blocks.last_mut()
+        {
+            for s in spans.iter_mut() {
+                s.have += h;
+                above.joined_below[s.cell] = true;
+                if let Some(k) = cells.iter().position(|c| (c.2 - s.left).abs() < 1.0) {
+                    s.cell = k;
+                    joined_above[k] = true;
+                }
+            }
+        }
+        for (k, c) in cells.iter().enumerate() {
+            if props.cells[k].vmerge == quill_core::VMerge::Restart {
+                spans.push(MergeSpan {
+                    left: c.2,
+                    cell: k,
+                    need: used[k],
+                    have: h,
+                });
+            }
+        }
+        tops[row.end] = *y;
+        xs[row.end] = cells.last().map_or(0.0, |c| c.3) + pad;
+        let joined_below = vec![false; cells.len()];
+        blocks.push(Block {
+            first: row.first,
+            last: row.end,
+            top: *y,
+            height: h,
+            row: Some(RowGeom {
+                cells,
+                props,
+                nested,
+                joined_below,
+                joined_above,
+            }),
+        });
+        *y += h;
+        // Room below a table, which its last row carries.
+        if row.end + 1 >= n || !paras[row.end + 1].pap.in_table {
+            *y += space_after;
+        }
     }
 
     /// The block holding continuous y `y`.
     pub(super) fn block_at(&self, y: f32) -> usize {
-        self.blocks
+        self.layout_cache
+            .blocks
             .partition_point(|b| b.top <= y)
             .saturating_sub(1)
-            .min(self.blocks.len().saturating_sub(1))
+            .min(self.layout_cache.blocks.len().saturating_sub(1))
     }
 
     /// Break the laid-out text into pages.
@@ -861,7 +922,7 @@ impl DocView {
     /// for section marks, so every view numbers pages alike.
     pub(super) fn unpad(&self, y: f32) -> f32 {
         let mut out = y;
-        for &s in &self.section_pads {
+        for &s in &self.layout_cache.section_pads {
             if y >= s + SECTION_PAD {
                 out -= SECTION_PAD;
             } else if y > s {
@@ -874,7 +935,7 @@ impl DocView {
     /// The other way: where page-counting `y` is down the text as shown.
     pub(super) fn pad(&self, y: f32) -> f32 {
         let mut v = y;
-        for &s in &self.section_pads {
+        for &s in &self.layout_cache.section_pads {
             if v >= s {
                 v += SECTION_PAD;
             }
@@ -891,10 +952,10 @@ impl DocView {
         let mut lines = Vec::new();
         for &(first, last, _, _) in &row.cells {
             for p in first..=last {
-                let Some(l) = self.layouts.get(p).and_then(|l| l.as_ref()) else {
+                let Some(l) = self.layout_cache.layouts.get(p).and_then(|l| l.as_ref()) else {
                     continue;
                 };
-                let top = self.tops[p] - b.top;
+                let top = self.layout_cache.tops[p] - b.top;
                 lines.extend(
                     l.lines
                         .iter()
@@ -935,6 +996,7 @@ impl DocView {
         let p = &self.doc.props;
         let base_height = (p.page_height - p.margin_top - p.margin_bottom).max(720) as f32 / 20.0;
         let mut page_heights: Vec<f32> = self
+            .pagination
             .page_body_extra
             .iter()
             .map(|(top, bottom)| (base_height - top - bottom).max(36.0))
@@ -946,7 +1008,7 @@ impl DocView {
         // different pages.
         let mut units = Vec::new();
         let n = self.doc.main.paras.len();
-        for b in &self.blocks {
+        for b in &self.layout_cache.blocks {
             match &b.row {
                 None => {
                     let l = self.layout(b.first);
@@ -983,6 +1045,7 @@ impl DocView {
             .collect();
         let text_width = p.text_width();
         let sections: Vec<paginate::SectionLayout> = self
+            .pagination
             .secs
             .iter()
             .map(|(first, s)| paginate::SectionLayout {
@@ -993,10 +1056,10 @@ impl DocView {
                 spacing: s.column_spacing as f32 / 20.0,
             })
             .collect();
-        self.bands =
+        self.pagination.bands =
             paginate::paginate_sections(&units, &keeps, &sections, &page_heights, notes::NOTE_SEP);
-        self.pages = paginate::page_starts(&self.bands);
-        self.laid_out_page = (p.page_height, p.margin_top, p.margin_bottom);
+        self.pagination.pages = paginate::page_starts(&self.pagination.bands);
+        self.pagination.laid_out_page = (p.page_height, p.margin_top, p.margin_bottom);
     }
 }
 
@@ -1057,6 +1120,9 @@ fn size_nested(paras: &[Paragraph], a: usize, b: usize, level: u8, avail: Twips,
 /// starting at `left` and `avail` twips wide) one under another from `y`,
 /// the tables inside it laid out as rows of cells side by side. Returns
 /// where the cell's contents end.
+// It recurses into nested tables, so it carries the arrays it fills (tops,
+// xs, nested) and the cell's place in points and twips. They have
+// different types and no value of their own, so they stay separate.
 #[allow(clippy::too_many_arguments)]
 fn place_cell(
     paras: &[Paragraph],
@@ -1174,6 +1240,30 @@ fn place_cell(
 /// A vertical merge being laid out: its cell's left boundary, its cell
 /// in the last row placed, the height its text needs and the height of its
 /// rows so far, in points.
+/// The frames' clear areas that reach a paragraph of height `h` at `y`,
+/// with their tops and bottoms measured from the paragraph's top.
+fn clears_over(clears: &[quill_layout::Clear], y: f32, h: f32) -> Vec<quill_layout::Clear> {
+    clears
+        .iter()
+        .filter(|c| c.bottom > y && c.top < y + h.max(1.0))
+        .map(|c| quill_layout::Clear {
+            top: c.top - y,
+            bottom: c.bottom - y,
+            ..*c
+        })
+        .collect()
+}
+
+/// What placing a table row moves: where the next block starts, the
+/// paragraph positions, the blocks so far and the merges still open.
+struct RowOut<'a> {
+    y: &'a mut f32,
+    tops: &'a mut [f32],
+    xs: &'a mut [f32],
+    blocks: &'a mut Vec<Block>,
+    spans: &'a mut Vec<MergeSpan>,
+}
+
 struct MergeSpan {
     left: f32,
     cell: usize,

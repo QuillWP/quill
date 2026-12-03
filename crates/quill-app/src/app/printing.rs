@@ -1,6 +1,7 @@
 //! Main-thread routing for macOS's titled print and page setup panels.
 
-use super::*;
+use super::{App, alert};
+use winit::window::WindowId;
 
 impl App {
     pub(super) fn native_page_setup(&mut self, i: usize) {

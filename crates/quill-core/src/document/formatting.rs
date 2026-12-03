@@ -1,0 +1,359 @@
+//! Character and paragraph formatting, links, fonts and colors, here or
+//! everywhere in the document.
+
+use super::style_sheet::restyle_chp;
+use super::text::keep_content;
+use super::{Document, StoryId};
+use crate::para::Paragraph;
+use crate::props::{CharProps, FontId, ParaProps};
+use crate::story::Position;
+
+pub(super) fn intern(fonts: &mut Vec<String>, name: &str) -> FontId {
+    if let Some(i) = fonts.iter().position(|f| f.eq_ignore_ascii_case(name)) {
+        return i as FontId;
+    }
+    fonts.push(name.to_string());
+    (fonts.len() - 1) as FontId
+}
+
+impl Document {
+    /// Font id for `name`, adding it to the font table if new.
+    pub fn font_id(&mut self, name: &str) -> FontId {
+        intern(&mut self.fonts, name)
+    }
+
+    pub fn font_name(&self, id: FontId) -> &str {
+        self.fonts
+            .get(id as usize)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    /// Apply `f` to the character format of `start..end`, including the
+    /// marks of paragraphs the range runs past.
+    pub fn format_chars(
+        &mut self,
+        story: StoryId,
+        start: Position,
+        end: Position,
+        mut f: impl FnMut(&mut CharProps),
+    ) {
+        self.format_chars_with(story, start, end, &mut f);
+    }
+
+    // The body takes the closure as a trait object so it is built once, not
+    // again for every closure a caller passes (a size saving).
+    fn format_chars_with(
+        &mut self,
+        story: StoryId,
+        start: Position,
+        end: Position,
+        f: &mut dyn FnMut(&mut CharProps),
+    ) {
+        self.change_chars(story, start, end, true, f);
+    }
+
+    /// `format_chars`, where `direct` says the change is formatting by hand
+    /// that a named character style must not overwrite.
+    fn change_chars(
+        &mut self,
+        story: StoryId,
+        start: Position,
+        end: Position,
+        direct: bool,
+        mut f: impl FnMut(&mut CharProps),
+    ) {
+        let (start, end) = (start.min(end), start.max(end));
+        if start == end {
+            return;
+        }
+        let by = self.tracking(story);
+        let mut f = |c: &mut CharProps| {
+            let before = *c;
+            f(c);
+            if direct && c.character_style != 0 && before.character_style == c.character_style {
+                c.direct_format |= crate::character_styles::CharacterFormat::difference(before, *c);
+            }
+            if let Some(by) = &by {
+                Document::track_format(before, c, by);
+            }
+        };
+        let paras = &self.story(story).paras;
+        let mut new = Vec::with_capacity(end.para - start.para + 1);
+        for (i, p) in paras.iter().enumerate().take(end.para + 1).skip(start.para) {
+            let mut p = p.clone();
+            let s = if i == start.para { start.offset } else { 0 };
+            let e = if i == end.para { end.offset } else { p.len() };
+            p.format_range(s, e, &mut f);
+            if i < end.para {
+                f(&mut p.mark_chp);
+            }
+            new.push(p);
+        }
+        // Formatting that changes nothing is not an edit (and not an undo
+        // step).
+        if new[..] != self.story(story).paras[start.para..=end.para] {
+            self.splice(story, start.para, new.len(), new);
+        }
+    }
+
+    /// Make `start..end` hyperlink `link` (a number from `crate::link`),
+    /// underlined and in `color`. Link 0 removes links instead, giving
+    /// the text its paragraph mark's color and underline back. Paragraph
+    /// marks are never part of a link.
+    pub fn set_link(
+        &mut self,
+        story: StoryId,
+        start: Position,
+        end: Position,
+        link: u32,
+        color: crate::props::Rgb,
+    ) {
+        let (start, end) = (start.min(end), start.max(end));
+        if start == end {
+            return;
+        }
+        let hyperlink = if link != 0 {
+            self.styles.find_character("Hyperlink").or_else(|| {
+                let props = CharProps {
+                    color,
+                    underline: crate::props::Underline::Single,
+                    ..Default::default()
+                };
+                self.add_character_style(
+                    "Hyperlink",
+                    crate::character_styles::CharacterFormat::new(props, (1 << 4) | (1 << 11)),
+                )
+            })
+        } else {
+            self.styles.find_character("Hyperlink")
+        };
+        let paras = &self.story(story).paras;
+        let mut new = Vec::with_capacity(end.para - start.para + 1);
+        for (i, p) in paras.iter().enumerate().take(end.para + 1).skip(start.para) {
+            let mut p = p.clone();
+            let s = if i == start.para { start.offset } else { 0 };
+            let e = if i == end.para { end.offset } else { p.len() };
+            let mark = p.mark_chp;
+            p.format_range(s, e, &mut |c| {
+                if link == 0 {
+                    // Only linked text loses the link's look: a run that
+                    // was never linked keeps its own color and underline.
+                    if c.link == 0 {
+                        return;
+                    }
+                    if hyperlink == Some(c.character_style) {
+                        c.character_style = 0;
+                        c.direct_format = 0;
+                    }
+                    c.color = mark.color;
+                    c.underline = mark.underline;
+                } else if let Some(id) = hyperlink {
+                    // Keep the previous layer's visible formatting as direct
+                    // formatting when the link takes over its named slot.
+                    if c.character_style != id {
+                        c.character_style = 0;
+                        c.direct_format = 0;
+                    }
+                    *c = self.styles.with_character_style(*c, mark, id);
+                    if c.color != color {
+                        c.color = color;
+                        c.direct_format |= 1 << 11;
+                    }
+                } else {
+                    c.color = color;
+                    c.underline = crate::props::Underline::Single;
+                }
+                c.link = link;
+            });
+            new.push(p);
+        }
+        if new[..] != self.story(story).paras[start.para..=end.para] {
+            self.splice(story, start.para, new.len(), new);
+        }
+    }
+
+    /// Replace paragraphs `first..=last` with `new`, as Outline view's
+    /// Move Up and Move Down do.
+    pub fn replace_paragraphs(
+        &mut self,
+        story: StoryId,
+        first: usize,
+        last: usize,
+        new: Vec<Paragraph>,
+    ) {
+        self.splice(story, first, last - first + 1, new);
+    }
+
+    /// Apply `f` to the paragraph format of paragraphs `first..=last`.
+    pub fn format_paras(
+        &mut self,
+        story: StoryId,
+        first: usize,
+        last: usize,
+        mut f: impl FnMut(&mut ParaProps),
+    ) {
+        self.format_paras_with(story, first, last, &mut f);
+    }
+
+    fn format_paras_with(
+        &mut self,
+        story: StoryId,
+        first: usize,
+        last: usize,
+        f: &mut dyn FnMut(&mut ParaProps),
+    ) {
+        let paras = &self.story(story).paras;
+        let new: Vec<Paragraph> = paras[first..=last]
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                f(&mut p.pap);
+                p
+            })
+            .collect();
+        if new[..] != self.story(story).paras[first..=last] {
+            self.splice(story, first, new.len(), new);
+        }
+    }
+
+    /// Give paragraphs `first..=last` a style the original's way: the paragraph
+    /// format becomes the style's, and character formatting that matched
+    /// the old style's follows the new style. Differences the user applied
+    /// by hand (bold on one word, say) stay.
+    pub fn apply_style(&mut self, story: StoryId, first: usize, last: usize, style: u16) {
+        let new_style = self.styles.get(style).clone();
+        let paras = &self.story(story).paras;
+        let new: Vec<Paragraph> = paras[first..=last]
+            .iter()
+            .map(|p| {
+                let old_style = self.styles.get(p.pap.style);
+                let mut p = p.clone();
+                p.pap = new_style.pap.clone();
+                let mut restyle = |c: &mut CharProps| {
+                    let before = *c;
+                    *c = restyle_chp(*c, &old_style.chp, &new_style.chp);
+                    self.styles.keep_character_format(before, c, new_style.chp);
+                };
+                let len = p.len();
+                p.format_range(0, len, &mut restyle);
+                restyle(&mut p.mark_chp);
+                p
+            })
+            .collect();
+        if new[..] != self.story(story).paras[first..=last] {
+            self.splice(story, first, new.len(), new);
+        }
+    }
+
+    /// Revert To Style: drop hand formatting from paragraphs `first..=last`
+    /// so they look exactly like their style.
+    pub fn revert_to_style(&mut self, story: StoryId, first: usize, last: usize) {
+        let paras = &self.story(story).paras;
+        let new: Vec<Paragraph> = paras[first..=last]
+            .iter()
+            .map(|p| {
+                let style = self.styles.get(p.pap.style);
+                let mut p = p.clone();
+                // How the paragraph looks goes back to the style's. What it
+                // is does not change: its place in a table stays.
+                let mut pap = style.pap.clone();
+                pap.style = p.pap.style;
+                pap.in_table = p.pap.in_table;
+                pap.nest = p.pap.nest;
+                p.pap = pap;
+                let base = style.chp;
+                let len = p.len();
+                p.format_range(0, len, &mut |c| {
+                    *c = keep_content(base, c);
+                });
+                p.mark_chp = keep_content(base, &p.mark_chp);
+                p
+            })
+            .collect();
+        if new[..] != self.story(story).paras[first..=last] {
+            self.splice(story, first, new.len(), new);
+        }
+    }
+
+    /// Replace Fonts: text and styles in any font of `from` take font `to`.
+    /// Call it with a step open. Undo restores the text and styles of the
+    /// body, notes, annotations and every section's headers and footers.
+    pub fn replace_font(&mut self, from: &[u16], to: u16) {
+        self.change_everywhere(0, |c| {
+            if from.contains(&c.font) {
+                c.font = to;
+            }
+        });
+    }
+
+    /// Every style and all the text take font `to` and size `size`. Call it
+    /// with a step open.
+    pub fn set_font_everywhere(&mut self, to: u16, size: u16) {
+        self.change_everywhere(0, |c| {
+            c.font = to;
+            c.size = size;
+        });
+    }
+
+    /// Text and styles in a font that `keep` does not name take font `to`,
+    /// and the size of what changes is multiplied by `num / den`. Call it
+    /// with a step open.
+    pub fn replace_font_scaled(
+        &mut self,
+        keep: impl Fn(&str) -> bool,
+        to: u16,
+        num: u32,
+        den: u32,
+    ) {
+        let change: Vec<bool> = self.fonts.iter().map(|name| !keep(name)).collect();
+        self.change_everywhere(0, |c| {
+            if change.get(usize::from(c.font)).copied().unwrap_or(false) {
+                c.font = to;
+                c.size = (u32::from(c.size) * num / den.max(1)).clamp(2, 3276) as u16;
+            }
+        });
+    }
+
+    /// Text and styles in color `from` take color `to`, as Replace Fonts
+    /// does for fonts: call it with a step open.
+    pub fn replace_color(&mut self, from: crate::props::Rgb, to: crate::props::Rgb) {
+        self.change_everywhere(11, |c| {
+            if c.color == from {
+                c.color = to;
+            }
+        });
+    }
+
+    /// Run `fix` over every style, the character styles that set field
+    /// `bit`, and all the text, for Replace Fonts and Delete Color.
+    fn change_everywhere(&mut self, bit: u16, fix: impl Fn(&mut CharProps)) {
+        self.record_sheet();
+        for s in &mut self.styles.styles {
+            fix(&mut s.chp);
+            // A linked style's own formatting comes back when it is
+            // unlinked, so it changes too.
+            fix(&mut s.own_chp);
+        }
+        for s in &mut self.styles.characters {
+            if s.format.mask & (1 << bit) != 0 {
+                fix(&mut s.format.props);
+            }
+        }
+        for (k, story) in self.every_story() {
+            self.in_header_section(k, |d| {
+                let last = d.story(story).paras.len() - 1;
+                let end = Position::new(last, d.story(story).paras[last].len());
+                // The definitions changed above, so a styled run still
+                // follows its style: this is not formatting by hand.
+                d.change_chars(story, Position::new(0, 0), end, false, &fix);
+            });
+        }
+        // The text of notes set aside for a reference that may be pasted
+        // back is not in a story, so it changes here.
+        for p in self.note_bank.values_mut().flatten() {
+            p.runs.iter_mut().for_each(|r| fix(&mut r.chp));
+            fix(&mut p.mark_chp);
+        }
+    }
+}

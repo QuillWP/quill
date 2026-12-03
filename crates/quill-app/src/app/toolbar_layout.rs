@@ -1,12 +1,20 @@
 //! Live rows arranged in the toolbar editor.
 
-use super::*;
+use super::{Env, WinState, format_edit};
+use crate::app_menus::Action;
+use crate::bars::Hit;
+use crate::canvas::{Canvas, Label, Rect};
+use crate::commands::Cmd;
+use crate::docview::{Clipboard, Effect};
 use crate::editable_toolbar::{self, Item};
+use crate::menu::Menu;
+use crate::{app_menus, bars, menu, toolbar};
+use winit::window::CursorIcon;
 
 impl WinState {
     pub(super) fn editable_rows(&self) -> Option<&[Vec<Item>]> {
-        self.editable_toolbar.as_deref().map(|rows| {
-            if self.show_toolbar || self.toolbar_edit.is_some() {
+        self.toolbar.rows.as_deref().map(|rows| {
+            if self.toolbar.show || self.toolbar.edit.is_some() {
                 rows
             } else {
                 &[]
@@ -64,7 +72,7 @@ impl WinState {
     }
 
     pub(super) fn toolbar_popup_rect(&self, hit: Hit) -> Rect {
-        if self.editable_toolbar.is_some() {
+        if self.toolbar.rows.is_some() {
             return self
                 .editable_item_rect(Item::Control(hit))
                 .unwrap_or_default();
@@ -102,7 +110,7 @@ impl WinState {
                 })
                 .collect();
             let (mut menu, mut actions) =
-                app_menus::bar_overflow(&self.context(env), &hits, self.tab_type);
+                app_menus::bar_overflow(&self.context(env), &hits, self.toolbar.tab_type);
             if hidden.contains(&Item::Stylesheets) {
                 let id = actions.len() as u32;
                 actions.push(Action::ToggleStylesPalette);
@@ -144,20 +152,24 @@ impl WinState {
         let view = &self.view;
         let chp = view.current_chp();
         let font = view.doc.font_name(chp.font);
-        let edit = self.format_edit.as_ref().map(|edit| bars::FieldEdit {
-            hit: match edit.kind {
-                format_edit::Kind::Font => Hit::FontPopup,
-                format_edit::Kind::Size => Hit::SizePopup,
-            },
-            text: &edit.text,
-            anchor: edit.anchor,
-            caret: edit.caret,
-        });
+        let edit = self
+            .toolbar
+            .field_edit
+            .as_ref()
+            .map(|edit| bars::FieldEdit {
+                hit: match edit.kind {
+                    format_edit::Kind::Font => Hit::FontPopup,
+                    format_edit::Kind::Size => Hit::SizePopup,
+                },
+                text: &edit.text,
+                anchor: edit.anchor,
+                caret: edit.caret,
+            });
         let formatting = bars::FormattingToolbarState { font, chp, edit };
         let paragraph = bars::ParagraphToolbarState {
             style: view.style_name().into(),
             pap: view.current_pap(),
-            tab_type: self.tab_type,
+            tab_type: self.toolbar.tab_type,
             columns: view.current_section().columns,
         };
         let tool_state = self.tool_state();
@@ -213,36 +225,36 @@ impl WinState {
     /// Starts editing: the toolbar as it is now, or the standard one, goes
     /// into edit mode with a palette of controls under it.
     pub(super) fn begin_toolbar_edit(&mut self) {
-        if self.toolbar_edit.is_some() {
+        if self.toolbar.edit.is_some() {
             return;
         }
-        let saved = self.editable_toolbar.clone();
+        let saved = self.toolbar.rows.clone();
         let rows = saved
             .clone()
             .filter(|rows| !rows.is_empty())
             .unwrap_or_else(editable_toolbar::defaults);
-        self.editable_toolbar = Some(rows);
-        self.toolbar_edit = Some(editable_toolbar::Live::new(saved));
+        self.toolbar.rows = Some(rows);
+        self.toolbar.edit = Some(editable_toolbar::Live::new(saved));
         editable_toolbar::set_editing(true);
     }
 
     /// Leaves edit mode, keeping the layout (`keep`) or going back to the
     /// one from before.
     pub(super) fn end_toolbar_edit(&mut self, keep: bool) {
-        let Some(edit) = self.toolbar_edit.take() else {
+        let Some(edit) = self.toolbar.edit.take() else {
             return;
         };
         editable_toolbar::set_editing(false);
         if keep {
-            let mut rows = self.editable_toolbar.take().unwrap_or_default();
+            let mut rows = self.toolbar.rows.take().unwrap_or_default();
             rows.retain(|row| !row.is_empty());
             if rows.is_empty() {
                 rows.push(Vec::new());
             }
             editable_toolbar::save_rows(&rows);
-            self.editable_toolbar = editable_toolbar::current();
+            self.toolbar.rows = editable_toolbar::current();
         } else {
-            self.editable_toolbar = edit.saved;
+            self.toolbar.rows = edit.saved;
         }
     }
 
@@ -255,7 +267,7 @@ impl WinState {
     pub(super) fn edit_card(&self) -> Rect {
         let m = editable_toolbar::CARD_MARGIN;
         let w = (self.width - 2.0 * m).max(0.0);
-        let Some(edit) = self.toolbar_edit.as_ref() else {
+        let Some(edit) = self.toolbar.edit.as_ref() else {
             return Rect::new(m, self.edit_panel_top() + m, w, 0.0);
         };
         let bottom = self.height - crate::chrome::BAR - m;
@@ -273,7 +285,7 @@ impl WinState {
         if !card.contains(x, y) || !self.dialogs.is_empty() || self.menu.is_some() {
             return false;
         }
-        if let Some(edit) = &mut self.toolbar_edit {
+        if let Some(edit) = &mut self.toolbar.edit {
             edit.scroll_by(card, dy / self.ui);
             return true;
         }
@@ -298,8 +310,8 @@ impl WinState {
     }
 
     pub(super) fn remove_toolbar_item(&mut self, row: usize, place: usize) {
-        if self.toolbar_edit.is_some()
-            && let Some(rows) = &mut self.editable_toolbar
+        if self.toolbar.edit.is_some()
+            && let Some(rows) = &mut self.toolbar.rows
             && rows.get(row).is_some_and(|r| place < r.len())
         {
             rows[row].remove(place);
@@ -340,7 +352,7 @@ impl WinState {
     /// or button, a closed one while dragging, and the plain arrow over the
     /// document, which is off.
     pub(super) fn edit_cursor(&self, x: f32, y: f32) -> Option<CursorIcon> {
-        let edit = self.toolbar_edit.as_ref()?;
+        let edit = self.toolbar.edit.as_ref()?;
         if edit.drag.is_some() {
             return Some(CursorIcon::Grabbing);
         }
@@ -356,7 +368,7 @@ impl WinState {
 
     /// The control under a point, in the palette or in a row, while editing.
     pub(super) fn edit_item_under(&self, x: f32, y: f32) -> Option<Item> {
-        let edit = self.toolbar_edit.as_ref()?;
+        let edit = self.toolbar.edit.as_ref()?;
         if let Some((i, _)) = edit
             .palette_tiles(self.edit_card())
             .into_iter()
@@ -383,11 +395,11 @@ impl WinState {
         // for Delete Row.
         if !card.contains(x, y)
             && let Some((row, _)) = self.edit_row_at(y)
-            && let Some(edit) = &mut self.toolbar_edit
+            && let Some(edit) = &mut self.toolbar.edit
         {
             edit.selected = row;
         }
-        let Some(edit) = &self.toolbar_edit else {
+        let Some(edit) = &self.toolbar.edit else {
             return;
         };
         if let Some((id, _, _)) = edit
@@ -398,11 +410,11 @@ impl WinState {
             match id {
                 "done" => self.end_toolbar_edit(true),
                 "cancel" => self.end_toolbar_edit(false),
-                "clear" => self.editable_toolbar = Some(vec![Vec::new()]),
-                "default" => self.editable_toolbar = Some(editable_toolbar::defaults()),
+                "clear" => self.toolbar.rows = Some(vec![Vec::new()]),
+                "default" => self.toolbar.rows = Some(editable_toolbar::defaults()),
                 // The row's controls are not lost: the palette lists them all.
                 "delete_row" => {
-                    if let Some(rows) = &mut self.editable_toolbar {
+                    if let Some(rows) = &mut self.toolbar.rows {
                         let at = edit.selected.min(rows.len() - 1);
                         rows.remove(at);
                         if rows.is_empty() {
@@ -411,18 +423,18 @@ impl WinState {
                     }
                 }
                 _ => {
-                    if let Some(rows) = &mut self.editable_toolbar
+                    if let Some(rows) = &mut self.toolbar.rows
                         && rows.len() < editable_toolbar::MAX_ROWS
                     {
                         rows.push(Vec::new());
-                        if let Some(edit) = &mut self.toolbar_edit {
+                        if let Some(edit) = &mut self.toolbar.edit {
                             edit.selected = rows.len() - 1;
                         }
                     }
                 }
             }
-            let rows = self.editable_toolbar.as_ref().map_or(1, Vec::len);
-            if let Some(edit) = &mut self.toolbar_edit {
+            let rows = self.toolbar.rows.as_ref().map_or(1, Vec::len);
+            if let Some(edit) = &mut self.toolbar.edit {
                 edit.selected = edit.selected.min(rows - 1);
             }
             return;
@@ -433,7 +445,7 @@ impl WinState {
             .find(|(_, r)| r.contains(x, y))
         {
             let item = edit.catalog[i];
-            if let Some(edit) = &mut self.toolbar_edit {
+            if let Some(edit) = &mut self.toolbar.edit {
                 edit.drag = Some(editable_toolbar::Drag { item, source: None });
             }
             return;
@@ -483,7 +495,7 @@ impl WinState {
                 .iter()
                 .zip(&live.places)
                 .find(|((_, r), _)| r.contains(x, y))
-            && let Some(edit) = &mut self.toolbar_edit
+            && let Some(edit) = &mut self.toolbar.edit
         {
             edit.drag = Some(editable_toolbar::Drag {
                 item,
@@ -493,11 +505,11 @@ impl WinState {
     }
 
     pub(super) fn toolbar_edit_up(&mut self, x: f32, y: f32) {
-        let Some(drag) = self.toolbar_edit.as_mut().and_then(|e| e.drag.take()) else {
+        let Some(drag) = self.toolbar.edit.as_mut().and_then(|e| e.drag.take()) else {
             return;
         };
         let target = self.edit_drop(x, y);
-        let Some(rows) = &mut self.editable_toolbar else {
+        let Some(rows) = &mut self.toolbar.rows else {
             return;
         };
         match target {
@@ -512,7 +524,7 @@ impl WinState {
     /// dimmed and the palette sits over it, and a line shows where a dragged
     /// control would go.
     pub(super) fn draw_toolbar_edit(&self, c: &mut Canvas, label: &mut Label) {
-        let Some(edit) = &self.toolbar_edit else {
+        let Some(edit) = &self.toolbar.edit else {
             return;
         };
         let top = self.edit_panel_top();

@@ -2,8 +2,13 @@
 //! before it's chosen, or an accent typed with a dead key. It shows at the
 //! insertion point, underlined, until the input method commits it as typing.
 
-use super::*;
+use super::DocView;
+use super::drawing::Painter;
+use crate::canvas::{PlacedGlyph, Rect, color};
+use quill_core::props::CharProps;
+use quill_layout::Fonts;
 use quill_layout::{FaceKey, GlyphId};
+use std::time::Instant;
 
 /// The composition, shaped in the font at the insertion point.
 pub(crate) struct Composing {
@@ -17,11 +22,11 @@ impl DocView {
     /// Show `text` as what the input method is composing; empty ends it.
     pub fn set_composing(&mut self, text: &str, fonts: &mut Fonts) {
         if text.is_empty() {
-            self.composing = None;
+            self.editing.composing = None;
             return;
         }
         let at = self.sel.focus;
-        let chp = self.typing_chp.unwrap_or_else(|| {
+        let chp = self.editing.typing_chp.unwrap_or_else(|| {
             let story = &self.doc.main.paras;
             story
                 .get(at.para)
@@ -36,21 +41,21 @@ impl DocView {
             glyphs.push((f, id, x));
             x += fonts.advance(f, id, size);
         }
-        self.composing = Some(Composing {
+        self.editing.composing = Some(Composing {
             glyphs,
             width: x,
             size,
             color: chp.color.0,
         });
-        self.caret_since = Instant::now();
+        self.editing.caret_since = Instant::now();
     }
 
     pub fn end_composing(&mut self) {
-        self.composing = None;
+        self.editing.composing = None;
     }
 
     pub fn is_composing(&self) -> bool {
-        self.composing.is_some()
+        self.editing.composing.is_some()
     }
 
     /// The insertion point in window coordinates (x, top, height), where the
@@ -63,44 +68,49 @@ impl DocView {
 
     /// Draw the composition over the text at the insertion point, on white
     /// so the text it covers doesn't show through.
-    pub(super) fn draw_composing(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-    ) {
-        let Some(comp) = &self.composing else {
+    pub(super) fn draw_composing(&self, paint: &mut Painter) {
+        let Some(comp) = &self.editing.composing else {
             return;
         };
         let pos = self.sel.focus;
         let l = self.layout(pos.para);
         let (li, x) = l.caret(pos.offset, self.upstream);
         let line = &l.lines[li];
-        let (wx, wy) = self.to_window(self.xs[pos.para] + x, self.tops[pos.para] + line.top);
-        c.fill(
+        let (wx, wy) = self.to_window(
+            self.layout_cache.xs[pos.para] + x,
+            self.layout_cache.tops[pos.para] + line.top,
+        );
+        paint.c.fill(
             Rect::new(wx, wy, comp.width + 1.0, line.height),
             color::WHITE,
         );
         let baseline = wy + line.baseline;
         for &(face, id, dx) in &comp.glyphs {
-            c.glyph(
-                fonts,
-                cache,
-                face,
-                id,
-                comp.size,
-                wx + dx,
-                baseline,
+            paint.c.glyph(
+                paint.fonts,
+                paint.cache,
+                PlacedGlyph {
+                    face,
+                    id,
+                    size: comp.size,
+                    x: wx + dx,
+                    baseline,
+                },
                 comp.color,
             );
         }
-        c.hline(wx, wx + comp.width, baseline + 2.0, comp.color);
+        paint
+            .c
+            .hline(wx, wx + comp.width, baseline + 2.0, comp.color);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Canvas;
+    use quill_core::Document;
+    use quill_layout::GlyphCache;
 
     #[test]
     fn composing_shows_at_the_caret_without_changing_the_document() {

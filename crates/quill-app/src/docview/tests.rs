@@ -1,4 +1,9 @@
 use super::*;
+use crate::canvas::{Canvas, color};
+use quill_core::para::{Mark, Paragraph};
+use quill_core::props::{Align, ParaProps};
+use quill_core::table;
+use quill_layout::GlyphCache;
 
 #[test]
 fn status_counts_refresh_with_main_text_layout() {
@@ -151,7 +156,7 @@ fn secondary_click_preserves_backward_selection_and_moves_only_when_outside() {
     assert_eq!(view.sel, Selection::caret(Position::new(0, 11)));
     assert!(view.upstream);
     assert_eq!(view.doc.main.paras[0].text, "one two three");
-    assert!(view.last_click.is_none());
+    assert!(view.editing.last_click.is_none());
     assert!(view.drag.is_none());
 }
 
@@ -291,7 +296,7 @@ fn page_break_rule_stays_on_the_line_that_ends_at_the_break() {
     doc.insert_text(MAIN, at, "\u{000C}After", chp);
     let mut view = DocView::new(doc, "Breaks".into());
     view.update_layout(&mut fonts);
-    let l = view.layouts[at.para].as_ref().unwrap();
+    let l = view.layout_cache.layouts[at.para].as_ref().unwrap();
     assert_eq!(l.lines.len(), 2);
     assert!(l.lines[0].hard_break);
     assert!(!l.lines[1].hard_break);
@@ -312,8 +317,8 @@ fn a_selected_page_break_is_highlighted_only_across_its_own_column() {
     view.exec(Cmd::PageBreak, false, &mut Clipboard::new());
     view.update_layout(&mut fonts);
     // As if the paragraph were in a narrow column or table cell.
-    view.widths[0] = 100.0;
-    let l = view.layouts[0].as_ref().unwrap();
+    view.layout_cache.widths[0] = 100.0;
+    let l = view.layout_cache.layouts[0].as_ref().unwrap();
     let line = l.lines.iter().find(|x| x.hard_break).unwrap();
     let y = (line.top + line.height / 2.0) as usize;
     let mut px = vec![0u32; 400 * 100];
@@ -321,10 +326,8 @@ fn a_selected_page_break_is_highlighted_only_across_its_own_column() {
         &mut Canvas::new(&mut px, 400, 100, 1.0),
         0,
         l,
-        0.0,
-        0.0,
-        Position::new(0, 5),
-        Position::new(0, 6),
+        (0.0, 0.0),
+        (Position::new(0, 5), Position::new(0, 6)),
         true,
     );
     let at = |x: usize| px[y * 400 + x];
@@ -368,15 +371,15 @@ fn tall_headers_push_at_least_margins_but_not_exact_ones() {
 
     let mut at_least = DocView::new(doc.clone(), "At Least".into());
     at_least.update_layout(&mut fonts);
-    assert!(at_least.page_body_extra[0].0 > 0.0);
-    assert!(at_least.page_body_extra[0].1 > 0.0);
+    assert!(at_least.pagination.page_body_extra[0].0 > 0.0);
+    assert!(at_least.pagination.page_body_extra[0].1 > 0.0);
 
     doc.props.top_exact = true;
     doc.props.bottom_exact = true;
     let mut exact = DocView::new(doc, "Exact".into());
     exact.update_layout(&mut fonts);
-    assert_eq!(exact.page_body_extra[0], (0.0, 0.0));
-    assert!(at_least.pages.len() > exact.pages.len());
+    assert_eq!(exact.pagination.page_body_extra[0], (0.0, 0.0));
+    assert!(at_least.pagination.pages.len() > exact.pagination.pages.len());
 }
 #[test]
 fn sed_edits_the_document_keeps_formats_and_undoes_in_one_step() {
@@ -749,13 +752,13 @@ fn save_anyway_shows_what_the_file_holds_and_undo_takes_it_back() {
     view.invalidate_layout();
     view.doc.mark_saved();
     view.update_layout(&mut fonts);
-    assert_eq!(view.layouts.len(), 4);
-    assert!(view.layouts.iter().all(Option::is_some));
+    assert_eq!(view.layout_cache.layouts.len(), 4);
+    assert!(view.layout_cache.layouts.iter().all(Option::is_some));
     assert_eq!(view.doc.main, back.main);
     assert!(!view.doc.is_modified());
     view.exec(Cmd::Undo, false, &mut clip);
     view.update_layout(&mut fonts);
-    assert_eq!(view.layouts.len(), 3);
+    assert_eq!(view.layout_cache.layouts.len(), 3);
     assert_eq!(view.doc.main.paras[1].pap.left, 0);
     assert!(view.doc.is_modified());
 }
@@ -774,7 +777,7 @@ fn a_page_break_at_the_end_shows_the_next_page_as_a_line_break_does() {
     let mut view = DocView::new(quill_core::text::from_plain_text("Hello\u{c}"), "t".into());
     view.update_layout(&mut fonts);
     let spans = |v: &DocView| -> Vec<(usize, usize, bool)> {
-        v.layouts[0]
+        v.layout_cache.layouts[0]
             .as_ref()
             .unwrap()
             .lines
@@ -783,7 +786,7 @@ fn a_page_break_at_the_end_shows_the_next_page_as_a_line_break_does() {
             .collect()
     };
     assert_eq!(spans(&view), [(0, 5, false), (5, 6, true), (6, 6, false)]);
-    assert_eq!(view.pages.len(), 2);
+    assert_eq!(view.pagination.pages.len(), 2);
     // In the middle of a document the empty line takes no room: the
     // next paragraph starts the new page, at the top.
     let mut view = DocView::new(
@@ -792,9 +795,12 @@ fn a_page_break_at_the_end_shows_the_next_page_as_a_line_break_does() {
     );
     view.update_layout(&mut fonts);
     assert_eq!(spans(&view), [(0, 5, false), (5, 6, true), (6, 6, false)]);
-    assert_eq!(view.pages.len(), 2);
-    assert_eq!((view.pages[1].para, view.pages[1].line), (1, 0));
-    assert_eq!(view.pages[1].y, view.tops[1]);
+    assert_eq!(view.pagination.pages.len(), 2);
+    assert_eq!(
+        (view.pagination.pages[1].para, view.pagination.pages[1].line),
+        (1, 0)
+    );
+    assert_eq!(view.pagination.pages[1].y, view.layout_cache.tops[1]);
     // Insert Page Break at the end of a paragraph adds no paragraph:
     // the insertion point is on that empty line, on the new page.
     let mut view = DocView::new(Document::new(), "t".into());
@@ -803,7 +809,7 @@ fn a_page_break_at_the_end_shows_the_next_page_as_a_line_break_does() {
     assert_eq!(texts(&view), ["Hello\u{c}"]);
     assert_eq!(view.sel, Selection::caret(Position::new(0, 6)));
     view.update_layout(&mut fonts);
-    assert_eq!(view.pages.len(), 2);
+    assert_eq!(view.pagination.pages.len(), 2);
     view.type_text("After");
     assert_eq!(texts(&view), ["Hello\u{c}After"]);
     // One Undo takes the break back.
@@ -850,14 +856,14 @@ fn page_layout_reveals_a_break_before_the_next_paragraph() {
     view.sel = Selection::caret(Position::new(0, 6));
     view.exec(Cmd::PageBreak, false, &mut clip);
     view.update_layout(&mut fonts);
-    assert_eq!(view.pages.len(), 2);
+    assert_eq!(view.pagination.pages.len(), 2);
     assert_eq!(view.sel.focus, Position::new(0, 7));
     assert_eq!(view.caret_page(), 1);
     view.scroll_to_caret();
     assert!(view.scroll_y > 0.0);
     view.exec(Cmd::Undo, false, &mut clip);
     view.update_layout(&mut fonts);
-    assert_eq!(view.pages.len(), 1);
+    assert_eq!(view.pagination.pages.len(), 1);
     assert_eq!(view.sel.focus, Position::new(0, 6));
 }
 
@@ -873,7 +879,7 @@ fn a_page_break_stands_on_its_own_line_between_the_text_around_it() {
     view.sel = Selection::caret(Position::new(0, 5));
     view.exec(Cmd::PageBreak, false, &mut clip);
     view.update_layout(&mut fonts);
-    let l = view.layouts[0].as_ref().unwrap();
+    let l = view.layout_cache.layouts[0].as_ref().unwrap();
     let spans: Vec<_> = l
         .lines
         .iter()
@@ -1151,7 +1157,9 @@ fn headers_are_laid_out_again_when_the_page_or_its_numbering_changes() {
     };
     v.update_layout(&mut fonts);
     let height = |v: &DocView| -> f32 {
-        v.hf.values()
+        v.story_layout
+            .hf
+            .values()
             .next()
             .map(|ls| ls.iter().map(|l| l.height).sum())
             .unwrap()
@@ -1167,9 +1175,9 @@ fn headers_are_laid_out_again_when_the_page_or_its_numbering_changes() {
     v.doc.headers[at] = quill_core::Story {
         paras: vec![para(&number)],
     };
-    v.hf_dirty = true;
+    v.story_layout.hf_dirty = true;
     v.update_layout(&mut fonts);
-    let glyph = |v: &DocView| v.hf.values().next().unwrap()[0].fields[0].1[0].id;
+    let glyph = |v: &DocView| v.story_layout.hf.values().next().unwrap()[0].fields[0].1[0].id;
     let arabic = glyph(&v);
     v.doc.section.page_number_format = quill_core::PageNumberFormat::UpperRoman;
     v.invalidate_layout();
@@ -1215,9 +1223,15 @@ fn centered_and_bottom_cells_sit_lower_in_a_tall_row() {
     v.sel = Selection::caret(Position::new(4, 0));
     v.align_cells(VAlign::Bottom, Align::Left);
     v.update_layout(&mut fonts);
-    let line = v.tops[1] - v.tops[0];
-    assert!((v.tops[3] - (v.tops[0] + line)).abs() < 1.5, "centered");
-    assert!((v.tops[4] - (v.tops[0] + 2.0 * line)).abs() < 1.5, "bottom");
+    let line = v.layout_cache.tops[1] - v.layout_cache.tops[0];
+    assert!(
+        (v.layout_cache.tops[3] - (v.layout_cache.tops[0] + line)).abs() < 1.5,
+        "centered"
+    );
+    assert!(
+        (v.layout_cache.tops[4] - (v.layout_cache.tops[0] + 2.0 * line)).abs() < 1.5,
+        "bottom"
+    );
 }
 
 #[test]
@@ -1342,7 +1356,12 @@ fn rows_of_a_merged_cell_grow_to_hold_its_text() {
     let mut v = DocView::new(doc, "T".into());
     v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
     v.update_layout(&mut fonts);
-    let rows: Vec<&Block> = v.blocks.iter().filter(|b| b.row.is_some()).collect();
+    let rows: Vec<&Block> = v
+        .layout_cache
+        .blocks
+        .iter()
+        .filter(|b| b.row.is_some())
+        .collect();
     assert_eq!(rows.len(), 2);
     let (top, under) = (rows[0].row.as_ref().unwrap(), rows[1].row.as_ref().unwrap());
     assert_eq!(top.joined_below, [true, false]);
@@ -1369,7 +1388,7 @@ fn a_table_two_levels_in_is_drawn_after_the_one_holding_it() {
     v.update_layout(&mut fonts);
     // Rows are drawn in this order: the middle table's shading must go
     // down before the deepest table's lines.
-    let row = v.blocks[0].row.as_ref().unwrap();
+    let row = v.layout_cache.blocks[0].row.as_ref().unwrap();
     let levels: Vec<u8> = row.nested.iter().map(|n| n.level).collect();
     assert_eq!(levels, [2, 3]);
 }
@@ -1386,7 +1405,7 @@ fn a_table_in_a_cell_is_laid_out_inside_the_cell() {
     let levels: Vec<u8> = v.doc.main.paras.iter().map(|p| p.pap.level()).collect();
     assert_eq!(levels, [1, 2, 2, 2, 1, 1, 1, 0]);
     // One block for the outer row, with the inner row in it.
-    let b = &v.blocks[0];
+    let b = &v.layout_cache.blocks[0];
     let row = b.row.as_ref().unwrap();
     assert_eq!((b.first, b.last), (0, 6));
     assert_eq!(row.nested.len(), 1);
@@ -1395,25 +1414,25 @@ fn a_table_in_a_cell_is_laid_out_inside_the_cell() {
     assert!(inner.geom.cells[0].2 >= outer_x0);
     assert!(inner.geom.cells[1].3 <= outer_x1 + 0.01);
     // Text sits in order: before, the inner cells side by side, after.
-    assert!(v.tops[0] < v.tops[1]);
-    assert_eq!(v.tops[1], v.tops[2]);
-    assert!(v.xs[1] < v.xs[2]);
-    assert!(v.tops[4] >= inner.top + inner.height - 0.01);
+    assert!(v.layout_cache.tops[0] < v.layout_cache.tops[1]);
+    assert_eq!(v.layout_cache.tops[1], v.layout_cache.tops[2]);
+    assert!(v.layout_cache.xs[1] < v.layout_cache.xs[2]);
+    assert!(v.layout_cache.tops[4] >= inner.top + inner.height - 0.01);
     // The second outer cell starts at the row's top.
-    assert_eq!(v.tops[5], b.top);
-    assert!(b.height >= v.tops[4] + v.layout(4).height - b.top - 0.01);
+    assert_eq!(v.layout_cache.tops[5], b.top);
+    assert!(b.height >= v.layout_cache.tops[4] + v.layout(4).height - b.top - 0.01);
     // A point in the second inner cell hits its text.
-    let (x, y) = (v.xs[2] + 1.0, v.tops[2] + 1.0);
+    let (x, y) = (v.layout_cache.xs[2] + 1.0, v.layout_cache.tops[2] + 1.0);
     assert_eq!(v.hit_doc(x, y).0.para, 2);
-    let (x, y) = (v.xs[1] + 1.0, v.tops[1] + 1.0);
+    let (x, y) = (v.layout_cache.xs[1] + 1.0, v.layout_cache.tops[1] + 1.0);
     assert_eq!(v.hit_doc(x, y).0.para, 1);
-    let (x, y) = (v.xs[4] + 1.0, v.tops[4] + 1.0);
+    let (x, y) = (v.layout_cache.xs[4] + 1.0, v.layout_cache.tops[4] + 1.0);
     assert_eq!(v.hit_doc(x, y).0.para, 4);
 }
 
 /// The x of a point well inside the first cell of the outer row.
 fn row_x(v: &DocView) -> f32 {
-    v.blocks[0].row.as_ref().unwrap().cells[0].2 + 12.0
+    v.layout_cache.blocks[0].row.as_ref().unwrap().cells[0].2 + 12.0
 }
 #[test]
 fn a_table_at_the_end_of_a_cell_leaves_only_a_sliver_below_it() {
@@ -1429,7 +1448,7 @@ fn a_table_at_the_end_of_a_cell_leaves_only_a_sliver_below_it() {
     let mut v = DocView::new(doc, "T".into());
     v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
     v.update_layout(&mut fonts);
-    let b = &v.blocks[0];
+    let b = &v.layout_cache.blocks[0];
     let inner = &b.row.as_ref().unwrap().nested[0];
     // The row ends just under the inner row.
     let gap = b.top + b.height - (inner.top + inner.height);
@@ -1438,7 +1457,7 @@ fn a_table_at_the_end_of_a_cell_leaves_only_a_sliver_below_it() {
     v.sel = Selection::caret(Position::new(2, 0));
     v.type_text("after");
     v.update_layout(&mut fonts);
-    let b = &v.blocks[0];
+    let b = &v.layout_cache.blocks[0];
     let inner = &b.row.as_ref().unwrap().nested[0];
     assert!(b.top + b.height - (inner.top + inner.height) > 8.0);
 }
@@ -1488,7 +1507,7 @@ fn dragging_a_cell_border_changes_cell_widths_and_row_heights() {
 
     // The border between the two inner cells: 10 points is 200 twips,
     // taken from the cell on its right.
-    let row = v.blocks[0].row.as_ref().unwrap();
+    let row = v.layout_cache.blocks[0].row.as_ref().unwrap();
     let (bx, top) = (row.nested[0].geom.cells[0].3, row.nested[0].top);
     let (wx, wy) = v.to_window(bx, top + 2.0);
     assert_eq!(v.border_cursor(wx, wy), Some(BorderKind::Column));
@@ -1505,7 +1524,7 @@ fn dragging_a_cell_border_changes_cell_widths_and_row_heights() {
     v.update_layout(&mut fonts);
 
     // The bottom of the outer row: 20 points taller.
-    let b = &v.blocks[0];
+    let b = &v.layout_cache.blocks[0];
     let (wx, wy) = v.to_window(row_x(&v), b.top + b.height);
     assert_eq!(v.border_cursor(wx, wy), Some(BorderKind::Row));
     let tall = b.height;
@@ -1520,10 +1539,10 @@ fn dragging_a_cell_border_changes_cell_widths_and_row_heights() {
         quill_core::RowHeight::AtLeast(((tall + 20.0) * 20.0).round() as i32)
     );
     v.update_layout(&mut fonts);
-    assert!((v.blocks[0].height - (tall + 20.0)).abs() < 0.6);
+    assert!((v.layout_cache.blocks[0].height - (tall + 20.0)).abs() < 0.6);
 
     // Away from any border, a press is an ordinary click.
-    let (wx, wy) = v.to_window(row_x(&v) + 5.0, v.tops[0] + 3.0);
+    let (wx, wy) = v.to_window(row_x(&v) + 5.0, v.layout_cache.tops[0] + 3.0);
     assert_eq!(v.border_cursor(wx, wy), None);
 }
 
@@ -1618,8 +1637,12 @@ fn a_row_taller_than_the_page_carries_on_over_the_next() {
     v.update_layout(&mut fonts);
     let p = &v.doc.props;
     let height = (p.page_height - p.margin_top - p.margin_bottom) as f32 / 20.0;
-    assert!(v.pages.len() >= 3, "{} pages", v.pages.len());
-    for b in &v.bands {
+    assert!(
+        v.pagination.pages.len() >= 3,
+        "{} pages",
+        v.pagination.pages.len()
+    );
+    for b in &v.pagination.bands {
         assert!(b.end - b.y <= height + 0.5, "{b:?} runs off its page");
     }
 }
@@ -1735,7 +1758,7 @@ fn a_picture_caption_makes_room_under_the_picture_and_wraps_to_its_width() {
     v.page_view = true;
     v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
     v.update_layout(&mut fonts);
-    let plain = v.layouts[0].as_ref().unwrap().height;
+    let plain = v.layout_cache.layouts[0].as_ref().unwrap().height;
     // Add a caption: the line grows by the caption's lines.
     let id = v.doc.main.paras[0].chp_of_char(0).object as usize - 1;
     if let Some(quill_core::Object::Picture(p)) = v.doc.objects.get_mut(id) {
@@ -1743,7 +1766,7 @@ fn a_picture_caption_makes_room_under_the_picture_and_wraps_to_its_width() {
     }
     v.invalidate_layout();
     v.update_layout(&mut fonts);
-    let one = v.layouts[0].as_ref().unwrap().height;
+    let one = v.layout_cache.layouts[0].as_ref().unwrap().height;
     // The caption's room replaces the line's usual room below the baseline.
     assert!(one > plain + v.caption_look.line() * 0.5, "{one} {plain}");
     if let Some(quill_core::Object::Picture(p)) = v.doc.objects.get_mut(id) {
@@ -1753,7 +1776,7 @@ fn a_picture_caption_makes_room_under_the_picture_and_wraps_to_its_width() {
     v.update_layout(&mut fonts);
     let lines = v.caption_lines[id];
     assert!(lines >= 2, "{lines}");
-    let many = v.layouts[0].as_ref().unwrap().height;
+    let many = v.layout_cache.layouts[0].as_ref().unwrap().height;
     let extra = (lines - 1) as f32 * v.caption_look.line();
     assert!((many - one - extra).abs() < 0.5, "{many} {one} {extra}");
 }
@@ -1770,7 +1793,7 @@ fn table_padding_and_space_around_the_table_take_room() {
     v.page_view = true;
     v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
     v.update_layout(&mut fonts);
-    let end = |v: &DocView| *v.tops.last().unwrap();
+    let end = |v: &DocView| *v.layout_cache.tops.last().unwrap();
     let plain = end(&v);
     let paras = &v.doc.main.paras;
     let row = quill_core::table::row_at(paras, 0).unwrap();
@@ -1857,11 +1880,11 @@ fn command_click_follows_a_pictures_own_link_and_leaves_its_handles_alone() {
     assert_eq!(v.selected_picture(), None);
     // A plain click selects it; then ⌘ on a handle stretches, as before.
     v.status = None;
-    v.last_click = None;
+    v.editing.last_click = None;
     v.mouse_down(cx, cy, false, false);
     v.mouse_up();
     assert_eq!(v.selected_picture(), Some(Position::new(0, 0)));
-    v.last_click = None;
+    v.editing.last_click = None;
     v.mouse_down(rect.right(), rect.bottom(), false, true);
     assert!(v.pic_drag.as_ref().is_some_and(|d| d.stretch));
     assert!(!v.status.as_deref().is_some_and(|s| s.contains("ftp")));

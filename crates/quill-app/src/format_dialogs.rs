@@ -6,20 +6,18 @@
 //! keeps its mix in every property the dialog was not asked to touch.
 
 use crate::border_dialog::{self, BorderState};
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Canvas, Label, Rect};
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use crate::page_dialogs;
 use quill_core::props::{
     Align, CharProps, LineSpacing, ParaProps, Rgb, Script, TabAlign, TabLeader, TabStop, Twips,
-    Underline, WORD_COLORS,
+    Underline,
 };
 
 /// Which dialog is open, and what it started from.
 #[derive(Clone, Debug)]
 pub enum Which {
-    /// The color palette, opened from a Color popup's More Colors….
-    Palette(crate::palette::PaletteState),
     /// Its editor, for one color.
     EditColor(crate::palette::EditState),
     /// Edit a Settings color by its index, or add one when None.
@@ -91,12 +89,22 @@ pub enum Which {
     /// A page of Replace Missing Fonts.
     ReplaceFonts(crate::replace_fonts::ReplaceState),
     Renumber,
+    SetNumberingValue,
+    /// Format > Bullets and Numbering.
+    Lists(crate::list_dialog::ListDialogState),
+    /// Its Customize, for the list at the caret.
+    CustomizeList(crate::list_dialog::CustomizeState),
     /// The clipboard's text.
     Clipboard(String),
     Alert(Alert),
     Frame,
     DropCap,
     Toc,
+    /// Insert Citation, or Edit Citation on one in the text.
+    Citation(crate::source_dialogs::CitationState),
+    ManageSources,
+    SourceEditor(crate::source_dialogs::SourceEdit),
+    Bibliography,
     Index,
     LineNumbers,
     Spelling(crate::lang_dialogs::SpellState),
@@ -107,6 +115,9 @@ pub enum Which {
     ),
     MergeHelper(Vec<String>),
     Hyphenation(crate::lang_dialogs::HyphState),
+    #[cfg(target_os = "macos")]
+    Grammar(crate::lang_dialogs::GrammarState),
+    #[cfg(not(target_os = "macos"))]
     Thesaurus(crate::lang_dialogs::ThesState),
 }
 
@@ -148,13 +159,16 @@ pub fn use_as_default(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> 
 }
 
 /// Draw a dialog's custom items.
-pub fn draw_custom(which: &Which, id: &str, r: Rect, c: &mut Canvas) {
+pub fn draw_custom(which: &Which, id: &str, r: Rect, c: &mut Canvas, label: &mut Label) {
     if id == "alert_icon" {
         draw_note_icon(r, c);
         return;
     }
-    if let Which::Palette(st) = which {
-        crate::palette::draw(st, id, r, c);
+    if let Which::Lists(st) = which {
+        crate::list_dialog::draw(st, id, r, c, label);
+    }
+    if let Which::CustomizeList(st) = which {
+        crate::list_dialog::draw_customize(st, id, r, c, label);
     }
 }
 
@@ -173,6 +187,8 @@ fn draw_note_icon(r: Rect, c: &mut Canvas) {
 /// A checkbox, radio button, popup or field changed.
 pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
     match which {
+        Which::Lists(st) => crate::list_dialog::tab_changed(d, st, id),
+        Which::CustomizeList(st) => crate::list_dialog::customize_changed(d, st, id),
         Which::CharacterStyles if id == "list" => crate::character_style_dialog::changed(d, view),
         Which::Style(st) => crate::style_dialog::changed(st, d, view, id),
         Which::ParagraphStyles(st) => crate::style_dialog::list_changed(st, d, view, id),
@@ -197,6 +213,8 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
         }
         Which::Section if id == "margin_numbers" => page_dialogs::margin_numbers_changed(d),
         Which::Toc | Which::Index => crate::contents_dialogs::level_changed(d, id),
+        Which::SourceEditor(_) if id == "kind" => crate::source_dialogs::kind_changed(d),
+        Which::Citation(st) if id == "search" => crate::source_dialogs::search_changed(st, d, view),
         Which::Print => page_dialogs::print_changed(d, id),
         Which::InsertTable(_) => crate::table_dialogs::insert_changed(view, d, id),
         Which::TableLayout => crate::table_dialogs::table_layout_changed(d),
@@ -385,28 +403,12 @@ pub fn character(
     view: &DocView,
     font_families: &[quill_layout::FontFamilyInfo],
 ) -> (Dialog, Which) {
-    build_character(view, font_families, true)
-}
-
-/// The Character dialog with its color button, whatever the platform.
-#[cfg(test)]
-pub fn build_character_with_button(view: &DocView) -> (Dialog, Which) {
-    build_character(view, &[], true)
-}
-
-/// The Character dialog as Find uses it: its color a popup that can say
-/// any color.
-pub fn character_for_find(
-    view: &DocView,
-    font_families: &[quill_layout::FontFamilyInfo],
-) -> (Dialog, Which) {
-    build_character(view, font_families, false)
+    build_character(view, font_families)
 }
 
 fn build_character(
     view: &DocView,
     font_families: &[quill_layout::FontFamilyInfo],
-    color_button: bool,
 ) -> (Dialog, Which) {
     let c = view.current_chp();
     let mut d = Dialog::new("Character", 384.0, 298.0);
@@ -436,13 +438,8 @@ fn build_character(
         120.0,
     );
     d.text("Color:", 146.0, 56.0);
-    if color_button {
-        d.swatch_button("color", 146.0, 74.0, 44.0, 22.0, c.color.0);
-        d.text_as("color_hex", &crate::palette::hex(c.color), 198.0, 78.0);
-    } else {
-        let (colors, color) = color_options(Some(c.color), false);
-        d.popup_owned("color", colors, color, 146.0, 74.0, 134.0);
-    }
+    d.swatch_button("color", 146.0, 74.0, 44.0, 22.0, c.color.0);
+    d.text_as("color_hex", &crate::palette::hex(c.color), 198.0, 78.0);
 
     d.group("Style", 12.0, 104.0, 128.0, 152.0);
     let styles = [
@@ -516,57 +513,6 @@ fn build_character(
     (d, Which::Character(c))
 }
 
-/// The last entry in the Color popup, which opens the color palette.
-pub const OTHER_COLOR: &str = "More Colors…";
-
-/// The Color popup's entries and which is selected: the original's eight colors,
-/// `have` if it is none of those (as "#RRGGBB"), then Other…. With `any`,
-/// a blank first entry means any color, for Find and Replace.
-pub fn color_options(have: Option<Rgb>, any: bool) -> (Vec<String>, usize) {
-    let mut names: Vec<String> = Vec::new();
-    if any {
-        names.push(String::new());
-    }
-    names.extend(WORD_COLORS.iter().map(|(n, _)| n.to_string()));
-    let selected = match have {
-        None => 0,
-        Some(c) => match WORD_COLORS.iter().position(|(_, x)| *x == c) {
-            Some(i) => i + usize::from(any),
-            None => {
-                names.push(format!("#{:06X}", c.0 & 0xFF_FFFF));
-                names.len() - 1
-            }
-        },
-    };
-    names.push(OTHER_COLOR.to_string());
-    (names, selected)
-}
-
-/// The color a Color popup entry names: one of the original's, or "#RRGGBB".
-pub fn color_named(name: &str) -> Option<Rgb> {
-    if let Some(hex) = name.strip_prefix('#') {
-        return u32::from_str_radix(hex, 16).ok().map(Rgb);
-    }
-    WORD_COLORS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, c)| *c)
-}
-
-/// Whether the Color popup has been taken to Other…, which opens the
-/// color palette.
-pub fn wants_palette(d: &Dialog) -> bool {
-    d.selected_text("color") == OTHER_COLOR
-}
-
-/// Put `color` in the Color popup (None for any color, in Find), as it
-/// is after the palette has been used or canceled.
-pub fn show_color(d: &mut Dialog, color: Option<Rgb>) {
-    let any = d.options("color").first().is_some_and(|n| n.is_empty());
-    let (names, selected) = color_options(color, any);
-    d.set_options("color", names, selected);
-}
-
 /// Keep the "By:" fields in step with their radio buttons, filling in the
 /// original's defaults (3 pt up, 2 pt down, 1.5 pt condensed, 3 pt expanded).
 pub fn character_changed(d: &mut Dialog, id: &str) {
@@ -624,12 +570,8 @@ pub fn read_character(d: &Dialog, base: &CharProps, view: &mut DocView) -> Optio
     }
     c.size = parse_font_size(&d.field_text("size"))?;
     c.underline = UNDERLINE_KINDS[d.selected("underline").min(4)];
-    // A color button says what it shows; with a popup, More Colors… with
-    // nothing picked leaves the color as it was.
-    c.color = match d.swatch_rgb("color") {
-        Some(rgb) => Rgb(rgb),
-        None => color_named(&d.selected_text("color")).unwrap_or(base.color),
-    };
+    // The color button says what it shows.
+    c.color = d.swatch_rgb("color").map_or(base.color, Rgb);
     c.bold = d.is_on("bold");
     c.italic = d.is_on("italic");
     c.outline = d.is_on("outline");
@@ -787,6 +729,11 @@ pub fn read_paragraph(d: &Dialog, base: &ParaProps) -> Option<ParaProps> {
     let len = |id, old| units::parse_length_from(&d.field_text(id), old);
     p.before = len("before", base.before)?.max(0);
     p.after = len("after", base.after)?.max(0);
+    // Automatic spacing shows as its 14 pt and stays unless a value is
+    // typed, even 14 pt; there is no going back to it from here.
+    let typed = |id, old| d.field_text(id) != units::length(old);
+    p.before_is_auto &= !typed("before", base.before);
+    p.after_is_auto &= !typed("after", base.after);
     p.line = read_line_rule(d, d.selected("line"), base.line)?.unwrap_or_default();
     p.left = len("left", base.left)?;
     p.right = len("right", base.right)?;
@@ -869,7 +816,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
                 macro_rules! changed {
                     ($($f:ident),*) => { $( if target.$f != base.$f { p.$f = target.$f.clone(); } )* };
                 }
-                changed!(align, before, after, line, left, right, first, page_break_before, keep_with_next, keep_together, widow_control);
+                changed!(align, before, after, before_is_auto, after_is_auto, line, left, right, first, page_break_before, keep_with_next, keep_together, widow_control);
             });
             true
         }
@@ -930,18 +877,30 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::PrintMergeAsk(..)
         | Which::MergeHelper(_)
         | Which::Hyphenation(_)
-        | Which::Thesaurus(_)
         | Which::Renumber
+        | Which::SetNumberingValue
+        | Which::Lists(_)
+        | Which::CustomizeList(_)
         | Which::Clipboard(_)
         | Which::PasteSpecial(_)
         | Which::Alert(_)
-        | Which::Palette(_)
         | Which::EditColor(_)
         | Which::SavedColor(_)
         | Which::Frame
         | Which::DropCap => true,
+        #[cfg(target_os = "macos")]
+        Which::Grammar(_) => true,
+        #[cfg(not(target_os = "macos"))]
+        Which::Thesaurus(_) => true,
         Which::Section => page_dialogs::apply_section(d, view),
         Which::LineNumbers => crate::contents_dialogs::apply_line_numbers(d, view),
+        Which::ManageSources => true,
+        Which::SourceEditor(st) => crate::source_dialogs::save_source(st, d, view).is_ok(),
+        Which::Citation(st) => crate::source_dialogs::apply_citation(st, d, view),
+        Which::Bibliography => {
+            crate::source_dialogs::apply_bibliography(d, view);
+            true
+        }
         Which::Toc => match crate::contents_dialogs::read_toc(d) {
             Some(o) => {
                 view.insert_toc(o);
@@ -1034,6 +993,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_spacing_stays_until_a_value_is_typed() {
+        let mut v = view("Some text");
+        let pap = &mut v.doc.main.paras[0].pap;
+        pap.set_auto_before(true);
+        pap.set_auto_after(true);
+        // It shows as 14 pt, and OK without changes keeps it automatic.
+        let (mut d, mut which) = paragraph(&v);
+        assert_eq!(d.field_text("before"), "0.19 in");
+        assert!(apply(&mut which, &mut d, &mut v));
+        let pap = &v.doc.main.paras[0].pap;
+        assert!(pap.auto_before() && pap.auto_after());
+        // A typed value replaces it, even one that comes to 14 pt again.
+        let (mut d, mut which) = paragraph(&v);
+        d.set_field("before", "14 pt");
+        d.set_field("after", "6 pt");
+        assert!(apply(&mut which, &mut d, &mut v));
+        let pap = &v.doc.main.paras[0].pap;
+        assert_eq!((pap.before, pap.after), (280, 120));
+        assert!(!pap.auto_before() && !pap.auto_after());
+    }
+
+    #[test]
     fn paragraph_alignment_preserves_a_mixed_selection_until_changed() {
         let doc = quill_core::text::from_plain_text("First\nSecond");
         let mut v = DocView::new(doc, "t".into());
@@ -1091,11 +1072,11 @@ mod tests {
     }
 
     #[test]
-    fn ok_without_changes_keeps_a_color_not_in_the_menu() {
+    fn ok_without_changes_keeps_the_color() {
         let mut v = view("Some text");
         v.format_chars("Formatting", |c| c.color = Rgb(0x123456));
         // With the color button, it shows what the color is.
-        let (mut d, mut which) = build_character(&v, &[], true);
+        let (mut d, mut which) = build_character(&v, &[]);
         assert_eq!(d.swatch_rgb("color"), Some(0x123456));
         assert_eq!(d.item_label("color_hex"), "#123456");
         assert!(apply(&mut which, &mut d, &mut v));
@@ -1104,24 +1085,5 @@ mod tests {
         d.set_swatch("color", 0xFF8000);
         assert!(apply(&mut which, &mut d, &mut v));
         assert_eq!(v.doc.main.paras[0].chp_of_char(0).color, Rgb(0xFF8000));
-        // With a popup (Find, and platforms without the pop-out) the color
-        // not in the menu is its own entry.
-        let (mut d, mut which) = build_character(&v, &[], false);
-        assert_eq!(d.selected_text("color"), "#FF8000");
-        assert!(apply(&mut which, &mut d, &mut v));
-        assert_eq!(v.doc.main.paras[0].chp_of_char(0).color, Rgb(0xFF8000));
-        // More Colors… asks for the palette; a Cancel there puts the
-        // color it had back, and a choice puts that in.
-        let n = d.options("color").len();
-        d.set_selected("color", n - 1);
-        assert!(wants_palette(&d));
-        show_color(&mut d, Some(Rgb(0x123456)));
-        assert_eq!(d.selected_text("color"), "#123456");
-        assert!(!wants_palette(&d));
-        show_color(&mut d, Some(Rgb(0xABCDEF)));
-        assert_eq!(d.selected_text("color"), "#ABCDEF");
-        assert_eq!(color_named(&d.selected_text("color")), Some(Rgb(0xABCDEF)));
-        assert_eq!(color_named("Red"), Some(Rgb(0xFF0000)));
-        assert_eq!(color_named("#00FF7F"), Some(Rgb(0x00FF7F)));
     }
 }

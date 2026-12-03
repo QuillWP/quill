@@ -1,6 +1,7 @@
 //! macOS control callbacks translated into platform-neutral application state.
 
-use super::*;
+use super::{App, native_scroll_value};
+use crate::docview::Clipboard;
 
 impl App {
     pub(super) fn native_scroll(&mut self, sender: usize, part: usize, value: f64) {
@@ -46,12 +47,15 @@ impl App {
         let current = if pane == 0 {
             w.st.main_view().scroll_y
         } else {
-            w.st.split.as_ref().map_or(0.0, |split| split.other_scroll)
+            w.st.split
+                .panes
+                .as_ref()
+                .map_or(0.0, |split| split.other_scroll)
         };
         let next = native_scroll_value(current, max, page, part, value as f32);
         if pane == 0 {
             w.st.main_view_mut().scroll_y = next;
-        } else if let Some(split) = &mut w.st.split {
+        } else if let Some(split) = &mut w.st.split.panes {
             split.other_scroll = next;
         }
         w.window.request_redraw();

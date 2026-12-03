@@ -3,21 +3,24 @@
 
 #[cfg(not(target_os = "macos"))]
 use quill_core::hyphen::Hyphenator;
+#[cfg(not(target_os = "macos"))]
 use quill_core::thesaurus::Thesaurus;
 use std::cell::RefCell;
+#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
+use std::sync::Mutex;
+#[cfg(not(target_os = "macos"))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
-/// Where the data files may be: beside the program, in a macOS bundle's
-/// Resources, or (when run from a build) in the source tree.
+/// Where the data files may be: beside the program or in the source tree.
+#[cfg(not(target_os = "macos"))]
 fn data_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         out.push(dir.join("data"));
-        out.push(dir.join("../Resources/data"));
         out.push(dir.join("../../data"));
         out.push(dir.join("../../../data"));
     }
@@ -29,6 +32,7 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 /// A data file's text, inflated.
+#[cfg(not(target_os = "macos"))]
 fn load(name: &str) -> Option<String> {
     let bytes = data_dirs()
         .into_iter()
@@ -61,6 +65,7 @@ pub fn hyphen_breaks(word: &str) -> Vec<usize> {
     return hyphenator().map(|h| h.breaks(word)).unwrap_or_default();
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn thesaurus() -> Option<&'static Thesaurus> {
     static T: OnceLock<Option<Thesaurus>> = OnceLock::new();
     T.get_or_init(|| load("th_en_US.dat").map(Thesaurus::from_text))
@@ -155,11 +160,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_data_files_load_and_work() {
+    fn hyphenation_works() {
         assert!(can_hyphenate());
         let b = hyphen_breaks("hyphenation");
         assert!(b.contains(&2) && b.contains(&6), "{b:?}");
         assert!(hyphen_breaks("cat").is_empty());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn thesaurus_data_loads() {
         let t = thesaurus().expect("thesaurus");
         let (head, m) = t.look_up("happier").unwrap();
         assert_eq!(head, "happy");

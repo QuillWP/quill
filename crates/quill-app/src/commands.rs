@@ -8,14 +8,15 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 /// Defines `Cmd` and `ALL` together so the list of every command can never
 /// miss one.
 macro_rules! commands {
-    ($($(#[$doc:meta])* $name:ident,)*) => {
+    ($($(#[$attr:meta])* $name:ident,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Cmd {
-            $($(#[$doc])* $name,)*
+            $($(#[$attr])* $name,)*
         }
 
         /// Every command, for scripting and the toolbar customizer.
-        pub const ALL: &[Cmd] = &[$(Cmd::$name,)*];
+        #[allow(unused_doc_comments, reason = "The enum documents each command; the list needs its cfg attributes.")]
+        pub const ALL: &[Cmd] = &[$($(#[$attr])* Cmd::$name,)*];
     };
 }
 
@@ -91,6 +92,10 @@ commands! {
     /// Right-click on a list: make it numbered, or bulleted.
     ListToNumbered,
     ListToBulleted,
+    RestartNumbering,
+    ContinueNumbering,
+    SetNumberingValue,
+    BulletsAndNumbering,
     InsertPicture,
     InsertFrame,
     DropCap,
@@ -241,11 +246,20 @@ commands! {
     PrintMerge,
     PrintMergeHelper,
     Spelling,
+    #[cfg(target_os = "macos")]
+    Grammar,
     Hyphenation,
     Thesaurus,
     LookUp,
     InsertToc,
     InsertIndex,
+    InsertCitation,
+    EditCitationSource,
+    ConvertCitationToText,
+    ConvertCitationsToText,
+    ManageSources,
+    InsertBibliography,
+    UpdateBibliography,
     IndexEntry,
     TocEntry,
     Tab,
@@ -331,6 +345,9 @@ impl Cmd {
     }
 
     /// The command's name as the original lists it.
+    // A table: one exhaustive match, so a command added without a name does
+    // not compile. Splitting it would scatter the table and lose that check.
+    #[allow(clippy::too_many_lines)]
     pub fn name(self) -> &'static str {
         use Cmd::*;
         match self {
@@ -402,6 +419,10 @@ impl Cmd {
             NumberedList => "Numbered List",
             ListToNumbered => "Change to Numbered List",
             ListToBulleted => "Change to Bulleted List",
+            RestartNumbering => "Restart Numbering",
+            ContinueNumbering => "Continue Numbering",
+            SetNumberingValue => "Set Numbering Value…",
+            BulletsAndNumbering => "Bullets and Numbering…",
             InsertPicture => "Picture…",
             InsertFrame => "Frame (Insert)",
             DropCap => "Drop Cap…",
@@ -535,11 +556,20 @@ impl Cmd {
             PrintMergeHelper => "Print Merge Helper…",
             ViewAnnotations => "Annotations…",
             Spelling => "Spelling…",
+            #[cfg(target_os = "macos")]
+            Grammar => "Check Grammar…",
             Hyphenation => "Hyphenation…",
             Thesaurus => "Thesaurus…",
             LookUp => "Look Up",
             InsertToc => "Table of Contents…",
             InsertIndex => "Index…",
+            InsertCitation => "Citation…",
+            EditCitationSource => "Edit Source…",
+            ConvertCitationToText => "Convert Citation to Text",
+            ConvertCitationsToText => "Convert Citations to Text",
+            ManageSources => "Manage Sources…",
+            InsertBibliography => "Bibliography…",
+            UpdateBibliography => "Update Bibliography",
             IndexEntry => "Index Entry",
             TocEntry => "TOC Entry",
             ViewFootnotes => "Footnotes",
@@ -690,10 +720,13 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('e'), true, false, false) => InsertFootnote,
         (K::Ch('e'), true, true, false) => TrackChanges,
         (K::Ch('l'), true, false, false) => Spelling,
+        #[cfg(target_os = "macos")]
+        (K::Ch('g'), true, true, false) => Grammar,
         (K::Ch('s'), true, true, true) => ViewFootnotes,
         (K::Ch('a'), true, false, true) => FindAgain,
         (K::Ch('z'), true, false, true) => GoBack,
         (K::Ch('k'), true, false, true) => Hyperlink,
+        (K::Ch('c'), true, false, true) => InsertCitation,
         (K::Ch('s'), true, false, true) => SplitWindow,
         (K::Ch('='), true, false, false) => ZoomIn,
         (K::Ch('0'), true, false, false) => Zoom100,

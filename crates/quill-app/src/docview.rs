@@ -1,19 +1,14 @@
 //! A document window's text area in Normal view: layout cache, drawing,
 //! selection, and the commands that edit the text.
 
-use crate::canvas::{Canvas, Rect, Surface, color};
+use crate::canvas::Rect;
 use crate::commands::Cmd;
-use quill_core::document::{Fragment, StoryId};
-use quill_core::para::{Mark, Paragraph, chars};
-use quill_core::props::{Align, BorderStyle, CharProps, LineSpacing, ParaProps, Underline};
-use quill_core::table;
+use quill_core::document::StoryId;
+use quill_core::para::chars;
+use quill_core::props::CharProps;
 use quill_core::{Document, Position, Selection};
-use quill_layout::layout::{Kind, RuleKind};
-use quill_layout::paginate::{self, Keeps, PageStart};
-use quill_layout::{
-    BorderBox, Fonts, GlyphCache, Joins, LayoutOptions, ParaLayout, border_width,
-    layout_paragraph_joined,
-};
+use quill_layout::paginate::{self, PageStart};
+use quill_layout::{LayoutOptions, ParaLayout};
 use std::time::{Duration, Instant};
 
 mod cells;
@@ -24,6 +19,7 @@ mod clipboard;
 mod compose;
 mod contents;
 mod drawing;
+pub use drawing::Painter;
 mod editing;
 mod frames;
 mod language;
@@ -39,13 +35,14 @@ mod notes;
 mod outline;
 mod picture;
 mod sections;
+mod sources;
 mod table_move;
 mod tools;
 
 pub use borders::BorderKind;
-pub use clipboard::{Clip, Clipboard};
-pub use comment_cards::{LINK, dotted_line};
-pub(crate) use drawing::{draw_border_box, paint_paragraph};
+pub use clipboard::Clipboard;
+pub use comment_cards::{LINK, PANE_BACKGROUND, dotted_line, draw_comment_icon};
+pub(crate) use drawing::set_review_emphasis;
 pub use link::{LinkTarget, follow, is_file_link};
 pub use picture::Handle;
 
@@ -105,6 +102,9 @@ pub enum Effect {
     /// View > Markdown > Source and WYSIWYG.
     MarkdownSource,
     MarkdownWysiwyg,
+    /// View > Normal, Outline or Page Layout given in a pane, for the main
+    /// text.
+    MainView(Cmd),
     /// Search again for what Find last looked for.
     FindAgain,
     /// Split the window into two panes, or join them.
@@ -151,10 +151,17 @@ pub enum DialogId {
     MergeHelper,
     Spelling,
     Hyphenation,
+    #[cfg(not(target_os = "macos"))]
     Thesaurus,
+    #[cfg(target_os = "macos")]
+    Grammar,
     Footnote,
     Toc,
     Index,
+    Citation,
+    CitationSource,
+    Sources,
+    Bibliography,
     TableCells,
     TableLayout,
     PageSetup,
@@ -191,6 +198,9 @@ pub enum DialogId {
     /// The description, caption and link of a picture on their own.
     PictureMetadata,
     ReviewChanges,
+    /// Set Numbering Value, for the list item at the caret.
+    SetNumberingValue,
+    BulletsAndNumbering,
 }
 
 /// A run of the column: one paragraph, or a table row.
@@ -274,6 +284,8 @@ pub struct DocView {
     /// so Save can tell when something else changed it since.
     pub disk_stamp: Option<(std::time::SystemTime, u64)>,
     pub sel: Selection,
+    #[cfg(target_os = "macos")]
+    pub(crate) grammar_mark: Option<(u64, Selection)>,
     /// At a line wrap, show the caret at the end of the upper line.
     pub upstream: bool,
     pub show_marks: bool,
@@ -282,73 +294,23 @@ pub struct DocView {
     pub show_changes: bool,
     /// This is the annotations pane: marks show who wrote each one.
     pub captions: bool,
+    /// This is a pane (annotations, footnotes, a header or footer). A pane
+    /// always shows its text in Normal view; the view commands given while
+    /// it has the keyboard change the main text's view.
+    pub in_pane: bool,
     /// For the comments pane: how large its own text is drawn compared with
     /// its nominal size, so the document's zoom does not enlarge comments.
     pub comment_scale: f32,
-    /// Format for text typed at the insertion point after a formatting
-    /// command with nothing selected.
-    typing_chp: Option<CharProps>,
-    /// What `typing_chp` was before each formatting command at the
-    /// insertion point, so Undo can take those back before anything is
-    /// typed.
-    caret_formats: Vec<Option<CharProps>>,
-    goal_x: Option<f32>,
-    layouts: Vec<Option<ParaLayout>>,
-    /// Keep every paragraph's glyphs (printing): see `memory`.
-    pub keep_all: bool,
-    /// The paragraphs last drawn, first and past the last: a few ranges,
-    /// newest first, for the two panes of a split window and Print Preview.
-    drawn: Vec<(usize, usize)>,
     spelling: live_spelling::LiveSpelling,
-    tops: Vec<f32>,
-    /// Where each paragraph's text starts across, from the left margin:
-    /// 0 outside tables, the cell's text edge inside them.
-    xs: Vec<f32>,
-    /// The width each paragraph was laid out at.
-    widths: Vec<f32>,
-    /// Paragraphs and table rows down the column, for finding and drawing.
-    blocks: Vec<Block>,
-    laid_out_width: f32,
-    /// Whether hidden text was laid out, so a change re-lays everything.
-    laid_out_hidden: bool,
-    /// The same for tracked changes.
-    laid_out_changes: bool,
-    /// Where each page starts, from the last repagination.
-    pub pages: Vec<PageStart>,
-    /// Each column's share of the text and where it goes on its page.
-    bands: Vec<paginate::Band>,
-    /// Extra top and bottom room claimed by tall headers and footers on
-    /// pages whose corresponding document margin is At Least.
-    page_body_extra: Vec<(f32, f32)>,
-    /// Each section's first paragraph and settings, when last laid out.
-    secs: Vec<(usize, quill_core::SectionProps)>,
-    /// The footnotes' paragraphs laid out, the width of each, and which
-    /// paragraphs each note has.
-    note_layouts: Vec<ParaLayout>,
-    note_widths: Vec<f32>,
-    note_ranges: std::collections::HashMap<u32, std::ops::Range<usize>>,
-    /// What each footnote reference shows, by note id.
-    note_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
-    /// The initials in each annotation mark.
-    annotation_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
-    notes_dirty: bool,
-    /// Notes gathered at the ends of sections, placed in the text.
-    endnotes: Vec<notes::EndNotes>,
+    /// Each main-text paragraph's list number or bullet, as last counted.
+    list_labels: Vec<Option<quill_core::numbering::ListLabel>>,
+    /// What each citation shows, by id.
+    citation_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
+    /// A double-click on a citation asks for its dialog.
+    citation_edit: bool,
     /// Outline view, which paragraphs it has collapsed out of sight, and
     /// its display options.
     pub outline: bool,
-    collapsed: Vec<bool>,
-    outline_dirty: bool,
-    /// An empty document opened in Outline: its one paragraph shows as a
-    /// heading and becomes Heading 1 when typed in, so merely looking
-    /// leaves the document unchanged.
-    outline_start: bool,
-    /// Collapsed flags for paragraphs just moved, from the first one.
-    collapse_after: Option<(usize, Vec<bool>)>,
-    pub first_line_only: bool,
-    pub show_formatting: bool,
-    /// ⌘⌥T was pressed: the next key is an outline command.
-    pub outline_prefix: bool,
     /// A table of contents just made, to make again with its own pages.
     toc_refresh: Option<quill_core::contents::TocOptions>,
     /// The pages were worked out again, so a live table of contents may
@@ -357,9 +319,6 @@ pub struct DocView {
     toc_rounds: u8,
     /// Hyphenate All under way.
     hyph_job: Option<language::HyphenJob>,
-    /// Page height, top and bottom margins and widow control when the
-    /// pages were worked out, to repaginate when they change.
-    laid_out_page: (i32, i32, i32),
     /// Page Layout view: pages drawn as sheets, text placed on them.
     pub page_view: bool,
     /// View > Markdown > Source: the formatted document the text stands for.
@@ -377,6 +336,111 @@ pub struct DocView {
     /// window's thread, so the print job copies the choice in before it
     /// hands the copy to its own thread.
     pub print_ligatures: bool,
+    pub scroll_y: f32,
+    pub scroll_x: f32,
+    /// The text area on screen, set each frame.
+    pub area: Rect,
+    drag: Option<(DragUnit, Selection)>,
+    /// A message shown where the page number goes, like Calculate's
+    /// answer. Cleared by the next edit or move.
+    pub status: Option<String>,
+    /// Fonts a paste warned about, for Replace Missing Fonts to list even if the
+    /// layout's font catalog counts one as present.
+    pub pasted_missing: Vec<String>,
+    /// A picture handle being dragged.
+    pic_drag: Option<picture::PicDrag>,
+    /// The picture Crop in Place is on for.
+    pic_crop: Option<Position>,
+    /// Control is held, so a picture's handles crop.
+    pub crop_held: bool,
+    table_drag: Option<table_move::TableDrag>,
+    /// A click on a selected table's handle asks for its Border dialog.
+    pub border_for_table: bool,
+    /// A cell border being dragged.
+    border_drag: Option<borders::BorderDrag>,
+    /// The context menu was opened on a section break mark, with the
+    /// caret placed in the section it starts.
+    pub break_menu: bool,
+    /// Changes whenever the main text, or which of it is hidden, may have
+    /// changed. Taken from `next_generation`, so two views never share one.
+    pub(crate) text_generation: u64,
+    /// The same for where the main text's lines are.
+    pub(crate) geometry_generation: u64,
+    layout_cache: ParagraphCache,
+    pagination: PaginationState,
+    story_layout: StoryLayout,
+    editing: EditingState,
+    pub(crate) outline_state: OutlineState,
+}
+
+/// Main-story layouts and the geometry and settings that make them current.
+struct ParagraphCache {
+    layouts: Vec<Option<ParaLayout>>,
+    /// The paragraphs last drawn, first and past the last: a few ranges,
+    /// newest first, for the two panes of a split window and Print Preview.
+    drawn: Vec<(usize, usize)>,
+    tops: Vec<f32>,
+    /// Where each paragraph's text starts across, from the left margin:
+    /// 0 outside tables, the cell's text edge inside them.
+    xs: Vec<f32>,
+    /// The width each paragraph was laid out at.
+    widths: Vec<f32>,
+    /// Paragraphs and table rows down the column, for finding and drawing.
+    blocks: Vec<Block>,
+    laid_out_width: f32,
+    /// Whether hidden text was laid out, so a change re-lays everything.
+    laid_out_hidden: bool,
+    /// The same for tracked changes.
+    laid_out_changes: bool,
+    /// The view the paragraphs were last placed for: Normal view leaves
+    /// room for section marks, Page Layout does not.
+    placed_page_view: bool,
+    /// Normal view's room for section break marks: where each starts,
+    /// down the text. Page counting leaves it out (see `unpad`).
+    section_pads: Vec<f32>,
+    /// Keep every paragraph's glyphs (printing): see `memory`.
+    pub keep_all: bool,
+}
+
+/// Page and column placement, section settings and frame wrapping.
+struct PaginationState {
+    /// Where each page starts, from the last repagination.
+    pub pages: Vec<PageStart>,
+    /// Each column's share of the text and where it goes on its page.
+    bands: Vec<paginate::Band>,
+    /// Extra top and bottom room claimed by tall headers and footers on
+    /// pages whose corresponding document margin is At Least.
+    page_body_extra: Vec<(f32, f32)>,
+    /// Each section's first paragraph and settings, when last laid out.
+    secs: Vec<(usize, quill_core::SectionProps)>,
+    /// Page height, top and bottom margins and widow control when the
+    /// pages were worked out, to repaginate when they change.
+    laid_out_page: (i32, i32, i32),
+    /// Frames placed on the pages (Page Layout view and printing).
+    frames: Vec<frames::FrameBox>,
+    /// The areas each paragraph's lines were laid out to keep clear of,
+    /// and the areas the placed frames now ask for.
+    wraps: Vec<Vec<quill_layout::Clear>>,
+    want_wrap: Vec<Vec<quill_layout::Clear>>,
+    /// Whether frames were placed (rather than left in the text) when the
+    /// paragraphs were last placed.
+    placed_frames_on: bool,
+}
+
+/// Layout and labels for notes, annotations, headers and footers.
+struct StoryLayout {
+    /// The footnotes' paragraphs laid out, the width of each, and which
+    /// paragraphs each note has.
+    note_layouts: Vec<ParaLayout>,
+    note_widths: Vec<f32>,
+    note_ranges: std::collections::HashMap<u32, std::ops::Range<usize>>,
+    /// What each footnote reference shows, by note id.
+    note_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
+    /// The initials in each annotation mark.
+    annotation_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
+    notes_dirty: bool,
+    /// Notes gathered at the ends of sections, placed in the text.
+    endnotes: Vec<notes::EndNotes>,
     /// Header and footer layouts for Page Layout view, by story and page
     /// number (0 when the story has no page number field, so one layout
     /// serves every page).
@@ -389,58 +453,41 @@ pub struct DocView {
     /// with, for the ones that show it.
     hf_numbers:
         std::collections::HashMap<(StoryId, usize, u32), (u32, quill_core::PageNumberFormat)>,
-    pub scroll_y: f32,
-    pub scroll_x: f32,
-    /// The text area on screen, set each frame.
-    pub area: Rect,
+}
+
+/// Transient caret formatting, composition, and editing history for this view.
+struct EditingState {
+    /// Format for text typed at the insertion point after a formatting
+    /// command with nothing selected.
+    typing_chp: Option<CharProps>,
+    /// What `typing_chp` was before each formatting command at the
+    /// insertion point, so Undo can take those back before anything is
+    /// typed.
+    caret_formats: Vec<Option<CharProps>>,
+    goal_x: Option<f32>,
     caret_since: Instant,
     /// What an input method is composing at the insertion point.
     composing: Option<compose::Composing>,
-    drag: Option<(DragUnit, Selection)>,
     last_click: Option<(Instant, f32, f32, u32)>,
     repeat: Option<Repeatable>,
-    /// A message shown where the page number goes, like Calculate's
-    /// answer. Cleared by the next edit or move.
-    pub status: Option<String>,
-    /// Fonts a paste warned about, for Replace Missing Fonts to list even if the
-    /// layout's font catalog counts one as present.
-    pub pasted_missing: Vec<String>,
     /// Where the last few edits were, newest last, for Go Back.
     back: Vec<Position>,
-    /// A picture handle being dragged.
-    pic_drag: Option<picture::PicDrag>,
-    /// The picture Crop in Place is on for.
-    pic_crop: Option<Position>,
-    /// Control is held, so a picture's handles crop.
-    pub crop_held: bool,
-    table_drag: Option<table_move::TableDrag>,
-    /// A click on a selected table's handle asks for its Border dialog.
-    pub border_for_table: bool,
-    /// A cell border being dragged.
-    border_drag: Option<borders::BorderDrag>,
-    /// Frames placed on the pages (Page Layout view and printing).
-    frames: Vec<frames::FrameBox>,
-    /// The areas each paragraph's lines were laid out to keep clear of,
-    /// and the areas the placed frames now ask for.
-    wraps: Vec<Vec<quill_layout::Clear>>,
-    want_wrap: Vec<Vec<quill_layout::Clear>>,
-    /// Whether frames were placed (rather than left in the text) when the
-    /// paragraphs were last placed.
-    placed_frames_on: bool,
-    /// Normal view's room for section break marks: where each starts,
-    /// down the text. Page counting leaves it out (see `unpad`).
-    section_pads: Vec<f32>,
-    /// The context menu was opened on a section break mark, with the
-    /// caret placed in the section it starts.
-    pub break_menu: bool,
-    /// The view the paragraphs were last placed for: Normal view leaves
-    /// room for section marks, Page Layout does not.
-    placed_page_view: bool,
-    /// Changes whenever the main text, or which of it is hidden, may have
-    /// changed. Taken from `next_generation`, so two views never share one.
-    pub(crate) text_generation: u64,
-    /// The same for where the main text's lines are.
-    pub(crate) geometry_generation: u64,
+}
+
+/// Collapse and display state retained when switching out of Outline view.
+pub(crate) struct OutlineState {
+    collapsed: Vec<bool>,
+    outline_dirty: bool,
+    /// An empty document opened in Outline: its one paragraph shows as a
+    /// heading and becomes Heading 1 when typed in, so merely looking
+    /// leaves the document unchanged.
+    outline_start: bool,
+    /// Collapsed flags for paragraphs just moved, from the first one.
+    collapse_after: Option<(usize, Vec<bool>)>,
+    pub first_line_only: bool,
+    pub show_formatting: bool,
+    /// ⌘⌥T was pressed: the next key is an outline command.
+    pub outline_prefix: bool,
 }
 
 /// A number no view has had before, for `text_generation` and
@@ -466,83 +513,99 @@ impl DocView {
             show_marks: false,
             show_changes: true,
             captions: false,
+            in_pane: false,
             caption_look: Default::default(),
             caption_lines: Vec::new(),
             comment_scale: 1.0,
-            typing_chp: None,
-            caret_formats: Vec::new(),
-            goal_x: None,
-            layouts: Vec::new(),
-            keep_all: false,
-            drawn: Vec::new(),
             spelling: live_spelling::LiveSpelling::default(),
-            tops: Vec::new(),
-            xs: Vec::new(),
-            widths: Vec::new(),
-            blocks: Vec::new(),
-            laid_out_width: 0.0,
-            laid_out_hidden: false,
-            laid_out_changes: true,
-            pages: Vec::new(),
-            bands: Vec::new(),
-            page_body_extra: Vec::new(),
-            secs: Vec::new(),
-            note_layouts: Vec::new(),
-            note_widths: Vec::new(),
-            note_ranges: Default::default(),
-            note_labels: Default::default(),
-            annotation_labels: Default::default(),
-            notes_dirty: true,
-            endnotes: Vec::new(),
+            list_labels: Vec::new(),
+            citation_labels: Default::default(),
+            citation_edit: false,
             outline: false,
-            collapsed: Vec::new(),
-            outline_dirty: false,
-            outline_start: false,
-            collapse_after: None,
-            first_line_only: false,
-            show_formatting: true,
-            outline_prefix: false,
             toc_refresh: None,
             toc_stale: false,
             toc_rounds: 0,
             hyph_job: None,
-            laid_out_page: (0, 0, 0),
             page_view: false,
             md_source: None,
             md_warned: Vec::new(),
             headers_wanted: false,
             printing: false,
             print_ligatures: true,
-            hf: std::collections::HashMap::new(),
-            hf_dirty: true,
-            hf_basis: None,
-            hf_numbers: std::collections::HashMap::new(),
             scroll_y: 0.0,
             scroll_x: 0.0,
             area: Rect::default(),
-            caret_since: Instant::now(),
-            composing: None,
             drag: None,
-            last_click: None,
-            repeat: None,
             status: None,
             pasted_missing: Vec::new(),
-            back: Vec::new(),
             pic_drag: None,
             pic_crop: None,
             crop_held: false,
             table_drag: None,
             border_for_table: false,
             border_drag: None,
-            frames: Vec::new(),
-            wraps: Vec::new(),
-            want_wrap: Vec::new(),
-            placed_frames_on: false,
-            section_pads: Vec::new(),
             break_menu: false,
-            placed_page_view: false,
+            #[cfg(target_os = "macos")]
+            grammar_mark: None,
             text_generation: next_generation(),
             geometry_generation: next_generation(),
+            layout_cache: ParagraphCache {
+                layouts: Vec::new(),
+                drawn: Vec::new(),
+                tops: Vec::new(),
+                xs: Vec::new(),
+                widths: Vec::new(),
+                blocks: Vec::new(),
+                laid_out_width: 0.0,
+                laid_out_hidden: false,
+                laid_out_changes: true,
+                placed_page_view: false,
+                section_pads: Vec::new(),
+                keep_all: false,
+            },
+            pagination: PaginationState {
+                pages: Vec::new(),
+                bands: Vec::new(),
+                page_body_extra: Vec::new(),
+                secs: Vec::new(),
+                laid_out_page: (0, 0, 0),
+                frames: Vec::new(),
+                wraps: Vec::new(),
+                want_wrap: Vec::new(),
+                placed_frames_on: false,
+            },
+            story_layout: StoryLayout {
+                note_layouts: Vec::new(),
+                note_widths: Vec::new(),
+                note_ranges: Default::default(),
+                note_labels: Default::default(),
+                annotation_labels: Default::default(),
+                notes_dirty: true,
+                endnotes: Vec::new(),
+                hf: std::collections::HashMap::new(),
+                hf_dirty: true,
+                hf_basis: None,
+                hf_numbers: std::collections::HashMap::new(),
+            },
+            editing: EditingState {
+                typing_chp: None,
+                caret_formats: Vec::new(),
+                goal_x: None,
+                caret_since: Instant::now(),
+                composing: None,
+                last_click: None,
+                repeat: None,
+                back: Vec::new(),
+            },
+            outline_state: OutlineState {
+                collapsed: Vec::new(),
+                outline_dirty: false,
+                outline_start: false,
+                collapse_after: None,
+                first_line_only: false,
+                show_formatting: true,
+                outline_prefix: false,
+            },
         }
     }
 
@@ -578,8 +641,9 @@ impl DocView {
 
     /// The page (from 0) the insertion point is on.
     pub fn caret_page(&self) -> usize {
-        if self.pages.is_empty()
+        if self.pagination.pages.is_empty()
             || self
+                .layout_cache
                 .layouts
                 .get(self.sel.focus.para)
                 .is_none_or(Option::is_none)
@@ -599,7 +663,7 @@ impl DocView {
         let doc = &self.doc;
         let text_width = doc.props.text_width();
         let mut pages: Vec<usize> = Vec::new();
-        if self.pages.is_empty() || self.layouts.is_empty() {
+        if self.pagination.pages.is_empty() || self.layout_cache.layouts.is_empty() {
             return pages;
         }
         for (k, range) in doc.sections().into_iter().enumerate() {
@@ -622,7 +686,7 @@ impl DocView {
                     continue;
                 }
                 let (_, top, _) = self.caret_geometry(Position::new(i, 0), false);
-                let page = paginate::page_at(&self.pages, top) + 1;
+                let page = paginate::page_at(&self.pagination.pages, top) + 1;
                 if pages.last() != Some(&page) {
                     pages.push(page);
                 }
@@ -638,9 +702,9 @@ impl DocView {
             let row = (self.scroll_y / (height + PAGE_GAP)).floor().max(0.0) as usize;
             self.page_in_row(row, self.area.w / 2.0)
         } else {
-            paginate::page_at(&self.pages, self.scroll_y)
+            paginate::page_at(&self.pagination.pages, self.scroll_y)
         }
-        .min(self.pages.len().saturating_sub(1))
+        .min(self.pagination.pages.len().saturating_sub(1))
     }
 
     /// Select `sel`, as a dialog does after changing the text.
@@ -648,8 +712,8 @@ impl DocView {
         self.sel = sel;
         self.clamp_selection();
         self.confine_to_comment();
-        self.goal_x = None;
-        self.typing_chp = None;
+        self.editing.goal_x = None;
+        self.editing.typing_chp = None;
         self.reset_blink();
     }
 
@@ -661,7 +725,7 @@ impl DocView {
         std::mem::swap(&mut self.sel, &mut port.sel);
         std::mem::swap(&mut self.upstream, &mut port.upstream);
         self.clamp_selection();
-        self.goal_x = None;
+        self.editing.goal_x = None;
         self.drag = None;
         self.doc.break_typing();
     }
@@ -678,7 +742,7 @@ impl DocView {
 
     /// Re-lay out everything, for example after Show ¶ changes hidden text.
     pub fn invalidate_layout(&mut self) {
-        self.layouts.iter_mut().for_each(|l| *l = None);
+        self.layout_cache.layouts.iter_mut().for_each(|l| *l = None);
     }
 
     /// Replace document-wide settings without letting callers forget undo,
@@ -713,15 +777,21 @@ impl DocView {
     }
 
     fn layout(&self, para: usize) -> &ParaLayout {
-        self.layouts[para].as_ref().expect("layout is up to date")
+        self.layout_cache.layouts[para]
+            .as_ref()
+            .expect("layout is up to date")
+    }
+
+    pub(crate) fn page_count(&self) -> usize {
+        self.pagination.pages.len()
     }
 
     pub fn total_height(&self) -> f32 {
         if self.page_view {
             let (_, ph) = self.page_size();
-            return self.page_top(self.pages.len().saturating_sub(1)) + ph + PAGE_GAP;
+            return self.page_top(self.pagination.pages.len().saturating_sub(1)) + ph + PAGE_GAP;
         }
-        self.tops.last().copied().unwrap_or(0.0) + TEXT_TOP + 24.0
+        self.layout_cache.tops.last().copied().unwrap_or(0.0) + TEXT_TOP + 24.0
     }
 
     // ----- coordinates -----
@@ -786,11 +856,11 @@ impl DocView {
         let (_, ph) = self.page_size();
         let row = ((y - PAGE_GAP / 2.0) / (ph + PAGE_GAP)).floor().max(0.0) as usize;
         self.page_in_row(row, x)
-            .min(self.pages.len().saturating_sub(1))
+            .min(self.pagination.pages.len().saturating_sub(1))
     }
 
     fn page_at_window(&self, wx: f32, wy: f32) -> Option<usize> {
-        if !self.page_view || self.pages.is_empty() {
+        if !self.page_view || self.pagination.pages.is_empty() {
             return None;
         }
         let x = wx - self.area.x;
@@ -818,7 +888,7 @@ impl DocView {
 
     /// View y of document y `y`.
     fn to_view(&self, y: f32) -> f32 {
-        if !self.page_view || self.pages.is_empty() {
+        if !self.page_view || self.pagination.pages.is_empty() {
             return TEXT_TOP + y;
         }
         let (k, _, local) = self.on_page(y);
@@ -829,7 +899,7 @@ impl DocView {
     fn doc_at(&self, wx: f32, wy: f32) -> (f32, f32) {
         let x = wx - self.area.x;
         let vy = wy - self.area.y + self.scroll_y;
-        if !self.page_view || self.pages.is_empty() {
+        if !self.page_view || self.pagination.pages.is_empty() {
             return (x - self.text_x(0), vy - TEXT_TOP);
         }
         let k = self.page_near(x, vy);
@@ -856,20 +926,20 @@ impl DocView {
         let l = self.layout(pos.para);
         let (li, x) = l.caret(pos.offset, upstream);
         let line = &l.lines[li];
-        let mut top = self.tops[pos.para] + line.top;
+        let mut top = self.layout_cache.tops[pos.para] + line.top;
         // Pagination omits the empty line after a trailing page break
         // when another paragraph follows. Its spacing can leave the
         // caret on the old page, so put it at the next block's start.
         if self.page_view
-            && pos.para + 1 < self.layouts.len()
+            && pos.para + 1 < self.layout_cache.layouts.len()
             && li + 1 == l.lines.len()
             && line.start == line.end
             && li > 0
             && l.lines[li - 1].hard_break
         {
-            top = self.tops[pos.para + 1];
+            top = self.layout_cache.tops[pos.para + 1];
         }
-        (self.xs[pos.para] + x, top, line.height)
+        (self.layout_cache.xs[pos.para] + x, top, line.height)
     }
 
     /// What turns the mirror's unscrolled view coordinates into window
@@ -895,13 +965,16 @@ impl DocView {
     /// what the mirror must leave out too.
     #[cfg(target_os = "macos")]
     pub(crate) fn mirror_hides(&self) -> (bool, bool) {
-        (!self.laid_out_hidden, !self.laid_out_changes)
+        (
+            !self.layout_cache.laid_out_hidden,
+            !self.layout_cache.laid_out_changes,
+        )
     }
 
     /// The paragraphs last drawn, for the mirror's glyph positions.
     #[cfg(target_os = "macos")]
     pub(crate) fn drawn_paragraphs(&self) -> &[(usize, usize)] {
-        &self.drawn
+        &self.layout_cache.drawn
     }
 
     /// Window position of document point (x, y) before scrolling.
@@ -916,11 +989,16 @@ impl DocView {
     /// mirror. None while the paragraph has no layout.
     #[cfg(target_os = "macos")]
     pub(crate) fn line_boxes(&self, para: usize) -> Option<impl Iterator<Item = LineBox> + '_> {
-        let l = self.layouts.get(para)?.as_ref()?;
+        let l = self.layout_cache.layouts.get(para)?.as_ref()?;
         Some(l.lines.iter().map(move |line| {
-            let (x, y) = self.to_unscrolled(self.xs[para] + line.left, self.tops[para] + line.top);
-            let (end_x, _) =
-                self.to_unscrolled(self.xs[para] + line.end_x, self.tops[para] + line.top);
+            let (x, y) = self.to_unscrolled(
+                self.layout_cache.xs[para] + line.left,
+                self.layout_cache.tops[para] + line.top,
+            );
+            let (end_x, _) = self.to_unscrolled(
+                self.layout_cache.xs[para] + line.end_x,
+                self.layout_cache.tops[para] + line.top,
+            );
             LineBox {
                 start: line.start,
                 end: line.end,
@@ -936,7 +1014,7 @@ impl DocView {
     /// `para`. Empty when the paragraph's glyphs were dropped to save memory.
     #[cfg(target_os = "macos")]
     pub(crate) fn line_glyph_xs(&self, para: usize, line: usize) -> Vec<(usize, f32)> {
-        let Some(Some(l)) = self.layouts.get(para) else {
+        let Some(Some(l)) = self.layout_cache.layouts.get(para) else {
             return Vec::new();
         };
         let Some(ln) = l.lines.get(line) else {
@@ -945,7 +1023,10 @@ impl DocView {
         l.line_glyphs(ln)
             .iter()
             .map(|g| {
-                let (gx, _) = self.to_unscrolled(self.xs[para] + g.x, self.tops[para] + ln.top);
+                let (gx, _) = self.to_unscrolled(
+                    self.layout_cache.xs[para] + g.x,
+                    self.layout_cache.tops[para] + ln.top,
+                );
                 (g.offset as usize, gx)
             })
             .collect()
@@ -962,15 +1043,15 @@ impl DocView {
         if y < 0.0 {
             return (Position::new(0, 0), false);
         }
-        let n = self.layouts.len();
+        let n = self.layout_cache.layouts.len();
         if let Some(para) = self.frame_at(x, y) {
             let l = self.layout(para);
-            let li = l.line_at_y(y - self.tops[para]);
-            let (offset, upstream) = l.hit(li, x - self.xs[para]);
+            let li = l.line_at_y(y - self.layout_cache.tops[para]);
+            let (offset, upstream) = l.hit(li, x - self.layout_cache.xs[para]);
             return (Position::new(para, offset), upstream);
         }
         let bi = self.block_at(y);
-        let b = &self.blocks[bi];
+        let b = &self.layout_cache.blocks[bi];
         let para = match &b.row {
             None => b.first,
             Some(row) => {
@@ -985,7 +1066,7 @@ impl DocView {
                 // holds the text.
                 if row.joined_above.get(k).copied().unwrap_or(false) {
                     let left = row.cells[k].2;
-                    for above in self.blocks[..bi].iter().rev() {
+                    for above in self.layout_cache.blocks[..bi].iter().rev() {
                         let Some(r) = &above.row else {
                             break;
                         };
@@ -1016,17 +1097,20 @@ impl DocView {
                     (a, last) = (cells[k].0, cells[k].1);
                     level += 1;
                 }
-                (a..=last).rev().find(|&p| self.tops[p] <= y).unwrap_or(a)
+                (a..=last)
+                    .rev()
+                    .find(|&p| self.layout_cache.tops[p] <= y)
+                    .unwrap_or(a)
             }
         };
         let l = self.layout(para);
-        let ly = y - self.tops[para];
+        let ly = y - self.layout_cache.tops[para];
         if ly > l.height && para == n - 1 {
             let end = self.doc.main.end();
             return (end, false);
         }
         let li = l.line_at_y(ly);
-        let (offset, upstream) = l.hit(li, x - self.xs[para]);
+        let (offset, upstream) = l.hit(li, x - self.layout_cache.xs[para]);
         (Position::new(para, offset), upstream)
     }
 
@@ -1036,7 +1120,7 @@ impl DocView {
         let width = if self.page_view {
             self.page_row_width() + 2.0 * PAGE_GAP
         } else {
-            self.laid_out_width + TEXT_LEFT + 24.0
+            self.layout_cache.laid_out_width + TEXT_LEFT + 24.0
         };
         (width - self.area.w).max(0.0)
     }
@@ -1079,7 +1163,9 @@ impl DocView {
 
     /// Scroll so the selection's moving end is on screen.
     pub fn scroll_to_caret(&mut self) {
-        if self.layouts.is_empty() || self.layouts.iter().any(Option::is_none) || self.area.h <= 0.0
+        if self.layout_cache.layouts.is_empty()
+            || self.layout_cache.layouts.iter().any(Option::is_none)
+            || self.area.h <= 0.0
         {
             return;
         }
@@ -1116,11 +1202,11 @@ impl DocView {
         if !inside {
             self.sel = Selection::caret(pos);
             self.upstream = upstream;
-            self.typing_chp = None;
-            self.goal_x = None;
+            self.editing.typing_chp = None;
+            self.editing.goal_x = None;
             self.doc.break_typing();
         }
-        self.last_click = None;
+        self.editing.last_click = None;
         self.drag = None;
         self.reset_blink();
     }
@@ -1133,7 +1219,7 @@ impl DocView {
     fn mouse_down_inner(&mut self, wx: f32, wy: f32, shift: bool, cmd: bool) {
         self.status = None;
         let now = Instant::now();
-        let count = match self.last_click {
+        let count = match self.editing.last_click {
             Some((t, x, y, n))
                 if now - t < MULTI_CLICK && (x - wx).abs() < 4.0 && (y - wy).abs() < 4.0 =>
             {
@@ -1141,7 +1227,7 @@ impl DocView {
             }
             _ => 1,
         };
-        self.last_click = Some((now, wx, wy, count));
+        self.editing.last_click = Some((now, wx, wy, count));
         // ⌘-click on a picture's own link follows it, as on linked text
         // below; the picture is not selected.
         if count == 1 && cmd && !shift && self.picture_link_click(wx, wy) {
@@ -1162,10 +1248,23 @@ impl DocView {
                 return;
             }
         }
-        self.goal_x = None;
-        self.typing_chp = None;
+        self.editing.goal_x = None;
+        self.editing.typing_chp = None;
         self.doc.break_typing();
         let (pos, upstream) = self.hit(wx, wy);
+        // A double-click on a citation selects it and asks for its dialog.
+        if count == 2
+            && !shift
+            && !cmd
+            && let Some((_, at)) = self.citation_at_point(wx, wy, pos)
+        {
+            let end = Position::new(at.para, at.offset + chars::CITATION.len_utf8());
+            self.sel = Selection::new(at, end);
+            self.citation_edit = true;
+            self.drag = None;
+            self.reset_blink();
+            return;
+        }
         let in_bar = !self.captions
             && wx
                 < self.area.x

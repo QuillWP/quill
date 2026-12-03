@@ -1,7 +1,15 @@
 //! Opening, saving, backup creation, and close confirmation.
 
-use super::*;
+use super::doc_windows::{file_name, strip_ext};
+use super::{App, alert, message_box, warn};
+use crate::docview::DocView;
+use crate::format_dialogs::Which;
+use quill_core::Selection;
+use quill_formats::Format;
 use std::path::Path;
+use std::path::PathBuf;
+use winit::event_loop::ActiveEventLoop;
+use winit::window::WindowId;
 
 /// After going on with missing fonts: where to deal with them later, until
 /// the person says not to show this. It needs the Mac's checkbox.
@@ -101,13 +109,12 @@ impl App {
                 Ok(d) => d,
                 // A file named as a document that holds plain text can
                 // still be read, as text.
-                Err(e)
-                    if quill_formats::holds_text_not_its_format(path)
-                        && crate::app::ask(
-                            &format!("Open \u{201c}{}\u{201d} as plain text?", file_name(path)),
-                            &e,
-                            "Open as Text",
-                        ) =>
+                Err(quill_formats::LoadError::PlainTextInstead(ref message))
+                    if crate::app::ask(
+                        &format!("Open \u{201c}{}\u{201d} as plain text?", file_name(path)),
+                        message,
+                        "Open as Text",
+                    ) =>
                 {
                     match quill_formats::load_as_text(path) {
                         Ok(doc) => {
@@ -121,7 +128,7 @@ impl App {
                                     "Quill could not open \u{201c}{}\u{201d}.",
                                     file_name(path)
                                 ),
-                                &e,
+                                &e.to_string(),
                             );
                             continue;
                         }
@@ -130,7 +137,7 @@ impl App {
                 Err(e) => {
                     alert(
                         &format!("Quill could not open \u{201c}{}\u{201d}.", file_name(path)),
-                        &e,
+                        &e.to_string(),
                     );
                     continue;
                 }
@@ -195,8 +202,10 @@ impl App {
                     i
                 }
                 None => {
-                    self.new_window(el, doc, Some(title));
-                    self.windows.len() - 1
+                    let Some(i) = self.new_window(el, doc, Some(title)) else {
+                        continue;
+                    };
+                    i
                 }
             };
             // Laying the document out now finds tables too wide for their
@@ -398,83 +407,14 @@ impl App {
         let path = match known {
             Some(path) if direct => path,
             _ => {
-                // Save As does not offer Markdown (see Format::SAVE_AS): a
-                // Markdown file's panel starts on Quill's own format.
-                let initial = if Format::SAVE_AS.contains(&initial) {
-                    initial
-                } else {
-                    Format::Quill
-                };
-                let filename = format!(
-                    "{}.{}",
-                    strip_ext(&w.st.main_view().title),
-                    initial.extensions()[0]
-                );
-                let directory =
-                    w.st.main_view()
-                        .path
-                        .as_ref()
-                        .and_then(|path| path.parent());
-                #[cfg(target_os = "macos")]
-                let selected = {
-                    crate::ev!("Save: about to show the save panel");
-                    crate::events::timed("Save panel", || {
-                        crate::mac_save::save_file(&w.window, &filename, directory)
-                    })
-                };
-                #[cfg(not(target_os = "macos"))]
-                let selected = {
-                    let mut dialog = crate::file_dialog::FileDialog::new()
-                        .set_title("Save As")
-                        .set_file_name(&filename);
-                    for format in std::iter::once(initial)
-                        .chain(Format::SAVE_AS.into_iter().filter(|f| *f != initial))
-                    {
-                        dialog = dialog.add_filter(format.name(), format.extensions());
-                    }
-                    if let Some(dir) = directory {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    {
-                        crate::ev!("Save: about to show the file dialog");
-                        crate::events::timed("Save file dialog", || dialog.save_file())
-                    }
-                };
                 chosen = true;
-                match selected {
-                    Some(path) if savable_by_save_as(&path, own_path.as_deref()) => path,
-                    Some(path) => {
-                        // Quill does not write this kind of file, so the
-                        // name changes. Say so, and say when that name is
-                        // taken, since the save panel asked about the other.
-                        // The Mac's panel allows only the format's own
-                        // extensions, so this is for the other systems'
-                        // dialogs; the App Sandbox would refuse the new name.
-                        let renamed = path.with_extension("qwp");
-                        let replaces = if renamed.exists() {
-                            " That file already exists and will be replaced."
-                        } else {
-                            ""
-                        };
-                        if !super::ask(
-                            &format!(
-                                "Quill cannot save \u{201c}{}\u{201d} in that format.",
-                                file_name(&path)
-                            ),
-                            &format!(
-                                "It will be saved in Quill's own format as \u{201c}{}\u{201d}.{replaces}",
-                                file_name(&renamed)
-                            ),
-                            "Save",
-                        ) {
-                            return false;
-                        }
-                        renamed
-                    }
-                    None => return false,
-                }
+                let Some(path) = self.ask_save_path(i, initial, own_path.as_deref()) else {
+                    return false;
+                };
+                path
             }
         };
+        let w = &mut self.windows[i].1;
         let format = Format::from_path(&path).unwrap_or(Format::Quill);
         let confirmed = match confirm_save(w.st.main_view(), &path, format, chosen, &mut Dialogs) {
             Ok(confirmed) => confirmed,
@@ -515,103 +455,16 @@ impl App {
         // person's leave, asked for once. Only a refusal at that folder asks:
         // a failure of the file itself is shown as it is.
         if let Err(failure) = &saved
-            && failure.picture_folder_denied
+            && matches!(failure, quill_formats::SaveFailure::PictureFolderDenied(_))
             && crate::folder_access::ask_for_folder_of(&path, "save the pictures of")
         {
             saved = write(w.st.main_view());
         }
-        let saved = saved.map_err(|failure| failure.message);
         crate::ev!("written: {:?}", saved.as_ref().map(|_| ()));
-        if let Err(error) = saved {
-            let check = (format == Format::Quill && w.st.main_view().markdown_text().is_none())
-                .then(|| quill_formats::native_check(&w.st.main_view().doc))
-                .flatten();
-            let name = file_name(&path);
-            // Anything else: the file on disk stays as it was.
-            let Some((loss, back)) = check else {
-                alert(
-                    &format!("Quill could not save \u{201c}{name}\u{201d}."),
-                    &error,
-                );
-                return false;
-            };
-            // A .qwp that doesn't read back exactly: show the paragraph at
-            // fault, and offer to save the document as it reads back.
-            let view = w.st.main_view_mut();
-            if let Some(para) = loss.para {
-                select_paragraph(view, para);
-                w.window.request_redraw();
-            }
-            let keeps_undo = view.doc.can_match_saved(&back);
-            let backup = quill_formats::backup_path(&path);
-            let detail = format!(
-                "{error}{}\n\nSave Anyway saves the document as Quill reads it back. The file \
-                 will open, and this window then shows what it holds, so you can check it and \
-                 fix what changed by hand. {}{}",
-                if loss.para.is_some() {
-                    "\n\nQuill has selected that paragraph."
-                } else {
-                    ""
-                },
-                if keeps_undo {
-                    "Undo takes the change back."
-                } else {
-                    "This clears Undo, because the fonts or pictures changed."
-                },
-                match &backup {
-                    Some(backup) if path.exists() => format!(
-                        " The file as it was is kept as \u{201c}{}\u{201d}.",
-                        file_name(backup)
-                    ),
-                    _ => String::new(),
-                },
-            );
-            if !super::ask(
-                &format!("Quill could not save \u{201c}{name}\u{201d} exactly."),
-                &detail,
-                "Save Anyway",
-            ) {
-                return false;
-            }
-            // Keep the old file even when backups are off, since this save
-            // knowingly changes something.
-            let backed_up = crate::settings::with(|settings| settings.make_backup);
-            if !backed_up
-                && path.exists()
-                && let Err(error) = make_backup(&path)
-            {
-                alert(
-                    &format!("Quill could not make a backup of \u{201c}{name}\u{201d}."),
-                    &format!("{error}\n\nThe document was not saved, so the file is unchanged."),
-                );
-                return false;
-            }
-            let w = &mut self.windows[i].1;
-            let view = w.st.main_view_mut();
-            let back = match quill_formats::save_anyway(&view.doc, &path) {
-                Ok(back) => back,
-                Err(error) => {
-                    alert(
-                        &format!("Quill could not save \u{201c}{name}\u{201d}."),
-                        &error,
-                    );
-                    return false;
-                }
-            };
-            if !view.doc.match_saved(&back, "Save Anyway", view.sel) {
-                // Undo cannot take this back, so the window reopens the
-                // file as it is now.
-                w.st.close_pane();
-                w.st.view = DocView::new(back, name.clone());
-                w.st.view.open_in_its_view();
-            }
-            let view = w.st.main_view_mut();
-            view.invalidate_layout();
-            if let Some(para) = loss.para {
-                select_paragraph(view, para.min(view.doc.main.paras.len() - 1));
-            } else {
-                view.clamp_selection();
-            }
+        if let Err(error) = saved
+            && !self.save_anyway(i, &path, format, error)
+        {
+            return false;
         }
         let w = &mut self.windows[i].1;
         record_saved_file(w.st.main_view_mut(), &path, chosen);
@@ -621,6 +474,197 @@ impl App {
         w.window.request_redraw();
         self.retitle();
         crate::recent::note(&mut self.recent, &path);
+        true
+    }
+
+    /// Asks where to save window `i`, starting from the `initial` format.
+    /// `own_path` is the file the document came from. `None` when the person
+    /// cancels or declines the format Quill would save in.
+    fn ask_save_path(
+        &mut self,
+        i: usize,
+        initial: Format,
+        own_path: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let w = &mut self.windows[i].1;
+        // Save As does not offer Markdown (see Format::SAVE_AS): a
+        // Markdown file's panel starts on Quill's own format.
+        let initial = if Format::SAVE_AS.contains(&initial) {
+            initial
+        } else {
+            Format::Quill
+        };
+        let filename = format!(
+            "{}.{}",
+            strip_ext(&w.st.main_view().title),
+            initial.extensions()[0]
+        );
+        let directory =
+            w.st.main_view()
+                .path
+                .as_ref()
+                .and_then(|path| path.parent());
+        #[cfg(target_os = "macos")]
+        let selected = {
+            crate::ev!("Save: about to show the save panel");
+            crate::events::timed("Save panel", || {
+                crate::mac_save::save_file(&w.window, &filename, directory)
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
+        let selected = {
+            let mut dialog = crate::file_dialog::FileDialog::new()
+                .set_title("Save As")
+                .set_file_name(&filename);
+            for format in std::iter::once(initial)
+                .chain(Format::SAVE_AS.into_iter().filter(|f| *f != initial))
+            {
+                dialog = dialog.add_filter(format.name(), format.extensions());
+            }
+            if let Some(dir) = directory {
+                dialog = dialog.set_directory(dir);
+            }
+            {
+                crate::ev!("Save: about to show the file dialog");
+                crate::events::timed("Save file dialog", || dialog.save_file())
+            }
+        };
+        match selected {
+            Some(path) if savable_by_save_as(&path, own_path) => Some(path),
+            Some(path) => {
+                // Quill does not write this kind of file, so the
+                // name changes. Say so, and say when that name is
+                // taken, since the save panel asked about the other.
+                // The Mac's panel allows only the format's own
+                // extensions, so this is for the other systems'
+                // dialogs; the App Sandbox would refuse the new name.
+                let renamed = path.with_extension("qwp");
+                let replaces = if renamed.exists() {
+                    " That file already exists and will be replaced."
+                } else {
+                    ""
+                };
+                super::ask(
+                    &format!(
+                        "Quill cannot save \u{201c}{}\u{201d} in that format.",
+                        file_name(&path)
+                    ),
+                    &format!(
+                        "It will be saved in Quill's own format as \u{201c}{}\u{201d}.{replaces}",
+                        file_name(&renamed)
+                    ),
+                    "Save",
+                )
+                .then_some(renamed)
+            }
+            None => None,
+        }
+    }
+
+    /// A save of window `i` failed with `error`. When it is a .qwp that
+    /// does not read back exactly, offers to save the document as it reads
+    /// back. True when that was done and the save can go on; false when the
+    /// file on disk stays as it was.
+    fn save_anyway(
+        &mut self,
+        i: usize,
+        path: &Path,
+        format: Format,
+        error: quill_formats::SaveFailure,
+    ) -> bool {
+        let w = &mut self.windows[i].1;
+        let check = (matches!(error, quill_formats::SaveFailure::ReadBack(_))
+            && format == Format::Quill
+            && w.st.main_view().markdown_text().is_none())
+        .then(|| quill_formats::native_check(&w.st.main_view().doc))
+        .flatten();
+        let name = file_name(path);
+        // Anything else: the file on disk stays as it was.
+        let Some((loss, back)) = check else {
+            alert(
+                &format!("Quill could not save \u{201c}{name}\u{201d}."),
+                &error.to_string(),
+            );
+            return false;
+        };
+        // A .qwp that doesn't read back exactly: show the paragraph at
+        // fault, and offer to save the document as it reads back.
+        let view = w.st.main_view_mut();
+        if let Some(para) = loss.para {
+            select_paragraph(view, para);
+            w.window.request_redraw();
+        }
+        let keeps_undo = view.doc.can_match_saved(&back);
+        let backup = quill_formats::backup_path(path);
+        let detail = format!(
+            "{error}{}\n\nSave Anyway saves the document as Quill reads it back. The file \
+             will open, and this window then shows what it holds, so you can check it and \
+             fix what changed by hand. {}{}",
+            if loss.para.is_some() {
+                "\n\nQuill has selected that paragraph."
+            } else {
+                ""
+            },
+            if keeps_undo {
+                "Undo takes the change back."
+            } else {
+                "This clears Undo, because the fonts or pictures changed."
+            },
+            match &backup {
+                Some(backup) if path.exists() => format!(
+                    " The file as it was is kept as \u{201c}{}\u{201d}.",
+                    file_name(backup)
+                ),
+                _ => String::new(),
+            },
+        );
+        if !super::ask(
+            &format!("Quill could not save \u{201c}{name}\u{201d} exactly."),
+            &detail,
+            "Save Anyway",
+        ) {
+            return false;
+        }
+        // Keep the old file even when backups are off, since this save
+        // knowingly changes something.
+        let backed_up = crate::settings::with(|settings| settings.make_backup);
+        if !backed_up
+            && path.exists()
+            && let Err(error) = make_backup(path)
+        {
+            alert(
+                &format!("Quill could not make a backup of \u{201c}{name}\u{201d}."),
+                &format!("{error}\n\nThe document was not saved, so the file is unchanged."),
+            );
+            return false;
+        }
+        let w = &mut self.windows[i].1;
+        let view = w.st.main_view_mut();
+        let back = match quill_formats::save_anyway(&view.doc, path) {
+            Ok(back) => back,
+            Err(error) => {
+                alert(
+                    &format!("Quill could not save \u{201c}{name}\u{201d}."),
+                    &error,
+                );
+                return false;
+            }
+        };
+        if !view.doc.match_saved(&back, "Save Anyway", view.sel) {
+            // Undo cannot take this back, so the window reopens the
+            // file as it is now.
+            w.st.close_pane();
+            w.st.view = DocView::new(back, name.clone());
+            w.st.view.open_in_its_view();
+        }
+        let view = w.st.main_view_mut();
+        view.invalidate_layout();
+        if let Some(para) = loss.para {
+            select_paragraph(view, para.min(view.doc.main.paras.len() - 1));
+        } else {
+            view.clamp_selection();
+        }
+
         true
     }
 
@@ -808,7 +852,7 @@ fn write_document(
     format: Format,
 ) -> Result<(), quill_formats::SaveFailure> {
     match (view.markdown_text(), format) {
-        (Some(text), Format::Markdown) => Ok(quill_formats::save_markdown_text(&text, path)?),
+        (Some(text), Format::Markdown) => quill_formats::save_markdown_text(&text, path),
         (Some(_), _) => match prepared {
             Some(doc) => quill_formats::save_checked(doc, path, format),
             None => Err("The Markdown could not be read back.".to_string().into()),
@@ -1627,18 +1671,27 @@ mod tests {
         );
         let mut view = DocView::new(doc, "Notes.md".into());
         let failure = super::write_document(&view, None, &path, md).unwrap_err();
-        assert!(failure.picture_folder_denied, "{}", failure.message);
+        assert!(
+            matches!(failure, quill_formats::SaveFailure::PictureFolderDenied(_)),
+            "{failure}"
+        );
         // Source view saves only the text: when the file itself is refused,
         // that is the error, and no folder is asked for.
         view.show_markdown_source();
         let failure = super::write_document(&view, None, &path, md).unwrap_err();
-        assert!(!failure.picture_folder_denied);
-        assert!(failure.message.contains("Notes.md"), "{}", failure.message);
+        assert!(!matches!(
+            failure,
+            quill_formats::SaveFailure::PictureFolderDenied(_)
+        ));
+        assert!(failure.to_string().contains("Notes.md"), "{failure}");
         // A formatted document without pictures has no pictures folder.
         let mut plain = DocView::new(Document::new(), "Notes.md".into());
         plain.type_text("Just text");
         let failure = super::write_document(&plain, None, &path, md).unwrap_err();
-        assert!(!failure.picture_folder_denied);
+        assert!(!matches!(
+            failure,
+            quill_formats::SaveFailure::PictureFolderDenied(_)
+        ));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

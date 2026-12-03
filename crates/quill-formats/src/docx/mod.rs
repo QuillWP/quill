@@ -2,6 +2,7 @@
 
 pub mod names;
 pub mod read;
+pub(crate) mod sources;
 pub mod write;
 
 pub use read::read;

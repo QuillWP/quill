@@ -4,7 +4,7 @@
 //! them. It docks against the right side of the document window, or comes
 //! out into a small window of its own that can go anywhere on the screen.
 
-use crate::canvas::{Canvas, Label, Rect, color, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
 use quill_core::Document;
 use quill_core::props::StyleId;
 use std::time::Instant;
@@ -284,6 +284,22 @@ fn button_box(buttons: Rect, i: usize) -> Rect {
     Rect::new(x, buttons.y + 1.0, 24.0, BUTTONS - 2.0)
 }
 
+impl Layout {
+    fn tabs(&self) -> impl Iterator<Item = (Tab, Rect)> {
+        Tab::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, tab)| (tab, tab_box(self.tabs, i)))
+    }
+
+    fn footer(&self) -> impl Iterator<Item = (Hit, &'static str, Rect)> {
+        FOOTER
+            .into_iter()
+            .enumerate()
+            .map(|(i, (hit, text))| (hit, text, button_box(self.buttons, i)))
+    }
+}
+
 fn action_bounds(b: Rect, (x, y): (f32, f32)) -> Rect {
     let h = ACTIONS.len() as f32 * ROW;
     Rect::new(
@@ -319,9 +335,9 @@ pub fn hit(b: Rect, os: bool, scroll: f32, rows: usize, x: f32, y: f32) -> Optio
     }
     if l.tabs.contains(x, y) {
         return Some(
-            (0..3)
-                .find(|&i| tab_box(l.tabs, i).contains(x, y))
-                .map_or(Hit::Chrome, |i| Hit::Tab(Tab::ALL[i])),
+            l.tabs()
+                .find(|(_, rect)| rect.contains(x, y))
+                .map_or(Hit::Chrome, |(tab, _)| Hit::Tab(tab)),
         );
     }
     if l.scope.contains(x, y) {
@@ -329,9 +345,9 @@ pub fn hit(b: Rect, os: bool, scroll: f32, rows: usize, x: f32, y: f32) -> Optio
     }
     if l.buttons.contains(x, y) {
         return Some(
-            (0..FOOTER.len())
-                .find(|&i| button_box(l.buttons, i).contains(x, y))
-                .map_or(Hit::Chrome, |i| FOOTER[i].0),
+            l.footer()
+                .find(|(_, _, rect)| rect.contains(x, y))
+                .map_or(Hit::Chrome, |(hit, _, _)| hit),
         );
     }
     if !l.list.contains(x, y) {
@@ -409,9 +425,7 @@ pub fn draw(
         c.vline(b.x, b.y, b.bottom(), 0xD5D5DA);
         label.draw(
             c,
-            font,
-            10.0,
-            true,
+            LabelFont::new(font, 10.0, true),
             b.x + 8.0,
             l.title.y + 15.0,
             "STYLE SHEETS",
@@ -426,15 +440,21 @@ pub fn draw(
     if os && l.title.h > 0.0 {
         draw_docking_icon(c, label, d, true);
     } else if !os {
-        label.draw(c, font, 13.0, false, d.x + 6.5, d.y + 14.0, "×", 0x505058);
+        label.draw(
+            c,
+            LabelFont::new(font, 13.0, false),
+            d.x + 6.5,
+            d.y + 14.0,
+            "×",
+            0x505058,
+        );
     }
 
     round_rect(c, l.tabs, 5.0, 0xE6E6EB);
     let full_labels_fit = [Tab::Paragraph, Tab::Character].into_iter().all(|tab| {
         label.width(font, 11.0, true, tab.name()) + 8.0 <= tab_box(l.tabs, tab.index() as usize).w
     });
-    for (i, tab) in Tab::ALL.into_iter().enumerate() {
-        let r = tab_box(l.tabs, i);
+    for (tab, r) in l.tabs() {
         let on = tab == p.tab;
         if on || p.hover == Some(Hit::Tab(tab)) {
             round_rect(
@@ -456,9 +476,7 @@ pub fn draw(
         let tw = label.width(font, 11.0, on, text);
         label.draw(
             c,
-            font,
-            11.0,
-            on,
+            LabelFont::new(font, 11.0, on),
             r.x + (r.w - tw) / 2.0,
             r.y + 14.0,
             text,
@@ -468,8 +486,7 @@ pub fn draw(
 
     c.hline(b.x, b.right(), l.buttons.y, 0xD5D5DA);
     let target = p.chosen.or(Some(Entry::Paragraph(cur.paragraph)));
-    for (i, (hit, text)) in FOOTER.into_iter().enumerate() {
-        let r = button_box(l.buttons, i);
+    for (hit, text, r) in l.footer() {
         let enabled = hit != Hit::Button(Button::Delete) || can_delete(doc, target);
         if enabled && p.hover == Some(hit) {
             round_rect(c, r, 4.0, 0xE0E0E5);
@@ -477,9 +494,7 @@ pub fn draw(
         let tw = label.width(font, 14.0, false, text);
         label.draw(
             c,
-            font,
-            14.0,
-            false,
+            LabelFont::new(font, 14.0, false),
             r.x + (r.w - tw) / 2.0,
             r.y + 15.0,
             text,
@@ -504,9 +519,7 @@ pub fn draw(
     // Label at the left, on/off switch against the right edge.
     label.draw(
         c,
-        font,
-        11.0,
-        false,
+        LabelFont::new(font, 11.0, false),
         l.scope.x + 12.0,
         l.scope.y + 15.0,
         "Show All Styles",
@@ -550,9 +563,7 @@ pub fn draw(
         };
         label.draw(
             c,
-            font,
-            11.5,
-            false,
+            LabelFont::new(font, 11.5, false),
             b.x + 12.0,
             y + 14.0,
             mark,
@@ -560,9 +571,23 @@ pub fn draw(
         );
         let text = fit(label, 11.5, false, &name(doc, *e), b.w - 36.0);
         if none {
-            label.draw_italic(c, font, 11.5, false, b.x + 26.0, y + 14.0, &text, ink);
+            label.draw(
+                c,
+                LabelFont::new(font, 11.5, false).italic(),
+                b.x + 26.0,
+                y + 14.0,
+                &text,
+                ink,
+            );
         } else {
-            label.draw(c, font, 11.5, false, b.x + 26.0, y + 14.0, &text, ink);
+            label.draw(
+                c,
+                LabelFont::new(font, 11.5, false),
+                b.x + 26.0,
+                y + 14.0,
+                &text,
+                ink,
+            );
         }
     }
     c.restore_clip(list_clip);
@@ -588,9 +613,7 @@ pub fn draw(
             }
             label.draw(
                 c,
-                font,
-                11.5,
-                false,
+                LabelFont::new(font, 11.5, false),
                 menu.x + 9.0,
                 y + 14.0,
                 text,
@@ -617,17 +640,10 @@ pub fn point_of(b: Rect, os: bool, h: Hit) -> (f32, f32) {
     let l = layout(b, os);
     let r = match h {
         Hit::ToggleScope => l.scope,
-        Hit::More => button_box(l.buttons, 2),
         Hit::Dock | Hit::Close => l.dock,
         Hit::Title => l.title,
         Hit::Tab(t) => tab_box(l.tabs, t.index() as usize),
-        Hit::Button(k) => {
-            let i = FOOTER
-                .iter()
-                .position(|(hit, _)| *hit == Hit::Button(k))
-                .unwrap();
-            button_box(l.buttons, i)
-        }
+        Hit::Button(_) | Hit::More => l.footer().find(|(hit, _, _)| *hit == h).unwrap().2,
         Hit::Row(i) => Rect::new(l.list.x, l.list.y + i as f32 * ROW, l.list.w, ROW),
         Hit::Chrome => l.list,
     };

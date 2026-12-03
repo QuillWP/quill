@@ -1,8 +1,14 @@
 //! Screen-only proofing. Native dictionary calls run in small idle batches,
 //! never from typing or painting; edits invalidate ranges before repainting.
 
-use super::*;
+use super::DocView;
+use crate::canvas::{Rect, Surface};
+use quill_core::para::Paragraph;
+use quill_core::props::CharProps;
+use quill_layout::ParaLayout;
+use quill_layout::layout::Kind;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 const DELAY: Duration = Duration::from_millis(400);
 const SLICE: Duration = Duration::from_millis(4);
@@ -201,7 +207,7 @@ impl DocView {
     fn spelling_paragraphs(&self) -> Vec<usize> {
         let mut out = Vec::new();
         // The newest drawn ranges cover the current viewport and split pane.
-        for &(a, b) in &self.drawn {
+        for &(a, b) in &self.layout_cache.drawn {
             for i in a..b.min(self.doc.main.paras.len()) {
                 if !out.contains(&i) {
                     out.push(i);
@@ -319,7 +325,11 @@ fn wave(c: &mut dyn Surface, from: f32, to: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Canvas;
+    use crate::docview::{Clipboard, MAIN};
     use quill_core::text::from_plain_text;
+    use quill_core::{Position, Selection};
+    use quill_layout::GlyphCache;
 
     fn config() -> Config {
         Config {
@@ -566,7 +576,7 @@ mod tests {
             pixels.contains(&RED),
             "Page Layout must not clip away the proofing marks"
         );
-        let pages = view.pages.len();
+        let pages = view.pagination.pages.len();
         let with_spelling =
             crate::pdf::write(&mut view, &mut fonts, &mut GlyphCache::default(), 0..pages);
         view.spelling.paragraphs.clear();

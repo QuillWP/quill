@@ -1,9 +1,11 @@
 //! Hyperlinks: finding the link at the cursor, making and changing one
 //! (Edit > Hyperlink), taking links off, and following one.
 
-use super::*;
+use super::{DocView, MAIN};
 use quill_core::Link;
+use quill_core::para::chars;
 use quill_core::props::Rgb;
+use quill_core::{Position, Selection};
 
 /// The text the Hyperlink dialog works on, and the link it has now.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +117,7 @@ impl DocView {
             end = self.doc.insert_text(MAIN, at, &text, chp);
         }
         self.doc.set_link(MAIN, start, end, id, color);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         self.finish_edit(Selection::caret(end));
     }
 
@@ -124,7 +126,7 @@ impl DocView {
     pub fn remove_link_from(&mut self, start: Position, end: Position) {
         self.doc.begin("Remove Link", self.sel);
         self.doc.set_link(MAIN, start, end, 0, Rgb::BLACK);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
     }
@@ -410,6 +412,9 @@ pub fn reveal(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::Cmd;
+    use crate::docview::Clipboard;
+    use quill_core::props::Underline;
 
     fn view(text: &str) -> DocView {
         DocView::new(quill_core::text::from_plain_text(text), "Links".into())

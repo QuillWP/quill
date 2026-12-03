@@ -4,7 +4,9 @@
 //! column wide, as the original does; Page Layout view, Print Preview and
 //! printing put the columns side by side.
 
-use super::*;
+use super::drawing::Painter;
+use super::{DocView, SECTION_PAD, TEXT_LEFT, TEXT_TOP};
+use quill_core::para::Mark;
 use quill_core::{PageNumberFormat, SectionProps};
 use quill_layout::paginate::Band;
 
@@ -30,7 +32,8 @@ impl DocView {
 
     /// The section (from 0) paragraph `para` is in, from the last layout.
     pub(super) fn section_index(&self, para: usize) -> usize {
-        self.secs
+        self.pagination
+            .secs
             .partition_point(|(first, _)| *first <= para)
             .saturating_sub(1)
     }
@@ -41,7 +44,7 @@ impl DocView {
             return ((self.area.w - 2.0 * TEXT_LEFT).max(24.0) * 20.0) as i32;
         }
         let width = self.doc.props.text_width();
-        let Some((_, s)) = self.secs.get(self.section_index(para)) else {
+        let Some((_, s)) = self.pagination.secs.get(self.section_index(para)) else {
             return width;
         };
         s.column_width(width)
@@ -49,7 +52,8 @@ impl DocView {
 
     /// The section page `k` starts in.
     pub(super) fn page_section_index(&self, k: usize) -> usize {
-        self.bands
+        self.pagination
+            .bands
             .iter()
             .find(|b| b.page >= k)
             .map_or(0, |b| b.section)
@@ -58,7 +62,8 @@ impl DocView {
     /// The settings that apply to page `k`: its header and footer, page
     /// numbers and so on come from the section it starts in.
     pub fn page_section(&self, k: usize) -> &SectionProps {
-        self.secs
+        self.pagination
+            .secs
             .get(self.page_section_index(k))
             .map_or(&self.doc.section, |(_, s)| s)
     }
@@ -68,6 +73,7 @@ impl DocView {
         let s = self.page_section_index(k);
         k == 0
             || self
+                .pagination
                 .bands
                 .iter()
                 .find(|b| b.section == s)
@@ -96,10 +102,16 @@ impl DocView {
     /// What `page_section_index`, `headers_for_page` and `page_number` say
     /// for every page, worked out in one sweep for loops over all pages.
     pub(super) fn page_sections(&self) -> PageSections {
-        let pages = self.pages.len();
-        let sections = self.bands.iter().map(|b| b.section + 1).max().unwrap_or(0);
+        let pages = self.pagination.pages.len();
+        let sections = self
+            .pagination
+            .bands
+            .iter()
+            .map(|b| b.section + 1)
+            .max()
+            .unwrap_or(0);
         let mut first_band = vec![usize::MAX; sections];
-        for b in &self.bands {
+        for b in &self.pagination.bands {
             if let Some(slot) = first_band.get_mut(b.section)
                 && *slot == usize::MAX
             {
@@ -114,11 +126,15 @@ impl DocView {
         let mut band = 0;
         let mut n = 0;
         for k in 0..pages {
-            while band < self.bands.len() && self.bands[band].page < k {
+            while band < self.pagination.bands.len() && self.pagination.bands[band].page < k {
                 band += 1;
             }
-            let s = self.bands.get(band).map_or(0, |b| b.section);
-            let props = self.secs.get(s).map_or(&self.doc.section, |(_, p)| p);
+            let s = self.pagination.bands.get(band).map_or(0, |b| b.section);
+            let props = self
+                .pagination
+                .secs
+                .get(s)
+                .map_or(&self.doc.section, |(_, p)| p);
             let starts = k == 0
                 || first_band
                     .get(s)
@@ -144,6 +160,7 @@ impl DocView {
     /// is in, for the ruler.
     pub fn column_left_window(&self) -> f32 {
         let ready = self
+            .layout_cache
             .layouts
             .get(self.sel.focus.para)
             .is_some_and(Option::is_some);
@@ -172,8 +189,12 @@ impl DocView {
     /// The column band holding continuous y `y`.
     pub(super) fn band_at(&self, y: f32) -> Option<&Band> {
         let y = self.unpad(y);
-        let k = self.bands.partition_point(|b| b.y <= y).checked_sub(1)?;
-        self.bands.get(k)
+        let k = self
+            .pagination
+            .bands
+            .partition_point(|b| b.y <= y)
+            .checked_sub(1)?;
+        self.pagination.bands.get(k)
     }
 
     /// Where continuous y `y` is on its page: the page, and the band's
@@ -188,13 +209,13 @@ impl DocView {
     /// The continuous y of a point `local` down page `k`'s text area, in
     /// its first column.
     pub(super) fn doc_y_on_page(&self, k: usize, local: f32) -> f32 {
-        let on = self.bands.iter().filter(|b| b.page == k);
+        let on = self.pagination.bands.iter().filter(|b| b.page == k);
         let b = on
             .clone()
             .rev()
             .find(|b| b.x == 0.0 && b.top <= local)
             .or_else(|| on.clone().next())
-            .or_else(|| self.bands.iter().find(|b| b.page > k));
+            .or_else(|| self.pagination.bands.iter().find(|b| b.page > k));
         match b {
             Some(b) => b.y + local - b.top,
             None => local,
@@ -205,10 +226,20 @@ impl DocView {
     /// `local` down from the top margin) of page `k`'s text area: the
     /// column under it, or the nearest.
     pub(super) fn doc_at_page(&self, k: usize, x: f32, local: f32) -> (f32, f32) {
-        let on: Vec<&Band> = self.bands.iter().filter(|b| b.page == k).collect();
+        let on: Vec<&Band> = self
+            .pagination
+            .bands
+            .iter()
+            .filter(|b| b.page == k)
+            .collect();
         let Some(&first) = on.first() else {
             // A blank page: the start of the next one.
-            let y = self.bands.iter().find(|b| b.page > k).map_or(0.0, |b| b.y);
+            let y = self
+                .pagination
+                .bands
+                .iter()
+                .find(|b| b.page > k)
+                .map_or(0.0, |b| b.y);
             return (x, y);
         };
         // The row of columns the point is in, then the column across.
@@ -230,7 +261,7 @@ impl DocView {
 
     /// The bands on page `k`.
     pub(super) fn page_bands(&self, k: usize) -> impl Iterator<Item = &Band> {
-        self.bands.iter().filter(move |b| b.page == k)
+        self.pagination.bands.iter().filter(move |b| b.page == k)
     }
 
     /// The first paragraph of the section whose break mark is at view point
@@ -240,34 +271,34 @@ impl DocView {
             return None;
         }
         let oy = self.area.y + TEXT_TOP - self.scroll_y;
-        self.secs
+        self.pagination
+            .secs
             .iter()
             .skip(1)
             .map(|(first, _)| *first)
             .find(|&first| {
-                let mark = oy + self.tops[first] - SECTION_PAD / 2.0;
+                let mark = oy + self.layout_cache.tops[first] - SECTION_PAD / 2.0;
                 (y - mark).abs() <= SECTION_PAD / 2.0
             })
     }
 
     /// Normal view's section mark: a double dotted line across the window
     /// under the paragraph that ends the section.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_section_mark(
         &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        paint: &mut Painter,
         para: usize,
         x0: f32,
         x1: f32,
         y: f32,
     ) {
-        if self.doc.main.paras[para].mark != Mark::SectionBreak || para + 1 >= self.layouts.len() {
+        if self.doc.main.paras[para].mark != Mark::SectionBreak
+            || para + 1 >= self.layout_cache.layouts.len()
+        {
             return;
         }
         let label = section_break_label(self.doc.section_props_at(para + 1).start);
-        super::drawing::draw_break_rule(c, fonts, cache, x0, x1, y, label, true);
+        super::drawing::draw_break_rule(paint, x0, x1, y, label, true);
     }
 }
 
@@ -286,6 +317,8 @@ fn section_break_label(start: quill_core::SectionStart) -> &'static str {
 mod tests {
     use super::*;
     use crate::commands::Cmd;
+    use crate::docview::Clipboard;
+    use quill_core::{Document, Position, Selection};
 
     #[test]
     fn section_break_deletes_in_both_directions_and_undo_restores_settings() {
@@ -385,7 +418,7 @@ mod tests {
         v.type_text("Body");
         v.update_layout(&mut fonts);
         // The mark sits in the room under the paragraph that ends the section.
-        let mark = v.area.y + TEXT_TOP - v.scroll_y + v.tops[1] - SECTION_PAD / 2.0;
+        let mark = v.area.y + TEXT_TOP - v.scroll_y + v.layout_cache.tops[1] - SECTION_PAD / 2.0;
         assert_eq!(v.section_mark_at(10.0, mark), Some(1));
         assert_eq!(v.section_mark_at(10.0, mark + 40.0), None);
         // The menu puts the caret in the section it starts and checks its kind.

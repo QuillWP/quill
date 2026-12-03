@@ -36,6 +36,8 @@ impl ImportReport {
 }
 
 pub const TRACKED_CHANGES: &str = "Tracked changes were accepted; their history was not kept.";
+pub const COMMENT_CHANGES: &str =
+    "Tracked changes inside comments were accepted; Quill does not track changes in comments.";
 pub const FORMAT_CHANGES: &str = "Tracked changes to paragraph, table and section formatting were \
      accepted; Quill keeps tracked insertions, deletions and character formatting.";
 pub const CHARACTER_STYLES: &str =

@@ -654,6 +654,35 @@ mod tests {
     }
 
     #[test]
+    fn edits_to_annotations_are_never_tracked() {
+        let mut d = crate::text::from_plain_text("Some text");
+        let id = d.insert_annotation(
+            Position::new(0, 4),
+            CharProps::default(),
+            AnnotationInfo::default(),
+        );
+        d.props.track_changes = true;
+        let at = d.annotation_text_start(id).unwrap();
+        let end = d.insert_text(StoryId::Annotations, at, "Remark", CharProps::default());
+        d.format_chars(StoryId::Annotations, at, end, |c| c.bold = true);
+        d.delete(
+            StoryId::Annotations,
+            at,
+            Position::new(end.para, at.offset + 2),
+        );
+        assert_eq!(d.annotation_text(id), "mark");
+        assert!(!crate::tracking::any_changes(&d.annotations.paras));
+        // The text itself still is.
+        d.insert_text(
+            StoryId::Main,
+            Position::new(0, 0),
+            "New ",
+            CharProps::default(),
+        );
+        assert!(d.has_changes());
+    }
+
+    #[test]
     fn notes_follow_their_references() {
         let mut d = doc();
         let sel = crate::Selection::default();

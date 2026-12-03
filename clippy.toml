@@ -1,0 +1,5 @@
+# The longest function allowed (clippy's `too_many_lines`, which counts code
+# lines only). Functions are meant to stay at 150 or under; the cap is 200 so
+# there is room before the next audit. Lower it as long functions are split;
+# never raise it. CODING_GUIDELINES.md aims for under 80 lines.
+too-many-lines-threshold = 200

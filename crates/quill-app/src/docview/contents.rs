@@ -3,9 +3,13 @@
 //! the current pagination; the table of contents is made again once its
 //! own pages are in place, so the numbers after it are right.
 
-use super::*;
+use super::drawing::Painter;
+use super::{DocView, MAIN, TEXT_TOP};
+use crate::canvas::{PlacedGlyph, color};
 use quill_core::LineNumbering;
 use quill_core::contents::{IndexOptions, TocOptions};
+use quill_core::para::{Paragraph, chars};
+use quill_core::{Position, Selection};
 
 /// The original's automatic distance of line numbers from the text: 0.25 in.
 const LINE_NUMBER_GAP: f32 = 18.0;
@@ -13,11 +17,11 @@ const LINE_NUMBER_GAP: f32 = 18.0;
 impl DocView {
     /// The page `at` is on: its index and its number as printed.
     pub(super) fn page_label(&self, at: Position) -> (usize, String) {
-        let Some(Some(l)) = self.layouts.get(at.para) else {
+        let Some(Some(l)) = self.layout_cache.layouts.get(at.para) else {
             return (0, "1".into());
         };
         let line = &l.lines[l.line_of(at.offset, false)];
-        let y = self.tops[at.para] + line.top;
+        let y = self.layout_cache.tops[at.para] + line.top;
         let k = self.band_at(y).map_or(0, |b| b.page);
         let (n, format) = self.page_number(k);
         (k, format.text(n))
@@ -80,6 +84,7 @@ impl DocView {
         self.set_selection(sel);
         // Show the contents, wherever they were put.
         self.scroll_y = self
+            .layout_cache
             .tops
             .get(start)
             .map_or(0.0, |t| (*t - TEXT_TOP).max(0.0));
@@ -335,6 +340,7 @@ impl DocView {
             return;
         }
         let mut chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[s.para].chp_at(s.offset));
         chp.hidden = true;
@@ -357,7 +363,7 @@ impl DocView {
         };
         self.finish_edit(Selection::caret(caret));
         if s == e {
-            self.typing_chp = Some(chp);
+            self.editing.typing_chp = Some(chp);
         }
     }
 
@@ -366,6 +372,7 @@ impl DocView {
     pub(super) fn line_numbers(&self, k: usize) -> Vec<(f32, f32, u32)> {
         let mut out = Vec::new();
         if !self
+            .pagination
             .secs
             .iter()
             .any(|(_, s)| s.line_numbers != LineNumbering::Off)
@@ -374,11 +381,11 @@ impl DocView {
         }
         let mut n = 0u32;
         let (mut last_page, mut last_sec) = (None, None);
-        for b in &self.bands {
+        for b in &self.pagination.bands {
             if b.page > k {
                 break;
             }
-            let Some((_, sec)) = self.secs.get(b.section) else {
+            let Some((_, sec)) = self.pagination.secs.get(b.section) else {
                 continue;
             };
             let restart = match sec.line_numbers {
@@ -396,7 +403,7 @@ impl DocView {
                 .line_from_text
                 .map_or(LINE_NUMBER_GAP, |t| t as f32 / 20.0);
             let every = sec.line_count_by.max(1) as u32;
-            for block in &self.blocks[self.block_at(b.y)..] {
+            for block in &self.layout_cache.blocks[self.block_at(b.y)..] {
                 if block.top >= b.end {
                     break;
                 }
@@ -408,7 +415,7 @@ impl DocView {
                     continue;
                 }
                 for line in &self.layout(i).lines {
-                    let y = self.tops[i] + line.top;
+                    let y = self.layout_cache.tops[i] + line.top;
                     if y < b.y || y >= b.end {
                         continue;
                     }
@@ -424,31 +431,42 @@ impl DocView {
 
     /// Draw page `k`'s line numbers in the line number style, with the
     /// page's text area at (`ox`, `oy`).
-    pub(super) fn draw_line_numbers(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        k: usize,
-        ox: f32,
-        oy: f32,
-    ) {
+    pub(super) fn draw_line_numbers(&self, paint: &mut Painter, k: usize, ox: f32, oy: f32) {
         let marks = self.line_numbers(k);
         if marks.is_empty() {
             return;
         }
         let style = self.doc.styles.find("line number").unwrap_or(0);
         let chp = self.doc.styles.get(style).chp;
-        let face = fonts.find_resolved(self.doc.font_name(chp.font), chp.bold, chp.italic);
+        let face = paint
+            .fonts
+            .find_resolved(self.doc.font_name(chp.font), chp.bold, chp.italic);
         let size = chp.size as f32 / 2.0;
         for (right, base, n) in marks {
             let text = n.to_string();
-            let ids: Vec<_> = text.chars().map(|ch| fonts.glyph_in(face, ch)).collect();
-            let w: f32 = ids.iter().map(|&id| fonts.advance(face, id, size)).sum();
+            let ids: Vec<_> = text
+                .chars()
+                .map(|ch| paint.fonts.glyph_in(face, ch))
+                .collect();
+            let w: f32 = ids
+                .iter()
+                .map(|&id| paint.fonts.advance(face, id, size))
+                .sum();
             let mut x = ox + right - w;
             for id in ids {
-                c.glyph(fonts, cache, face, id, size, x, oy + base, color::BLACK);
-                x += fonts.advance(face, id, size);
+                paint.c.glyph(
+                    paint.fonts,
+                    paint.cache,
+                    PlacedGlyph {
+                        face,
+                        id,
+                        size,
+                        x,
+                        baseline: oy + base,
+                    },
+                    color::BLACK,
+                );
+                x += paint.fonts.advance(face, id, size);
             }
         }
     }
@@ -457,6 +475,7 @@ impl DocView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docview::{Clipboard, SECTION_PAD};
 
     #[test]
     fn editable_contents_updates_six_heading_levels_and_undoes_together() {
@@ -834,7 +853,7 @@ mod tests {
         for page_view in [false, true] {
             v.page_view = page_view;
             v.update_layout(&mut fonts);
-            let starts: Vec<usize> = v.pages.iter().map(|p| p.para).collect();
+            let starts: Vec<usize> = v.pagination.pages.iter().map(|p| p.para).collect();
             let label = v.page_label(Position::new(239, 0)).1;
             by_view.push((starts, label));
         }
@@ -843,7 +862,7 @@ mod tests {
         // Normal view has the room under each section's last line.
         v.page_view = false;
         v.update_layout(&mut fonts);
-        let gap = v.tops[16] - v.tops[15] - v.layout(15).height;
+        let gap = v.layout_cache.tops[16] - v.layout_cache.tops[15] - v.layout(15).height;
         assert!((gap - SECTION_PAD).abs() < 0.01);
     }
 

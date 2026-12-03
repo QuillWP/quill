@@ -374,9 +374,12 @@ pub fn paginate_sections(
     bands
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Even out the columns of `sec` on `page`, the last bands in `bands`, by
 /// finding the shortest height that still holds them all.
+// Its one caller passes what column_end needs (units, keeps, the end and
+// the note separator) and the page with its height. They have different
+// types and no value of their own, so they stay separate.
+#[allow(clippy::too_many_arguments)]
 fn balance(
     bands: &mut Vec<Band>,
     units: &[Unit],

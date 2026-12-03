@@ -1,10 +1,10 @@
-//! List numbers in the number formats Word names (`w:numFmt`), for the
-//! list numbers Quill turns into text when it opens a file.
+//! List numbers in the number formats Word names (`w:numFmt`, ECMA-376
+//! Part 1, 17.18.59 ST_NumberFormat).
 
 /// Number `n` written in Word's format `fmt`. `custom` is a custom
 /// format's pattern (`w:numFmt w:format`), like "001, 002, 003, ...".
 /// Formats Quill does not know are written as plain decimal numbers.
-pub(crate) fn format_number(n: i32, fmt: &str, custom: Option<&str>) -> String {
+pub fn format_number(n: i32, fmt: &str, custom: Option<&str>) -> String {
     match fmt {
         "lowerLetter" => letters(n, false),
         "upperLetter" => letters(n, true),
@@ -85,7 +85,7 @@ const RUSSIAN: &str = "абвгдежзиклмнопрстуфхцчшщэюя"
 const MAX_REPEAT: usize = 10;
 
 /// a, b ... z, then aa, bb ... as Word does, up to ten of a letter.
-pub(crate) fn letters(n: i32, upper: bool) -> String {
+pub fn letters(n: i32, upper: bool) -> String {
     if n < 1 {
         return n.to_string();
     }

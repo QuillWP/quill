@@ -2,6 +2,7 @@
 //! Edit Character Style, which shows everything a style sets on one page.
 //! A blank control there means the style leaves that property to the
 //! paragraph, so what a style sets is always in view.
+use crate::canvas::Rect;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::character_styles::CharacterFormat;
@@ -27,10 +28,7 @@ pub fn dialog(view: &DocView) -> Dialog {
         "list",
         names(view),
         current.saturating_sub(1) as usize,
-        12.0,
-        12.0,
-        256.0,
-        200.0,
+        Rect::new(12.0, 12.0, 256.0, 200.0),
         Some("edit"),
     );
     d.button("new", "+", 12.0, 218.0, 30.0, false);

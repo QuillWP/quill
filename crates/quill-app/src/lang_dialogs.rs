@@ -5,6 +5,7 @@
 use crate::dialog::Dialog;
 use crate::docview::{DocView, HyphenSpot};
 use quill_core::Position;
+#[cfg(not(target_os = "macos"))]
 use quill_core::thesaurus::Meaning;
 
 /// What the window asks of the app after a button.
@@ -323,8 +324,142 @@ pub fn hyphenation_changed(st: &mut HyphState, d: &mut Dialog, view: &mut DocVie
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+pub struct GrammarState {
+    generation: u64,
+    issues: Vec<(quill_core::Selection, String)>,
+    current: usize,
+    wrap_at: Option<Position>,
+    wrapped: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn grammar(view: &mut DocView) -> Result<(Dialog, GrammarState), &'static str> {
+    let (start, mut end) = view.sel.range();
+    let wrap_at = if view.sel.is_empty() {
+        end = view.doc.main.end();
+        (start > Position::new(0, 0)).then_some(start)
+    } else {
+        None
+    };
+    let issues = view.grammar_issues(start, end);
+    if issues.is_empty() && wrap_at.is_none() {
+        return Err("macOS found no grammar issues in the text checked.");
+    }
+    let mut d = Dialog::new("Grammar", 470.0, 177.0);
+    d.modeless = true;
+    d.close_box = true;
+    d.text_as("progress", "", 14.0, 12.0);
+    d.note("status", "", 14.0, 34.0, 442.0);
+    for (line, y) in GRAMMAR_LINES.iter().zip([57.0, 72.0, 87.0, 102.0, 117.0]) {
+        d.note(line, "", 14.0, y, 442.0);
+    }
+    d.button("previous", "Find Previous", 14.0, 145.0, 106.0, false);
+    d.button("next", "Find Next", 126.0, 145.0, 94.0, true);
+    d.button("wrap", "Wrap to Beginning", 226.0, 145.0, 140.0, false);
+    d.button("close", "Close", 376.0, 145.0, 80.0, false);
+    let state = GrammarState {
+        generation: view.text_generation,
+        issues,
+        current: 0,
+        wrap_at,
+        wrapped: false,
+    };
+    state.reveal(&mut d, view);
+    Ok((d, state))
+}
+
+#[cfg(target_os = "macos")]
+const GRAMMAR_LINES: [&str; 5] = ["line1", "line2", "line3", "line4", "line5"];
+
+#[cfg(target_os = "macos")]
+impl GrammarState {
+    fn reveal(&self, d: &mut Dialog, view: &mut DocView) {
+        let has_next = self.current + 1 < self.issues.len();
+        d.enable("previous", self.current > 0);
+        d.enable("next", has_next);
+        d.enable("wrap", !has_next && self.wrap_at.is_some());
+        let status = if has_next {
+            ""
+        } else if self.wrap_at.is_some() {
+            "End of document. Wrap to check the text before the original cursor."
+        } else if self.wrapped {
+            "Reached the original cursor position."
+        } else {
+            ""
+        };
+        d.set_label("status", status);
+        let Some((range, explanation)) = self.issues.get(self.current) else {
+            d.set_label("progress", "No grammar issues found.");
+            return;
+        };
+        d.set_label(
+            "progress",
+            &format!("Sentence {} of {}", self.current + 1, self.issues.len()),
+        );
+        let explanation = if explanation.is_empty() {
+            "macOS flagged this sentence for review."
+        } else {
+            explanation
+        };
+        let lines = crate::dialog::wrap(explanation, 75);
+        for (index, id) in GRAMMAR_LINES.iter().enumerate() {
+            d.set_label(id, lines.get(index).map_or("", String::as_str));
+        }
+        view.set_selection(quill_core::Selection::caret(range.range().0));
+        view.scroll_to_caret();
+    }
+
+    pub fn step(&mut self, d: &mut Dialog, view: &mut DocView, direction: isize) {
+        if self.generation == view.text_generation
+            && let Some(index) = self.current.checked_add_signed(direction)
+            && index < self.issues.len()
+        {
+            self.current = index;
+            self.reveal(d, view);
+        }
+    }
+
+    pub fn wrap(&mut self, d: &mut Dialog, view: &mut DocView) {
+        if self.generation != view.text_generation || self.current + 1 < self.issues.len() {
+            return;
+        }
+        let Some(end) = self.wrap_at.take() else {
+            return;
+        };
+        self.wrapped = true;
+        let next = self.issues.len();
+        self.issues
+            .extend(view.grammar_issues(Position::new(0, 0), end));
+        if next < self.issues.len() {
+            self.current = next;
+        }
+        self.reveal(d, view);
+    }
+
+    pub fn mark(&self, d: &mut Dialog, generation: u64) -> Option<(u64, quill_core::Selection)> {
+        if self.generation == generation {
+            return self
+                .issues
+                .get(self.current)
+                .map(|(range, _)| (generation, *range));
+        }
+        d.set_label("progress", "Run Check Grammar again.");
+        d.set_label("status", "");
+        for id in GRAMMAR_LINES {
+            d.set_label(id, "");
+        }
+        d.enable("previous", false);
+        d.enable("next", false);
+        d.enable("wrap", false);
+        None
+    }
+}
+
 // ----- Thesaurus -----
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Debug)]
 pub struct ThesState {
     /// The word to replace and where it is.
@@ -339,6 +474,7 @@ pub struct ThesState {
 }
 
 /// Tools > Thesaurus: meanings and synonyms of the selected word.
+#[cfg(not(target_os = "macos"))]
 pub fn thesaurus(view: &mut DocView) -> Result<(Dialog, ThesState), &'static str> {
     if crate::language::thesaurus().is_none() {
         return Err(
@@ -384,6 +520,7 @@ pub fn thesaurus(view: &mut DocView) -> Result<(Dialog, ThesState), &'static str
 
 /// The synonyms shown for meaning `k`: its words less the one that names
 /// it.
+#[cfg(not(target_os = "macos"))]
 fn synonyms(st: &ThesState) -> Vec<&str> {
     let Some(m) = st.meanings.get(st.left) else {
         return Vec::new();
@@ -392,6 +529,7 @@ fn synonyms(st: &ThesState) -> Vec<&str> {
     m.words[skip..].iter().map(String::as_str).collect()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn look_up(st: &mut ThesState, d: &mut Dialog, word: &str) {
     let word = word.trim();
     let t = crate::language::thesaurus();
@@ -437,6 +575,7 @@ fn look_up(st: &mut ThesState, d: &mut Dialog, word: &str) {
 }
 
 /// Give `to` the capitals of `like`.
+#[cfg(not(target_os = "macos"))]
 fn match_case(to: &str, like: &str) -> String {
     let caps = like.chars().filter(|c| c.is_alphabetic()).count();
     let upper = like.chars().filter(|c| c.is_uppercase()).count();
@@ -451,6 +590,7 @@ fn match_case(to: &str, like: &str) -> String {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn thesaurus_button(
     st: &mut ThesState,
     d: &mut Dialog,
@@ -482,6 +622,7 @@ pub fn thesaurus_button(
 }
 
 /// A word chosen from the history menu: look it up.
+#[cfg(not(target_os = "macos"))]
 pub fn thesaurus_changed(st: &mut ThesState, d: &mut Dialog, id: &str) {
     match id {
         "history" => {
@@ -554,6 +695,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn thesaurus_uses_only_standard_controls() {
         let mut view = DocView::new(Document::new(), "Test".to_string());

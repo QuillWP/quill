@@ -32,6 +32,9 @@ fn append(doc: &mut Document, para: usize, text: &str, chp: CharProps) {
 /// marks of their own, an annotation, a scaled and cropped picture, a
 /// custom style, a table with merged cells, two sections, all six headers
 /// and footers, and the document's own settings.
+// One document holding every feature is the point of the test: it is
+// written and read back as a whole, so its building stays in one place.
+#[allow(clippy::too_many_lines)]
 fn kitchen_sink() -> Document {
     let mut doc = quill_core::text::from_plain_text(
         "Kitchen sink\n\nParagraph formatting\n\nFramed paragraph\nD\nrop cap paragraph\n\

@@ -75,6 +75,18 @@ pub const MAX_PICTURE_DATA_BYTES: usize = 256 << 20;
 /// The most pixels Quill decodes for one picture, whether importing it or
 /// drawing a PNG or JPEG it already holds.
 pub const MAX_DECODED_PICTURE_PIXELS: u64 = 32_000_000;
+/// The most sources a document's list holds, and the most citations in the
+/// text. Each source and each citation is an entry in the saved file, and a
+/// source's fields are cut to `MAX_SOURCE_FIELD` characters and its author
+/// and editor lists to `MAX_SOURCE_NAMES` names, so a file made at these
+/// limits stays far smaller than the text limit allows. Every format's
+/// reader and the add and insert commands keep to them.
+pub const MAX_SOURCES: usize = 20_000;
+pub const MAX_CITATIONS: usize = 250_000;
+/// The most sources one citation names.
+pub const MAX_CITATION_ENTRIES: usize = 50;
+pub const MAX_SOURCE_FIELD: usize = 4_096;
+pub const MAX_SOURCE_NAMES: usize = 100;
 
 /// The most header and footer stories a document may have: six for the
 /// first section, and six for each later section with its own. A .docx
@@ -284,6 +296,9 @@ impl ParaProps {
         self.first = length(self.first);
         self.before = distance(self.before);
         self.after = distance(self.after);
+        // Automatic spacing ends once the value is changed.
+        self.before_is_auto = self.auto_before();
+        self.after_is_auto = self.auto_after();
         match &mut self.line {
             LineSpacing::AtLeast(t) | LineSpacing::Exactly(t) => *t = distance(*t),
             LineSpacing::Auto | LineSpacing::Multiple(_) => {}
@@ -403,10 +418,39 @@ impl Document {
         size
     }
 
+    /// Sources and citations within the limits: every tag used once and
+    /// not empty, the list and the table not past their largest.
+    pub fn keep_sources_in_bounds(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.sources.retain_mut(|s| {
+            s.keep_in_bounds();
+            !s.tag.trim().is_empty() && seen.insert(s.tag.clone())
+        });
+        self.sources.truncate(MAX_SOURCES);
+        if self.citations.len() > MAX_CITATIONS {
+            let mut ids: Vec<u32> = self.citations.keys().copied().collect();
+            ids.sort_unstable();
+            for id in ids.into_iter().skip(MAX_CITATIONS) {
+                self.citations.remove(&id);
+            }
+        }
+        for c in self.citations.values_mut() {
+            c.entries.truncate(MAX_CITATION_ENTRIES);
+            for e in &mut c.entries {
+                for f in [&mut e.tag, &mut e.prefix, &mut e.suffix, &mut e.pages] {
+                    if let Some((at, _)) = f.char_indices().nth(MAX_SOURCE_FIELD) {
+                        f.truncate(at);
+                    }
+                }
+            }
+        }
+    }
+
     /// Bring every measurement in the document within range: the page,
     /// sections, styles, and each paragraph and run of every story.
     pub fn keep_in_bounds(&mut self) {
         self.props.keep_in_bounds();
+        self.keep_sources_in_bounds();
         self.section.keep_in_bounds();
         self.fonts.iter_mut().for_each(clip_name);
         for s in &mut self.styles.characters {
@@ -448,6 +492,11 @@ impl Document {
         }
     }
 }
+
+/// List definitions and lists a document may hold. Word writes a list for
+/// each place a list restarts, so long documents can have thousands.
+pub const MAX_LIST_DEFINITIONS: usize = 32_768;
+pub const MAX_LISTS: usize = 32_768;
 
 #[cfg(test)]
 mod tests {

@@ -130,7 +130,7 @@ fn main() {
                 format!("ok\t{ext}\t{}ms\t{paras}\t{cover}\t{notes}", t.as_millis())
             }
             Ok((Ok(Ok((_, false, _, _))), _)) => format!("quill-roundtrip-fail\t{ext}"),
-            Ok((Ok(Err(e)), _)) => format!("error\t{ext}\t{}", e.replace('\n', " ")),
+            Ok((Ok(Err(e)), _)) => format!("error\t{ext}\t{}", e.to_string().replace('\n', " ")),
             Ok((Err(_), _)) => format!("PANIC\t{ext}"),
             Err(_) => format!("TIMEOUT\t{ext}"),
         };

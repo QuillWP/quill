@@ -3,10 +3,14 @@
 //! view, Print Preview and printing; Normal view shows them where they are
 //! in the text.
 
-use super::*;
+use super::drawing::{Painter, draw_border_box};
+use super::{DocView, MAIN};
+use crate::canvas::Rect;
+use quill_core::para::Paragraph;
 use quill_core::props::{Frame, FrameH, FrameRel, FrameV};
 use quill_layout::Clear;
 use quill_layout::layout::{Kind, ParaLayout};
+use quill_layout::{Fonts, Joins, LayoutOptions, layout_paragraph_joined, paginate};
 
 /// A frame placed in the column: paragraphs `first..=last`, at `x`, `y`
 /// (points from the left margin and down the column), `w` by `h`.
@@ -128,7 +132,12 @@ impl DocView {
             let Some(frame) = paras[i].pap.frame.filter(|f| f.drop_lines > 0) else {
                 continue;
             };
-            let Some(body) = self.layouts.get(i + 1).and_then(Option::as_ref) else {
+            let Some(body) = self
+                .layout_cache
+                .layouts
+                .get(i + 1)
+                .and_then(Option::as_ref)
+            else {
                 continue;
             };
             let Some(body_top) = first_ink_top(body, &paras[i + 1], fonts) else {
@@ -147,8 +156,9 @@ impl DocView {
             }
 
             let base_opts = LayoutOptions {
-                width: self.widths[i],
+                width: self.layout_cache.widths[i],
                 wrap: Vec::new(),
+                label: self.list_label(i),
                 ..opts.clone()
             };
             let joined = Joins::around(paras, i);
@@ -166,7 +176,7 @@ impl DocView {
                 chp.size = ((chp.size as f32 * scale).round() as u16).clamp(2, 3276);
             });
             cap.mark_chp.size = ((cap.mark_chp.size as f32 * scale).round() as u16).clamp(2, 3276);
-            self.layouts[i] = Some(layout_paragraph_joined(
+            self.layout_cache.layouts[i] = Some(layout_paragraph_joined(
                 &cap, name, fonts, &base_opts, joined,
             ));
         }
@@ -175,13 +185,13 @@ impl DocView {
     /// Move a drop cap's text within its exclusion frame so the actual ink,
     /// not the font's em box, starts with the first body line.
     pub(super) fn drop_cap_ink_offset(&self, f: &FrameBox, fonts: &Fonts) -> f32 {
-        if !f.drop || f.last + 1 >= self.layouts.len() {
+        if !f.drop || f.last + 1 >= self.layout_cache.layouts.len() {
             return 0.0;
         }
-        let Some(cap) = self.layouts[f.first].as_ref() else {
+        let Some(cap) = self.layout_cache.layouts[f.first].as_ref() else {
             return 0.0;
         };
-        let Some(body) = self.layouts[f.last + 1].as_ref() else {
+        let Some(body) = self.layout_cache.layouts[f.last + 1].as_ref() else {
             return 0.0;
         };
         match (
@@ -227,7 +237,7 @@ impl DocView {
         {
             last += 1;
         }
-        let layout = |p: usize| self.layouts[p].as_ref();
+        let layout = |p: usize| self.layout_cache.layouts[p].as_ref();
         let h: f32 = (i..=last)
             .map(|p| layout(p).map_or(0.0, |l| l.height))
             .sum();
@@ -265,10 +275,10 @@ impl DocView {
                     .clamp(1.0, column),
             }
         };
-        let page = if self.pages.is_empty() {
+        let page = if self.pagination.pages.is_empty() {
             0
         } else {
-            paginate::page_at(&self.pages, y)
+            paginate::page_at(&self.pagination.pages, y)
         };
         let fy = if f.drop_lines > 0 {
             y
@@ -280,7 +290,7 @@ impl DocView {
                 _ => 0.0,
             };
             self.frame_on_one_page(y + down, h, paras[i].pap.page_break_before)
-        } else if self.pages.is_empty() {
+        } else if self.pagination.pages.is_empty() {
             y
         } else {
             let text_h = self.page_body_height(page);
@@ -336,12 +346,12 @@ impl DocView {
     /// top. Frames take no room in the text, so pagination never moves
     /// them.
     fn frame_on_one_page(&self, y: f32, h: f32, page_break: bool) -> f32 {
-        if self.pages.is_empty() {
+        if self.pagination.pages.is_empty() {
             return y;
         }
         let (page, _, local) = self.on_page(y);
         let past_foot = local + h > self.page_body_height(page) && local > 0.0;
-        if page + 1 < self.pages.len() && ((page_break && local > 0.5) || past_foot) {
+        if page + 1 < self.pagination.pages.len() && ((page_break && local > 0.5) || past_foot) {
             self.doc_y_on_page(page + 1, 0.0)
         } else {
             y
@@ -356,22 +366,29 @@ impl DocView {
         self.fit_drop_cap_layouts(fonts, opts, &name);
         for _ in 0..4 {
             self.place(fonts);
-            let n = self.layouts.len();
+            let n = self.layout_cache.layouts.len();
             let mut again = false;
             for i in 0..n {
-                let want = self.want_wrap.get(i).cloned().unwrap_or_default();
-                if self.wraps.get(i) == Some(&want) {
+                let want = self
+                    .pagination
+                    .want_wrap
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_default();
+                if self.pagination.wraps.get(i) == Some(&want) {
                     continue;
                 }
                 let paras = &self.doc.main.paras;
                 let j = Joins::around(paras, i);
                 let o = LayoutOptions {
-                    width: self.widths[i],
+                    width: self.layout_cache.widths[i],
                     wrap: want.clone(),
+                    label: self.list_label(i),
                     ..opts.clone()
                 };
-                self.layouts[i] = Some(layout_paragraph_joined(&paras[i], &name, fonts, &o, j));
-                self.wraps[i] = want;
+                self.layout_cache.layouts[i] =
+                    Some(layout_paragraph_joined(&paras[i], &name, fonts, &o, j));
+                self.pagination.wraps[i] = want;
                 again = true;
             }
             if !again {
@@ -383,12 +400,13 @@ impl DocView {
     /// The frames on page `k`: their index and where they are on the page,
     /// in points from its top left corner.
     pub fn page_frames(&self, k: usize) -> Vec<(usize, Rect)> {
-        if k >= self.pages.len() {
+        if k >= self.pagination.pages.len() {
             return Vec::new();
         }
         let p = &self.doc.props;
         let left = p.page_margins(k).0 as f32 / 20.0;
-        self.frames
+        self.pagination
+            .frames
             .iter()
             .enumerate()
             .filter_map(|(i, f)| {
@@ -406,7 +424,7 @@ impl DocView {
     /// Put frame `i` at (`x`, `y`) points from its page's top left corner,
     /// as dragging it in editable Page Layout does.
     pub fn move_frame(&mut self, i: usize, x: f32, y: f32) {
-        let Some(f) = self.frames.get(i).copied() else {
+        let Some(f) = self.pagination.frames.get(i).copied() else {
             return;
         };
         let t = |v: f32| (v * 20.0).round() as i32;
@@ -461,87 +479,77 @@ impl DocView {
     /// point (x, y).
     pub(super) fn frame_at(&self, x: f32, y: f32) -> Option<usize> {
         let f = self
+            .pagination
             .frames
             .iter()
             .find(|f| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h)?;
         (f.first..=f.last)
             .rev()
-            .find(|&p| self.tops[p] <= y)
+            .find(|&p| self.layout_cache.tops[p] <= y)
             .or(Some(f.first))
     }
 
     /// Draw the frames that fall between document y `top` and `bottom`,
     /// with document (0, 0) at (`ox`, `oy`).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_frames(
         &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        paint: &mut Painter,
         focused: bool,
         ox: f32,
         oy: f32,
         top: f32,
         bottom: f32,
     ) {
-        for f in &self.frames {
+        for f in &self.pagination.frames {
             if f.y + f.h < top || f.y > bottom {
                 continue;
             }
-            self.draw_frame(c, fonts, cache, focused, f, ox, oy);
+            self.draw_frame(paint, focused, f, ox, oy);
         }
     }
 
     /// Draw the frames on page `k`, whose text area starts at (`ox`, `oy`).
     /// A frame is drawn whole on the page it starts on, not clipped to the
     /// text the page holds, which may be shorter than the frame.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_page_frames(
         &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        paint: &mut Painter,
         focused: bool,
         k: usize,
         ox: f32,
         oy: f32,
     ) {
-        for f in &self.frames {
+        for f in &self.pagination.frames {
             let (page, x, local) = self.on_page(f.y);
             if page == k {
-                self.draw_frame(c, fonts, cache, focused, f, ox + x, oy + local - f.y);
+                self.draw_frame(paint, focused, f, ox + x, oy + local - f.y);
             }
         }
     }
 
     /// Draw frame `f` with document (0, 0) at (`ox`, `oy`).
-    #[allow(clippy::too_many_arguments)]
-    fn draw_frame(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        focused: bool,
-        f: &FrameBox,
-        ox: f32,
-        oy: f32,
-    ) {
+    fn draw_frame(&self, paint: &mut Painter, focused: bool, f: &FrameBox, ox: f32, oy: f32) {
         let (s, e) = self.sel.range();
         for para in f.first..=f.last {
             let l = self.layout(para);
-            let (px, py) = (ox + self.xs[para], oy + self.tops[para]);
+            let (px, py) = (
+                ox + self.layout_cache.xs[para],
+                oy + self.layout_cache.tops[para],
+            );
             if let Some(bx) = &l.border {
-                draw_border_box(c, bx, px, py);
+                draw_border_box(paint.c, bx, px, py);
             }
-            if c.screen()
+            #[cfg(target_os = "macos")]
+            self.draw_grammar_mark(paint.c, para, l, px, py);
+            if paint.c.screen()
                 && !self.sel.is_empty()
                 && self.selected_picture().is_none()
                 && para >= s.para
                 && para <= e.para
             {
-                self.draw_selection(c, para, l, px, py, s, e, focused);
+                self.draw_selection(paint.c, para, l, (px, py), (s, e), focused);
             }
-            self.draw_paragraph(c, fonts, cache, para, l, px, py);
+            self.draw_paragraph(paint, para, l, px, py);
         }
     }
 }
@@ -627,27 +635,30 @@ mod tests {
             quill_core::StoryId::Main,
             0,
             1,
-            3,
-            320,
-            0,
-            false,
-            false,
+            quill_core::tools::DropCapLook {
+                lines: 3,
+                line_height: 320,
+                font: 0,
+                in_margin: false,
+                small_caps: false,
+            },
         ));
         let mut view = DocView::new(doc, "Drop cap".into());
         view.page_view = true;
         view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
         view.update_layout(&mut fonts);
-        let cap =
-            view.tops[0] + first_ink_top(view.layout(0), &view.doc.main.paras[0], &fonts).unwrap();
-        let body =
-            view.tops[1] + first_ink_top(view.layout(1), &view.doc.main.paras[1], &fonts).unwrap();
+        let cap = view.layout_cache.tops[0]
+            + first_ink_top(view.layout(0), &view.doc.main.paras[0], &fonts).unwrap();
+        let body = view.layout_cache.tops[1]
+            + first_ink_top(view.layout(1), &view.doc.main.paras[1], &fonts).unwrap();
         assert!((cap - body).abs() < 0.01, "cap {cap}, body {body}");
-        let cap_bottom = view.tops[0]
+        let cap_bottom = view.layout_cache.tops[0]
             + ink_vertical(view.layout(0), &view.doc.main.paras[0], &fonts)
                 .unwrap()
                 .1;
         let last = &view.layout(1).lines[0];
-        let body_baseline = view.tops[1] + last.top + last.baseline + last.height * 2.0;
+        let body_baseline =
+            view.layout_cache.tops[1] + last.top + last.baseline + last.height * 2.0;
         assert!(
             (cap_bottom - body_baseline).abs() < 0.5,
             "cap {cap_bottom}, body {body_baseline}"
@@ -673,7 +684,7 @@ mod tests {
         view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
         view.update_layout(&mut fonts);
         let expected = ink_right(view.layout(1), &view.doc.main.paras[1], &fonts).unwrap();
-        let frame = view.frames[0];
+        let frame = view.pagination.frames[0];
         assert!(
             (frame.w - expected).abs() < 0.01,
             "{} != {expected}",
@@ -702,8 +713,11 @@ mod tests {
         // The body starts beside the cap, not below it, and its first line
         // is pushed in past the cap.
         assert!(view.layout(1).lines[0].left > 0.0);
-        let cap_bottom = view.tops[0] + view.layout(0).height;
-        assert!(view.tops[1] < cap_bottom, "text starts below the cap");
+        let cap_bottom = view.layout_cache.tops[0] + view.layout(0).height;
+        assert!(
+            view.layout_cache.tops[1] < cap_bottom,
+            "text starts below the cap"
+        );
     }
 
     #[test]
@@ -726,7 +740,7 @@ mod tests {
         view.page_view = true;
         view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
         view.update_layout(&mut fonts);
-        let f = view.frames[0];
+        let f = view.pagination.frames[0];
         assert_eq!((f.first, f.last, f.w), (0, 1, 144.0));
         let l = view.layout(1);
         assert!(l.lines.len() > 3);

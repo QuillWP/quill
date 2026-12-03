@@ -4,12 +4,11 @@
 //! number for each of red, green and blue, and an HTML color code, so the
 //! exact color can be set (and written down).
 
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::Rect;
 use crate::dialog::{Dialog, PopItem, Popout};
 use quill_core::Document;
 use quill_core::props::Rgb;
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
 
 /// The standard colors, in the order they are shown: grays, then the
 /// bright colors (the original's eight are all here), then three dark ones.
@@ -113,26 +112,7 @@ impl Grid {
             self.size,
         )
     }
-
-    /// The box at (`x`, `y`) from the grid's top left, if any.
-    fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        if x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let col = (x / self.pitch).floor();
-        let row = (y / self.pitch).floor();
-        if x - col * self.pitch > self.size
-            || y - row * self.pitch > self.size
-            || col as usize >= self.cols
-            || row as usize >= self.rows
-        {
-            return None;
-        }
-        Some(row as usize * self.cols + col as usize)
-    }
 }
-
-const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 /// "#RRGGBB".
 pub fn hex(c: Rgb) -> String {
@@ -168,15 +148,12 @@ pub enum Slot {
 pub struct PaletteState {
     /// The color chosen now.
     pub current: Rgb,
-    /// What the color was when the palette opened, for Cancel.
-    pub start: Option<Rgb>,
     pub selected: Option<Slot>,
     /// The custom colors: the saved ones in Preferences order, then the
     /// document's own. One made while the palette is open goes first.
     pub custom: Vec<Rgb>,
     /// How the custom boxes are laid out, fixed while the palette is open.
     grid: Grid,
-    last_click: Option<(Instant, Slot)>,
 }
 
 thread_local! {
@@ -199,11 +176,9 @@ impl PaletteState {
         let grid = Grid::custom(custom.len());
         let mut st = PaletteState {
             current,
-            start,
             selected: None,
             custom,
             grid,
-            last_click: None,
         };
         st.selected = st.slot_of(current);
         st
@@ -217,124 +192,11 @@ impl PaletteState {
             .or_else(|| self.custom.iter().position(|s| *s == c).map(Slot::Custom))
     }
 
-    /// Put `c` first in the custom row, keeping no more than fit.
-    fn add_first(&mut self, c: Rgb) {
-        self.custom.retain(|x| *x != c);
-        self.custom.insert(0, c);
-        self.custom.truncate(self.grid.len());
-    }
-
     fn color_at(&self, slot: Slot) -> Option<Rgb> {
         match slot {
             Slot::Standard(i) => STANDARD.get(i).copied(),
             Slot::Custom(i) => self.custom.get(i).copied(),
         }
-    }
-}
-
-/// What a click in the palette asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Click {
-    None,
-    /// Edit this box (double-clicked).
-    Edit(Slot),
-}
-
-/// The palette, opened on `start` (or black), and its state.
-pub fn palette(start: Option<Rgb>, doc: &Document) -> (Dialog, PaletteState) {
-    let st = PaletteState::new(start, doc);
-    let current = st.current;
-    // Everything under the custom colors moves down as their grid grows.
-    let dy = st.grid.height() - GRID_H;
-    let mut d = Dialog::new("Color", 340.0, 300.0 + dy);
-    d.text("Standard colors:", 14.0, 12.0);
-    d.custom("standard", 14.0, 30.0, GRID_W, GRID_H);
-    d.text("Recent and document colors:", 14.0, 96.0);
-    d.custom("custom", 14.0, 114.0, GRID_W, st.grid.height());
-    d.swatch("preview", 14.0, 184.0 + dy, 44.0, 44.0, current.0);
-    d.text("HTML:", 72.0, 190.0 + dy);
-    d.field("hex", &hex(current), 112.0, 186.0 + dy, 84.0);
-    d.button("edit", "More Colors…", 210.0, 184.0 + dy, 116.0, false);
-    d.button("delete_color", "Delete", 210.0, 216.0 + dy, 116.0, false);
-    d.enable("delete_color", deletable(&st).is_some());
-    d.action_buttons(&[("cancel", "Cancel", 74.0, false), ("ok", "OK", 74.0, true)]);
-    (d, st)
-}
-
-/// Draw the standard or the custom boxes.
-pub fn draw(st: &PaletteState, id: &str, r: Rect, c: &mut Canvas) {
-    let standard = id == "standard";
-    let grid = if standard { Grid::STANDARD } else { st.grid };
-    for i in 0..grid.len() {
-        let slot = if standard {
-            Slot::Standard(i)
-        } else {
-            Slot::Custom(i)
-        };
-        let b = grid.rect(i, r.x, r.y);
-        match st.color_at(slot) {
-            Some(rgb) => {
-                c.fill(b, rgb.0);
-                c.frame(b, 0x808080);
-            }
-            None => c.frame(b, 0xC8C8C8),
-        }
-        if st.selected == Some(slot) {
-            c.frame(b.inset(-2.0), 0x0A84FF);
-            c.frame(b.inset(-3.0), 0x0A84FF);
-        }
-    }
-}
-
-/// Show the color chosen: the preview box and the HTML field.
-fn sync(st: &PaletteState, d: &mut Dialog) {
-    d.set_swatch("preview", st.current.0);
-    d.set_field("hex", &hex(st.current));
-    d.enable("delete_color", deletable(st).is_some());
-}
-
-/// A click at (`x`, `y`) in the "standard" or "custom" row.
-pub fn clicked(st: &mut PaletteState, d: &mut Dialog, id: &str, x: f32, y: f32) -> Click {
-    let grid = if id == "standard" {
-        Grid::STANDARD
-    } else {
-        st.grid
-    };
-    let Some(i) = grid.hit(x, y) else {
-        return Click::None;
-    };
-    let slot = if id == "standard" {
-        Slot::Standard(i)
-    } else {
-        Slot::Custom(i)
-    };
-    st.selected = Some(slot);
-    if let Some(c) = st.color_at(slot) {
-        st.current = c;
-    }
-    sync(st, d);
-    let now = Instant::now();
-    let double = st
-        .last_click
-        .is_some_and(|(t, s)| s == slot && now - t < DOUBLE_CLICK);
-    st.last_click = Some((now, slot));
-    if double {
-        st.last_click = None;
-        return Click::Edit(slot);
-    }
-    Click::None
-}
-
-/// The HTML field was typed in.
-pub fn changed(st: &mut PaletteState, d: &mut Dialog, id: &str) {
-    if id != "hex" {
-        return;
-    }
-    if let Some(c) = parse_hex(&d.field_text("hex")) {
-        st.current = c;
-        st.selected = st.slot_of(c);
-        d.set_swatch("preview", c.0);
-        d.enable("delete_color", deletable(st).is_some());
     }
 }
 
@@ -362,31 +224,6 @@ pub fn edit_of(st: &PaletteState, slot: Option<Slot>) -> (Rgb, Target) {
         Some(Slot::Standard(i)) => (STANDARD[i], Target::Add),
         _ => (st.current, Target::Add),
     }
-}
-
-/// An edited color came back from the editor.
-pub fn edited(st: &mut PaletteState, d: &mut Dialog, target: Target, new: Rgb) {
-    match target {
-        Target::Replace(i, _) if i < st.custom.len() => {
-            st.custom[i] = new;
-            st.selected = Some(Slot::Custom(i));
-        }
-        _ => {
-            st.add_first(new);
-            st.selected = Some(Slot::Custom(0));
-        }
-    }
-    st.current = new;
-    sync(st, d);
-}
-
-/// OK: the color chosen, added to the row while the palette is open.
-pub fn finish(st: &mut PaletteState) -> Rgb {
-    let c = st.current;
-    if !STANDARD.contains(&c) && !st.custom.contains(&c) {
-        st.add_first(c);
-    }
-    c
 }
 
 // ----- The pop-out -----
@@ -682,13 +519,6 @@ pub fn forget(st: &mut PaletteState, c: Rgb, doc: &Document) {
     st.selected = st.slot_of(st.current);
 }
 
-/// The standalone Color dialog after color `old` is gone: its row is built
-/// again and the dialog shows the color chosen now.
-pub fn forgotten(st: &mut PaletteState, d: &mut Dialog, old: Rgb, doc: &Document) {
-    forget(st, old, doc);
-    sync(st, d);
-}
-
 /// The name saved for a color in Preferences, if it has one.
 pub fn name_of(c: Rgb) -> Option<String> {
     crate::settings::with(|s| {
@@ -757,7 +587,7 @@ pub fn editor(start: Rgb, target: Target) -> (Dialog, EditState) {
     for (k, (label, field, slider, _)) in CHANNELS.into_iter().enumerate() {
         let y = 16.0 + 30.0 * k as f32;
         d.text(label, 14.0, y + 2.0);
-        d.slider(slider, 62.0, y, 200.0, 255, v[k], (0, 0));
+        d.slider(slider, (62.0, y), 200.0, 255, v[k], (0, 0));
         d.field(field, &v[k].to_string(), 274.0, y - 3.0, 52.0);
     }
     d.text("HTML:", 14.0, 112.0);
@@ -871,52 +701,23 @@ mod tests {
     }
 
     #[test]
-    fn choosing_editing_and_remembering_colors() {
-        let (mut d, mut st) = palette(Some(Rgb(0xFF0000)), &Document::new());
-        st.custom.clear();
+    fn editing_starts_from_the_box_chosen() {
+        let mut st = PaletteState::new(Some(Rgb(0xFF0000)), &Document::new());
+        st.custom = vec![Rgb(0x123456)];
         // Red is a standard color, selected to begin with.
         assert_eq!(st.selected, Some(Slot::Standard(5)));
-        // A click picks a color; a second on the same box edits it.
+        // A standard color is edited into a new custom one.
         assert_eq!(
-            clicked(&mut st, &mut d, "standard", 2.0 * PITCH + 3.0, 5.0),
-            Click::None
+            edit_of(&st, Some(Slot::Standard(2))),
+            (Rgb(0x808080), Target::Add)
         );
-        assert_eq!(st.current, Rgb(0x808080));
-        assert_eq!(d.field_text("hex"), "#808080");
-        let slot = match clicked(&mut st, &mut d, "standard", 2.0 * PITCH + 3.0, 5.0) {
-            Click::Edit(s) => s,
-            other => panic!("{other:?}"),
-        };
-        let (start, target) = edit_of(&st, Some(slot));
-        assert_eq!((start, target), (Rgb(0x808080), Target::Add));
-        // The edited color goes to the front of the custom row.
-        edited(&mut st, &mut d, target, Rgb(0x123456));
-        assert_eq!(st.custom, vec![Rgb(0x123456)]);
-        assert_eq!(st.selected, Some(Slot::Custom(0)));
-        assert_eq!(d.field_text("hex"), "#123456");
-        // Editing a custom box changes it in place.
-        let (start, target) = edit_of(&st, Some(Slot::Custom(0)));
+        // A custom color is changed in place.
         assert_eq!(
-            (start, target),
+            edit_of(&st, Some(Slot::Custom(0))),
             (Rgb(0x123456), Target::Replace(0, Rgb(0x123456)))
         );
-        edited(&mut st, &mut d, target, Rgb(0x654321));
-        assert_eq!(st.custom, vec![Rgb(0x654321)]);
-        // The HTML code picks a color too, and OK remembers one that is
-        // new once, newest first, and never a standard one.
-        d.set_field("hex", "#ABCDEF");
-        changed(&mut st, &mut d, "hex");
-        assert_eq!(finish(&mut st), Rgb(0xABCDEF));
-        assert_eq!(st.custom, vec![Rgb(0xABCDEF), Rgb(0x654321)]);
-        st.current = Rgb(0xFF0000);
-        finish(&mut st);
-        assert_eq!(st.custom, vec![Rgb(0xABCDEF), Rgb(0x654321)]);
-        // No more than the row has boxes for.
-        for n in 0..20 {
-            st.current = Rgb(0x010101 * (n + 1));
-            finish(&mut st);
-        }
-        assert_eq!(st.custom.len(), SLOTS);
+        // With no box given, the one selected.
+        assert_eq!(edit_of(&st, None), (Rgb(0xFF0000), Target::Add));
     }
 
     #[test]
@@ -973,11 +774,6 @@ mod tests {
         let last = wide.rect(WIDE_COLS - 1, 0.0, 0.0);
         assert!((last.x + last.w - GRID_W).abs() < 0.01);
         assert!(Grid::custom(MAX_CUSTOM).len() >= MAX_CUSTOM);
-        // A click finds the box it is on, and none between boxes.
-        let b = wide.rect(WIDE_COLS + 3, 0.0, 0.0);
-        assert_eq!(wide.hit(b.x + 1.0, b.y + 1.0), Some(WIDE_COLS + 3));
-        assert_eq!(wide.hit(b.x + b.w + 1.0, b.y + 1.0), None);
-        assert_eq!(wide.hit(1.0, wide.height() + 5.0), None);
     }
 
     #[test]
@@ -1001,12 +797,10 @@ mod tests {
     }
 
     #[test]
-    fn a_long_custom_row_makes_the_palette_and_pop_out_taller() {
+    fn a_long_custom_row_makes_the_pop_out_taller() {
         let short = PaletteState::new(None, &Document::new());
-        let doc = doc_in_colors(40);
-        let (d, st) = palette(None, &doc);
+        let st = PaletteState::new(None, &doc_in_colors(40));
         assert_eq!(st.custom.len(), 40);
-        assert!(d.height > palette(None, &Document::new()).0.height);
         // The last color is there, and the buttons sit below it.
         let pop = popout(&st, "color");
         let boxes: Vec<_> = pop
@@ -1020,11 +814,6 @@ mod tests {
         let edit = pop.items.iter().find(|i| i.id == "edit").unwrap();
         assert!(edit.rect.y > boxes.last().unwrap().rect.bottom());
         assert!(pop.size.1 > popout(&short, "color").size.1);
-        // A click on it in the Color dialog picks it.
-        let (mut d, mut st) = (d, st);
-        let b = st.grid.rect(39, 0.0, 0.0);
-        clicked(&mut st, &mut d, "custom", b.x + 2.0, b.y + 2.0);
-        assert_eq!(st.current, Rgb(0x200000 + 39));
     }
 
     /// A two-section document whose second section owns its headers, with

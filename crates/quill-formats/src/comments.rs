@@ -54,3 +54,38 @@ pub fn settle(doc: &mut Document, real: &HashMap<u32, u32>) {
         }
     }
 }
+
+/// Make the annotations story read from a file Quill's own: tracked
+/// changes in it accepted, as Quill does not track changes in annotations
+/// (and Word keeps none in comments), and the space after each mark put
+/// back.
+pub fn finish_annotations(
+    story: &mut Vec<quill_core::Paragraph>,
+    report: &mut crate::report::ImportReport,
+) {
+    if quill_core::tracking::any_changes(story) {
+        *story = quill_core::tracking::accepted(story);
+        report.note(crate::report::COMMENT_CHANGES);
+    }
+    space_after_marks(story);
+}
+
+/// Put back the space Quill keeps between each annotation's mark and its
+/// text, which the writers leave out (see `export::annotation_paras`), so
+/// that an annotation Quill saves reads back as it was. `paras` is the
+/// annotations story.
+pub fn space_after_marks(paras: &mut [quill_core::Paragraph]) {
+    let mark = chars::ANNOTATION.len_utf8();
+    for p in paras {
+        if !p.text.starts_with(chars::ANNOTATION) || p.text[mark..].starts_with(' ') {
+            continue;
+        }
+        // The mark's format, as Quill gives the space it types.
+        let chp = quill_core::CharProps {
+            object: 0,
+            rev: 0,
+            ..p.chp_of_char(0)
+        };
+        p.insert(mark, " ", chp);
+    }
+}

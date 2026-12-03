@@ -3,6 +3,7 @@
 
 use crate::export::{Block, base64, blocks_at, escape, points};
 use quill_core::Document;
+use quill_core::numbering::{LevelSuffix, ListLabel, ListLevel, ListRef};
 use std::fmt::Write as _;
 
 pub use crate::html_read::{is_html, read_clipboard, read_file};
@@ -260,7 +261,9 @@ impl Writer<'_> {
         out
     }
 
-    fn paragraph(&self, p: &Paragraph, out: &mut String, note: bool) {
+    /// A paragraph, with `label` written at its start when its list's
+    /// number cannot be shown by the browser's own.
+    fn paragraph(&self, p: &Paragraph, label: Option<&ListLabel>, out: &mut String, note: bool) {
         let style = self.doc.styles.get(p.pap.style);
         let id = if (p.pap.style as usize) < self.doc.styles.styles.len() {
             p.pap.style
@@ -278,6 +281,19 @@ impl Writer<'_> {
             escape(&style.name),
             escape(&css)
         );
+        if let Some(label) = label {
+            let after = match label.suffix {
+                LevelSuffix::Tab => "\t",
+                LevelSuffix::Space => " ",
+                LevelSuffix::Nothing => "",
+            };
+            let _ = write!(
+                out,
+                "<span class=\"quill-label\" style=\"{}\">{}{after}</span>",
+                escape(&character(self.doc, &label.chp, None)),
+                escape(&label.text)
+            );
+        }
         let mut start = 0;
         for run in &p.runs {
             // A link whose address a browser would run as script or open as
@@ -408,12 +424,39 @@ impl Writer<'_> {
         self.story_at(paras, 0, out, note);
     }
 
-    /// The paragraphs of a story, or of a cell `level` tables deep.
+    /// The paragraphs of a story, or of a cell `level` tables deep. A
+    /// list's paragraphs go in ol and ul elements, nested by level.
     fn story_at(&self, paras: &[Paragraph], level: u8, out: &mut String, note: bool) {
+        let labels = quill_core::numbering::labels(&self.doc.styles.numbering, paras);
+        let mut open = OpenLists::default();
         for block in blocks_at(paras, level) {
             match block {
-                Block::Paragraph(p) => self.paragraph(p, out, note),
+                Block::Paragraph(p) => {
+                    // Where `p` is in `paras`, for its number.
+                    let i = (p as *const Paragraph as usize - paras.as_ptr() as usize)
+                        / std::mem::size_of::<Paragraph>();
+                    let listed = p.pap.list.zip(labels.get(i).and_then(Option::as_ref));
+                    match listed.and_then(|(r, label)| {
+                        Some((r, label, self.doc.styles.numbering.levels(r.list)?))
+                    }) {
+                        Some((r, label, levels)) => {
+                            let shown = open.enter(r, label, &levels, out);
+                            // The list gives the indents; the paragraph
+                            // says only how its own differ from its level's.
+                            let lvl = &levels[(r.level as usize).min(levels.len() - 1)];
+                            let mut q = p.clone();
+                            q.pap.left = p.pap.left - lvl.left;
+                            q.pap.first = p.pap.first + lvl.hanging;
+                            self.paragraph(&q, (!shown).then_some(label), out, note);
+                        }
+                        None => {
+                            open.close(out);
+                            self.paragraph(p, None, out, note);
+                        }
+                    }
+                }
                 Block::Table(rows) => {
+                    open.close(out);
                     if self.inline {
                         // Clipboard HTML has no page stylesheet. Keep borders
                         // joined and prevent the receiving app's cell spacing.
@@ -470,7 +513,165 @@ impl Writer<'_> {
                 }
             }
         }
+        open.close(out);
     }
+}
+
+/// The ol and ul elements open around the paragraphs being written, the
+/// outermost first, for one list: each with whether its li is open and
+/// the number its next item shows without a value of its own.
+#[derive(Default)]
+struct OpenLists {
+    list: Option<u32>,
+    open: Vec<(&'static str, bool, i32)>,
+}
+
+impl OpenLists {
+    fn close(&mut self, out: &mut String) {
+        while let Some((tag, item, _)) = self.open.pop() {
+            if item {
+                out.push_str("</li>");
+            }
+            let _ = writeln!(out, "</{tag}>");
+        }
+        self.list = None;
+    }
+
+    /// Open or close lists so the next paragraph is an item of list
+    /// `r.list` at its level, with the number `label` shows. Returns
+    /// whether the browser shows that number itself; otherwise the item
+    /// has no marker and the paragraph carries the number as text.
+    fn enter(
+        &mut self,
+        r: ListRef,
+        label: &ListLabel,
+        levels: &[ListLevel],
+        out: &mut String,
+    ) -> bool {
+        if self.list != Some(r.list) {
+            self.close(out);
+            self.list = Some(r.list);
+        }
+        let target = (r.level as usize + 1).min(levels.len());
+        while self.open.len() > target {
+            let (tag, item, _) = self.open.pop().expect("open");
+            if item {
+                out.push_str("</li>");
+            }
+            let _ = writeln!(out, "</{tag}>");
+        }
+        while self.open.len() < target {
+            if let Some(last) = self.open.last_mut()
+                && !last.1
+            {
+                out.push_str("<li style=\"list-style-type:none\">");
+                last.1 = true;
+            }
+            let d = self.open.len();
+            let lvl = &levels[d];
+            let parent = if d == 0 { 0 } else { levels[d - 1].left };
+            let tag = if lvl.is_bullet() { "ul" } else { "ol" };
+            let mut attrs = String::new();
+            let first = if d + 1 == target {
+                label.number
+            } else {
+                lvl.start
+            };
+            if tag == "ol" {
+                if let Some(t) = ol_type(&lvl.format) {
+                    let _ = write!(attrs, " type=\"{t}\"");
+                }
+                if first != 1 {
+                    let _ = write!(attrs, " start=\"{first}\"");
+                }
+            }
+            // Quill's own record of the level, for reading it back: its
+            // number's text and format, which HTML's markers cannot say.
+            let _ = write!(
+                attrs,
+                " data-quill-text=\"{}\" data-quill-format=\"{}\"",
+                escape(&lvl.text),
+                escape(&lvl.format)
+            );
+            if lvl.legal {
+                attrs.push_str(" data-quill-legal=\"1\"");
+            }
+            let _ = write!(attrs, " data-quill-hanging=\"{}\"", lvl.hanging);
+            let _ = write!(
+                out,
+                "<{tag}{attrs} style=\"margin:0;padding-left:{}pt;list-style-type:{}\">",
+                points((lvl.left - parent).max(0)),
+                escape(&marker_css(lvl))
+            );
+            self.open.push((tag, false, first));
+        }
+        let lvl = &levels[target - 1];
+        let o = self.open.last_mut().expect("open");
+        if o.1 {
+            out.push_str("</li>");
+        }
+        let shown = simple_marker(lvl, target - 1);
+        if !shown {
+            out.push_str("<li class=\"quill-numbered\" style=\"list-style-type:none\">");
+        } else if o.0 == "ol" && label.number != o.2 {
+            let _ = write!(out, "<li value=\"{}\">", label.number);
+        } else {
+            out.push_str("<li>");
+        }
+        o.1 = true;
+        o.2 = label.number.saturating_add(1);
+        shown
+    }
+}
+
+/// An ol's type attribute for a number format, where it has one.
+fn ol_type(format: &str) -> Option<char> {
+    Some(match format {
+        "lowerLetter" => 'a',
+        "upperLetter" => 'A',
+        "lowerRoman" => 'i',
+        "upperRoman" => 'I',
+        _ => return None,
+    })
+}
+
+/// A level's marker as CSS list-style-type.
+fn marker_css(lvl: &ListLevel) -> String {
+    if lvl.is_bullet() {
+        let bullet = quill_core::numbering::bullet_text(&lvl.text);
+        return match bullet.chars().next() {
+            Some('\u{2022}') | None => "disc".into(),
+            Some('\u{25E6}') => "circle".into(),
+            Some('\u{25AA}') => "square".into(),
+            Some(c) => format!("'{c} '"),
+        };
+    }
+    match lvl.format.as_str() {
+        "lowerLetter" => "lower-alpha",
+        "upperLetter" => "upper-alpha",
+        "lowerRoman" => "lower-roman",
+        "upperRoman" => "upper-roman",
+        "decimalZero" => "decimal-leading-zero",
+        _ => "decimal",
+    }
+    .into()
+}
+
+/// Whether a browser shows a level's marker as Quill does: any bullet, or
+/// the level's own number with a dot after it in a format CSS has.
+fn simple_marker(lvl: &ListLevel, level: usize) -> bool {
+    lvl.is_bullet()
+        || (lvl.text == format!("%{}.", level + 1)
+            && matches!(
+                lvl.format.as_str(),
+                "decimal"
+                    | "lowerLetter"
+                    | "upperLetter"
+                    | "lowerRoman"
+                    | "upperRoman"
+                    | "decimalZero"
+            )
+            && !lvl.legal)
 }
 
 fn character_style_metadata(doc: &Document, out: &mut String) {
@@ -586,6 +787,75 @@ pub fn write_clipboard(doc: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::numbered_paragraphs;
+
+    #[test]
+    fn lists_go_as_ol_and_ul_and_come_back_the_same() {
+        let mut doc = Document::new();
+        let normal = doc.styles.get(0).clone();
+        doc.main.paras = ["One", "Inner", "Two", "Plain", "Dot", "Again"]
+            .iter()
+            .map(|t| Paragraph::with_text(t, normal.chp, normal.pap.clone()))
+            .collect();
+        let main = quill_core::StoryId::Main;
+        doc.toggle_list(main, 0, 2, false);
+        doc.change_list_level(main, 1, 1, true);
+        doc.toggle_list(main, 4, 4, true);
+        doc.toggle_list(main, 5, 5, false);
+        doc.restart_numbering(main, 5, Some(7));
+        // An outline level a browser cannot show: its number goes as text.
+        let list = doc.main.paras[0].pap.list.unwrap().list;
+        let def = doc.styles.numbering.lists[list as usize - 1].definition as usize;
+        doc.styles.numbering.definitions[def].levels[1].text = "%1.%2)".into();
+        let before = numbered_paragraphs(&doc);
+        assert_eq!(
+            before,
+            [
+                "1.|One",
+                "1.a)|Inner",
+                "2.|Two",
+                "Plain",
+                "\u{2022}|Dot",
+                "7.|Again"
+            ]
+        );
+        for html in [
+            String::from_utf8(write(&doc)).unwrap(),
+            write_clipboard(&doc),
+        ] {
+            assert!(html.contains("<ol"), "{html}");
+            assert!(html.contains("<ul"), "{html}");
+            assert!(html.contains("start=\"7\""), "{html}");
+            assert!(html.contains(">1.a)\t</span>"), "{html}");
+        }
+        let back = read_file(&write(&doc)).unwrap().0;
+        assert_eq!(numbered_paragraphs(&back), before);
+        for i in 0..before.len() {
+            let (a, b) = (&doc.main.paras[i].pap, &back.main.paras[i].pap);
+            assert_eq!((a.left, a.first), (b.left, b.first), "paragraph {i}");
+        }
+    }
+
+    #[test]
+    fn other_pages_lists_are_lists() {
+        let page = br#"<ol style="list-style-type:upper-roman"><li>one</li><li value="5">five<p>more</p></li><li><p>six</p><ul style="list-style-type:square"><li>dot</li></ul></li></ol><li>stray</li><ul style="list-style:none"><li>plain</li></ul>"#;
+        let doc = read_file(page).unwrap().0;
+        assert_eq!(
+            numbered_paragraphs(&doc),
+            [
+                "I.|one",
+                "V.|five",
+                "more",
+                "VI.|six",
+                "\u{25AA}|dot",
+                "\u{2022}|stray",
+                "plain"
+            ]
+        );
+        // A later paragraph of an item lines up with its text.
+        assert_eq!(doc.main.paras[2].pap.left, doc.main.paras[1].pap.left);
+        assert_eq!(doc.main.paras[2].pap.first, 0);
+    }
 
     fn exported(href: &str) -> (String, String) {
         let page = format!("<p><a href=\"{href}\">Click me</a></p>");

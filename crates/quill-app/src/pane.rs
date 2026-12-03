@@ -1,7 +1,7 @@
 //! Document editors: comments on the right, headers, footers and notes
 //! below the document. Flat panel headings replace the classic window bars.
 
-use crate::canvas::{Canvas, Label, Rect, color};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color};
 use crate::docview::DocView;
 use crate::icon;
 use quill_core::StoryId;
@@ -62,7 +62,8 @@ fn close_box(top: f32) -> Rect {
 /// in the minimum-size window. Other stories keep a bottom editor.
 pub fn bounds(story: StoryId, area: Rect) -> Rect {
     if story == StoryId::Annotations {
-        let width = (area.w * 0.4).clamp(200.0, 420.0).min(area.w * 0.5);
+        // Wide enough for Previous, Next, Accept and Reject on one row.
+        let width = (area.w * 0.3).clamp(280.0, 320.0).min(area.w * 0.5);
         Rect::new(area.right() - width, area.y, width, area.h)
     } else {
         let height = (area.h * 0.4)
@@ -107,7 +108,6 @@ pub fn hit(bounds: Rect, story: StoryId, same: bool, cx: f32, cy: f32) -> PaneHi
 }
 
 /// The title strip and icon row, `width` wide from `top`.
-#[allow(clippy::too_many_arguments)]
 pub fn draw(
     c: &mut Canvas,
     label: &mut Label,
@@ -126,9 +126,7 @@ pub fn draw(
     c.vline(left, top, bounds.bottom(), 0xD0D0D0);
     label.draw(
         c,
-        quill_layout::fonts::UI_FONT,
-        13.0,
-        true,
+        LabelFont::new(quill_layout::fonts::UI_FONT, 13.0, true),
         left + 12.0,
         top + 21.0,
         title,
@@ -137,9 +135,7 @@ pub fn draw(
     let b = Rect::new(bounds.right() - 30.0, close_box(top).y, 20.0, 20.0);
     label.draw(
         c,
-        quill_layout::fonts::UI_FONT,
-        16.0,
-        false,
+        LabelFont::new(quill_layout::fonts::UI_FONT, 16.0, false),
         b.x + 5.0,
         b.y + 15.0,
         "×",
@@ -163,9 +159,7 @@ pub fn draw(
         icon::paint(c, label, &im, left + x + 3.0, y, 255, color::WHITE);
         label.draw(
             c,
-            quill_layout::fonts::UI_FONT,
-            12.0,
-            true,
+            LabelFont::new(quill_layout::fonts::UI_FONT, 12.0, true),
             left + x + 27.0,
             row.y + 19.0,
             text,
@@ -182,9 +176,7 @@ pub fn draw(
     let w = label.width(quill_layout::fonts::UI_FONT, 12.0, true, text);
     label.draw(
         c,
-        quill_layout::fonts::UI_FONT,
-        12.0,
-        true,
+        LabelFont::new(quill_layout::fonts::UI_FONT, 12.0, true),
         b.x + (b.w - w) / 2.0,
         b.y + 14.0,
         text,

@@ -1,7 +1,8 @@
 //! View > Markdown: switching a window between Markdown source and the
 //! formatted document, and the warnings that go with it.
 
-use super::*;
+use super::{App, ask};
+use winit::window::WindowId;
 
 /// The features of `lost` as lines of a warning.
 pub(super) fn bullet_list(lost: &[&str]) -> String {

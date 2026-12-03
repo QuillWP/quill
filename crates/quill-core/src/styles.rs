@@ -63,6 +63,10 @@ impl Style {
 pub struct StyleSheet {
     pub characters: Vec<crate::character_styles::CharacterStyle>,
     pub styles: Vec<Style>,
+    /// The document's lists. They live with the styles, as Word's numbering
+    /// styles and the styles that number paragraphs tie them together, and
+    /// change and undo with them.
+    pub numbering: crate::numbering::Numbering,
 }
 
 /// Normal is always style 0.
@@ -82,6 +86,7 @@ impl StyleSheet {
         let mut sheet = StyleSheet {
             styles: Vec::new(),
             characters: Vec::new(),
+            numbering: Default::default(),
         };
         let add = |sheet: &mut StyleSheet,
                    name: &str,
@@ -234,14 +239,14 @@ impl StyleSheet {
 
     /// Add missing title styles at the end so saved style IDs stay valid.
     /// Title and Subtitle, then Caption (the line under a picture) and List
-    /// Item (a paragraph of a list); the palette shows the last two only
-    /// once a document uses them.
+    /// Paragraph (a paragraph of a list, as Word names it); the palette
+    /// shows the last two only once a document uses them.
     pub fn ensure_title_styles(&mut self) {
         for (name, size, bold, italic) in [
             ("Title", 56, true, false),
             ("Subtitle", 32, false, true),
             ("Caption", 20, false, true),
-            ("List Item", 0, false, false),
+            ("List Paragraph", 0, false, false),
         ] {
             if self.find(name).is_some() || self.styles.len() >= StyleId::MAX as usize {
                 continue;
@@ -259,12 +264,10 @@ impl StyleSheet {
                     pap.before = 60;
                     pap.after = 120;
                 }
-                // A list item keeps Normal's look, hangs its mark a quarter
-                // inch out and sits close to the next item.
-                "List Item" => {
-                    pap.left = 360;
-                    pap.first = -360;
-                    pap.after = 40;
+                // Word's List Paragraph: Normal half an inch in. A list's
+                // own indents replace these on its items.
+                "List Paragraph" => {
+                    pap.left = 720;
                 }
                 _ => {
                     pap.keep_with_next = true;
@@ -278,7 +281,7 @@ impl StyleSheet {
             self.styles[id as usize].builtin = true;
             // Return in a list starts another item; the list ends with
             // Return on an empty one.
-            self.styles[id as usize].next = if name == "List Item" { id } else { NORMAL };
+            self.styles[id as usize].next = if name == "List Paragraph" { id } else { NORMAL };
         }
     }
 
@@ -430,7 +433,7 @@ mod tests {
             "Title",
             "Subtitle",
             "Caption",
-            "List Item",
+            "List Paragraph",
         ] {
             assert!(s.find(name).is_some(), "missing {name}");
         }

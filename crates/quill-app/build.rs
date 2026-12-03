@@ -20,7 +20,12 @@ fn embed_icons(target: &str) {
     use std::{env, fs, path::PathBuf, process::Command};
 
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-    let app_icon = root.join("assets/quill.ico");
+    let app_icon = if env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-env=QUILL_WINDOWS_DEBUG_ICON=1");
+        root.join("assets/quill-debug.ico")
+    } else {
+        root.join("assets/quill.ico")
+    };
     let document_icon = root.join("assets/quill-document.ico");
     println!("cargo:rerun-if-changed={}", app_icon.display());
     println!("cargo:rerun-if-changed={}", document_icon.display());

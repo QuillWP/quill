@@ -1,0 +1,598 @@
+//! Tables: rows, cells, and what table styles give them by position.
+
+use super::formatting::{read_border, read_borders, read_shading};
+use super::{Reader, twips_or, wrapped};
+use crate::report as notes;
+use crate::xml::Element;
+use quill_core::para::{Mark, Paragraph};
+use quill_core::props::{
+    Align, BorderLine, Borders, CellProps, CharProps, ParaProps, RowHeight, RowProps,
+};
+use std::sync::Arc;
+
+/// Borders over `was`, the style's or the paragraph's so far: each side
+/// the element names replaces that side, as in Word, and the others stay.
+/// Where a cell is in its table.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CellAt {
+    row: usize,
+    rows: usize,
+    col: usize,
+    cols: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct StyleLayer {
+    pub(super) owner: Arc<Element>,
+    child: Option<usize>,
+}
+
+impl StyleLayer {
+    pub(super) fn element(&self) -> &Element {
+        match self.child {
+            None => &self.owner,
+            Some(index) => match &self.owner.children[index] {
+                crate::xml::Node::Element(element) => element,
+                crate::xml::Node::Text(_) => unreachable!(),
+            },
+        }
+    }
+}
+
+/// A table's w:tblLook: which of its style's special rows and columns
+/// it shows.
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    first_row: bool,
+    last_row: bool,
+    first_col: bool,
+    last_col: bool,
+    h_bands: bool,
+    v_bands: bool,
+}
+
+impl Look {
+    fn read(e: Option<&Element>) -> Look {
+        // Word's own default: header row, first column and row banding.
+        let mut look = Look {
+            first_row: true,
+            last_row: false,
+            first_col: true,
+            last_col: false,
+            h_bands: true,
+            v_bands: false,
+        };
+        let Some(e) = e else {
+            return look;
+        };
+        // Older files give the flags as one hexadecimal number.
+        if let Some(v) = e.attr("val").and_then(|v| u32::from_str_radix(v, 16).ok()) {
+            look.first_row = v & 0x20 != 0;
+            look.last_row = v & 0x40 != 0;
+            look.first_col = v & 0x80 != 0;
+            look.last_col = v & 0x100 != 0;
+            look.h_bands = v & 0x200 == 0;
+            look.v_bands = v & 0x400 == 0;
+        }
+        let flag = |name: &str, was: bool| e.attr(name).map_or(was, |v| v == "1" || v == "true");
+        look.first_row = flag("firstRow", look.first_row);
+        look.last_row = flag("lastRow", look.last_row);
+        look.first_col = flag("firstColumn", look.first_col);
+        look.last_col = flag("lastColumn", look.last_col);
+        look.h_bands = !flag("noHBand", !look.h_bands);
+        look.v_bands = !flag("noVBand", !look.v_bands);
+        look
+    }
+
+    /// The style's special formats that apply to the cell at `at`, in the
+    /// order Word applies them, later ones winning.
+    fn conditions(&self, at: CellAt, band_rows: usize, band_cols: usize) -> Vec<&'static str> {
+        let first_row = self.first_row && at.row == 0;
+        let last_row = self.last_row && at.row + 1 == at.rows;
+        let first_col = self.first_col && at.col == 0;
+        let last_col = self.last_col && at.col + 1 == at.cols;
+        let mut out = vec!["wholeTable"];
+        if self.v_bands && !first_col && !last_col {
+            let k = at.col - usize::from(self.first_col);
+            out.push(if (k / band_cols).is_multiple_of(2) {
+                "band1Vert"
+            } else {
+                "band2Vert"
+            });
+        }
+        if self.h_bands && !first_row && !last_row {
+            let k = at.row - usize::from(self.first_row);
+            out.push(if (k / band_rows).is_multiple_of(2) {
+                "band1Horz"
+            } else {
+                "band2Horz"
+            });
+        }
+        for (on, name) in [
+            (first_col, "firstCol"),
+            (last_col, "lastCol"),
+            (first_row, "firstRow"),
+            (last_row, "lastRow"),
+            (first_row && last_col, "neCell"),
+            (first_row && first_col, "nwCell"),
+            (last_row && last_col, "seCell"),
+            (last_row && first_col, "swCell"),
+        ] {
+            if on {
+                out.push(name);
+            }
+        }
+        out
+    }
+}
+
+/// The parts of a table style (its chain, base first) that apply to a
+/// cell: each style's whole-table settings, then each condition's, in
+/// order.
+pub(super) fn style_layers(chain: &[Arc<Element>], conditions: &[&str]) -> Vec<StyleLayer> {
+    let mut out: Vec<StyleLayer> = chain
+        .iter()
+        .map(|owner| StyleLayer {
+            owner: owner.clone(),
+            child: None,
+        })
+        .collect();
+    for cond in conditions {
+        for s in chain {
+            for (index, child) in s.children.iter().enumerate() {
+                if let crate::xml::Node::Element(element) = child
+                    && element.name == "tblStylePr"
+                    && element.attr("type") == Some(cond)
+                {
+                    out.push(StyleLayer {
+                        owner: s.clone(),
+                        child: Some(index),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A table's outside and inside borders (w:tblBorders).
+#[derive(Clone, Copy, Debug, Default)]
+struct TableBorders {
+    top: BorderLine,
+    bottom: BorderLine,
+    left: BorderLine,
+    right: BorderLine,
+    inside_h: BorderLine,
+    inside_v: BorderLine,
+}
+
+impl TableBorders {
+    /// Take each side `e` gives; the sides it leaves out stay.
+    fn overlay(&mut self, e: &Element) {
+        for (names, side) in [
+            (&["top"][..], &mut self.top),
+            (&["bottom"], &mut self.bottom),
+            (&["left", "start"], &mut self.left),
+            (&["right", "end"], &mut self.right),
+            (&["insideH"], &mut self.inside_h),
+            (&["insideV"], &mut self.inside_v),
+        ] {
+            if let Some(b) = names.iter().find_map(|n| e.child(n)) {
+                *side = read_border(b).0;
+            }
+        }
+    }
+
+    /// The borders of the cell at `at`: the table's outside edges on the
+    /// outside, its inside lines between cells.
+    fn for_cell(&self, at: CellAt) -> Borders {
+        let pick = |outer: bool, edge: BorderLine, inside: BorderLine| {
+            if outer { edge } else { inside }
+        };
+        Borders {
+            top: pick(at.row == 0, self.top, self.inside_h),
+            bottom: pick(at.row + 1 == at.rows, self.bottom, self.inside_h),
+            left: pick(at.col == 0, self.left, self.inside_v),
+            right: pick(at.col + 1 == at.cols, self.right, self.inside_v),
+            ..Borders::default()
+        }
+    }
+}
+
+/// A cell's w:tcBorders over `was`. In a table style's special rows and
+/// columns, insideH and insideV give the lines between that part's cells.
+fn cell_borders(e: &Element, was: &Borders, at: CellAt) -> Borders {
+    let mut b = read_borders(e, was);
+    if let Some(h) = e.child("insideH") {
+        let line = read_border(h).0;
+        if at.row > 0 && e.child("top").is_none() {
+            b.top = line;
+        }
+        if at.row + 1 < at.rows && e.child("bottom").is_none() {
+            b.bottom = line;
+        }
+    }
+    if let Some(v) = e.child("insideV") {
+        let line = read_border(v).0;
+        if at.col > 0 && e.child("left").or_else(|| e.child("start")).is_none() {
+            b.left = line;
+        }
+        if at.col + 1 < at.cols && e.child("right").or_else(|| e.child("end")).is_none() {
+            b.right = line;
+        }
+    }
+    b
+}
+
+impl Reader<'_, '_> {
+    /// A table style's paragraph and character formats sit between the
+    /// document's defaults and the paragraph's style: they show wherever
+    /// the paragraph style leaves a setting at its default.
+    pub(super) fn table_style_under(&mut self, pap: &mut ParaProps, chp: &mut CharProps) {
+        let (dp, dc) = self.defaults.clone();
+        let (mut tp, mut tc) = (dp.clone(), dc);
+        for layer in self.cell_layers.clone() {
+            let layer = layer.element();
+            if let Some(p) = layer.child("pPr") {
+                self.apply_ppr(p, &mut tp);
+            }
+            if let Some(r) = layer.child("rPr") {
+                self.apply_rpr(r, &mut tc);
+            }
+        }
+        macro_rules! under {
+            ($to:ident, $from:ident, $default:ident, $($f:ident),*) => {
+                $( if $to.$f == $default.$f { $to.$f = $from.$f.clone(); } )*
+            };
+        }
+        under!(
+            pap,
+            tp,
+            dp,
+            align,
+            left,
+            right,
+            first,
+            before,
+            after,
+            line,
+            keep_with_next,
+            keep_together,
+            widow_control
+        );
+        under!(
+            chp, tc, dc, font, size, bold, italic, underline, strike, small_caps, all_caps, color
+        );
+    }
+
+    pub(super) fn read_table(&mut self, tbl: &Element, out: &mut Vec<Paragraph>) {
+        if self.table_depth >= quill_core::limits::MAX_TABLE_LEVEL {
+            self.report.note(notes::NESTED_TABLES);
+            // Past the depth Quill keeps, the inner table's text stays as
+            // paragraphs of the cell it is in.
+            for tr in wrapped(tbl, "tr") {
+                for tc in wrapped(tr, "tc") {
+                    self.read_block(tc, out, true);
+                }
+            }
+            return;
+        }
+        self.table_depth += 1;
+        let table = self.table_settings(tbl);
+        for (r, tr) in wrapped(tbl, "tr").into_iter().enumerate() {
+            self.read_row(&table, r, tr, out);
+        }
+        self.table_depth -= 1;
+    }
+
+    /// The table's own settings, shared by its rows.
+    fn table_settings(&self, tbl: &Element) -> TableSettings {
+        let tblpr = tbl.child("tblPr");
+        // Its table style, or the document's default one.
+        let chain: Arc<[Arc<Element>]> = tblpr
+            .and_then(|p| p.child("tblStyle"))
+            .and_then(|s| s.attr("val"))
+            .map(str::to_string)
+            .or_else(|| self.default_table_style.clone())
+            .and_then(|id| self.table_styles.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        let look = Look::read(tblpr.and_then(|p| p.child("tblLook")));
+        let band_rows = chain
+            .iter()
+            .rev()
+            .find_map(|s| s.child("tblPr")?.child("tblStyleRowBandSize")?.int("val"))
+            .unwrap_or(1)
+            .max(1) as usize;
+        let band_cols = chain
+            .iter()
+            .rev()
+            .find_map(|s| s.child("tblPr")?.child("tblStyleColBandSize")?.int("val"))
+            .unwrap_or(1)
+            .max(1) as usize;
+        // The table's borders: the style's, then its own, side by side.
+        let mut edges = TableBorders::default();
+        for pr in chain.iter().filter_map(|s| s.child("tblPr")).chain(tblpr) {
+            if let Some(b) = pr.child("tblBorders") {
+                edges.overlay(b);
+            }
+        }
+        let n_rows = wrapped(tbl, "tr").len();
+        let grid: Vec<i32> = tbl
+            .child("tblGrid")
+            .map(|g| {
+                g.children_named("gridCol")
+                    .map(|c| twips_or(c, "w", 0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let margins = chain
+            .iter()
+            .filter_map(|s| s.child("tblPr"))
+            .chain(tblpr)
+            .fold((115, 115, 0, 0), |m, pr| cell_gap(Some(pr), m));
+        // Room above and below the table: Word has none, so Quill's own
+        // attributes on the table's properties carry it.
+        let space_before = tblpr.and_then(|p| p.int("spaceBefore")).unwrap_or(0).max(0);
+        let space_after = tblpr.and_then(|p| p.int("spaceAfter")).unwrap_or(0).max(0);
+        let ind = tblpr
+            .and_then(|p| p.child("tblInd"))
+            .map(|i| twips_or(i, "w", 0))
+            .unwrap_or(0);
+        let align = match tblpr
+            .and_then(|p| p.child("jc"))
+            .and_then(|j| j.attr("val"))
+        {
+            Some("center") => Align::Center,
+            Some("right") | Some("end") => Align::Right,
+            _ => Align::Left,
+        };
+        TableSettings {
+            chain,
+            look,
+            band_rows,
+            band_cols,
+            edges,
+            grid,
+            n_rows,
+            margins,
+            space_before,
+            space_after,
+            ind,
+            align,
+        }
+    }
+
+    /// Reads row `r` of a table: its cells, then the paragraph that ends the
+    /// row and carries the row's settings.
+    fn read_row(&mut self, t: &TableSettings, r: usize, tr: &Element, out: &mut Vec<Paragraph>) {
+        let row_start = out.len();
+        let n_cells = wrapped(tr, "tc").len();
+        let mut row_chp = self.doc.styles.get(0).chp;
+        let mut cells = Vec::new();
+        let trpr = tr.child("trPr");
+        let (left, right, pad_top, pad_bottom) = cell_gap(tr.child("tblPrEx"), t.margins);
+        let gap = (i64::from(left) + i64::from(right)).clamp(0, i32::MAX as i64) as i32;
+        // A row can start further in than the table, skipping columns.
+        let before = trpr
+            .and_then(|p| p.child("gridBefore"))
+            .and_then(|g| g.int("val"))
+            .unwrap_or(0)
+            .max(0) as usize;
+        let skipped: i64 = t.grid.iter().take(before).map(|&n| i64::from(n)).sum();
+        let mut col = before;
+        let align = match trpr.and_then(|p| p.child("jc")).and_then(|j| j.attr("val")) {
+            Some("center") => Align::Center,
+            Some("right") | Some("end") => Align::Right,
+            Some(_) => Align::Left,
+            None => t.align,
+        };
+        // A centered or right-aligned row's own indent, kept for when
+        // it is aligned left again.
+        let own_ind = tr
+            .child("tblPrEx")
+            .and_then(|p| p.child("tblInd"))
+            .map(|i| twips_or(i, "w", 0));
+        let indent = match (align, own_ind) {
+            (Align::Left, _) => i64::from(t.ind) + skipped + i64::from(gap / 2),
+            (_, Some(i)) => i64::from(i) + i64::from(gap / 2),
+            _ => i64::from(t.ind) + i64::from(gap / 2),
+        }
+        .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        for (c, tc) in wrapped(tr, "tc").into_iter().enumerate() {
+            let at = CellAt {
+                row: r,
+                rows: t.n_rows,
+                col: c,
+                cols: n_cells,
+            };
+            let (cell, mark_chp) = self.read_cell(t, at, tc, &mut col, out);
+            row_chp = mark_chp;
+            cells.push(cell);
+        }
+        let height = tr
+            .child("trPr")
+            .and_then(|p| p.child("trHeight"))
+            .map(|h| {
+                let v = twips_or(h, "val", 0);
+                match h.attr("hRule") {
+                    Some("exact") => RowHeight::Exactly(v),
+                    Some("auto") => RowHeight::Auto,
+                    _ if v > 0 => RowHeight::AtLeast(v),
+                    _ => RowHeight::Auto,
+                }
+            })
+            .unwrap_or(RowHeight::Auto);
+        // Cells with no width share the text column.
+        let text_width = self.doc.props.text_width();
+        let n = cells.len().max(1) as i32;
+        for c in &mut cells {
+            if c.width <= 0 {
+                c.width = text_width / n;
+            }
+        }
+        let n = self.doc.styles.get(0);
+        let mut row_end = Paragraph::new(n.pap.clone(), row_chp);
+        row_end.pap.set_level(self.table_depth);
+        // A row whose cells are all in one frame ends in it too: a
+        // .docx row end has no paragraph settings to say so.
+        let cells_frame = out.get(row_start).and_then(|p| p.pap.frame);
+        if out[row_start..].iter().all(|p| p.pap.frame == cells_frame) {
+            row_end.pap.frame = cells_frame;
+        }
+        row_end.mark = Mark::RowEnd;
+        row_end.row = Some(Box::new(RowProps {
+            cells,
+            gap,
+            // tblInd is the cell edge; the original measures to the text.
+            indent,
+            height,
+            align,
+            spacing: quill_core::props::TableSpacing {
+                pad_top: pad_top.max(0),
+                pad_bottom: pad_bottom.max(0),
+                before: if r == 0 { t.space_before } else { 0 },
+                after: if r + 1 == t.n_rows { t.space_after } else { 0 },
+            },
+        }));
+        out.push(row_end);
+    }
+
+    /// Reads the cell `tc` at `at`, adding its paragraphs to `out`. `col` is
+    /// the grid column it starts in, and moves past the columns it spans.
+    /// Returns the cell's settings and the character look of its last
+    /// paragraph mark, which the row end takes.
+    fn read_cell(
+        &mut self,
+        t: &TableSettings,
+        at: CellAt,
+        tc: &Element,
+        col: &mut usize,
+        out: &mut Vec<Paragraph>,
+    ) -> (CellProps, CharProps) {
+        let start = out.len();
+        let layers = style_layers(&t.chain, &t.look.conditions(at, t.band_rows, t.band_cols));
+        let held = std::mem::replace(&mut self.cell_layers, layers);
+        self.read_block(tc, out, true);
+        let layers = std::mem::replace(&mut self.cell_layers, held);
+        // A cell ends in a paragraph of its own, even after a table
+        // in it.
+        if out.len() == start || out.last().is_some_and(|p| p.pap.level() > self.table_depth) {
+            let n = self.doc.styles.get(0);
+            let mut p = Paragraph::new(n.pap.clone(), n.chp);
+            p.pap.set_level(self.table_depth);
+            out.push(p);
+        }
+        let last = out.last_mut().unwrap();
+        last.mark = Mark::CellEnd;
+        let mark_chp = last.mark_chp;
+        // The cell's width: its grid columns, else its own width.
+        let tcpr = tc.child("tcPr");
+        let span = tcpr
+            .and_then(|p| p.child("gridSpan"))
+            .and_then(|g| g.int("val"))
+            .unwrap_or(1)
+            .max(1) as usize;
+        let from_grid = t
+            .grid
+            .iter()
+            .skip(*col)
+            .take(span)
+            .map(|&n| i64::from(n))
+            .sum::<i64>()
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        *col += span;
+        let own = tcpr
+            .and_then(|p| p.child("tcW"))
+            .filter(|w| w.attr("type").is_none_or(|t| t == "dxa"))
+            .map(|w| twips_or(w, "w", 0))
+            .unwrap_or(0);
+        let width = if from_grid > 0 { from_grid } else { own };
+        // Borders and shading: the table's edges, then its style's
+        // for this cell, then the cell's own.
+        let mut borders = t.edges.for_cell(at);
+        let mut shading_color = None;
+        let mut valign = quill_core::props::VAlign::Top;
+        // Word's vertical merge: "restart" starts one, and a
+        // vMerge with no value (or "continue") carries it on.
+        let vmerge = match tcpr.and_then(|p| p.child("vMerge")).map(|v| v.attr("val")) {
+            None => quill_core::props::VMerge::None,
+            Some(Some("restart")) => quill_core::props::VMerge::Restart,
+            Some(_) => quill_core::props::VMerge::Continue,
+        };
+        for pr in layers
+            .iter()
+            .filter_map(|l| l.element().child("tcPr"))
+            .chain(tcpr)
+        {
+            if let Some(v) = pr.child("vAlign") {
+                valign = match v.attr("val") {
+                    Some("center") => quill_core::props::VAlign::Center,
+                    Some("bottom") => quill_core::props::VAlign::Bottom,
+                    _ => quill_core::props::VAlign::Top,
+                };
+            }
+            if let Some(b) = pr.child("tcBorders") {
+                borders = cell_borders(b, &borders, at);
+            }
+            if let Some(shd) = pr.child("shd") {
+                shading_color = read_shading(shd, &mut self.report);
+            }
+        }
+        // A cell's own margins, over the table's.
+        let mut pad = quill_core::CellPad::default();
+        if let Some(mar) = tcpr.and_then(|p| p.child("tcMar")) {
+            let side = |names: [&str; 2]| {
+                mar.child(names[0])
+                    .or_else(|| mar.child(names[1]))
+                    .map(|c| twips_or(c, "w", 0).max(0))
+            };
+            pad.left = side(["left", "start"]);
+            pad.right = side(["right", "end"]);
+            pad.top = side(["top", "top"]);
+            pad.bottom = side(["bottom", "bottom"]);
+        }
+        let cell = CellProps {
+            pad,
+            width,
+            borders,
+            shading_color,
+            valign,
+            vmerge,
+        };
+        (cell, mark_chp)
+    }
+}
+
+/// What a table's rows share: its style, borders, grid and margins.
+struct TableSettings {
+    chain: Arc<[Arc<Element>]>,
+    look: Look,
+    band_rows: usize,
+    band_cols: usize,
+    edges: TableBorders,
+    grid: Vec<i32>,
+    n_rows: usize,
+    /// Left, right, top and bottom cell margins, in twips.
+    margins: (i32, i32, i32, i32),
+    space_before: i32,
+    space_after: i32,
+    ind: i32,
+    align: Align,
+}
+
+/// The space between cells: their margins read from `pr`'s `tblCellMar`, by
+/// default `default` (Word's 0.08 in a side). A row can set its own.
+fn cell_gap(pr: Option<&Element>, default: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let mar = pr.and_then(|p| p.child("tblCellMar"));
+    let side = |names: [&str; 2], default: i32| {
+        mar.and_then(|m| m.child(names[0]).or_else(|| m.child(names[1])))
+            .map_or(default, |c| twips_or(c, "w", default))
+    };
+    (
+        side(["left", "start"], default.0),
+        side(["right", "end"], default.1),
+        side(["top", "top"], default.2),
+        side(["bottom", "bottom"], default.3),
+    )
+}

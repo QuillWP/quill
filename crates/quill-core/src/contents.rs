@@ -104,6 +104,7 @@ pub fn visible_chars(p: &Paragraph) -> Vec<(char, usize)> {
                 chars::PAGE_BREAK
                 | chars::OBJECT
                 | chars::FOOTNOTE
+                | chars::CITATION
                 | chars::FIELD_PAGE
                 | chars::FIELD_DATE
                 | chars::FIELD_TIME
@@ -208,13 +209,22 @@ impl Document {
         None
     }
 
-    /// The paragraphs of an index made earlier: the last section that holds
-    /// nothing but index paragraphs, ending at its section break. Text
-    /// typed after the index is in the section after it, so making the
-    /// index again leaves that text alone.
+    /// The paragraphs of an index made earlier.
     pub fn existing_index(&self) -> Option<std::ops::Range<usize>> {
+        self.existing_end_section(&|name| name.starts_with("index "))
+    }
+
+    /// The paragraphs of a section made at the end of the text (the index,
+    /// the bibliography): the last section that holds nothing but
+    /// paragraphs whose style name `is_style` accepts, ending at its
+    /// section break. Text typed after it is in the section after it, so
+    /// making it again leaves that text alone.
+    pub(crate) fn existing_end_section(
+        &self,
+        is_style: &dyn Fn(&str) -> bool,
+    ) -> Option<std::ops::Range<usize>> {
         let paras = &self.main.paras;
-        let is_index = |p: &Paragraph| self.styles.get(p.pap.style).name.starts_with("index ");
+        let is_ours = |p: &Paragraph| is_style(&self.styles.get(p.pap.style).name);
         let mut found = None;
         let mut start = 0;
         for (i, p) in paras.iter().enumerate() {
@@ -222,7 +232,7 @@ impl Document {
                 continue;
             }
             let section = &paras[start..=i];
-            if section.iter().all(|p| is_index(p) || p.is_empty()) && section.iter().any(is_index) {
+            if section.iter().all(|p| is_ours(p) || p.is_empty()) && section.iter().any(is_ours) {
                 found = Some(start..i + 1);
             }
             start = i + 1;
@@ -525,11 +535,25 @@ impl Document {
     /// Put an index at the end of the document, in a section of its own
     /// with a section after it for whatever is written next, in place of
     /// any made before. Returns where it starts.
-    pub fn place_index(&mut self, mut paras: Vec<Paragraph>) -> usize {
-        if let Some(old) = self.existing_index() {
-            // The new index ends its section as the old one did.
+    pub fn place_index(&mut self, paras: Vec<Paragraph>) -> usize {
+        let existing = self.existing_index();
+        self.place_end_section(paras, existing, "index 1")
+    }
+
+    /// Put `paras` at the end of the document in a section of its own, with
+    /// a section after it for whatever is written next, in place of the
+    /// `existing` ones. The empty paragraph that ends the section is in
+    /// the style named `end_style`. Returns where they start.
+    pub(crate) fn place_end_section(
+        &mut self,
+        mut paras: Vec<Paragraph>,
+        existing: Option<std::ops::Range<usize>>,
+        end_style: &str,
+    ) -> usize {
+        if let Some(old) = existing {
+            // The new section ends as the old one did.
             let props = self.main.paras[old.end - 1].section.clone();
-            let mut end = self.styled("index 1", "");
+            let mut end = self.styled(end_style, "");
             end.mark = Mark::SectionBreak;
             end.section = props;
             paras.push(end);
@@ -538,14 +562,14 @@ impl Document {
             return start;
         }
         let n = self.main.paras.len();
-        // The text's last paragraph ends its section, the index is the
-        // next one, and the section after it takes over as the last.
+        // The text's last paragraph ends its section, the new one is the
+        // next, and the section after it takes over as the last.
         let mut head = self.main.paras[n - 1].clone();
         head.mark = Mark::SectionBreak;
         head.section = Some(Box::new(self.section.clone()));
         // Word's index ends with an empty paragraph that holds the section
         // break and the end of the INDEX field.
-        let mut end = self.styled("index 1", "");
+        let mut end = self.styled(end_style, "");
         end.mark = Mark::SectionBreak;
         end.section = Some(Box::new(self.section.clone()));
         paras.push(end);

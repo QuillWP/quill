@@ -29,6 +29,10 @@ pub mod chars {
     /// with the writer's initials. The run's `CharProps::object` is the
     /// annotation's id.
     pub const ANNOTATION: char = '\u{E004}';
+    /// A citation (Insert > Citation), drawn as the text its sources and
+    /// the document's citation style give. The run's `CharProps::object`
+    /// is the citation's id in `Document::citations`.
+    pub const CITATION: char = '\u{E005}';
 }
 
 /// What ends a paragraph.

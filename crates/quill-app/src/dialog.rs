@@ -2,7 +2,7 @@
 //! draw itself and handle input; what the values mean is up to whoever
 //! built it.
 
-use crate::canvas::{Canvas, Label, Rect, color, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
 use crate::menu::{self, Item as MenuItem, Menu, OpenMenu};
 use quill_layout::FontFamilyInfo;
 
@@ -49,9 +49,7 @@ pub fn draw_push_button(
     let w = label.width(MODERN_FONT, SIZE, false, text);
     label.draw(
         c,
-        MODERN_FONT,
-        SIZE,
-        false,
+        LabelFont::new(MODERN_FONT, SIZE, false),
         r.x + (r.w - w) / 2.0,
         r.y + 14.5,
         text,
@@ -270,9 +268,7 @@ pub fn draw_popout_panel(c: &mut Canvas, label: &mut Label, panel: Rect, p: &Pop
             let ink = if it.enabled { 0x202020 } else { 0xA0A0A0 };
             label.draw(
                 c,
-                MODERN_FONT,
-                SIZE,
-                false,
+                LabelFont::new(MODERN_FONT, SIZE, false),
                 r.x,
                 r.y + r.h / 2.0 + 4.5,
                 it.label,
@@ -499,7 +495,6 @@ impl Dialog {
     }
 
     /// An item's rectangle on screen.
-    #[cfg(test)]
     pub fn item_rect(&self, id: &str) -> Option<Rect> {
         self.item(id).map(|i| self.at(i.rect))
     }
@@ -751,86 +746,51 @@ impl Dialog {
         }
     }
 
-    /// A slider from 0 to `max`, with its track going from color `from`
     /// A list of `rows` with `selected` chosen. A double-click on a row
     /// presses button `double`.
-    #[allow(clippy::too_many_arguments)]
     pub fn list(
         &mut self,
         id: &'static str,
         rows: Vec<String>,
         selected: usize,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
+        r: Rect,
         double: Option<&'static str>,
     ) {
         self.push_list(
             id,
-            rows,
-            Vec::new(),
+            (rows, Vec::new()),
             crate::listbox::ListBox::default(),
             selected,
-            Rect::new(x, y, w, h),
+            r,
             double,
         );
     }
 
     /// A list of two-line rows, each "name\ndetail", with the file or
     /// folder in `icons` (one a row) giving each its icon on the Mac.
-    #[allow(clippy::too_many_arguments)]
     pub fn tall_list(
         &mut self,
         id: &'static str,
         rows: Vec<String>,
         icons: Vec<std::path::PathBuf>,
         selected: usize,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
+        r: Rect,
     ) {
         let style = crate::listbox::ListBox {
             tall: true,
             ..Default::default()
         };
-        self.push_list(
-            id,
-            rows,
-            icons,
-            style,
-            selected,
-            Rect::new(x, y, w, h),
-            None,
-        );
+        self.push_list(id, (rows, icons), style, selected, r, None);
     }
 
     /// A two-line list with the hex value on the second line and a swatch beside it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn swatch_list(
-        &mut self,
-        id: &'static str,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        edit: &'static str,
-    ) {
+    pub fn swatch_list(&mut self, id: &'static str, r: Rect, edit: &'static str) {
         let style = crate::listbox::ListBox {
             tall: true,
             swatches: true,
             ..Default::default()
         };
-        self.push_list(
-            id,
-            Vec::new(),
-            Vec::new(),
-            style,
-            0,
-            Rect::new(x, y, w, h),
-            Some(edit),
-        );
+        self.push_list(id, (Vec::new(), Vec::new()), style, 0, r, Some(edit));
     }
 
     /// Category navigation with the same selection behavior as a list.
@@ -839,15 +799,13 @@ impl Dialog {
             sidebar: true,
             ..Default::default()
         };
-        self.push_list(id, rows, Vec::new(), style, selected, rect, None);
+        self.push_list(id, (rows, Vec::new()), style, selected, rect, None);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn push_list(
         &mut self,
         id: &'static str,
-        rows: Vec<String>,
-        icons: Vec<std::path::PathBuf>,
+        (rows, icons): (Vec<String>, Vec<std::path::PathBuf>),
         mut state: crate::listbox::ListBox,
         selected: usize,
         r: Rect,
@@ -928,13 +886,12 @@ impl Dialog {
         }
     }
 
+    /// A slider from 0 to `max`, with its track going from color `from`
     /// to color `to`.
-    #[allow(clippy::too_many_arguments)]
     pub fn slider(
         &mut self,
         id: &'static str,
-        x: f32,
-        y: f32,
+        (x, y): (f32, f32),
         w: f32,
         max: i32,
         value: i32,
@@ -1290,9 +1247,7 @@ impl Dialog {
             let tw = label.width(MODERN_FONT, SIZE, false, &self.title);
             label.draw(
                 c,
-                MODERN_FONT,
-                SIZE,
-                false,
+                LabelFont::new(MODERN_FONT, SIZE, false),
                 f.x + (f.w - tw) / 2.0,
                 f.y + 19.0,
                 &self.title,
@@ -1300,7 +1255,14 @@ impl Dialog {
             );
             if self.has_close_box() {
                 let b = self.close_rect();
-                label.draw(c, MODERN_FONT, 14.0, false, b.x, b.y + 11.0, "×", 0x555555);
+                label.draw(
+                    c,
+                    LabelFont::new(MODERN_FONT, 14.0, false),
+                    b.x,
+                    b.y + 11.0,
+                    "×",
+                    0x555555,
+                );
             }
         }
         self.draw_contents(c, label, custom);
@@ -1372,7 +1334,7 @@ impl Dialog {
         focused: bool,
         pressed: bool,
     ) {
-        let fg = if it.enabled { 0x202020 } else { 0x8A8A8A };
+        let fg = item_ink(it);
         match &it.kind {
             Kind::Button { default } => {
                 draw_push_button(c, label, r, &it.label, *default, pressed, it.enabled);
@@ -1392,9 +1354,7 @@ impl Dialog {
                 );
                 label.draw(
                     c,
-                    MODERN_FONT,
-                    SIZE,
-                    false,
+                    LabelFont::new(MODERN_FONT, SIZE, false),
                     r.x,
                     r.y + r.h / 2.0 + 4.5,
                     &it.label,
@@ -1425,9 +1385,7 @@ impl Dialog {
                 }
                 label.draw(
                     c,
-                    MODERN_FONT,
-                    SIZE,
-                    false,
+                    LabelFont::new(MODERN_FONT, SIZE, false),
                     r.x + 18.0,
                     r.y + 13.0,
                     &it.label,
@@ -1443,9 +1401,7 @@ impl Dialog {
                 }
                 label.draw(
                     c,
-                    MODERN_FONT,
-                    SIZE,
-                    false,
+                    LabelFont::new(MODERN_FONT, SIZE, false),
                     r.x + 18.0,
                     r.y + 13.0,
                     &it.label,
@@ -1453,118 +1409,49 @@ impl Dialog {
                 );
             }
             Kind::Field { text, sel } if it.wrapped => {
-                modern_box(
-                    c,
-                    r,
-                    4.0,
-                    if focused { 0x0A84FF } else { 0xB3B3B3 },
-                    if it.enabled { color::WHITE } else { 0xE4E4E4 },
-                );
-                let clip = c.set_clip(r.inset(3.0));
-                let x0 = r.x + 5.0;
-                let lines = wrap_ranges(label, text, r.w - 10.0);
-                for (k, &(from, to)) in lines.iter().enumerate() {
-                    let top = r.y + 3.0 + k as f32 * WRAPPED_LINE;
-                    if focused && it.enabled {
-                        let (a, b) = (sel.0.min(sel.1), sel.0.max(sel.1));
-                        if a == b {
-                            // The caret sits at the end of a line only on the last.
-                            let last = k + 1 == lines.len();
-                            if a >= from && (a < to || (last && a == to)) {
-                                let at = label.width(MODERN_FONT, SIZE, false, &text[from..a]);
-                                c.vline(x0 + at, top, top + WRAPPED_LINE, 0x202020);
-                            }
-                        } else if a < to && b > from {
-                            let (s0, s1) = (a.max(from), b.min(to));
-                            let before = label.width(MODERN_FONT, SIZE, false, &text[from..s0]);
-                            let mid = label.width(MODERN_FONT, SIZE, false, &text[s0..s1]);
-                            c.fill(Rect::new(x0 + before, top, mid, WRAPPED_LINE), 0xBBD7FF);
-                        }
-                    }
-                    label.draw(
-                        c,
-                        MODERN_FONT,
-                        SIZE,
-                        false,
-                        x0,
-                        top + 11.5,
-                        &text[from..to],
-                        fg,
-                    );
-                }
-                c.restore_clip(clip);
+                draw_wrapped_field(c, label, it, r, focused, text, *sel);
             }
             Kind::Field { text, sel } => {
-                modern_box(
-                    c,
-                    r,
-                    4.0,
-                    if focused { 0x0A84FF } else { 0xB3B3B3 },
-                    if it.enabled { color::WHITE } else { 0xE4E4E4 },
-                );
-                let clip = c.set_clip(r.inset(3.0));
-                let x0 = r.x + 5.0;
-                if focused && it.enabled {
-                    let before = label.width(MODERN_FONT, SIZE, false, &text[..sel.0]);
-                    let mid = label.width(MODERN_FONT, SIZE, false, &text[sel.0..sel.1]);
-                    if sel.0 == sel.1 {
-                        c.vline(x0 + before, r.y + 3.0, r.bottom() - 3.0, 0x202020);
-                    } else {
-                        c.fill(Rect::new(x0 + before, r.y + 3.0, mid, r.h - 6.0), 0xBBD7FF);
-                    }
-                }
-                label.draw(c, MODERN_FONT, SIZE, false, x0, r.y + 14.5, text, fg);
-                c.restore_clip(clip);
+                draw_single_line_field(c, label, it, r, focused, text, *sel);
             }
             Kind::Popup {
                 options,
                 selected,
                 font_families,
             } => {
-                modern_box(
+                draw_popup(
                     c,
+                    label,
+                    it,
                     r,
-                    5.0,
-                    0xB3B3B3,
-                    if it.enabled { 0xF8F8F8 } else { 0xE4E4E4 },
+                    options,
+                    *selected,
+                    font_families.as_deref(),
                 );
-                let text = if it.label.is_empty() {
-                    options.get(*selected).map(String::as_str).unwrap_or("")
-                } else {
-                    it.label.as_str()
-                };
-                let preview = font_families.as_ref().and_then(|f| f.get(*selected));
-                let clip = c.set_clip(Rect::new(r.x + 1.0, r.y, r.w - 22.0, r.h));
-                label.draw(
-                    c,
-                    preview.map_or(MODERN_FONT, |f| f.name.as_str()),
-                    SIZE,
-                    false,
-                    r.x + 7.0,
-                    r.y + 14.5,
-                    text,
-                    fg,
-                );
-                c.restore_clip(clip);
-                let cx = r.right() - 10.0;
-                let cy = r.y + r.h / 2.0;
-                for i in 0..4 {
-                    let i = i as f32;
-                    c.fill(
-                        Rect::new(cx - 3.0 + i, cy - 1.5 + i, 7.0 - 2.0 * i, 1.0),
-                        fg,
-                    );
-                }
             }
             Kind::Text if it.heading.is_some() => {
                 let (size, base) = match it.heading {
                     Some(Heading::Title) => (SIZE + 4.0, 17.0),
                     _ => (SIZE, 12.5),
                 };
-                label.draw(c, MODERN_FONT, size, true, r.x, r.y + base, &it.label, fg);
+                label.draw(
+                    c,
+                    LabelFont::new(MODERN_FONT, size, true),
+                    r.x,
+                    r.y + base,
+                    &it.label,
+                    fg,
+                );
             }
             Kind::Text => {
-                label.draw(c, MODERN_FONT, SIZE, false, r.x, r.y + 12.5, &it.label, fg);
+                label.draw(
+                    c,
+                    LabelFont::new(MODERN_FONT, SIZE, false),
+                    r.x,
+                    r.y + 12.5,
+                    &it.label,
+                    fg,
+                );
                 if it.struck {
                     let width = label.width(MODERN_FONT, SIZE, false, &it.label).min(r.w);
                     c.hline(r.x, r.x + width, r.y + 8.0, fg);
@@ -1572,7 +1459,14 @@ impl Dialog {
             }
             Kind::Note => {
                 let clip = c.set_clip(r);
-                label.draw(c, MODERN_FONT, 10.0, false, r.x, r.y + 10.5, &it.label, fg);
+                label.draw(
+                    c,
+                    LabelFont::new(MODERN_FONT, 10.0, false),
+                    r.x,
+                    r.y + 10.5,
+                    &it.label,
+                    fg,
+                );
                 if it.struck {
                     let width = label.width(MODERN_FONT, 10.0, false, &it.label).min(r.w);
                     c.hline(r.x, r.x + width, r.y + 7.0, fg);
@@ -1587,9 +1481,7 @@ impl Dialog {
                     c.fill(Rect::new(r.x + 7.0, r.y, w + 8.0, 16.0), 0xECECEC);
                     label.draw(
                         c,
-                        MODERN_FONT,
-                        SIZE,
-                        false,
+                        LabelFont::new(MODERN_FONT, SIZE, false),
                         r.x + 11.0,
                         r.y + 12.5,
                         &it.label,
@@ -1627,30 +1519,7 @@ impl Dialog {
                 from,
                 to,
             } => {
-                let track = Rect::new(r.x, r.y + 3.0, r.w, r.h - 6.0);
-                // The track shades from one end color to the other.
-                let steps = (track.w / 2.0).ceil().max(1.0) as usize;
-                let mix = |a: u32, b: u32, t: f32| -> u32 {
-                    let ch = |sh: u32| {
-                        let (a, b) = (((a >> sh) & 0xFF) as f32, ((b >> sh) & 0xFF) as f32);
-                        (a + (b - a) * t).round() as u32
-                    };
-                    ch(16) << 16 | ch(8) << 8 | ch(0)
-                };
-                for k in 0..steps {
-                    let x = track.x + k as f32 * track.w / steps as f32;
-                    let w = track.w / steps as f32 + 0.5;
-                    let t = k as f32 / (steps - 1).max(1) as f32;
-                    c.fill(
-                        Rect::new(x, track.y, w.min(track.right() - x), track.h),
-                        mix(*from, *to, t),
-                    );
-                }
-                c.frame(track, 0x808080);
-                let x = r.x + 4.0 + (r.w - 8.0) * *value as f32 / (*max).max(1) as f32;
-                let knob = Rect::new((x - 3.0).round(), r.y, 7.0, r.h);
-                c.fill(knob, 0xFFFFFF);
-                c.frame(knob, 0x404040);
+                draw_slider(c, r, *value, *max, *from, *to);
             }
         }
     }
@@ -2184,6 +2053,174 @@ fn hit_text(label: &mut Label, text: &str, x: f32) -> usize {
         }
     }
     best
+}
+
+fn item_ink(it: &Item) -> u32 {
+    if it.enabled { 0x202020 } else { 0x8A8A8A }
+}
+
+fn draw_wrapped_field(
+    c: &mut Canvas,
+    label: &mut Label,
+    it: &Item,
+    r: Rect,
+    focused: bool,
+    text: &str,
+    sel: (usize, usize),
+) {
+    let fg = item_ink(it);
+    modern_box(
+        c,
+        r,
+        4.0,
+        if focused { 0x0A84FF } else { 0xB3B3B3 },
+        if it.enabled { color::WHITE } else { 0xE4E4E4 },
+    );
+    let clip = c.set_clip(r.inset(3.0));
+    let x0 = r.x + 5.0;
+    let lines = wrap_ranges(label, text, r.w - 10.0);
+    for (k, &(from, to)) in lines.iter().enumerate() {
+        let top = r.y + 3.0 + k as f32 * WRAPPED_LINE;
+        if focused && it.enabled {
+            let (a, b) = (sel.0.min(sel.1), sel.0.max(sel.1));
+            if a == b {
+                // The caret sits at the end of a line only on the last.
+                let last = k + 1 == lines.len();
+                if a >= from && (a < to || (last && a == to)) {
+                    let at = label.width(MODERN_FONT, SIZE, false, &text[from..a]);
+                    c.vline(x0 + at, top, top + WRAPPED_LINE, 0x202020);
+                }
+            } else if a < to && b > from {
+                let (s0, s1) = (a.max(from), b.min(to));
+                let before = label.width(MODERN_FONT, SIZE, false, &text[from..s0]);
+                let mid = label.width(MODERN_FONT, SIZE, false, &text[s0..s1]);
+                c.fill(Rect::new(x0 + before, top, mid, WRAPPED_LINE), 0xBBD7FF);
+            }
+        }
+        label.draw(
+            c,
+            LabelFont::new(MODERN_FONT, SIZE, false),
+            x0,
+            top + 11.5,
+            &text[from..to],
+            fg,
+        );
+    }
+    c.restore_clip(clip);
+}
+
+fn draw_single_line_field(
+    c: &mut Canvas,
+    label: &mut Label,
+    it: &Item,
+    r: Rect,
+    focused: bool,
+    text: &str,
+    sel: (usize, usize),
+) {
+    let fg = item_ink(it);
+    modern_box(
+        c,
+        r,
+        4.0,
+        if focused { 0x0A84FF } else { 0xB3B3B3 },
+        if it.enabled { color::WHITE } else { 0xE4E4E4 },
+    );
+    let clip = c.set_clip(r.inset(3.0));
+    let x0 = r.x + 5.0;
+    if focused && it.enabled {
+        let before = label.width(MODERN_FONT, SIZE, false, &text[..sel.0]);
+        let mid = label.width(MODERN_FONT, SIZE, false, &text[sel.0..sel.1]);
+        if sel.0 == sel.1 {
+            c.vline(x0 + before, r.y + 3.0, r.bottom() - 3.0, 0x202020);
+        } else {
+            c.fill(Rect::new(x0 + before, r.y + 3.0, mid, r.h - 6.0), 0xBBD7FF);
+        }
+    }
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, SIZE, false),
+        x0,
+        r.y + 14.5,
+        text,
+        fg,
+    );
+    c.restore_clip(clip);
+}
+
+fn draw_popup(
+    c: &mut Canvas,
+    label: &mut Label,
+    it: &Item,
+    r: Rect,
+    options: &[String],
+    selected: usize,
+    font_families: Option<&[FontFamilyInfo]>,
+) {
+    let fg = item_ink(it);
+    modern_box(
+        c,
+        r,
+        5.0,
+        0xB3B3B3,
+        if it.enabled { 0xF8F8F8 } else { 0xE4E4E4 },
+    );
+    let text = if it.label.is_empty() {
+        options.get(selected).map(String::as_str).unwrap_or("")
+    } else {
+        it.label.as_str()
+    };
+    let preview = font_families.and_then(|f| f.get(selected));
+    let clip = c.set_clip(Rect::new(r.x + 1.0, r.y, r.w - 22.0, r.h));
+    label.draw(
+        c,
+        LabelFont::new(
+            preview.map_or(MODERN_FONT, |f| f.name.as_str()),
+            SIZE,
+            false,
+        ),
+        r.x + 7.0,
+        r.y + 14.5,
+        text,
+        fg,
+    );
+    c.restore_clip(clip);
+    let cx = r.right() - 10.0;
+    let cy = r.y + r.h / 2.0;
+    for i in 0..4 {
+        let i = i as f32;
+        c.fill(
+            Rect::new(cx - 3.0 + i, cy - 1.5 + i, 7.0 - 2.0 * i, 1.0),
+            fg,
+        );
+    }
+}
+
+fn draw_slider(c: &mut Canvas, r: Rect, value: i32, max: i32, from: u32, to: u32) {
+    let track = Rect::new(r.x, r.y + 3.0, r.w, r.h - 6.0);
+    // The track shades from one end color to the other.
+    let steps = (track.w / 2.0).ceil().max(1.0) as usize;
+    let mix = |a: u32, b: u32, t: f32| -> u32 {
+        let ch = |sh: u32| {
+            let (a, b) = (((a >> sh) & 0xFF) as f32, ((b >> sh) & 0xFF) as f32);
+            (a + (b - a) * t).round() as u32
+        };
+        ch(16) << 16 | ch(8) << 8 | ch(0)
+    };
+    for k in 0..steps {
+        let x = track.x + k as f32 * track.w / steps as f32;
+        let w = track.w / steps as f32 + 0.5;
+        let t = k as f32 / (steps - 1).max(1) as f32;
+        c.fill(
+            Rect::new(x, track.y, w.min(track.right() - x), track.h),
+            mix(from, to, t),
+        );
+    }
+    c.frame(track, 0x808080);
+    let x = r.x + 4.0 + (r.w - 8.0) * value as f32 / max.max(1) as f32;
+    let knob = Rect::new((x - 3.0).round(), r.y, 7.0, r.h);
+    c.fill(knob, 0xFFFFFF);
+    c.frame(knob, 0x404040);
 }
 
 #[cfg(test)]

@@ -1,10 +1,14 @@
 //! Document editing panes for a window.
 
-use super::*;
+use super::{WinState, revisions};
+use crate::canvas::Rect;
+use crate::docview::DocView;
+use crate::pane::Pane;
+use quill_core::Selection;
 
 impl WinState {
     pub(super) fn view_zoom(&self) -> f32 {
-        self.document_zoom
+        self.zoom.scale
     }
 
     pub(super) fn document_point(&self, x: f32, y: f32) -> (f32, f32) {
@@ -81,9 +85,9 @@ impl WinState {
     /// Open a pane on header or footer `story` of `section`.
     pub fn open_pane_in(&mut self, story: quill_core::StoryId, section: usize) {
         if story == quill_core::StoryId::Annotations {
-            self.review_closed = false;
-            if self.review_filter == revisions::Filter::Changes {
-                self.review_filter = revisions::Filter::All;
+            self.review.closed = false;
+            if self.review.filter == revisions::Filter::Changes {
+                self.review.filter = revisions::Filter::All;
             }
         }
         if self
@@ -96,7 +100,7 @@ impl WinState {
         }
         self.close_pane();
         if story == quill_core::StoryId::Annotations {
-            self.review_closed = false;
+            self.review.closed = false;
         }
         self.view.doc.header_section = section;
         let main = &self.view;
@@ -111,6 +115,7 @@ impl WinState {
         v.show_marks = main.show_marks;
         v.show_changes = main.show_changes;
         v.captions = story == quill_core::StoryId::Annotations;
+        v.in_pane = true;
         self.pane = Some(Pane {
             story,
             section,
@@ -185,7 +190,7 @@ impl WinState {
             .as_ref()
             .is_some_and(|p| p.story == quill_core::StoryId::Annotations)
         {
-            self.review_closed = true;
+            self.review.closed = true;
         }
         self.focus_main();
         self.sync_pane();
@@ -215,7 +220,12 @@ impl WinState {
         let pd = &mut p.other.doc;
         pd.styles = main.styles.clone();
         pd.props = main.props.clone();
+        // The annotations are the copy's main text, which is never tracked.
+        if p.story == quill_core::StoryId::Annotations {
+            pd.props.track_changes = false;
+        }
         pd.section = main.section.clone();
+        self.view.end_composing();
         std::mem::swap(&mut self.view, &mut p.other);
         p.focused = true;
     }
@@ -225,6 +235,7 @@ impl WinState {
         if !self.pane.as_ref().is_some_and(|p| p.focused) {
             return;
         }
+        self.view.end_composing();
         self.sync_pane();
         if let Some(p) = &mut self.pane {
             std::mem::swap(&mut self.view, &mut p.other);
@@ -241,10 +252,9 @@ impl WinState {
         };
         let story = p.story;
         let section = p.section;
-        let focused = p.focused;
         // An inactive pane follows the main document, including global style
         // changes to header text. It must not copy an older version back.
-        if !focused {
+        if !p.focused {
             view.doc.header_section = section;
             let story = view.doc.story(story);
             if p.other.doc.main != *story
@@ -264,11 +274,7 @@ impl WinState {
             }
             return;
         }
-        let (pane_v, main_v): (&DocView, &mut DocView) = if focused {
-            (view, &mut p.other)
-        } else {
-            (&p.other, view)
-        };
+        let (pane_v, main_v) = (view, &mut p.other);
         main_v.doc.header_section = section;
         let identical = main_v.doc.fonts == pane_v.doc.fonts
             && main_v.doc.objects == pane_v.doc.objects
@@ -282,13 +288,22 @@ impl WinState {
                 &pane_v.doc.objects,
             );
         }
-        if focused {
-            if main_v.doc.props != pane_v.doc.props {
-                main_v.set_document_props("Document", pane_v.doc.props.clone());
-            }
-            if main_v.doc.section != pane_v.doc.section {
-                main_v.set_last_section("Section", pane_v.doc.section.clone());
-            }
+        // Track Changes stays off in the annotations' copy, without
+        // turning it off in the document.
+        let mut props = pane_v.doc.props.clone();
+        if story == quill_core::StoryId::Annotations {
+            props.track_changes = main_v.doc.props.track_changes;
+        }
+        if main_v.doc.props != props {
+            main_v.set_document_props("Document", props);
+        }
+
+        // The story import above can create or update the final section's
+        // local headers. The pane only owns the other section settings.
+        let mut section = pane_v.doc.section.clone();
+        section.headers = main_v.doc.section.headers.clone();
+        if main_v.doc.section != section {
+            main_v.set_last_section("Section", section);
         }
     }
 }

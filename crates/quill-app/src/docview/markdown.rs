@@ -7,14 +7,16 @@
 //! back exactly; switching back after editing reads the text as Markdown,
 //! so whatever Markdown cannot carry is gone.
 
-use super::*;
+use super::DocView;
+use quill_core::Document;
 use quill_formats::markdown;
+use std::sync::Arc;
 
 /// What a window in Source view keeps of the formatted document.
 pub struct MarkdownSource {
     original: Document,
     /// The source as it was when shown, to tell whether it was edited.
-    shown: String,
+    shown: Arc<String>,
 }
 
 fn source_size_error(size: quill_core::limits::Size) -> Option<String> {
@@ -46,7 +48,7 @@ impl DocView {
     pub fn source_edited(&self) -> bool {
         self.md_source
             .as_ref()
-            .is_some_and(|s| markdown::source_text(&self.doc) != s.shown)
+            .is_some_and(|s| markdown::source_text(&self.doc) != *s.shown)
     }
 
     /// What Markdown could not keep of the formatted document the source
@@ -72,19 +74,18 @@ impl DocView {
         Some(self.read_source().map(|(doc, _)| doc))
     }
 
-    /// What a crash recovery copy should hold. Outside Source view, the
-    /// window's document. In Source view with the text untouched, the
-    /// formatted document, since the text adds nothing to it. Edited, the
-    /// text as it is and the formatted document it was made from, both as
-    /// they are: reading the text as Markdown here would drop what it
-    /// cannot carry (a reference definition, say) before the person chose
-    /// to go back.
-    pub fn recovery_documents(&self) -> (std::borrow::Cow<'_, Document>, Option<&Document>) {
-        use std::borrow::Cow;
-        match &self.md_source {
-            None => (Cow::Borrowed(&self.doc), None),
-            Some(s) if !self.source_edited() => (Cow::Owned(s.original.compact_for_save()), None),
-            Some(s) => (Cow::Borrowed(&self.doc), Some(&s.original)),
+    /// Capture the current text and any formatted Markdown original.
+    /// The writer decides whether the source changed before saving.
+    pub(crate) fn recovery_documents(&self) -> crate::recovery::Documents {
+        crate::recovery::Documents {
+            current: self.doc.snapshot_for_save(),
+            source: self
+                .md_source
+                .as_ref()
+                .map(|source| crate::recovery::SourceSnapshot {
+                    original: source.original.snapshot_for_save(),
+                    shown: source.shown.clone(),
+                }),
         }
     }
 
@@ -92,7 +93,7 @@ impl DocView {
     /// as it was left, and `original` is the formatted document it was
     /// made from.
     pub fn resume_markdown_source(&mut self, original: Document) {
-        let shown = markdown::write(&original);
+        let shown = Arc::new(markdown::write(&original));
         self.md_source = Some(Box::new(MarkdownSource { original, shown }));
     }
 
@@ -117,7 +118,7 @@ impl DocView {
         fresh.disk_stamp = self.disk_stamp;
         fresh.show_marks = self.show_marks;
         fresh.show_changes = self.show_changes;
-        fresh.show_formatting = self.show_formatting;
+        fresh.outline_state.show_formatting = self.outline_state.show_formatting;
         fresh.page_view = self.page_view;
         fresh.area = self.area;
         fresh.md_source = self.md_source.take();
@@ -157,7 +158,7 @@ impl DocView {
             self.doc
                 .replace_font_scaled(markdown::is_mono, to, u32::from(new.display_size), base);
         }
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
         self.doc.forget_last_step(was_modified);
@@ -177,7 +178,7 @@ impl DocView {
         let original = self.replace_document(source);
         self.md_source = Some(Box::new(MarkdownSource {
             original,
-            shown: text,
+            shown: Arc::new(text),
         }));
         self.status =
             Some("Markdown source: edit the text, then choose View > Markdown > WYSIWYG".into());
@@ -188,7 +189,7 @@ impl DocView {
         let Some(source) = self.md_source.as_ref() else {
             return;
         };
-        let edited = markdown::source_text(&self.doc) != source.shown;
+        let edited = markdown::source_text(&self.doc) != *source.shown;
         let doc = if edited {
             let (mut doc, _) = match self.read_source() {
                 Ok(read) => read,
@@ -211,6 +212,7 @@ impl DocView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docview::Effect;
 
     #[test]
     fn source_view_uses_the_document_size_limit() {
@@ -314,11 +316,14 @@ mod tests {
         doc.forget_history();
         let mut view = DocView::new(doc, "Red".into());
         // Outside Source view the window's own document is what is saved.
-        assert_eq!(view.recovery_documents().0.main.paras[0].text, "Red text");
-        assert!(view.recovery_documents().1.is_none());
+        assert_eq!(
+            view.recovery_documents().for_recovery().0.main.paras[0].text,
+            "Red text"
+        );
+        assert!(view.recovery_documents().for_recovery().1.is_none());
         view.show_markdown_source();
         // Untouched, the saved copy is the formatted original, color and all.
-        let (saved, original) = view.recovery_documents();
+        let (saved, original) = view.recovery_documents().for_recovery();
         assert!(original.is_none());
         assert_eq!(saved.main.paras[0].text, "Red text");
         assert_eq!(
@@ -330,16 +335,16 @@ mod tests {
         // A reference definition shows nothing once read as Markdown, so
         // reading it here would lose it.
         view.type_text("[draft]: https://example.com/a\n");
-        let (saved, original) = view.recovery_documents();
+        let (saved, original) = view.recovery_documents().for_recovery();
         let text = markdown::source_text(&saved);
         assert!(text.contains("[draft]: https://example.com/a"), "{text}");
-        let original = original.unwrap().clone();
+        let original = original.unwrap();
         assert_eq!(
             original.main.paras[0].chp_at(0).color,
             quill_core::Rgb(0xFF0000)
         );
         // Recovered, the window is back in Source view, edited.
-        let mut back = DocView::new(saved.into_owned(), "Red - Recovered".into());
+        let mut back = DocView::new(saved, "Red - Recovered".into());
         back.resume_markdown_source(original);
         assert!(back.in_markdown_source());
         assert!(back.source_edited());
@@ -396,6 +401,7 @@ mod tests {
         let check = |view: &DocView| {
             let cx = MenuContext {
                 view,
+                main: view,
                 font_families: &[],
                 show_formatting_toolbar: true,
                 show_paragraph_toolbar: true,

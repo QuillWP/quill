@@ -341,7 +341,7 @@ pub fn character_spec(
         faces: Vec::new(),
     }];
     family_choices.extend_from_slice(fonts);
-    let (mut d, _) = crate::format_dialogs::character_for_find(view, &family_choices);
+    let (mut d, _) = crate::format_dialogs::character(view, &family_choices);
     let names = d.options("font");
     // With no font, the blank choice: the dialog may have put the document's
     // own font ahead of it.
@@ -376,7 +376,8 @@ pub fn character_spec(
     d.set_options("underline", u, ui);
     // A box with the palette beside it, as in Format > Character. The hex
     // code is blank for "any color", and None puts it back to that.
-    d.items.retain(|item| item.id != "color");
+    d.items
+        .retain(|item| !matches!(item.id, "color" | "color_hex"));
     d.swatch_button(
         "color",
         146.0,
@@ -515,7 +516,7 @@ pub fn go_to_page(d: &Dialog, view: &DocView) -> Option<usize> {
     } else {
         t.parse().ok()?
     };
-    let pages = view.pages.len().max(1) as i64;
+    let pages = view.page_count().max(1) as i64;
     Some((n.clamp(1, pages) - 1) as usize)
 }
 

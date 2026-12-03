@@ -4,8 +4,11 @@
 //! Control-drag, or drag after Crop in Place, to crop it: the picture stays
 //! where it is and only its frame moves in.
 
-use super::*;
+use super::{DocView, Effect, MAIN};
+use crate::canvas::{Canvas, Rect, color};
 use quill_core::Picture;
+use quill_core::para::chars;
+use quill_core::{Position, Selection};
 
 /// Handle diameter in points, inside the picture's frame.
 const HANDLE: f32 = 10.0;
@@ -125,6 +128,7 @@ impl DocView {
         self.doc.begin("Insert Picture", self.sel);
         let at = self.delete_selection();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let end = self.doc.insert_picture(MAIN, at, pic, chp);
@@ -170,7 +174,7 @@ impl DocView {
     /// The picture's frame in window points.
     pub(super) fn picture_rect(&self, at: Position) -> Option<Rect> {
         let pic = self.picture_at(at)?;
-        let l = self.layouts.get(at.para)?.as_ref()?;
+        let l = self.layout_cache.layouts.get(at.para)?.as_ref()?;
         let li = l.line_of(at.offset, false);
         let line = &l.lines[li];
         let g = l
@@ -178,8 +182,8 @@ impl DocView {
             .iter()
             .find(|g| g.offset as usize == at.offset)?;
         let (w, h) = (pic.size.0 as f32 / 20.0, pic.size.1 as f32 / 20.0);
-        let base = self.tops[at.para] + line.top + line.baseline;
-        let (x, y) = self.to_window(self.xs[at.para] + g.x, base - h);
+        let base = self.layout_cache.tops[at.para] + line.top + line.baseline;
+        let (x, y) = self.to_window(self.layout_cache.xs[at.para] + g.x, base - h);
         Some(Rect::new(x, y, w, h))
     }
 

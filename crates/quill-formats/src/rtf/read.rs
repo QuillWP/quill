@@ -1,17 +1,19 @@
 //! Reading Rich Text Format: what the original and its successors write,
 //! including `\mac` files in the Mac Roman character set.
 
+use crate::docx::read::empty_level;
 use crate::report::{self as notes, ImportReport};
 use crate::xml::{Element, Node};
-use quill_core::document::{FootnotePosition, SavedView};
 use quill_core::limits::MAX_TABLE_LEVEL;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, Rgb, RowHeight,
-    RowProps, StyleId, TabAlign, TabLeader, TabStop, Underline,
+    Align, BorderStyle, CellProps, CharProps, ParaProps, Rgb, RowHeight, RowProps, StyleId,
+    TabAlign, TabLeader,
 };
-use quill_core::{Document, PageNumberFormat, SectionProps, SectionStart};
+use quill_core::{Document, SectionProps};
 use std::collections::HashMap;
+
+mod words;
 
 /// \\fcharset2: a symbol font such as Wingdings. Not a code page;
 /// its bytes are kept as they are.
@@ -47,6 +49,10 @@ enum Dest {
     AtnId,
     AtnAuthor,
     AtnDate,
+    /// `\\atndate`: Word's packed date of the annotation being read.
+    AtnDttm,
+    /// `\\atnparent`: Word's reply link, a count of annotations back.
+    AtnReplyTo,
     RowData,
     /// Quill's `\\quillpad`: a row's cell padding and the room round its table.
     PadData,
@@ -65,6 +71,16 @@ enum Dest {
     AtrfEnd,
     AtnRef,
     AtnParent,
+    /// `\\listtable` and its lists, their levels and a level's text.
+    ListTable,
+    List,
+    ListLevel,
+    LevelText,
+    /// `\\listoverridetable`: the lists paragraphs name with `\\ls`, and
+    /// the levels each starts again (`\\lfolevel`).
+    ListOverrideTable,
+    ListOverride,
+    LfoLevel,
 }
 
 /// The tracked change the text being read belongs to, from `\\revised`,
@@ -213,6 +229,9 @@ struct Reader {
     atn_parent: Option<String>,
     atn_done: bool,
     parents: Vec<(u32, String)>,
+    /// The annotations in the order their marks were read, for Word's
+    /// `\\atnparent`, which counts back from the reply.
+    atn_order: Vec<u32>,
     /// Tracked changes' authors and dates seen, to bound the revision
     /// table (see `stamp`).
     stamps: std::collections::HashSet<quill_core::revision::Stamp>,
@@ -251,6 +270,45 @@ struct Reader {
     math_group: bool,
     /// The first section's page size, to notice sections with another.
     page_size: (Option<i32>, Option<i32>),
+    lists: RtfLists,
+}
+
+/// Lists as RTF defines them, read into Quill's (`quill_core::numbering`).
+/// `\\listtable` holds the definitions, by `\\listid`; each entry of
+/// `\\listoverridetable` is a list on one of them, which paragraphs name
+/// with `\\ls`. Each group is finished at the depth it opened at.
+#[derive(Default)]
+struct RtfLists {
+    /// `\\listid` -> index into the document's definitions.
+    definitions: HashMap<i32, u32>,
+    /// `\\ls` -> the document's list id.
+    lists: HashMap<i32, u32>,
+    def: Option<quill_core::numbering::ListDefinition>,
+    def_id: i32,
+    def_depth: usize,
+    level: Option<quill_core::numbering::ListLevel>,
+    level_index: usize,
+    level_depth: usize,
+    /// Which character words the level used, for its number's format.
+    level_mask: u16,
+    level_text: String,
+    text_depth: usize,
+    /// `\\jclisttab`: the `\\tx` after it is the level's tab.
+    list_tab: bool,
+    override_list: i32,
+    override_ls: i32,
+    override_depth: usize,
+    overrides: Vec<quill_core::numbering::LevelOverride>,
+    lfo: Option<quill_core::numbering::LevelOverride>,
+    lfo_index: u8,
+    lfo_depth: usize,
+    /// `\\listoverridestartat`: the `\\levelstartat` after it is a new start.
+    lfo_start: bool,
+    /// Where the paragraph's `\\listtext` began and ended: the number Word
+    /// writes as text for programs without lists, taken out again when
+    /// the paragraph is in a list Quill keeps.
+    text_start: usize,
+    text_end: Option<(usize, usize)>,
 }
 
 /// What a `\\footnote` group put aside while its note is read.
@@ -304,6 +362,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         atn_parent: None,
         atn_done: false,
         parents: Vec::new(),
+        atn_order: Vec::new(),
         stamps: Default::default(),
         pending_atn: None,
         annotations: HashMap::new(),
@@ -323,6 +382,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         math: Vec::new(),
         math_group: false,
         page_size: (None, None),
+        lists: RtfLists::default(),
         st: State {
             std_level: 0,
             dest: Dest::Text,
@@ -374,8 +434,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         return Err("The RTF file is too large.".into());
     }
     r.run(data);
-    *report = std::mem::take(&mut r.report);
-    r.finish()
+    r.finish(report)
 }
 
 /// Like `read`, with what could not be kept exactly.
@@ -589,6 +648,17 @@ impl Reader {
     fn close_group(&mut self) {
         self.end_group();
         self.end_math_group();
+        // An annotation's text ends without a \\par, as Word writes it: its
+        // last paragraph ends here, in the format the annotation gave it,
+        // before the group's closing brings back the text's around it.
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|n| n.annotation && self.stack.len() <= n.depth)
+            && !self.para.is_empty()
+        {
+            self.end_paragraph(Mark::Paragraph);
+        }
         self.st = self.stack.pop().expect("the stack was checked");
         self.math_group = false;
         // A format change's old format belongs to the group around it.
@@ -737,10 +807,13 @@ impl Reader {
                 | Dest::AtnId
                 | Dest::AtnAuthor
                 | Dest::AtnDate
+                | Dest::AtnDttm
+                | Dest::AtnReplyTo
                 | Dest::RowData
                 | Dest::PadData
                 | Dest::Math
                 | Dest::RevTbl
+                | Dest::LevelText
         ) {
             self.stored_text = self.stored_text.saturating_add(c.len_utf8());
             if self.stored_text > MAX_STORED_TEXT {
@@ -749,6 +822,15 @@ impl Reader {
             }
         }
         match self.st.dest {
+            Dest::LevelText => {
+                // A count, the text, and a semicolon: room for the longest
+                // text Quill keeps.
+                if self.lists.level_text.chars().count()
+                    <= quill_core::numbering::MAX_LEVEL_TEXT + 1
+                {
+                    self.lists.level_text.push(c);
+                }
+            }
             Dest::Text | Dest::Header(_) => {
                 let at = self.para.len();
                 let mut buf = [0u8; 4];
@@ -800,6 +882,7 @@ impl Reader {
             Dest::AtnId => self.atn_initials.push(c),
             Dest::AtnAuthor => self.atn_author.push(c),
             Dest::AtnDate => self.atn_date.push(c),
+            Dest::AtnDttm | Dest::AtnReplyTo => self.tag.push(c),
             Dest::AtrfStart | Dest::AtrfEnd | Dest::AtnRef | Dest::AtnParent => {
                 if self.tag.len() < 64 {
                     self.tag.push(c);
@@ -845,7 +928,15 @@ impl Reader {
                     self.error = Some("An RTF picture contains invalid hexadecimal data.");
                 }
             }
-            Dest::Skip | Dest::Ignore | Dest::OldProps => {}
+            Dest::Skip
+            | Dest::Ignore
+            | Dest::OldProps
+            | Dest::ListTable
+            | Dest::List
+            | Dest::ListLevel
+            | Dest::ListOverrideTable
+            | Dest::ListOverride
+            | Dest::LfoLevel => {}
         }
     }
 
@@ -928,6 +1019,17 @@ impl Reader {
         self.para = n.para;
         self.pap = n.pap;
         if n.annotation {
+            // Word starts the annotation's text with its \\chatn again;
+            // LibreOffice does not, so the mark goes there here.
+            if let Some(first) = paras.first_mut()
+                && !first.text.starts_with(chars::ANNOTATION)
+            {
+                let chp = CharProps {
+                    object: n.id,
+                    ..first.chp_at(0)
+                };
+                first.insert(0, &chars::ANNOTATION.to_string(), chp);
+            }
             self.annotations.insert(n.id, paras);
             return;
         }
@@ -1001,6 +1103,14 @@ impl Reader {
     }
 
     fn end_group(&mut self) {
+        self.end_list_group();
+        // The end of a paragraph's `\\listtext`.
+        if self.st.list_text
+            && !self.stack.last().is_some_and(|s| s.list_text)
+            && matches!(self.st.dest, Dest::Text | Dest::Header(_))
+        {
+            self.lists.text_end = Some((self.lists.text_start, self.para.len()));
+        }
         match self.st.dest {
             Dest::Pict => self.finish_pict(),
             Dest::FontTable => self.register_font(),
@@ -1082,6 +1192,35 @@ impl Reader {
             }
             Dest::AtnParent => {
                 self.atn_parent = Some(std::mem::take(&mut self.tag).trim().to_string());
+            }
+            // Word writes these inside the annotation, after its mark.
+            // Quill's own date and reply link, when there, are kept.
+            Dest::AtnDttm => {
+                let tag = std::mem::take(&mut self.tag);
+                if let Some(n) = self.note.as_ref().filter(|n| n.annotation)
+                    && let Ok(v) = tag.trim().parse::<i64>()
+                    && let Some(info) = self.doc.annotation_info.get_mut(&n.id)
+                    && info.date.is_empty()
+                {
+                    // All 32 bits, signed or not, as for \revdttm.
+                    info.date = undttm(v as u32 as i32);
+                }
+            }
+            Dest::AtnReplyTo => {
+                let tag = std::mem::take(&mut self.tag);
+                if let Some(n) = self.note.as_ref().filter(|n| n.annotation)
+                    && let Ok(back) = tag.trim().parse::<i64>()
+                    && back < 0
+                    && let Some(at) = self.atn_order.iter().position(|&a| a == n.id)
+                    && let Some(&parent) = usize::try_from(back.unsigned_abs())
+                        .ok()
+                        .and_then(|k| at.checked_sub(k))
+                        .and_then(|i| self.atn_order.get(i))
+                    && let Some(info) = self.doc.annotation_info.get_mut(&n.id)
+                    && info.parent.is_none()
+                {
+                    info.parent = Some(parent);
+                }
             }
             _ => {}
         }
@@ -1217,6 +1356,21 @@ impl Reader {
             Paragraph::new(ParaProps::default(), self.st.chp),
         );
         p.pap = pap;
+        // The paragraph's list, by its `\\ls`: with a list Quill keeps, the
+        // number written as text goes; without one the number stays text.
+        let list_text = self.lists.text_end.take();
+        let list = p.pap.list.and_then(|r| {
+            let &list = self.lists.lists.get(&(r.list as i32))?;
+            Some(quill_core::numbering::ListRef { list, ..r })
+        });
+        p.pap.list = list;
+        match list_text {
+            Some((start, end)) if list.is_some() && start <= end && end <= p.len() => {
+                p.remove(start, end);
+            }
+            Some(_) => self.report.note(notes::NUMBERING),
+            None => {}
+        }
         if let Some(frame) = p.pap.frame.as_mut().filter(|f| f.drop_lines > 0) {
             // Word positions a drop cap at the paragraph's first line even
             // when its RTF frame controls say page-centered. Quill uses
@@ -1229,821 +1383,201 @@ impl Reader {
         self.paras.push(p);
     }
 
-    fn word(&mut self, w: &str, p: Option<i32>) {
+    /// A control word inside the list tables. Returns whether it was
+    /// taken; a level's character words go on to set its number's format.
+    fn list_word(&mut self, w: &str, p: Option<i32>) -> bool {
+        use quill_core::numbering::{LevelAlign, LevelOverride, LevelSuffix, ListKind};
         let v = p.unwrap_or(0);
         let on = p.is_none_or(|v| v != 0);
-        let level = self.table_level();
-        if w == "trowd" {
-            self.std_rows[level] = StdRow::start();
-            return;
-        }
-        if matches!(w, "cbpat" | "clcbpat") {
-            let color = (v > 0)
-                .then(|| self.colors.get(v as usize).copied())
-                .flatten();
-            if w == "clcbpat" {
-                self.std_rows[level].cell.shading_color = color;
-            } else {
-                self.st.shd_base = color;
-                self.pap_mut().shading_color =
-                    quill_core::props::shading_fill(self.st.shd_tenths, color);
+        let depth = self.stack.len();
+        let l = &mut self.lists;
+        match self.st.dest {
+            Dest::ListTable => {
+                if w == "list" {
+                    l.def = Some(quill_core::numbering::ListDefinition {
+                        kind: ListKind::Multilevel,
+                        levels: (0..quill_core::numbering::LEVELS)
+                            .map(|_| empty_level())
+                            .collect(),
+                        ..quill_core::numbering::ListDefinition::standard(false)
+                    });
+                    l.def_id = 0;
+                    l.level_index = 0;
+                    l.def_depth = depth;
+                    self.st.dest = Dest::List;
+                }
             }
-            return;
-        }
-        if w == "brdrcf" {
-            let color = self.colors.get(v as usize).copied().unwrap_or(Rgb::BLACK);
-            self.std_rows[level].set_color(color);
-            let side = self.st.border;
-            let b = &mut self.pap_mut().borders;
-            match side {
-                Some(0) => b.top.color = color,
-                Some(1) => b.bottom.color = color,
-                Some(2) => b.left.color = color,
-                Some(3) => b.right.color = color,
-                Some(4) => b.between.color = color,
-                Some(5) => {
-                    for l in [&mut b.top, &mut b.bottom, &mut b.left, &mut b.right] {
-                        l.color = color;
+            Dest::List => match w {
+                "listlevel" => {
+                    l.level = Some(empty_level());
+                    l.level_mask = 0;
+                    l.list_tab = false;
+                    l.level_depth = depth;
+                    self.st.dest = Dest::ListLevel;
+                }
+                "listname" => self.st.dest = Dest::Skip,
+                "listid" => l.def_id = v,
+                "listtemplateid" => {
+                    if let Some(d) = &mut l.def {
+                        d.template = v as u32;
+                    }
+                }
+                "listhybrid" | "listsimple" => {
+                    if let Some(d) = &mut l.def {
+                        d.kind = match (w, on) {
+                            ("listhybrid", _) => ListKind::HybridMultilevel,
+                            (_, true) => ListKind::SingleLevel,
+                            _ => d.kind,
+                        };
                     }
                 }
                 _ => {}
-            }
-            return;
-        }
-        if self.st.dest != Dest::Math && self.std_rows[level].word(w, v) {
-            return;
-        }
-        if self.st.dest == Dest::Math {
-            // The font still says what character set bytes are in.
-            if w == "f" {
-                self.st.font = v;
-            }
-            // Unicode escapes still need their fallback skipped.
-            if w == "u" {
-                self.math_group = false;
-            } else if w != "uc" {
-                return self.math_word(w, v);
-            }
-        } else if w == "mmath" && matches!(self.st.dest, Dest::Text | Dest::Header(_)) {
-            self.st.dest = Dest::Math;
-            self.math_group = false;
-            self.math.clear();
-            let root = Element {
-                name: "math".into(),
-                ..Element::default()
-            };
-            self.math.push((self.stack.len(), root));
-            return;
-        }
-        let character_mask = rtf_character_mask(w);
-        if self.st.dest == Dest::StyleSheet {
-            self.character_mask |= character_mask;
-        } else if self.st.chp.character_style != 0 {
-            self.st.chp.direct_format |= character_mask;
-        }
-        // Destinations first.
-        match w {
-            "fonttbl" => return self.st.dest = Dest::FontTable,
-            "colortbl" => return self.st.dest = Dest::ColorTable,
-            "stylesheet" => return self.st.dest = Dest::StyleSheet,
-            "info" => return self.st.dest = Dest::Info(InfoField::None),
-            "title" | "subject" | "author" | "keywords"
-                if matches!(self.st.dest, Dest::Info(_)) =>
-            {
-                let f = match w {
-                    "title" => InfoField::Title,
-                    "subject" => InfoField::Subject,
-                    "author" => InfoField::Author,
-                    _ => InfoField::Keywords,
+            },
+            Dest::ListLevel => {
+                let Some(level) = l.level.as_mut() else {
+                    return true;
                 };
-                return self.st.dest = Dest::Info(f);
-            }
-            "operator" | "comment" | "doccomm" | "creatim" | "revtim" | "printim" | "buptim"
-            | "company" | "category" | "manager" | "hlinkbase" => {
-                return self.st.dest = Dest::Ignore;
-            }
-            "pict" => {
-                self.pict = Pict {
-                    fallback: self.st.dest == Dest::Skip,
-                    ..Pict::default()
-                };
-                return self.st.dest = Dest::Pict;
-            }
-            "quillpicdesc" if self.st.dest == Dest::Pict => return self.st.dest = Dest::PicDesc,
-            "quillpiccap" if self.st.dest == Dest::Pict => return self.st.dest = Dest::PicCaption,
-            "field" => return self.field_locked = false,
-            "fldlock" => return self.field_locked = true,
-            "fldinst" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
-                self.field_instr.clear();
-                return self.st.dest = Dest::FieldInst;
-            }
-            // A page number, date or time becomes Quill's field and its
-            // stored result is skipped; a button shows the text in its
-            // instruction; any other field keeps its result, as does a
-            // locked one.
-            "fldrslt" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
-                let instr = std::mem::take(&mut self.field_instr);
-                let known = crate::docx::read::known_field(&instr).filter(|_| !self.field_locked);
-                match known {
-                    Some(c) => {
-                        let at = self.para.len();
-                        self.para.insert(at, &c.to_string(), self.text_chp());
-                        self.st.dest = Dest::Skip;
-                    }
-                    None if let Some(shown) = crate::docx::read::button_text(&instr) => {
-                        let at = self.para.len();
-                        self.para.insert(at, &shown, self.text_chp());
-                        self.st.dest = Dest::Skip;
-                        self.report.note(notes::FIELDS);
-                    }
-                    None if let Some(link) = crate::docx::read::hyperlink_field(&instr) => {
-                        // The result's text is the link's; the group's end
-                        // ends it.
-                        self.st.chp.link = quill_core::link::intern(link);
-                    }
-                    None if instr
-                        .trim_start()
-                        .to_ascii_uppercase()
-                        .starts_with("HYPERLINK") =>
-                    {
-                        self.report.note(notes::HYPERLINKS)
-                    }
-                    None if !instr.trim().is_empty() => self.report.note(notes::FIELDS),
-                    None => {}
-                }
-                return;
-            }
-            "chpgn" | "chdate" | "chtime"
-                if matches!(self.st.dest, Dest::Text | Dest::Header(_)) =>
-            {
-                let c = match w {
-                    "chpgn" => chars::FIELD_PAGE,
-                    "chdate" => chars::FIELD_DATE,
-                    _ => chars::FIELD_TIME,
-                };
-                let at = self.para.len();
-                self.para.insert(at, &c.to_string(), self.text_chp());
-                return;
-            }
-            "listtext" | "pntext" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
-                self.report.note(notes::NUMBERING);
-                self.st.list_text = true;
-                return;
-            }
-            "revised" | "deleted" | "revauth" | "revdttm" | "revauthdel" | "revdttmdel"
-            | "crauth" | "crdate" => {
-                let r = &mut self.st.rev;
                 match w {
-                    "revised" => r.revised = on,
-                    "deleted" => r.deleted = on,
-                    "revauth" => r.revauth = v,
-                    "revdttm" => r.revdttm = v,
-                    "revauthdel" => r.revauthdel = v,
-                    "revdttmdel" => r.revdttmdel = v,
-                    "crauth" => r.crauth = v,
-                    _ => r.crdate = v,
-                }
-                return self.update_rev();
-            }
-            "revtbl" => {
-                self.rev_authors.clear();
-                self.rev_author.clear();
-                return self.st.dest = Dest::RevTbl;
-            }
-            "oldcprops" => return self.st.dest = Dest::OldProps,
-            "revisions" => return self.doc.props.track_changes = on,
-            "object" => {
-                self.report.note(notes::OBJECTS);
-                return self.st.dest = Dest::Skip;
-            }
-            "shp" | "do" => self.report.note(notes::DRAWINGS),
-            "shptxt" => self.report.note(notes::TEXT_BOXES_LOST),
-            "xe" | "tc" => {
-                self.report.note(notes::INDEX_ENTRIES);
-                return self.st.dest = Dest::Skip;
-            }
-            "pgwsxn" | "pghsxn" => {
-                let first = if w == "pgwsxn" {
-                    &mut self.page_size.0
-                } else {
-                    &mut self.page_size.1
-                };
-                match *first {
-                    None => *first = Some(v),
-                    Some(size) if size != v => self.report.note(notes::PAGE_STYLES),
-                    Some(_) => {}
-                }
-            }
-            "footnote" if self.note.is_none() && self.st.dest == Dest::Text => {
-                let (id, custom) = match self.pending_ref.take() {
-                    Some(id) => (id, false),
-                    None => {
-                        self.next_note += 1;
-                        (self.next_note, true)
+                    "leveltext" => {
+                        l.level_text.clear();
+                        l.text_depth = depth;
+                        self.st.dest = Dest::LevelText;
                     }
-                };
-                let chp = self.st.chp;
-                self.note = Some(NoteRead {
-                    id,
-                    depth: self.stack.len(),
-                    custom,
-                    annotation: false,
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                });
-                return;
-            }
-            "atnid" => {
-                self.atn_initials.clear();
-                return self.st.dest = Dest::AtnId;
-            }
-            "atnauthor" => {
-                self.atn_author.clear();
-                return self.st.dest = Dest::AtnAuthor;
-            }
-            "quillatndate" => {
-                self.atn_date.clear();
-                return self.st.dest = Dest::AtnDate;
-            }
-            "atrfstart" | "atrfend" | "atnref" | "quillatnparent" => {
-                self.tag.clear();
-                return self.st.dest = match w {
-                    "atrfstart" => Dest::AtrfStart,
-                    "atrfend" => Dest::AtrfEnd,
-                    "atnref" => Dest::AtnRef,
-                    _ => Dest::AtnParent,
-                };
-            }
-            "quillatndone" => {
-                self.atn_done = true;
-                return self.st.dest = Dest::Skip;
-            }
-            "quillversion" => return self.st.dest = Dest::Info(InfoField::Version),
-            "quillrow" => {
-                self.row_data.clear();
-                return self.st.dest = Dest::RowData;
-            }
-            "quillpad" => {
-                self.pad_data.clear();
-                return self.st.dest = Dest::PadData;
-            }
-            "header" | "headerr" | "footer" | "footerr" | "headerf" | "footerf" | "headerl"
-            | "footerl"
-                if self.header.is_none() && self.note.is_none() =>
-            {
-                let index = match w {
-                    "header" | "headerr" => 0,
-                    "footer" | "footerr" => 1,
-                    "headerf" => 2,
-                    "footerf" => 3,
-                    "headerl" => 4,
-                    _ => 5,
-                };
-                let chp = self.st.chp;
-                self.header = Some(HeaderRead {
-                    index,
-                    depth: self.stack.len(),
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                });
-                return self.st.dest = Dest::Header(index);
-            }
-            "annotation" if self.note.is_none() && self.st.dest == Dest::Text => {
-                let id = match self.pending_atn.take() {
-                    Some(id) => id,
-                    None => {
-                        self.next_note += 1;
-                        self.next_note
-                    }
-                };
-                let chp = self.st.chp;
-                self.note = Some(NoteRead {
-                    id,
-                    depth: self.stack.len(),
-                    custom: false,
-                    annotation: true,
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                });
-                return;
-            }
-            "chatn" if self.st.dest == Dest::Text => {
-                let id = match &self.note {
-                    Some(n) => n.id,
-                    None => {
-                        self.next_note += 1;
-                        let id = self.next_note;
-                        self.pending_atn = Some(id);
-                        self.doc.annotation_info.insert(
-                            id,
-                            quill_core::notes::AnnotationInfo {
-                                initials: self.atn_initials.trim().to_string(),
-                                author: self.atn_author.trim().to_string(),
-                                date: self.atn_date.trim().to_string(),
-                                done: std::mem::take(&mut self.atn_done),
-                                ..Default::default()
-                            },
-                        );
-                        if let Some(tag) = self.atn_parent.take() {
-                            self.parents.push((id, tag));
+                    "levelnumbers" => self.st.dest = Dest::Skip,
+                    "levelnfc" | "levelnfcn" => level.format = number_format(v).into(),
+                    "leveljc" | "leveljcn" => {
+                        level.align = match v {
+                            1 => LevelAlign::Center,
+                            2 => LevelAlign::End,
+                            _ => LevelAlign::Start,
                         }
-                        id
                     }
-                };
-                let chp = CharProps {
-                    object: id,
-                    ..self.st.chp
-                };
-                let at = self.para.len();
-                self.para.insert(at, &chars::ANNOTATION.to_string(), chp);
-                return;
-            }
-            "chftn" if self.st.dest == Dest::Text => {
-                let id = match &self.note {
-                    Some(n) => n.id,
-                    None => {
-                        self.next_note += 1;
-                        self.pending_ref = Some(self.next_note);
-                        self.next_note
+                    "levelfollow" => {
+                        level.suffix = match v {
+                            1 => LevelSuffix::Space,
+                            2 => LevelSuffix::Nothing,
+                            _ => LevelSuffix::Tab,
+                        }
                     }
-                };
-                let chp = CharProps {
-                    object: id,
-                    ..self.text_chp()
-                };
-                let at = self.para.len();
-                self.para.insert(at, &chars::FOOTNOTE.to_string(), chp);
-                return;
+                    "levelstartat" => level.start = v.max(0),
+                    "levelnorestart" => level.restart = on.then_some(0),
+                    "levellegal" => level.legal = on,
+                    "fi" => level.hanging = -v,
+                    "li" | "lin" => level.left = v,
+                    "jclisttab" => l.list_tab = true,
+                    "tx" if l.list_tab => {
+                        level.tab = Some(v);
+                        l.list_tab = false;
+                    }
+                    // The number's own format.
+                    _ if rtf_character_mask(w) != 0 => {
+                        l.level_mask |= rtf_character_mask(w);
+                        return false;
+                    }
+                    _ => {}
+                }
             }
-            // Not yet supported: kept out of the text rather than shown as
-            // gibberish.
-            "nonshppict" | "footnote" | "fldinst" | "annotation" | "bkmkstart" | "bkmkend"
-            | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "listtable"
-            | "listoverridetable" | "rsidtbl" | "generator" | "pntext" | "pntxtb" | "pntxta"
-            | "listtext" => {
-                return self.st.dest = Dest::Skip;
+            // Its characters come through `ch`, \\u ones included.
+            Dest::LevelText => return matches!(w, "leveltemplateid"),
+            Dest::ListOverrideTable => {
+                if w == "listoverride" {
+                    l.override_list = 0;
+                    l.override_ls = 0;
+                    l.overrides.clear();
+                    l.lfo_index = 0;
+                    l.override_depth = depth;
+                    self.st.dest = Dest::ListOverride;
+                }
             }
-            _ => {}
-        }
-        if matches!(self.st.dest, Dest::Skip | Dest::Ignore) {
-            return;
-        }
-        if self.st.dest == Dest::Pict {
-            let p = &mut self.pict;
-            match w {
-                "pngblip" => p.format = Some(quill_core::ImageFormat::Png),
-                "jpegblip" => p.format = Some(quill_core::ImageFormat::Jpeg),
-                "dibitmap" => p.dib = true,
-                "picwgoal" => p.goal.0 = v,
-                "pichgoal" => p.goal.1 = v,
-                "picscalex" => p.scale.0 = v,
-                "picscaley" => p.scale.1 = v,
-                "piccropl" => p.crop[0] = v,
-                "piccropt" => p.crop[1] = v,
-                "piccropr" => p.crop[2] = v,
-                "piccropb" => p.crop[3] = v,
-                "quillcropl" => p.exact_crop[0] = Some(v),
-                "quillcropt" => p.exact_crop[1] = Some(v),
-                "quillcropr" => p.exact_crop[2] = Some(v),
-                "quillcropb" => p.exact_crop[3] = Some(v),
-                "quillsizew" => p.exact_size[0] = Some(v),
-                "quillsizeh" => p.exact_size[1] = Some(v),
+            Dest::ListOverride => match w {
+                "listid" => l.override_list = v,
+                "ls" => l.override_ls = v,
+                "lfolevel" => {
+                    l.lfo = Some(LevelOverride {
+                        level: l.lfo_index.min(8),
+                        start: None,
+                        definition: None,
+                    });
+                    l.lfo_start = false;
+                    l.lfo_depth = depth;
+                    self.st.dest = Dest::LfoLevel;
+                }
                 _ => {}
-            }
-            return;
-        }
-        if self.st.dest == Dest::ColorTable {
-            match w {
-                "red" => self.color.0 = v as u8,
-                "green" => self.color.1 = v as u8,
-                "blue" => self.color.2 = v as u8,
+            },
+            Dest::LfoLevel => match w {
+                "listoverridestartat" => l.lfo_start = true,
+                "levelstartat" if l.lfo_start => {
+                    if let Some(o) = &mut l.lfo {
+                        o.start = Some(v.max(0));
+                    }
+                }
+                // A level whose whole format the list changes: not kept,
+                // so it numbers as its definition does.
+                "listlevel" => {
+                    self.report.note(notes::NUMBERING);
+                    self.st.dest = Dest::Skip;
+                }
                 _ => {}
-            }
-            return;
+            },
+            _ => return false,
         }
-        if self.st.dest == Dest::FontTable {
-            if w == "f" {
-                self.font_num = v;
-            } else if w == "u" {
-                // A name's other characters, and its semicolons: only a
-                // plain one ends it.
-                let c = if v < 0 { (v + 65536) as u32 } else { v as u32 };
-                if let Some(c) = char::from_u32(c) {
-                    self.font_name.push(c);
-                }
-                self.skip = self.st.uc;
-            } else if w == "uc" {
-                self.st.uc = v.max(0) as usize;
-            } else if w == "fcharset" {
-                // The character set a font's bytes are in, as a code page.
-                let page = match v {
-                    2 => SYMBOL_CHARSET,
-                    161 => 1253,
-                    162 => 1254,
-                    163 => 1258,
-                    177 => 1255,
-                    178 => 1256,
-                    186 => 1257,
-                    204 => 1251,
-                    222 => 874,
-                    238 => 1250,
-                    _ => 0,
-                };
-                if page != 0 && self.font_pages.len() < MAX_TABLE_ENTRIES {
-                    self.font_pages.insert(self.font_num, page);
+        true
+    }
+
+    /// Finish the list-table group that is ending, at the depth it opened.
+    fn end_list_group(&mut self) {
+        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
+        let depth = self.stack.len();
+        let numbering = &mut self.doc.styles.numbering;
+        let l = &mut self.lists;
+        match self.st.dest {
+            Dest::LevelText if depth == l.text_depth => {
+                if let Some(level) = &mut l.level {
+                    level.text = level_text(&l.level_text);
                 }
             }
-            return;
-        }
-        match w {
-            "mac" => self.charset = Charset::Mac,
-            "ansi" | "pc" | "pca" => self.charset = Charset::Ansi,
-            "ansicpg" => self.codepage = u16::try_from(v).unwrap_or(1252),
-            "deff" => {
-                self.default_font = v;
-                self.st.font = v;
-            }
-            "uc" => self.st.uc = v.max(0) as usize,
-            "u" => {
-                let c = if v < 0 { (v + 65536) as u32 } else { v as u32 };
-                // An emoji or other character beyond U+FFFF comes as a pair.
-                let c = match (self.high_surrogate.take(), c) {
-                    (_, 0xD800..=0xDBFF) => {
-                        self.high_surrogate = Some(c);
-                        self.skip = self.st.uc;
-                        return;
+            Dest::ListLevel if depth == l.level_depth => {
+                if let Some(mut level) = l.level.take() {
+                    level.chp = quill_core::character_styles::CharacterFormat::new(
+                        self.st.chp,
+                        l.level_mask,
+                    );
+                    if let Some(slot) = l.def.as_mut().and_then(|d| d.levels.get_mut(l.level_index))
+                    {
+                        *slot = level;
                     }
-                    (Some(high), 0xDC00..=0xDFFF) => {
-                        0x10000 + ((high - 0xD800) << 10) + (c - 0xDC00)
-                    }
-                    (_, c) => c,
-                };
-                match char::from_u32(c) {
-                    // An escaped semicolon is part of a style's name, not
-                    // the end of it.
-                    Some(c) if self.st.dest == Dest::StyleSheet => self.style_name.push(c),
-                    Some(c) => self.ch(c),
-                    None => {}
-                }
-                self.skip = self.st.uc;
-            }
-            // Document settings.
-            "paperw" => self.doc.props.page_width = v,
-            "paperh" => self.doc.props.page_height = v,
-            "margl" => self.doc.props.margin_left = v,
-            "margr" => self.doc.props.margin_right = v,
-            "margt" => {
-                self.doc.props.margin_top = v.abs();
-                self.doc.props.top_exact = v < 0;
-            }
-            "margb" => {
-                self.doc.props.margin_bottom = v.abs();
-                self.doc.props.bottom_exact = v < 0;
-            }
-            "gutter" => self.doc.props.gutter = v,
-            "deftab" if v > 0 => self.doc.props.default_tab = v,
-            "viewkind" => {
-                self.doc.props.view = match v {
-                    1 => Some(SavedView::PageLayout),
-                    2 => Some(SavedView::Outline),
-                    4 => Some(SavedView::Normal),
-                    _ => None,
+                    l.level_index += 1;
                 }
             }
-            "margmirror" => self.doc.props.mirror_margins = true,
-            "facingp" => self.doc.props.even_odd_headers = on,
-            // Paragraph structure.
-            "par" => {
-                if matches!(self.st.dest, Dest::Text | Dest::Header(_)) {
-                    self.end_paragraph(Mark::Paragraph)
-                }
-            }
-            "sect" => {
-                self.end_paragraph(Mark::SectionBreak);
-                let first_section = self
-                    .paras
-                    .iter()
-                    .filter(|p| p.mark == Mark::SectionBreak)
-                    .count()
-                    == 1;
-                if first_section && let Some(headers) = self.sec.headers.take() {
-                    self.doc.headers = (*headers).clone();
-                }
-                if let Some(p) = self.paras.last_mut() {
-                    p.section = Some(Box::new(self.sec.clone()));
-                }
-            }
-            // Section settings, for the section they come before.
-            "sectd" => {
-                self.sec = SectionProps {
-                    start: SectionStart::NewPage,
-                    ..SectionProps::default()
-                }
-            }
-            "sbknone" => self.sec.start = SectionStart::NoBreak,
-            "sbkcol" => self.sec.start = SectionStart::NewColumn,
-            "sbkpage" => self.sec.start = SectionStart::NewPage,
-            "sbkeven" => self.sec.start = SectionStart::EvenPage,
-            "sbkodd" => self.sec.start = SectionStart::OddPage,
-            "cols" => self.sec.columns = v.clamp(1, 100) as u16,
-            "colsx" => self.sec.column_spacing = v.max(0),
-            "headery" => self.sec.header_from_top = v.max(0),
-            "footery" => self.sec.footer_from_bottom = v.max(0),
-            "titlepg" => self.sec.different_first_page = true,
-            "pgnrestart" => self.sec.restart_page_numbers = true,
-            "pgndec" => self.sec.page_number_format = PageNumberFormat::Arabic,
-            "pgnucrm" => self.sec.page_number_format = PageNumberFormat::UpperRoman,
-            "pgnlcrm" => self.sec.page_number_format = PageNumberFormat::LowerRoman,
-            "pgnucltr" => self.sec.page_number_format = PageNumberFormat::UpperLetter,
-            "pgnlcltr" => self.sec.page_number_format = PageNumberFormat::LowerLetter,
-            "pgnx" => {
-                self.sec.margin_page_numbers = true;
-                self.sec.page_number_from_right = v.max(0);
-            }
-            "pgny" => {
-                self.sec.margin_page_numbers = true;
-                self.sec.page_number_from_top = v.max(0);
-            }
-            "linemod" if v > 0 => {
-                self.sec.line_count_by = v.min(100) as u16;
-                if self.sec.line_numbers == quill_core::LineNumbering::Off {
-                    self.sec.line_numbers = quill_core::LineNumbering::BySection;
-                }
-            }
-            "linex" => self.sec.line_from_text = Some(v.max(0)),
-            "lineppage" => self.sec.line_numbers = quill_core::LineNumbering::ByPage,
-            "linerestart" => self.sec.line_numbers = quill_core::LineNumbering::BySection,
-            "linecont" => self.sec.line_numbers = quill_core::LineNumbering::Continuous,
-            // Footnote settings.
-            "ftnbj" => self.doc.props.footnote_position = FootnotePosition::BottomOfPage,
-            "ftntj" => self.doc.props.footnote_position = FootnotePosition::BeneathText,
-            "endnotes" => self.doc.props.footnote_position = FootnotePosition::EndOfSection,
-            "enddoc" => self.doc.props.footnote_position = FootnotePosition::EndOfDocument,
-            "ftnstart" => self.doc.props.footnote_start = v.clamp(1, 32767) as u16,
-            "ftnrstpg" => self.doc.props.footnote_restart_each_page = true,
-            "cell" => self.end_paragraph(Mark::CellEnd),
-            "row" => self.end_row(0),
-            "nestcell" => {
-                if self.pap.level() < 2 {
-                    self.pap_mut().set_level(2);
-                }
-                self.end_paragraph(Mark::CellEnd);
-            }
-            "nestrow" => self.end_row(self.table_level().max(1)),
-            // The row definition of a table inside a cell, which ends in
-            // its `\nestrow`; and the copy for programs that cannot nest.
-            "nesttableprops" => self.st.std_level = self.pap.level().clamp(2, MAX_TABLE_LEVEL),
-            "nonesttables" => self.st.dest = Dest::Skip,
-            "itap" => {
-                let level = v.clamp(0, MAX_TABLE_LEVEL as i32) as u8;
-                if level > 0 {
-                    self.pap_mut().set_level(level);
-                }
-            }
-            "line" => self.ch(chars::LINE_BREAK),
-            "page" => self.ch(chars::PAGE_BREAK),
-            "tab" => self.ch(chars::TAB),
-            "emdash" => self.ch('\u{2014}'),
-            "endash" => self.ch('\u{2013}'),
-            "bullet" => self.ch('•'),
-            "lquote" => self.ch('‘'),
-            "rquote" => self.ch('’'),
-            "ldblquote" => self.ch('“'),
-            "rdblquote" => self.ch('”'),
-            "emspace" | "enspace" => self.ch(' '),
-            // Character formatting.
-            "plain" => {
-                self.st.font = self.default_font;
-                self.st.rev = RevWords::default();
-                // \plain resets formatting, not the link it is inside.
-                self.st.chp = CharProps {
-                    font: self.font(self.default_font),
-                    size: 24,
-                    link: self.st.chp.link,
-                    ..Default::default()
-                }
-            }
-            "f" => {
-                self.st.chp.font = self.font(v);
-                self.st.font = v;
-            }
-            "fs" => self.st.chp.size = v.clamp(2, 3200) as u16,
-            "b" => self.st.chp.bold = on,
-            "i" => self.st.chp.italic = on,
-            "strike" | "striked" => self.st.chp.strike = on,
-            "outl" => self.st.chp.outline = on,
-            "shad" => self.st.chp.shadow = on,
-            "scaps" => self.st.chp.small_caps = on,
-            "caps" => self.st.chp.all_caps = on,
-            "v" => self.st.chp.hidden = on,
-            "ul" => {
-                self.st.chp.underline = if on {
-                    Underline::Single
-                } else {
-                    Underline::None
-                }
-            }
-            "ulw" => self.st.chp.underline = Underline::Word,
-            "uldb" => self.st.chp.underline = Underline::Double,
-            "uld" | "uldash" | "uldashd" => self.st.chp.underline = Underline::Dotted,
-            "ulnone" => self.st.chp.underline = Underline::None,
-            "cf" => self.st.chp.color = self.colors.get(v as usize).copied().unwrap_or(Rgb::BLACK),
-            "up" => self.st.chp.position = if p.is_none() { 60 } else { v * 10 },
-            "dn" => self.st.chp.position = -(if p.is_none() { 60 } else { v * 10 }),
-            "super" => self.st.chp.script = quill_core::Script::Super,
-            "sub" => self.st.chp.script = quill_core::Script::Sub,
-            "nosupersub" => self.st.chp.script = quill_core::Script::None,
-            "expndtw" => self.st.chp.spacing = v,
-            "expnd" => self.st.chp.spacing = v * 5,
-            // Paragraph formatting.
-            "pard" => {
-                // Word omits properties inherited from Normal, including
-                // the space after a paragraph in a table cell.
-                let normal = self.styles.get(&0).copied();
-                *self.pap_mut() = normal
-                    .map_or_else(ParaProps::default, |id| self.doc.styles.get(id).pap.clone());
-                self.st.tab_align = TabAlign::Left;
-                self.st.tab_leader = TabLeader::None;
-                self.st.shd_tenths = 0;
-                self.st.shd_base = None;
-            }
-            "quillchardirect" => {
-                self.st.chp.direct_format =
-                    (v as u16) & quill_core::character_styles::CharacterFormat::ALL
-            }
-            "cs" if self.st.dest == Dest::StyleSheet => {
-                self.style_character = true;
-                self.style_num = v;
-            }
-            "cs" => {
-                if let Some(id) = self.character_ids.get(&v).copied() {
-                    let format = self.resolve_character(v);
-                    self.doc.styles.characters[id as usize - 1].format = format;
-                    let base = self.doc.styles.get(self.pap.style).chp;
-                    // The named style is a fresh layer over this paragraph.
-                    let metadata = self.st.chp;
-                    self.st.chp = format.resolved(base);
-                    self.st.chp.object = metadata.object;
-                    self.st.chp.link = metadata.link;
-                    self.st.chp.comment = metadata.comment;
-                    self.st.chp.rev = metadata.rev;
-                    self.st.chp.character_style = id;
-                } else {
-                    self.st.chp.character_style = 0;
-                    self.st.chp.direct_format = 0;
-                }
-            }
-            "s" => {
-                if self.st.dest == Dest::StyleSheet {
-                    self.style_num = v;
-                } else {
-                    let level = self.pap.level();
-                    let id = self.styles.get(&v).copied().unwrap_or(0);
-                    self.pap = self.doc.styles.get(id).pap.clone();
-                    self.pap.style = id;
-                    self.pap.set_level(level);
-                }
-            }
-            "sbasedon" => self.style_based = Some(v),
-            "snext" => self.style_next = Some(v),
-            "intbl" => self.pap_mut().in_table = true,
-            "ql" => self.pap_mut().align = Align::Left,
-            "qc" => self.pap_mut().align = Align::Center,
-            "qr" => self.pap_mut().align = Align::Right,
-            "qj" => self.pap_mut().align = Align::Justify,
-            "li" => self.pap_mut().left = v,
-            "ri" => self.pap_mut().right = v,
-            "fi" => self.pap_mut().first = v,
-            "sb" => self.pap_mut().before = v,
-            "sa" => self.pap_mut().after = v,
-            "sl" => {
-                self.pap_mut().line = match v {
-                    0 => LineSpacing::Auto,
-                    v if v < 0 => LineSpacing::Exactly(-v),
-                    v => LineSpacing::AtLeast(v),
-                }
-            }
-            "slmult" => {
-                if v == 1
-                    && let LineSpacing::AtLeast(t) = self.pap_mut().line
+            Dest::List if depth == l.def_depth => {
+                if let Some(mut d) = l.def.take()
+                    && numbering.definitions.len() < MAX_LIST_DEFINITIONS
                 {
-                    self.pap_mut().line = if t == 240 {
-                        LineSpacing::Auto
-                    } else {
-                        LineSpacing::Multiple(t as u16)
-                    };
+                    d.nsid = l.def_id as u32;
+                    l.definitions
+                        .insert(l.def_id, numbering.definitions.len() as u32);
+                    numbering.definitions.push(d);
                 }
             }
-            "keepn" => self.pap_mut().keep_with_next = true,
-            "absw" | "phcol" | "phmrg" | "phpg" | "posx" | "posxl" | "posxc" | "posxr"
-            | "posxi" | "posxo" | "pvmrg" | "pvpg" | "pvpara" | "posy" | "posyil" | "posyt"
-            | "posyc" | "posyb" | "dxfrtext" | "dropcapli" | "dropcapt" => {
-                use quill_core::{FrameH, FrameRel, FrameV};
-                let f = self.pap_mut().frame.get_or_insert_with(Default::default);
-                match w {
-                    "absw" => f.width = (v > 0).then_some(v),
-                    "phcol" => f.h_rel = FrameRel::Column,
-                    "phmrg" => f.h_rel = FrameRel::Margin,
-                    "phpg" => f.h_rel = FrameRel::Page,
-                    "posx" => f.h = FrameH::At(v),
-                    "posxl" => f.h = FrameH::Left,
-                    "posxc" => f.h = FrameH::Center,
-                    "posxr" => f.h = FrameH::Right,
-                    "posxi" => f.h = FrameH::Inside,
-                    "posxo" => f.h = FrameH::Outside,
-                    "pvmrg" => f.v_rel = FrameRel::Margin,
-                    "pvpara" => f.v_rel = FrameRel::Column,
-                    "pvpg" => f.v_rel = FrameRel::Page,
-                    "posy" => f.v = FrameV::At(v),
-                    "posyil" => f.v = FrameV::InLine,
-                    "posyt" => f.v = FrameV::Top,
-                    "posyc" => f.v = FrameV::Center,
-                    "posyb" => f.v = FrameV::Bottom,
-                    "dxfrtext" => f.from_text = v.max(0),
-                    "dropcapli" => f.drop_lines = v.clamp(1, 10) as u8,
-                    _ => f.in_margin = v == 2,
+            Dest::LfoLevel if depth == l.lfo_depth => {
+                if let Some(o) = l.lfo.take()
+                    && o.start.is_some()
+                {
+                    l.overrides.push(o);
                 }
+                l.lfo_index = l.lfo_index.saturating_add(1);
             }
-            "keep" => self.pap_mut().keep_together = true,
-            "widctlpar" => self.pap_mut().widow_control = true,
-            "nowidctlpar" => self.pap_mut().widow_control = false,
-            "pagebb" => self.pap_mut().page_break_before = true,
-            "noline" => self.pap_mut().suppress_line_numbers = true,
-            "tqc" => self.st.tab_align = TabAlign::Center,
-            "tqr" => self.st.tab_align = TabAlign::Right,
-            "tqdec" => self.st.tab_align = TabAlign::Decimal,
-            "tldot" | "tlmdot" => self.st.tab_leader = TabLeader::Dots,
-            "tlhyph" => self.st.tab_leader = TabLeader::Dashes,
-            "tlul" | "tlth" => self.st.tab_leader = TabLeader::Underline,
-            "tx" | "tb" => {
-                let align = if w == "tb" {
-                    TabAlign::Bar
-                } else {
-                    self.st.tab_align
-                };
-                let leader = self.st.tab_leader;
-                self.pap_mut().set_tab(TabStop {
-                    pos: v,
-                    align,
-                    leader,
-                });
-                self.st.tab_align = TabAlign::Left;
-                self.st.tab_leader = TabLeader::None;
-            }
-            "brdrt" => self.st.border = Some(0),
-            "brdrb" => self.st.border = Some(1),
-            "brdrl" => self.st.border = Some(2),
-            "brdrr" => self.st.border = Some(3),
-            "brdrbtw" => self.st.border = Some(4),
-            "box" => self.st.border = Some(5),
-            "brdrsh" => self.pap_mut().borders.shadow = true,
-            "brdrs" | "brdrth" | "brdrdb" | "brdrdot" | "brdrhair" | "brdrdash" | "brdrw"
-            | "brsp" => {
-                let style = match w {
-                    "brdrs" => Some(BorderStyle::Single),
-                    "brdrth" => Some(BorderStyle::Thick),
-                    "brdrdb" => Some(BorderStyle::Double),
-                    "brdrdot" | "brdrdash" => Some(BorderStyle::Dotted),
-                    "brdrhair" => Some(BorderStyle::Hairline),
-                    _ => None,
-                };
-                let side = self.st.border;
-                let b = &mut self.pap_mut().borders;
-                let lines: Vec<&mut BorderLine> = match side {
-                    Some(0) => vec![&mut b.top],
-                    Some(1) => vec![&mut b.bottom],
-                    Some(2) => vec![&mut b.left],
-                    Some(3) => vec![&mut b.right],
-                    Some(4) => vec![&mut b.between],
-                    Some(5) => vec![&mut b.top, &mut b.bottom, &mut b.left, &mut b.right],
-                    _ => vec![],
-                };
-                for l in lines {
-                    if let Some(s) = style {
-                        l.style = s;
-                    }
-                    if w == "brsp" {
-                        l.space = v;
-                    }
+            Dest::ListOverride if depth == l.override_depth => {
+                if let Some(&definition) = l.definitions.get(&l.override_list)
+                    && l.override_ls > 0
+                    && numbering.lists.len() < MAX_LISTS
+                {
+                    numbering.lists.push(quill_core::numbering::ListInstance {
+                        definition,
+                        overrides: std::mem::take(&mut l.overrides),
+                    });
+                    l.lists.insert(l.override_ls, numbering.lists.len() as u32);
                 }
-            }
-            // In hundredths of a percent: black over the fill color.
-            "shading" => {
-                self.st.shd_tenths = (v / 10).clamp(0, 1000) as u16;
-                let (tenths, base) = (self.st.shd_tenths, self.st.shd_base);
-                self.pap_mut().shading_color = quill_core::props::shading_fill(tenths, base);
             }
             _ => {}
         }
@@ -2071,7 +1605,9 @@ impl Reader {
         CharacterFormat::new(out.props, out.mask)
     }
 
-    fn finish(mut self) -> Result<Document, String> {
+    /// Settle what reading left open and hand over the document, with the
+    /// notes for the person (`report`), including any added here.
+    fn finish(mut self, report: &mut ImportReport) -> Result<Document, String> {
         if let Some(error) = self.error {
             return Err(error.into());
         }
@@ -2082,6 +1618,13 @@ impl Reader {
         }
         if !self.para.is_empty() {
             self.end_paragraph(Mark::Paragraph);
+        }
+        // Styles that number their paragraphs, read before the lists were.
+        for style in &mut self.doc.styles.styles {
+            style.pap.list = style.pap.list.and_then(|r| {
+                let &list = self.lists.lists.get(&(r.list as i32))?;
+                Some(quill_core::numbering::ListRef { list, ..r })
+            });
         }
         if !self.paras.iter().any(|p| p.mark == Mark::SectionBreak)
             && let Some(headers) = self.sec.headers.take()
@@ -2143,6 +1686,7 @@ impl Reader {
                 story.extend(self.annotations.remove(&id).unwrap_or_default());
             }
             if !story.is_empty() {
+                crate::comments::finish_annotations(&mut story, &mut self.report);
                 self.doc.set_annotations(quill_core::Story { paras: story });
             }
             self.doc.reconcile(quill_core::notes::NoteKind::Annotation);
@@ -2150,6 +1694,7 @@ impl Reader {
         self.doc.styles.ensure_normal_character();
         self.doc.move_picture_links();
         self.doc.forget_history();
+        *report = std::mem::take(&mut self.report);
         Ok(self.doc)
     }
 }
@@ -2170,6 +1715,38 @@ fn undttm(v: i32) -> String {
         return String::new();
     }
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:00Z")
+}
+
+/// A level's number format (`\\levelnfc`) as Word's .docx names it.
+fn number_format(nfc: i32) -> &'static str {
+    match nfc {
+        1 => "upperRoman",
+        2 => "lowerRoman",
+        3 => "upperLetter",
+        4 => "lowerLetter",
+        5 => "ordinal",
+        6 => "cardinalText",
+        7 => "ordinalText",
+        22 => "decimalZero",
+        23 => "bullet",
+        255 => "none",
+        _ => "decimal",
+    }
+}
+
+/// A level's text from `\\leveltext`: a count, then the text, in which
+/// the characters 0 to 8 stand for the numbers of levels one to nine
+/// (`%1` to `%9` in Quill, as in .docx).
+fn level_text(raw: &str) -> String {
+    let mut chars = raw.chars();
+    let count = chars.next().map_or(0, |c| c as usize);
+    chars
+        .take(count.min(quill_core::numbering::MAX_LEVEL_TEXT))
+        .map(|c| match c {
+            '\0'..='\u{8}' => format!("%{}", c as u32 + 1),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 fn rtf_character_mask(word: &str) -> u16 {
@@ -2196,7 +1773,9 @@ fn rtf_character_mask(word: &str) -> u16 {
 fn known_destination(word: &str) -> bool {
     matches!(
         word,
-        "cs" | "atrfstart"
+        "cs" | "listtable"
+            | "listoverridetable"
+            | "atrfstart"
             | "atrfend"
             | "atnref"
             | "quillatnparent"
@@ -2211,6 +1790,8 @@ fn known_destination(word: &str) -> bool {
             | "atnid"
             | "atnauthor"
             | "quillatndate"
+            | "atndate"
+            | "atnparent"
             | "quillversion"
             | "quillrow"
             | "quillpad"
@@ -2568,6 +2149,7 @@ pub(crate) const CP1252: [char; 32] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::numbered_paragraphs;
 
     #[test]
     fn many_character_styles_read_quickly() {
@@ -2858,6 +2440,100 @@ mod tests {
         assert!(by.date.starts_with("20"), "{}", by.date);
         assert_eq!(doc.main.paras[1].text, "•\tDot");
         assert_eq!(report.notes(), [notes::NUMBERING]);
+    }
+
+    const LIST_TABLE: &str = r"{\*\listtable{\list\listtemplateid-1\listhybrid{\listlevel\levelnfc0\levelnfcn0\leveljc0\leveljcn0\levelfollow0\levelstartat1{\leveltext\'02\'00.;}{\levelnumbers\'01;}\fi-360\li720\lin720 }{\listlevel\levelnfc4\levelnfcn4\leveljc0\leveljcn0\levelfollow0\levelstartat1{\leveltext\'04\'00.\'01);}{\levelnumbers\'01\'03;}\fi-360\li1440\lin1440 }{\listname ;}\listid7}{\list\listtemplateid-1\listsimple1{\listlevel\levelnfc23\levelnfcn23\leveljc0\leveljcn0\levelfollow1\levelstartat1{\leveltext\'01\u8226 ?;}{\levelnumbers;}\f1 \fi-360\li720\lin720 }{\listname ;}\listid9}}{\*\listoverridetable{\listoverride\listid7\listoverridecount0\ls1}{\listoverride\listid7\listoverridecount1{\lfolevel\listoverridestartat\levelstartat5}\ls2}{\listoverride\listid9\listoverridecount0\ls3}}";
+
+    #[test]
+    fn word_s_lists_are_lists_and_its_numbers_as_text_go() {
+        // Word writes each number as text before the paragraph's own
+        // \pard; a list Quill keeps takes it out again.
+        let rtf = format!(
+            r"{{\rtf1{{\fonttbl{{\f0 Times;}}{{\f1\fcharset2 Symbol;}}}}{LIST_TABLE}{{\listtext\pard\plain 1.\tab}}\pard\fi-360\li720\ls1\ilvl0 One\par{{\listtext\pard\plain 1.a)\tab}}\pard\ls1\ilvl1 Inner\par{{\listtext\pard\plain 2.\tab}}\pard\ls1 Two\par{{\listtext\pard\plain 5.\tab}}\pard\ls2 Restarted\par{{\listtext\pard\plain \'b7 }}\pard\ls3 Dot\par\pard Plain\par}}"
+        );
+        let (doc, report) = read_reported(rtf.as_bytes()).unwrap();
+        assert_eq!(
+            numbered_paragraphs(&doc),
+            [
+                "1.|One",
+                "1.a)|Inner",
+                "2.|Two",
+                "5.|Restarted",
+                "\u{2022}|Dot",
+                "Plain"
+            ]
+        );
+        assert!(report.notes().is_empty(), "{:?}", report.notes());
+        let p = &doc.main.paras;
+        assert_eq!(
+            (p[1].pap.left, p[1].pap.first),
+            (0, 0),
+            "no indent of its own"
+        );
+        let levels = doc.styles.numbering.levels(3).unwrap();
+        assert_eq!(levels[0].suffix, quill_core::numbering::LevelSuffix::Space);
+        assert_eq!(levels[1].format, "none", "a simple list has one level");
+        assert_eq!(
+            doc.styles.numbering.definitions[1].kind,
+            quill_core::numbering::ListKind::SingleLevel
+        );
+    }
+
+    #[test]
+    fn libreoffice_s_number_text_after_the_paragraph_s_list_keeps_the_list() {
+        // LibreOffice writes \listtext after the paragraph's \ls, with a
+        // \pard inside it.
+        let rtf = format!(
+            r"{{\rtf1{LIST_TABLE}\pard\plain \s0\li720\lin720{{\listtext\pard\plain  1.\tab}}\ilvl0\ls1 \fi-360\li720\lin720 One\par}}"
+        );
+        let doc = read(rtf.as_bytes()).unwrap();
+        assert_eq!(numbered_paragraphs(&doc), ["1.|One"]);
+    }
+
+    #[test]
+    fn a_list_the_file_lacks_keeps_its_number_as_text() {
+        let (doc, report) =
+            read_reported(br"{\rtf1{\listtext\pard\plain 3.\tab}\pard\ls4 Three\par}").unwrap();
+        assert_eq!(numbered_paragraphs(&doc), ["3.\tThree"]);
+        assert!(doc.main.paras[0].pap.list.is_none());
+        assert_eq!(report.notes(), [notes::NUMBERING]);
+    }
+
+    #[test]
+    fn lists_save_as_rtf_lists_and_come_back_the_same() {
+        let mut doc = Document::new();
+        let normal = doc.styles.get(0).clone();
+        doc.main.paras = ["One", "Inner", "Two", "Dot", "Again"]
+            .iter()
+            .map(|t| Paragraph::with_text(t, normal.chp, normal.pap.clone()))
+            .collect();
+        let main = quill_core::StoryId::Main;
+        doc.toggle_list(main, 0, 2, false);
+        doc.change_list_level(main, 1, 1, true);
+        doc.toggle_list(main, 3, 3, true);
+        doc.toggle_list(main, 4, 4, false);
+        doc.restart_numbering(main, 4, Some(7));
+        let before = numbered_paragraphs(&doc);
+        assert_eq!(
+            before,
+            ["1.|One", "a.|Inner", "2.|Two", "\u{2022}|Dot", "7.|Again"]
+        );
+        let rtf = crate::rtf::write(&doc);
+        let text = String::from_utf8_lossy(&rtf);
+        // Programs without lists see the numbers as text.
+        assert!(text.contains(r"{\listtext\pard\plain"), "{text}");
+        let (back, report) = read_reported(&rtf).unwrap();
+        assert!(report.notes().is_empty(), "{:?}", report.notes());
+        assert_eq!(numbered_paragraphs(&back), before);
+        let style = |d: &Document, i: usize| d.styles.get(d.main.paras[i].pap.style).name.clone();
+        assert_eq!(style(&back, 0), "List Paragraph");
+        for i in 0..5 {
+            let (a, b) = (&doc.main.paras[i].pap, &back.main.paras[i].pap);
+            assert_eq!((a.left, a.first), (b.left, b.first), "paragraph {i}");
+        }
+        // And again, unchanged.
+        let again = read(&crate::rtf::write(&back)).unwrap();
+        assert_eq!(numbered_paragraphs(&again), before);
     }
 
     #[test]

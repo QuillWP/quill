@@ -396,6 +396,47 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Fill a polygon given by its corners in points, anti-aliased.
+    pub fn polygon(&mut self, corners: &[(f32, f32)], color: u32) {
+        if corners.len() < 3 {
+            return;
+        }
+        let color = self.ink(color);
+        let s = self.scale;
+        let fold = |f: fn(f32, f32) -> f32, pick: fn(&(f32, f32)) -> f32| {
+            corners.iter().map(pick).fold(pick(&corners[0]), f) * s
+        };
+        let (left, top) = (
+            fold(f32::min, |p| p.0).floor(),
+            fold(f32::min, |p| p.1).floor(),
+        );
+        let width = (fold(f32::max, |p| p.0) - left).ceil() as usize + 1;
+        let height = (fold(f32::max, |p| p.1) - top).ceil() as usize + 1;
+        let mut r = ab_glyph_rasterizer::Rasterizer::new(width, height);
+        let at = |p: (f32, f32)| ab_glyph_rasterizer::point(p.0 * s - left, p.1 * s - top);
+        for (i, &p) in corners.iter().enumerate() {
+            r.draw_line(at(p), at(corners[(i + 1) % corners.len()]));
+        }
+        let (fr, fg, fb) = ((color >> 16) & 255, (color >> 8) & 255, color & 255);
+        let (ox, oy) = (left as i32, top as i32);
+        r.for_each_pixel_2d(|x, y, a| {
+            let (x, y) = (ox + x as i32, oy + y as i32);
+            let a = (a.min(1.0) * 255.0) as u32;
+            if a == 0
+                || x < self.clip.x0
+                || x >= self.clip.x1
+                || y < self.clip.y0
+                || y >= self.clip.y1
+            {
+                return;
+            }
+            let d = &mut self.buf[(y * self.width + x) as usize];
+            let (br, bg, bb) = ((*d >> 16) & 255, (*d >> 8) & 255, *d & 255);
+            let mix = |f: u32, b: u32| (b * (255 - a) + f * a + 127) / 255;
+            *d = (mix(fr, br) << 16) | (mix(fg, bg) << 8) | mix(fb, bb);
+        });
+    }
+
     /// Blend a glyph mask with its origin at device pixel (`ox`, `oy`).
     pub fn mask(&mut self, m: &Mask, ox: i32, oy: i32, color: u32) {
         let color = self.ink(color);
@@ -585,16 +626,17 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw one glyph with its pen at (`x`, `baseline`) in points.
-    #[allow(clippy::too_many_arguments)]
     pub fn glyph(
         &mut self,
         fonts: &Fonts,
         cache: &mut GlyphCache,
-        face: FaceKey,
-        id: quill_layout::GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
         if let Some(g) = crate::color_glyph::get(fonts, face, id, size * self.scale) {
@@ -705,6 +747,17 @@ pub fn round_rect(s: &mut dyn Surface, r: Rect, rad: f32, color: u32) {
     }
 }
 
+/// One glyph to draw: which glyph of which face, at what size, with its
+/// pen at (`x`, `baseline`) in points.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedGlyph {
+    pub face: FaceKey,
+    pub id: quill_layout::GlyphId,
+    pub size: f32,
+    pub x: f32,
+    pub baseline: f32,
+}
+
 /// Something the page-drawing code can draw on: the window's canvas, or a
 /// page of a PDF. Coordinates are in points.
 pub trait Surface {
@@ -715,34 +768,35 @@ pub trait Surface {
     fn pixel(&self) -> f32 {
         self.hair()
     }
-    #[allow(clippy::too_many_arguments)]
-    fn glyph(
-        &mut self,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        face: FaceKey,
-        id: quill_layout::GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
-        color: u32,
-    );
+    fn glyph(&mut self, fonts: &Fonts, cache: &mut GlyphCache, glyph: PlacedGlyph, color: u32);
     /// A glyph drawn only for its look, like the offset copies that make
     /// outline and shadow styles: in a PDF it is a shape, not text, so the
     /// character is not found or copied twice.
-    #[allow(clippy::too_many_arguments)]
     fn glyph_art(
         &mut self,
         fonts: &Fonts,
         cache: &mut GlyphCache,
-        face: FaceKey,
-        id: quill_layout::GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
-        self.glyph(fonts, cache, face, id, size, x, baseline, color);
+        self.glyph(
+            fonts,
+            cache,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline,
+            },
+            color,
+        );
     }
     /// The original characters represented by the following drawn glyph.
     fn begin_actual_text(&mut self, _text: &str) {}
@@ -811,14 +865,28 @@ impl Surface for Canvas<'_> {
         &mut self,
         fonts: &Fonts,
         cache: &mut GlyphCache,
-        face: FaceKey,
-        id: quill_layout::GlyphId,
-        size: f32,
-        x: f32,
-        baseline: f32,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline,
+        }: PlacedGlyph,
         color: u32,
     ) {
-        Canvas::glyph(self, fonts, cache, face, id, size, x, baseline, color)
+        Canvas::glyph(
+            self,
+            fonts,
+            cache,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline,
+            },
+            color,
+        )
     }
 
     fn push_clip(&mut self, r: Rect) {
@@ -876,6 +944,35 @@ pub fn crop_fractions(pic: &quill_core::Picture) -> [f32; 4] {
     ]
 }
 
+/// The font of an interface label: family, size in points, weight and slant.
+#[derive(Clone, Copy, Debug)]
+pub struct LabelFont<'a> {
+    pub family: &'a str,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl<'a> LabelFont<'a> {
+    /// An upright label font, bold or not.
+    pub fn new(family: &'a str, size: f32, bold: bool) -> Self {
+        LabelFont {
+            family,
+            size,
+            bold,
+            italic: false,
+        }
+    }
+
+    /// The same font in italic.
+    pub fn italic(self) -> Self {
+        LabelFont {
+            italic: true,
+            ..self
+        }
+    }
+}
+
 /// Simple single-line text for interface labels.
 pub struct Label<'f> {
     pub fonts: &'f mut Fonts,
@@ -894,46 +991,16 @@ impl Label<'_> {
         w
     }
 
-    /// Draw `text` with its baseline at `y`. Returns the width.
-    #[allow(clippy::too_many_arguments)]
+    /// Draw `text` in `font` with its baseline at `y`. Returns the width.
     pub fn draw(
         &mut self,
         canvas: &mut Canvas,
-        font: &str,
-        size: f32,
-        bold: bool,
-        x: f32,
-        y: f32,
-        text: &str,
-        color: u32,
-    ) -> f32 {
-        self.draw_face(canvas, font, size, bold, false, x, y, text, color)
-    }
-
-    /// Like `draw`, in italic.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_italic(
-        &mut self,
-        canvas: &mut Canvas,
-        font: &str,
-        size: f32,
-        bold: bool,
-        x: f32,
-        y: f32,
-        text: &str,
-        color: u32,
-    ) -> f32 {
-        self.draw_face(canvas, font, size, bold, true, x, y, text, color)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_face(
-        &mut self,
-        canvas: &mut Canvas,
-        font: &str,
-        size: f32,
-        bold: bool,
-        italic: bool,
+        LabelFont {
+            family: font,
+            size,
+            bold,
+            italic,
+        }: LabelFont,
         x: f32,
         y: f32,
         text: &str,
@@ -943,7 +1010,18 @@ impl Label<'_> {
         let mut pen = x;
         for c in text.chars() {
             let (f, g) = self.fonts.glyph(face, c);
-            canvas.glyph(self.fonts, self.cache, f, g, size, pen, y, color);
+            canvas.glyph(
+                self.fonts,
+                self.cache,
+                PlacedGlyph {
+                    face: f,
+                    id: g,
+                    size,
+                    x: pen,
+                    baseline: y,
+                },
+                color,
+            );
             pen += self.fonts.advance(f, g, size);
         }
         pen - x

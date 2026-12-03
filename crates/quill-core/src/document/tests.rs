@@ -1,5 +1,10 @@
+use super::history::Step;
 use super::*;
-use crate::props::Align;
+use crate::document::history::Record;
+use crate::para::chars;
+use crate::picture::Picture;
+use crate::props::{Align, CharProps, ParaProps};
+use crate::story::{Position, Selection};
 
 const MAIN: StoryId = StoryId::Main;
 
@@ -185,6 +190,7 @@ fn undo_memory_budget_never_discards_the_newest_twenty_five_actions() {
                 section: None,
                 props: None,
                 summary: None,
+                refs: None,
                 hf_section: 0,
             }],
             before: Selection::default(),
@@ -219,6 +225,7 @@ fn one_action_larger_than_the_budget_is_still_undoable() {
             section: None,
             props: None,
             summary: None,
+            refs: None,
             hf_section: 0,
         }],
         before: Selection::default(),
@@ -802,7 +809,7 @@ fn deleting_a_style_keeps_list_items_going_back_to_the_right_style() {
     d.begin("Bullet", Selection::default());
     crate::tools::bullet(&mut d, MAIN, 0, 2);
     d.commit(Selection::default());
-    let item = d.styles.find("List Item").unwrap();
+    let item = d.styles.find("List Paragraph").unwrap();
     let backs: Vec<_> = d.main.paras.iter().map(|p| p.pap.list_back).collect();
     assert_eq!(backs, [a, c, b]);
     assert!(d.main.paras.iter().all(|p| p.pap.style == item));
@@ -1192,4 +1199,53 @@ fn changing_stored_header_stories_reaches_every_section_even_a_shared_set() {
     assert_eq!(doc.headers[0].paras[0].text, "x");
     assert_eq!(marked(&doc, 1), "x");
     assert_eq!(marked(&doc, 2), "x");
+}
+
+#[test]
+fn a_failed_import_cannot_reclaim_metadata_shared_with_another_document() {
+    use crate::link::{self, Link};
+    use crate::revision::{self, Revision, Stamp};
+
+    fn document(url: &str, author: &str) -> Document {
+        let mut doc = crate::text::from_plain_text("Kept deleted");
+        let link = link::intern(Link::new(url));
+        let deleted = revision::intern(Revision {
+            deleted: Some(Stamp::new(author, "2026-12-02T10:00:00Z")),
+            ..Revision::default()
+        });
+        doc.format_chars(MAIN, p(0, 0), p(0, 4), |c| c.link = link);
+        doc.format_chars(MAIN, p(0, 4), p(0, 12), |c| c.rev = deleted);
+        doc
+    }
+
+    let old = document("https://old.example/", "Earlier reviewer");
+    let links = link::mark();
+    let revisions = revision::mark();
+    let rejected = document("https://shared.example/", "Shared reviewer");
+    let live = std::thread::spawn(|| document("https://shared.example/", "Shared reviewer"))
+        .join()
+        .unwrap();
+    assert_eq!(rejected.main, live.main);
+    drop(rejected);
+
+    assert!(!link::rollback(links));
+    assert!(!revision::rollback(revisions));
+    for (doc, url, author) in [
+        (&old, "https://old.example/", "Earlier reviewer"),
+        (&live, "https://shared.example/", "Shared reviewer"),
+    ] {
+        let para = &doc.main.paras[0];
+        assert_eq!(link::url(para.chp_at(1).link), url);
+        let revision = revision::get(para.chp_at(5).rev).unwrap();
+        assert_eq!(revision.deleted.as_ref().unwrap().author, author);
+    }
+
+    let copied = live.copy(MAIN, p(0, 0), p(0, 12));
+    let mut destination = Document::new();
+    destination.insert_fragment(MAIN, p(0, 0), &copied);
+    assert_eq!(destination.main.paras[0].text, "Kept");
+    assert_eq!(
+        link::url(destination.main.paras[0].chp_at(1).link),
+        "https://shared.example/"
+    );
 }

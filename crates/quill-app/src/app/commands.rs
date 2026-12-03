@@ -1,6 +1,22 @@
 //! Native menu construction and command dispatch for the application shell.
 
-use super::*;
+#[cfg(not(target_os = "macos"))]
+use super::Env;
+#[cfg(windows)]
+use super::WinState;
+use super::{App, about, licenses};
+#[cfg(target_os = "macos")]
+use super::{UserEvent, preferences};
+use crate::app_menus;
+use crate::app_menus::Action;
+#[cfg(target_os = "macos")]
+use crate::app_menus::MenuContext;
+use crate::commands::{Cmd, Mods};
+use crate::docview::{Clipboard, DialogId, Effect};
+use crate::menu::Menu;
+use winit::event_loop::ActiveEventLoop;
+#[cfg(windows)]
+use winit::window::WindowId;
 
 impl App {
     /// The menus as they should look now, for the window in front.
@@ -18,21 +34,23 @@ impl App {
             Some(i) => self.window_list(self.windows[i].0),
             None => Vec::new(),
         };
-        let (view, formatting, paragraph, ruler, full_screen) = match front {
+        let (view, main, formatting, paragraph, ruler, full_screen) = match front {
             Some(i) => {
                 let st = &self.windows[i].1.st;
                 (
                     &st.view,
-                    st.show_formatting_toolbar,
-                    st.show_paragraph_toolbar,
-                    st.show_ruler,
-                    st.full_screen,
+                    st.main_view(),
+                    st.toolbar.show_formatting,
+                    st.toolbar.show_paragraph,
+                    st.toolbar.show_ruler,
+                    st.native.full_screen,
                 )
             }
-            None => (&self.blank, true, true, true, false),
+            None => (&self.blank, &self.blank, true, true, true, false),
         };
         let cx = MenuContext {
             view,
+            main,
             font_families: &self.font_families,
             show_formatting_toolbar: formatting,
             show_paragraph_toolbar: paragraph,
@@ -68,6 +86,8 @@ impl App {
                     .sync_menus(&menus, &actions, w.st.modal_dialog_open());
             }
         }
+        #[cfg(windows)]
+        self.sync_windows_menus();
         #[cfg(target_os = "macos")]
         {
             self.ensure_fonts();
@@ -87,6 +107,40 @@ impl App {
                             let _ = proxy.send_event(UserEvent::Menu(id.0));
                         });
                 }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn windows_menus(&self, id: WindowId, st: &WinState) -> (Vec<Menu>, Vec<Action>) {
+        let list = self.window_list(id);
+        let env = Env {
+            font_names: &self.font_names,
+            font_families: &self.font_families,
+            recent: &self.recent,
+            windows: &list,
+        };
+        app_menus::build(&st.context(&env))
+    }
+
+    #[cfg(windows)]
+    fn sync_windows_menus(&mut self) {
+        self.ensure_fonts();
+        for i in 0..self.windows.len() {
+            let (id, w) = &self.windows[i];
+            if w.native_menu.is_none() {
+                continue;
+            }
+            let (menus, actions) = self.windows_menus(*id, &w.st);
+            let blocked = w.st.modal_dialog_open();
+            let w = &mut self.windows[i].1;
+            if let Some(menu) = &mut w.native_menu
+                && let Err(error) = menu.sync(menus, actions, blocked)
+            {
+                eprintln!("quill: cannot update Windows menu: {error}");
+                w.native_menu = None;
+                w.st.native.own_menu_bar = true;
+                w.window.request_redraw();
             }
         }
     }
@@ -116,7 +170,7 @@ impl App {
     }
 
     /// Do what a menu item chose, for the window in front.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) fn menu_action(&mut self, el: &ActiveEventLoop, action: Action) {
         // While a text field in a dialog is being edited (Find, Replace and
         // the like), Cut, Copy, Paste, Select All, Undo and Redo are the field's.
@@ -201,7 +255,7 @@ impl App {
                 }
             }
             (Action::Cmd(Cmd::New), None) => {
-                self.new_window(el, crate::settings::get().new_document(), None)
+                self.new_window(el, crate::settings::get().new_document(), None);
             }
             (Action::Cmd(Cmd::Open), None) => self.open_dialog(el, None),
             (Action::Cmd(Cmd::Quit), None) => {
@@ -225,7 +279,7 @@ impl App {
                         .windows
                         .iter()
                         .enumerate()
-                        .find(|(k, (_, w))| *k != i && w.st.toolbar_edit.is_some())
+                        .find(|(k, (_, w))| *k != i && w.st.toolbar.edit.is_some())
                 {
                     other.1.window.focus_window();
                     other.1.window.request_redraw();

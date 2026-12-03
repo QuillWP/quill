@@ -1,6 +1,13 @@
 //! Keyboard commands, selection mutation, formatting, and ruler edits.
 
-use super::*;
+use super::clipboard::Clipboard;
+use super::{DocView, Effect, MAIN, Repeatable, SIZE_STEPS};
+use crate::commands::Cmd;
+use quill_core::para::{Mark, chars};
+use quill_core::props::{Align, CharProps, LineSpacing, ParaProps, Underline};
+use quill_core::{Position, Selection, table};
+
+mod exec;
 
 /// Plain user text that cannot smuggle Quill's object, field, note or
 /// annotation sentinels into an ordinary character run.
@@ -17,6 +24,7 @@ fn service_text(text: &str) -> String {
                         | chars::FIELD_DATE
                         | chars::FIELD_TIME
                         | chars::FOOTNOTE
+                        | chars::CITATION
                         | chars::ANNOTATION
                 )
         })
@@ -40,10 +48,11 @@ impl DocView {
         let at = self.delete_selection();
         if let Some(h) = heading {
             self.doc.apply_style(MAIN, 0, 0, h);
-            self.typing_chp = None;
+            self.editing.typing_chp = None;
         }
-        self.outline_start = false;
+        self.outline_state.outline_start = false;
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let text = if crate::settings::with(|s| s.smart_quotes) {
@@ -55,15 +64,15 @@ impl DocView {
             text
         };
         let end = self.doc.insert_text(MAIN, at, &text, chp);
-        self.caret_formats.clear();
+        self.editing.caret_formats.clear();
         self.finish_edit(Selection::caret(end));
         if text == " " {
             self.auto_link(at);
             self.auto_list(at);
         }
-        match &mut self.repeat {
+        match &mut self.editing.repeat {
             Some(Repeatable::Text(t)) => t.push_str(&text),
-            _ => self.repeat = Some(Repeatable::Text(text)),
+            _ => self.editing.repeat = Some(Repeatable::Text(text)),
         }
     }
 
@@ -110,7 +119,7 @@ impl DocView {
             id,
             color,
         );
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         self.finish_edit(sel);
     }
 
@@ -274,8 +283,8 @@ impl DocView {
         if let Some((a, b)) = target {
             let len = self.doc.main.paras[b].len();
             self.sel = Selection::new(Position::new(a, 0), Position::new(b, len));
-            self.goal_x = None;
-            self.typing_chp = None;
+            self.editing.goal_x = None;
+            self.editing.typing_chp = None;
             self.doc.break_typing();
             self.reset_blink();
         }
@@ -288,7 +297,7 @@ impl DocView {
         self.sel = sel;
         self.doc.commit(sel);
         self.upstream = false;
-        self.goal_x = None;
+        self.editing.goal_x = None;
         self.reset_blink();
     }
 
@@ -366,7 +375,7 @@ impl DocView {
         } else {
             Selection::caret(pos)
         };
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         self.doc.break_typing();
         self.status = None;
         self.reset_blink();
@@ -375,17 +384,17 @@ impl DocView {
     pub(super) fn line_move(&mut self, down: bool, extend: bool) {
         let pos = self.sel.focus;
         let (x, _, _) = self.caret_geometry(pos, self.upstream);
-        let goal = *self.goal_x.get_or_insert(x);
+        let goal = *self.editing.goal_x.get_or_insert(x);
         let p = pos.para;
         let l = self.layout(p);
         let li = l.line_of(pos.offset, self.upstream);
         let cell =
             table::row_at(&self.doc.main.paras, p).and_then(|r| r.cell_of(p).map(|k| r.cells[k]));
         let (new, up) = if down && li + 1 < l.lines.len() {
-            let (o, up) = l.hit(li + 1, goal - self.xs[p]);
+            let (o, up) = l.hit(li + 1, goal - self.layout_cache.xs[p]);
             (Position::new(p, o), up)
         } else if !down && li > 0 {
-            let (o, up) = l.hit(li - 1, goal - self.xs[p]);
+            let (o, up) = l.hit(li - 1, goal - self.layout_cache.xs[p]);
             (Position::new(p, o), up)
         } else if let Some((a, b)) = cell.filter(|&(a, b)| if down { p < b } else { p > a }) {
             // Another paragraph in the same cell.
@@ -393,18 +402,19 @@ impl DocView {
             let q = if down { p + 1 } else { p - 1 };
             let ql = self.layout(q);
             let line = if down { 0 } else { ql.lines.len() - 1 };
-            let (o, up) = ql.hit(line, goal - self.xs[q]);
+            let (o, up) = ql.hit(line, goal - self.layout_cache.xs[q]);
             (Position::new(q, o), up)
         } else {
             // Across to the next block down the column, under the same x:
             // in a table that is the row above or below.
-            let block = self.block_at(self.tops[p]);
-            let b = &self.blocks[block];
+            let block = self.block_at(self.layout_cache.tops[p]);
+            let b = &self.layout_cache.blocks[block];
             let y = if down {
                 let below = b.top + b.height + 0.5;
                 // A section guide can leave a gap before the next block.
                 // Hit that block instead of landing back in this one.
-                self.blocks
+                self.layout_cache
+                    .blocks
                     .get(block + 1)
                     .map_or(below, |next| below.max(next.top))
             } else {
@@ -412,16 +422,16 @@ impl DocView {
             };
             if y < 0.0 {
                 (Position::new(0, 0), false)
-            } else if y >= self.tops[self.layouts.len()] {
+            } else if y >= self.layout_cache.tops[self.layout_cache.layouts.len()] {
                 (self.doc.main.end(), false)
             } else {
                 self.hit_doc(goal, y)
             }
         };
-        let keep = self.goal_x;
+        let keep = self.editing.goal_x;
         self.set_caret(new, extend);
         self.upstream = up;
-        self.goal_x = keep;
+        self.editing.goal_x = keep;
     }
 
     pub(super) fn line_edge(&mut self, end: bool, extend: bool) {
@@ -469,616 +479,6 @@ impl DocView {
         effect
     }
 
-    fn exec_inner(&mut self, cmd: Cmd, extend: bool, clip: &mut Clipboard) -> Effect {
-        use Cmd::*;
-        let story = &self.doc.main;
-        let focus = self.sel.focus;
-        let collapse_to =
-            |sel: Selection, forward: bool| if forward { sel.end() } else { sel.start() };
-        match cmd {
-            New => return Effect::NewWindow,
-            Open => return Effect::Open,
-            Close => return Effect::Close,
-            Save => return Effect::Save,
-            SaveAs => return Effect::SaveAs,
-            SummaryInfo => return Effect::Dialog(DialogId::SummaryInfo),
-            CharacterDialog => return Effect::Dialog(DialogId::Character),
-            ParagraphDialog => return Effect::Dialog(DialogId::Paragraph),
-            SectionDialog => return Effect::Dialog(DialogId::Section),
-            PrintPreview => return Effect::NativePreview,
-            Print => return Effect::Print,
-            SavePdf => return Effect::SavePdf,
-            PageSetup => return Effect::Dialog(DialogId::PageSetup),
-            DocumentDialog => return Effect::Dialog(DialogId::Document),
-            BorderDialog => return Effect::Dialog(DialogId::Border),
-            BorderCells => return Effect::Dialog(DialogId::BorderCells),
-            InsertTable => return Effect::Dialog(DialogId::InsertTable),
-            TableCells => return Effect::Dialog(DialogId::TableCells),
-            TableLayout => return Effect::Dialog(DialogId::TableLayout),
-            SelectTable => self.select_table(),
-            ZoomIn => return Effect::Zoom(1),
-            LookUp => return Effect::LookUp,
-            ZoomOut => return Effect::Zoom(-1),
-            Zoom100 => return Effect::Zoom(0),
-            InsertRowAbove => crate::table_dialogs::insert_rows(self, false),
-            InsertRowBelow => crate::table_dialogs::insert_rows(self, true),
-            InsertColumnLeft => crate::table_dialogs::insert_columns(self, false),
-            InsertColumnRight => crate::table_dialogs::insert_columns(self, true),
-            InsertCellBefore => crate::table_dialogs::change_cells(self, "insert", "cells"),
-            InsertCellAfter => crate::table_dialogs::change_cells(self, "after", "cells"),
-            DeleteRows => crate::table_dialogs::change_cells(self, "delete", "row"),
-            DeleteColumns => crate::table_dialogs::change_cells(self, "delete", "column"),
-            DeleteCells => crate::table_dialogs::change_cells(self, "delete", "cells"),
-            MergeCells => crate::table_dialogs::change_cells(self, "merge", "cells"),
-            SplitCell => crate::table_dialogs::change_cells(self, "split", "cells"),
-            ConvertToTable => crate::table_dialogs::convert_command(self),
-            UpdateToc => self.update_toc(),
-            MakeTocEditable => self.make_toc_editable(),
-            StyleDialog => return Effect::Dialog(DialogId::Style),
-            CharacterStylesDialog => return Effect::Dialog(DialogId::CharacterStyles),
-            FontSizeDialog => return Effect::Dialog(DialogId::FontSize),
-            Preferences => return Effect::Dialog(DialogId::Preferences),
-            DefaultFont => return Effect::Dialog(DialogId::DefaultFont),
-            Find => return Effect::Dialog(DialogId::Find),
-            Replace => return Effect::Dialog(DialogId::Replace),
-            GoTo => return Effect::Dialog(DialogId::GoTo),
-            Grep => return Effect::Dialog(DialogId::Grep),
-            RegexSearch => return Effect::Dialog(DialogId::RegexSearch),
-            Sed => return Effect::Dialog(DialogId::Sed),
-            WordCount => return Effect::Dialog(DialogId::WordCount),
-            ChangeCase if !self.sel.is_empty() => return Effect::Dialog(DialogId::ChangeCase),
-            Renumber => return Effect::Dialog(DialogId::Renumber),
-            ShowClipboard => return Effect::Dialog(DialogId::ShowClipboard),
-            FindAgain => return Effect::FindAgain,
-            SplitWindow => return Effect::Split,
-            InsertFootnote => return Effect::Dialog(DialogId::Footnote),
-            Hyperlink => return Effect::Dialog(DialogId::Hyperlink),
-            PictureProperties if self.selected_picture().is_some() => {
-                return Effect::Dialog(DialogId::Picture);
-            }
-            PictureMetadata if self.selected_picture().is_some() => {
-                return Effect::Dialog(DialogId::PictureMetadata);
-            }
-            PictureProperties | PictureMetadata => {}
-            CropInPlace => self.crop_in_place(true),
-            ResizeInPlace => self.crop_in_place(false),
-            ReplaceFonts => return Effect::ReplaceFonts,
-            RemoveHyperlink => self.remove_links(),
-            Spelling => return Effect::Dialog(DialogId::Spelling),
-            PrintMerge => return Effect::Dialog(DialogId::PrintMerge),
-            PrintMergeHelper => {
-                return if quill_core::merge::data_instruction(&self.doc).is_some() {
-                    Effect::Dialog(DialogId::MergeHelper)
-                } else {
-                    Effect::ChooseMergeData
-                };
-            }
-            Hyphenation => return Effect::Dialog(DialogId::Hyphenation),
-            Thesaurus => return Effect::Dialog(DialogId::Thesaurus),
-            // Contents are a section of their own, which can't go inside a
-            // table cell. Ones already made are replaced where they are.
-            InsertToc
-                if self.doc.existing_toc().is_none()
-                    && self.doc.main.paras[focus.para].pap.in_table =>
-            {
-                self.status = Some("A table of contents can't go inside a table.".into());
-            }
-            InsertToc => return Effect::Dialog(DialogId::Toc),
-            InsertIndex => return Effect::Dialog(DialogId::Index),
-            IndexEntry => self.insert_entry('i'),
-            TocEntry => self.insert_entry('c'),
-            ViewFootnotes => return Effect::Pane(StoryId::Notes),
-            InsertAnnotation => {
-                let id = self.insert_annotation();
-                return Effect::OpenNote(StoryId::Annotations, id);
-            }
-            ReplyToAnnotation => return Effect::ReplyToAnnotation,
-            ResolveAnnotation => return Effect::ResolveAnnotation,
-            DeleteAnnotation => return Effect::DeleteAnnotation,
-            ViewAnnotations => {
-                return match self.next_annotation() {
-                    Some(id) => Effect::OpenNote(StoryId::Annotations, id),
-                    None => Effect::Pane(StoryId::Annotations),
-                };
-            }
-            NewWindow => return Effect::Mirror,
-            InsertPicture => return Effect::InsertPicture,
-            FrameDialog => return Effect::Dialog(DialogId::Frame),
-            DropCap => return Effect::Dialog(DialogId::DropCap),
-            InsertFrame => {
-                // Frame the selected paragraphs where they are, and show
-                // them placed.
-                self.format_paras("Insert Frame", |p| {
-                    if p.frame.is_none() && !p.in_table {
-                        p.frame = Some(quill_core::Frame::default());
-                    }
-                });
-                self.page_view = true;
-            }
-            GoBack => self.go_back(),
-            InsertDate => {
-                let t = crate::clock::now().date_normal();
-                self.type_text_raw(&t);
-            }
-            InsertTime => {
-                let t = crate::clock::now().time();
-                self.type_text_raw(&t);
-            }
-            Bullet => self.bullet(),
-            NumberedList => self.numbered_list(),
-            ListToNumbered => self.convert_list_here(true),
-            ListToBulleted => self.convert_list_here(false),
-            Uppercase => self.change_case(quill_core::tools::Case::Upper),
-            Lowercase => self.change_case(quill_core::tools::Case::Lower),
-            TitleCase => self.change_case(quill_core::tools::Case::Title),
-            SentenceCase => self.change_case(quill_core::tools::Case::Sentence),
-            ToggleCase => self.change_case(quill_core::tools::Case::Toggle),
-            CycleCase => self.cycle_case(),
-            Sort | SortDescending => self.sort(cmd == SortDescending),
-            Calculate => self.calculate(clip),
-            RepaginateNow => self.invalidate_layout(),
-            Quit => return Effect::Quit,
-
-            Left if !extend && !self.sel.is_empty() => self.set_caret(
-                self.revision_edge(collapse_to(self.sel, false), true),
-                false,
-            ),
-            Right if !extend && !self.sel.is_empty() => {
-                self.set_caret(self.revision_edge(collapse_to(self.sel, true), true), false)
-            }
-            Left => self.move_character(false, extend),
-            Right => self.move_character(true, extend),
-            WordLeft => self.set_caret(story.prev_word(focus), extend),
-            WordRight => self.set_caret(story.next_word(focus), extend),
-            ParaUp => self.set_caret(story.prev_paragraph(focus), extend),
-            ParaDown => self.set_caret(story.next_paragraph(focus), extend),
-            DocStart => self.set_caret(story.start(), extend),
-            DocEnd => self.set_caret(story.end(), extend),
-            Up => self.line_move(false, extend),
-            Down => self.line_move(true, extend),
-            LineStart => self.line_edge(false, extend),
-            LineEnd => self.line_edge(true, extend),
-            PageUp | PageDown => {
-                let page = (self.area.h - 24.0).max(24.0);
-                let dy = if cmd == PageUp { -page } else { page };
-                let (x, y, _) = self.caret_geometry(focus, self.upstream);
-                let (wx, wy) = self.to_window(x, y);
-                self.scroll_by(dy);
-                let (pos, up) = self.hit(wx, (wy + dy).max(self.area.y));
-                self.set_caret(pos, extend);
-                self.upstream = up;
-                return Effect::None;
-            }
-
-            SelectAll => {
-                self.sel = Selection::new(story.start(), story.end());
-                self.reset_blink();
-            }
-            Backspace | DeleteForward if self.on_list_mark(cmd == Backspace) => {
-                self.end_list_here();
-            }
-            Backspace | DeleteForward | DeletePrevWord | DeleteNextWord => {
-                let (mut s, mut e) = self.sel.range();
-                let tracking = self.doc.props.track_changes;
-                if s == e {
-                    match cmd {
-                        Backspace => s = story.prev_char(s),
-                        DeletePrevWord => s = story.prev_word(s),
-                        DeleteForward => e = story.next_char(e),
-                        _ => e = story.next_word(e),
-                    }
-                    // Text deleted with Track Changes stays where it was,
-                    // struck through or hidden. Step over it while tracking
-                    // (it is deleted already) or while it is hidden (the
-                    // key would do nothing you can see), so the key reaches
-                    // text that is still there.
-                    let step_over = tracking || !self.show_changes;
-                    while step_over && cmd == Backspace && s != story.start() && self.deleted(s, e)
-                    {
-                        s = story.prev_char(s);
-                    }
-                    while step_over
-                        && cmd == DeleteForward
-                        && e != story.end()
-                        && self.deleted(s, e)
-                    {
-                        e = story.next_char(e);
-                    }
-                    // Without tracking, that one character goes for good
-                    // and the hidden deletion beside it stays as it was.
-                    if step_over && !tracking {
-                        match cmd {
-                            Backspace => e = story.next_char(s),
-                            DeleteForward => s = story.prev_char(e),
-                            _ => {}
-                        }
-                        if self.deleted(s, e) {
-                            return Effect::None;
-                        }
-                    }
-                }
-                // One key over a cell or table edge does nothing.
-                if s == e || (self.sel.is_empty() && self.crosses_table(s, e)) {
-                    return Effect::None;
-                }
-                self.doc.begin_typing(self.sel);
-                let forward = matches!(cmd, DeleteForward | DeleteNextWord);
-                let at = if tracking && forward && !self.crosses_table(s, e) {
-                    // The deleted text is still there: carry on after it.
-                    self.doc.delete_and_end(MAIN, s, e)
-                } else if self.sel.is_empty() {
-                    self.delete_range(s, e)
-                } else {
-                    self.delete_selection()
-                };
-                self.typing_chp = None;
-                self.finish_edit(Selection::caret(at));
-            }
-            NewParagraph if self.on_row_mark() => {}
-            // A table that begins the document has no line above it to put
-            // the insertion point on, so Return at the start of its first
-            // cell opens one, as it does in Word.
-            NewParagraph
-                if self.sel.is_empty()
-                    && self.sel.focus == Position::new(0, 0)
-                    && self.doc.main.paras[0].pap.in_table =>
-            {
-                self.doc.begin("New Paragraph", self.sel);
-                let normal = self.doc.styles.get(0);
-                let above = Fragment {
-                    paras: vec![Paragraph::new(normal.pap.clone(), normal.chp)],
-                    ends_with_mark: true,
-                    ..Fragment::default()
-                };
-                self.doc.insert_fragment(MAIN, Position::new(0, 0), &above);
-                self.typing_chp = None;
-                self.finish_edit(Selection::caret(Position::new(0, 0)));
-            }
-            NewParagraph if self.on_empty_list_item() => self.leave_list_item(),
-            NewParagraph if self.on_empty_quote() => self.leave_quote_here(),
-            NewParagraph => {
-                self.doc.begin_typing(self.sel);
-                let at = self.delete_selection();
-                let list_mark = self.list_mark_to_carry(at);
-                let style = self.doc.main.paras[at.para].pap.style;
-                let typing = self
-                    .typing_chp
-                    .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
-                let word_end = at;
-                let at = self.doc.split_paragraph_typing(MAIN, at, Some(typing));
-                // In Outline view a new paragraph after a heading is a
-                // heading of the same level.
-                if self.outline
-                    && self.doc.styles.heading_level(style).is_some()
-                    && self.doc.main.paras[at.para].pap.style != style
-                {
-                    self.doc.apply_style(MAIN, at.para, at.para, style);
-                }
-                let at = match list_mark {
-                    Some((mark, chp)) => self.doc.insert_text(MAIN, at, &mark, chp),
-                    None => at,
-                };
-                self.finish_edit(Selection::caret(at));
-                self.auto_link(word_end);
-            }
-            LineBreak => self.type_special(chars::LINE_BREAK),
-            // A break can't go inside a table cell: say so rather than
-            // do nothing, or break only the line.
-            PageBreak
-            | SectionBreak
-            | SectionBreakNextPage
-            | SectionBreakContinuous
-            | SectionBreakOddPage
-            | SectionBreakEvenPage
-                if self.doc.main.paras[focus.para].pap.in_table =>
-            {
-                self.status = Some(format!(
-                    "A {} can't go inside a table.",
-                    if cmd == PageBreak {
-                        "page break"
-                    } else {
-                        "section break"
-                    }
-                ));
-            }
-            PageBreak => {
-                // One step. At the end of a paragraph the break is followed
-                // by an empty line on the next page, as a line break is, so
-                // the insertion point lands on the new page and typing goes
-                // there.
-                self.doc.begin("Page Break", self.sel);
-                let at = self.delete_selection();
-                let chp = self
-                    .typing_chp
-                    .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
-                let end = self
-                    .doc
-                    .insert_text(MAIN, at, &chars::PAGE_BREAK.to_string(), chp);
-                self.finish_edit(Selection::caret(end));
-            }
-            ChangeBreakNextPage
-            | ChangeBreakContinuous
-            | ChangeBreakOddPage
-            | ChangeBreakEvenPage => {
-                use quill_core::SectionStart;
-                let start = match cmd {
-                    ChangeBreakNextPage => SectionStart::NewPage,
-                    ChangeBreakContinuous => SectionStart::NoBreak,
-                    ChangeBreakOddPage => SectionStart::OddPage,
-                    _ => SectionStart::EvenPage,
-                };
-                // The caret is in the section the break starts.
-                self.format_sections(|s| s.start = start);
-            }
-            SectionBreak
-            | SectionBreakNextPage
-            | SectionBreakContinuous
-            | SectionBreakOddPage
-            | SectionBreakEvenPage => {
-                use quill_core::SectionStart;
-                // The new section starts as the kind asked for; plain
-                // Section Break leaves it as the section before has it.
-                let start = match cmd {
-                    SectionBreakNextPage => Some(SectionStart::NewPage),
-                    SectionBreakContinuous => Some(SectionStart::NoBreak),
-                    SectionBreakOddPage => Some(SectionStart::OddPage),
-                    SectionBreakEvenPage => Some(SectionStart::EvenPage),
-                    _ => None,
-                };
-                self.doc.begin("Section Break", self.sel);
-                let at = self.delete_selection();
-                let at = self.doc.insert_section_break(at);
-                if let Some(start) = start {
-                    self.doc
-                        .format_sections(at.para, at.para, |s| s.start = start);
-                }
-                self.finish_edit(Selection::caret(at));
-            }
-            Tab | PrevCell if self.list_level_key(cmd == Tab) => {
-                self.change_list_level_here(cmd == Tab);
-            }
-            Tab | PrevCell if self.doc.main.paras[focus.para].pap.in_table => {
-                self.next_cell(cmd == PrevCell);
-            }
-            Tab | TabChar => self.type_special(chars::TAB),
-            PrevCell => {}
-            NonbreakingSpace => self.type_special(chars::NONBREAKING_SPACE),
-            OptionalHyphen => self.type_special(chars::OPTIONAL_HYPHEN),
-            NonbreakingHyphen => self.type_special(chars::NONBREAKING_HYPHEN),
-
-            Undo => {
-                // A format chosen at the insertion point, with nothing
-                // typed in it yet, is undone first.
-                if self.caret_format_pending()
-                    && let Some(before) = self.caret_formats.pop()
-                {
-                    self.typing_chp = before;
-                    return Effect::None;
-                }
-                self.caret_formats.clear();
-                if let Some(sel) = self.doc.undo() {
-                    self.sel = sel;
-                    self.typing_chp = None;
-                    self.reset_blink();
-                }
-            }
-            Redo => {
-                if let Some(sel) = self.doc.redo() {
-                    self.sel = sel;
-                    self.reset_blink();
-                }
-            }
-            Repeat => self.repeat_last(clip),
-            Cut | Copy => {
-                if self.sel.is_empty() {
-                    return Effect::None;
-                }
-                let (s, e) = self.sel.range();
-                let block = self
-                    .cell_block()
-                    .filter(|b| !b.whole_table(&self.doc.main.paras));
-                let frag = match &block {
-                    Some(b) => {
-                        let tw = self.column_twips(s.para);
-                        self.doc.copy_cells(MAIN, &b.rows, b.from, b.to, tw)
-                    }
-                    None => self.doc.copy(MAIN, s, e),
-                };
-                clip.put(&self.doc, frag);
-                if cmd == Cut {
-                    self.doc.begin("Cut", self.sel);
-                    let at = match &block {
-                        Some(b) => self.clear_cells(b),
-                        None => self.delete_range(s, e),
-                    };
-                    self.finish_edit(Selection::caret(at));
-                }
-            }
-            // Markdown source is plain text in one fixed-width font, so
-            // whatever is pasted goes in as text in that font. A Markdown
-            // file shown formatted takes text only too: its fonts come from
-            // Markdown, not from what was copied, so there are no missing
-            // fonts to ask about.
-            Paste if self.in_markdown_source() || self.is_markdown_file() => {
-                self.paste_as(crate::paste_special::Form::Unformatted, clip);
-            }
-            Paste => {
-                let Some(mut content) = clip.get() else {
-                    return Effect::None;
-                };
-                let font_here = {
-                    let (s, _) = self.sel.range();
-                    let chp = self.doc.main.paras[s.para].chp_at(s.offset);
-                    self.doc.font_name(chp.font).to_string()
-                };
-                // The person may ask to choose replacements: the text goes in
-                // with its font names, then Replace Missing Fonts opens.
-                let mut choose_fonts = false;
-                let mut warned: Vec<String> = Vec::new();
-                let dropped = match &mut content {
-                    Clip::Rich(rich) => {
-                        let private = rich.private_fonts();
-                        if !private.is_empty()
-                            && !crate::replace_fonts::confirm_private_paste(&private)
-                        {
-                            return Effect::None;
-                        }
-                        let Some(dropped) = rich.resolve_missing_fonts(
-                            &font_here,
-                            |name| name.starts_with('.') || crate::font_names::is_installed(name),
-                            |missing, font| {
-                                choose_fonts = crate::replace_fonts::confirm_paste(missing, font)?;
-                                warned = missing.to_vec();
-                                Some(false)
-                            },
-                        ) else {
-                            return Effect::None;
-                        };
-                        dropped
-                    }
-                    _ => Vec::new(),
-                };
-                if let Clip::Picture(bytes) = content {
-                    // Bytes that are not a picture Quill can read paste
-                    // nothing, and leave the selection alone.
-                    if let Some(pic) = quill_formats::images::picture(bytes) {
-                        self.insert_picture(pic);
-                    }
-                    return Effect::None;
-                }
-                if let Clip::Plain(text) = &content
-                    && !self.room_for(quill_core::limits::Size::of_text(text))
-                {
-                    return Effect::None;
-                }
-                self.doc.begin("Paste", self.sel);
-                if let Some(block) = self
-                    .cell_block()
-                    .filter(|b| !b.whole_table(&self.doc.main.paras))
-                {
-                    let at = self.paste_into_cells(&block, content);
-                    self.finish_edit(Selection::caret(at));
-                    self.undo_if_too_large("paste");
-                    self.note_dropped_fonts(&dropped, &font_here);
-                    self.pasted_missing = warned;
-                    return if choose_fonts {
-                        Effect::ReplaceFonts
-                    } else {
-                        Effect::None
-                    };
-                }
-                let at = self.delete_selection();
-                let end = match content {
-                    Clip::Rich(rich) => {
-                        let fragment = rich.prepare(&mut self.doc);
-                        self.doc.insert_fragment(MAIN, at, &fragment)
-                    }
-                    Clip::Plain(text) => {
-                        // Plain text takes the format of the insertion point.
-                        let chp = self.doc.main.paras[at.para].chp_at(at.offset);
-                        self.doc.insert_plain(MAIN, at, &text, chp)
-                    }
-                    Clip::Picture(_) => at,
-                };
-                self.finish_edit(Selection::caret(end));
-                self.undo_if_too_large("paste");
-                self.note_dropped_fonts(&dropped, &font_here);
-                if choose_fonts {
-                    self.pasted_missing = warned;
-                    return Effect::ReplaceFonts;
-                }
-            }
-            PasteSpecial => return Effect::Dialog(DialogId::PasteSpecial),
-            PasteText => {
-                self.paste_as(crate::paste_special::Form::Unformatted, clip);
-            }
-            Clear => {
-                if !self.sel.is_empty() {
-                    self.doc.begin("Clear", self.sel);
-                    let at = self.delete_selection();
-                    self.finish_edit(Selection::caret(at));
-                }
-            }
-            NormalView | PageLayoutView => {
-                self.set_outline(false);
-                self.page_view = cmd != NormalView;
-                self.scroll_to_caret();
-                return Effect::None;
-            }
-            OutlineView => {
-                self.set_outline(true);
-                self.scroll_to_caret();
-                return Effect::None;
-            }
-            MarkdownSource => return Effect::MarkdownSource,
-            MarkdownWysiwyg => return Effect::MarkdownWysiwyg,
-            OutlinePrefix => self.outline_prefix = true,
-            PromoteHeading => self.promote(),
-            DemoteHeading => self.demote(),
-            MakeBodyText => self.demote_to_body(),
-            MoveHeadingUp | MoveHeadingDown if self.outline => {
-                self.move_paragraphs(cmd == MoveHeadingDown)
-            }
-            ExpandSubtext if self.outline => self.expand(),
-            CollapseSubtext if self.outline => self.collapse(),
-            ShowHeading1 | ShowHeading2 | ShowHeading3 | ShowHeading4 | ShowHeading5
-            | ShowHeading6 | ShowHeading7 | ShowHeading8 | ShowHeading9
-                if self.outline =>
-            {
-                let n = format!("{cmd:?}")
-                    .trim_start_matches("ShowHeading")
-                    .parse()
-                    .unwrap_or(1);
-                self.show_level(n);
-            }
-            ShowAllHeadings if self.outline => self.show_level(9),
-            ShowBodyText if self.outline => self.show_level(0),
-            FirstLineOnly if self.outline => {
-                self.first_line_only = !self.first_line_only;
-                self.outline_dirty = true;
-            }
-            ShowFormatting if self.outline => {
-                self.show_formatting = !self.show_formatting;
-                self.invalidate_layout();
-            }
-            ShowMarks => {
-                self.show_marks = !self.show_marks;
-                self.invalidate_layout();
-            }
-            ShowChanges => {
-                self.show_changes = !self.show_changes;
-                self.invalidate_layout();
-            }
-            TrackChanges => self.toggle_tracking(),
-            ReviewChanges => return Effect::Dialog(DialogId::ReviewChanges),
-            NextChange | PreviousChange => {
-                if !self.go_to_change(cmd == PreviousChange) {
-                    self.status = Some("There are no more tracked changes that way.".into());
-                }
-            }
-            AcceptChange | RejectChange => {
-                if !self.resolve_change(cmd == AcceptChange) {
-                    self.status = Some("There's no tracked change here.".into());
-                }
-            }
-            AcceptAllChanges | RejectAllChanges => self.resolve_all(cmd == AcceptAllChanges),
-            _ => {
-                if self.format(cmd) {
-                    self.repeat = Some(Repeatable::Command(cmd));
-                }
-            }
-        }
-        if cmd.is_movement() {
-            if !matches!(cmd, Up | Down) {
-                self.goal_x = None;
-            }
-            if !matches!(cmd, LineEnd | Up | Down) {
-                self.upstream = false;
-            }
-        }
-        Effect::None
-    }
-
     pub(super) fn type_special(&mut self, c: char) {
         let at = self.type_text_raw(&c.to_string());
         if c == chars::TAB || c == chars::LINE_BREAK {
@@ -1092,6 +492,7 @@ impl DocView {
         self.doc.begin_typing(self.sel);
         let at = self.delete_selection();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let end = self.doc.insert_text(MAIN, at, text, chp);
@@ -1113,16 +514,17 @@ impl DocView {
         self.doc.begin("Insert Text", self.sel);
         let at = self.delete_selection();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let end = self.doc.insert_plain(MAIN, at, &text, chp);
-        self.caret_formats.clear();
+        self.editing.caret_formats.clear();
         self.finish_edit(Selection::caret(end));
         self.undo_if_too_large("insert text");
     }
 
     pub(super) fn repeat_last(&mut self, clip: &mut Clipboard) {
-        match self.repeat.clone() {
+        match self.editing.repeat.clone() {
             Some(Repeatable::Text(t)) => {
                 self.doc.break_typing();
                 self.type_text_raw(&t);
@@ -1138,7 +540,7 @@ impl DocView {
     /// Whether a format chosen at the insertion point is waiting to be
     /// undone before the document's own history.
     fn caret_format_pending(&self) -> bool {
-        self.typing_chp.is_some() && !self.caret_formats.is_empty()
+        self.editing.typing_chp.is_some() && !self.editing.caret_formats.is_empty()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1167,7 +569,7 @@ impl DocView {
     }
 
     pub fn repeat_label(&self) -> String {
-        match &self.repeat {
+        match &self.editing.repeat {
             Some(Repeatable::Text(_)) => "Repeat Typing".to_string(),
             Some(Repeatable::Command(c)) => format!("Repeat {}", c.name()),
             None => "Can't Repeat".to_string(),
@@ -1179,7 +581,7 @@ impl DocView {
     /// The character format the selection shows in the formatting toolbar
     /// and menus: its first character's, or the insertion format.
     pub fn current_chp(&self) -> CharProps {
-        if let Some(c) = self.typing_chp {
+        if let Some(c) = self.editing.typing_chp {
             return c;
         }
         let s = self.sel.start();
@@ -1209,7 +611,7 @@ impl DocView {
             let to = self.doc.font_id(new);
             self.doc.replace_font(&from, to);
         }
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
     }
@@ -1224,7 +626,7 @@ impl DocView {
     ) {
         self.doc.begin(label, self.sel);
         self.doc.replace_color(from, to);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
     }
@@ -1244,8 +646,8 @@ impl DocView {
                 c.direct_format |=
                     quill_core::character_styles::CharacterFormat::difference(before, c);
             }
-            self.caret_formats.push(self.typing_chp);
-            self.typing_chp = Some(c);
+            self.editing.caret_formats.push(self.editing.typing_chp);
+            self.editing.typing_chp = Some(c);
             return;
         }
         let (s, e) = self.sel.range();
@@ -1371,7 +773,7 @@ impl DocView {
                 let (s, e) = self.sel.range();
                 if s == e {
                     let style = self.doc.main.paras[s.para].pap.style;
-                    self.typing_chp = Some(self.doc.styles.get(style).chp);
+                    self.editing.typing_chp = Some(self.doc.styles.get(style).chp);
                     return true;
                 }
                 self.doc.begin(F, self.sel);
@@ -1385,8 +787,8 @@ impl DocView {
     }
 
     pub fn finish_character_style_edit(&mut self, caret: Option<CharProps>) {
-        self.typing_chp = caret;
-        self.caret_formats.clear();
+        self.editing.typing_chp = caret;
+        self.editing.caret_formats.clear();
         self.finish_edit(self.sel);
     }
 
@@ -1400,8 +802,8 @@ impl DocView {
                 .doc
                 .styles
                 .with_character_style(self.current_chp(), base, id);
-            self.caret_formats.push(self.typing_chp);
-            self.typing_chp = Some(c);
+            self.editing.caret_formats.push(self.editing.typing_chp);
+            self.editing.typing_chp = Some(c);
             return;
         }
         self.doc.begin("Character Style", self.sel);
@@ -1418,7 +820,7 @@ impl DocView {
                 self.doc.apply_character_style(MAIN, a, b, id);
             }
         }
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         self.finish_edit(self.sel);
     }
 
@@ -1448,7 +850,7 @@ impl DocView {
         let end = Position::new(last, self.doc.main.paras[last].len());
         self.doc
             .apply_character_style(MAIN, Position::new(first, 0), end, 0);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
     }
@@ -1483,7 +885,7 @@ impl DocView {
         let (s, e) = self.sel.range();
         if s == e {
             let style = self.doc.main.paras[s.para].pap.style;
-            self.typing_chp = Some(self.doc.styles.get(style).chp);
+            self.editing.typing_chp = Some(self.doc.styles.get(style).chp);
             return;
         }
         self.doc.begin("Clear Formatting", self.sel);
@@ -1504,7 +906,7 @@ impl DocView {
             .apply_character_style(MAIN, Position::new(first, 0), end, 0);
         self.doc.apply_style(MAIN, first, last, 0);
         self.doc.revert_to_style(MAIN, first, last);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.sel;
         self.finish_edit(sel);
     }
@@ -1544,10 +946,10 @@ impl DocView {
         let p = self.sel.focus.para;
         // A table inside a cell has no table ruler of its own yet.
         let pap = &self.doc.main.paras.get(p)?.pap;
-        if !pap.in_table || pap.nest > 0 || self.blocks.is_empty() {
+        if !pap.in_table || pap.nest > 0 || self.layout_cache.blocks.is_empty() {
             return None;
         }
-        let b = &self.blocks[self.block_at(self.tops[p])];
+        let b = &self.layout_cache.blocks[self.block_at(self.layout_cache.tops[p])];
         let row = b.row.as_ref()?;
         let k = row
             .cells

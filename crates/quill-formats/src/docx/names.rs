@@ -16,6 +16,7 @@ pub fn builtin_id(name: &str) -> Option<String> {
         "page number" => Some("PageNumber"),
         "line number" => Some("LineNumber"),
         "postscript" => Some("PostScript"),
+        "bibliography" => Some("Bibliography"),
         _ => None,
     };
     if let Some(s) = simple {

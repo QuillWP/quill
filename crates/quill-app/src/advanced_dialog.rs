@@ -2,6 +2,7 @@
 //! `advanced.rs`; this file builds the windows and reads them back.
 
 use crate::advanced::{self, GrepHit, GrepOptions, Sed};
+use crate::canvas::Rect;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::Position;
@@ -75,7 +76,13 @@ pub fn grep(_view: &DocView) -> (Dialog, GrepState) {
     d.check("word", "Whole Word", 118.0, 32.0, last.whole_word);
     d.check("invert", "Invert Match", 228.0, 32.0, last.invert);
     add_status(&mut d, 8.0, 54.0);
-    d.list("hits", Vec::new(), 0, 8.0, 96.0, 350.0, 194.0, Some("go"));
+    d.list(
+        "hits",
+        Vec::new(),
+        0,
+        Rect::new(8.0, 96.0, 350.0, 194.0),
+        Some("go"),
+    );
     d.button("search", "Find All", 369.0, 9.0, 88.0, true);
     d.button("go", "Go To", 369.0, 36.0, 88.0, false);
     d.button("cancel", "Close", 369.0, 63.0, 88.0, false);

@@ -2,7 +2,7 @@
 //! toolbar in the document window (Edit > Customize Toolbar).
 
 use crate::bars::{self, Hit};
-use crate::canvas::{Canvas, Label, Rect, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, round_rect};
 use quill_core::{Align, TabAlign};
 
 pub type Rows = Vec<Vec<Item>>;
@@ -679,9 +679,7 @@ impl Live {
         }
         label.draw(
             c,
-            FONT,
-            11.0,
-            false,
+            LabelFont::new(FONT, 11.0, false),
             card.x + EDGE,
             card.y + Self::buttons_height(card.w) + 12.0,
             "Drag controls into the toolbar above. Drag one out of it to remove it.",
@@ -740,9 +738,7 @@ fn preview_item(c: &mut Canvas, label: &mut Label, item: Item, rect: Rect) {
     let width = label.width(FONT, 11.0, false, text);
     label.draw(
         c,
-        FONT,
-        11.0,
-        false,
+        LabelFont::new(FONT, 11.0, false),
         rect.x + (rect.w - width) / 2.0,
         rect.y + 15.0,
         text,

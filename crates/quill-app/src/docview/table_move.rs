@@ -2,7 +2,9 @@
 //! the insertion point is in it. Click it to select the whole table; drag
 //! it to another paragraph to move the table there.
 
-use super::*;
+use super::{DocView, MAIN};
+use crate::canvas::{Canvas, Rect, color};
+use quill_core::{Position, Selection};
 
 /// The handle is this many points square, just outside the table.
 const SIZE: f32 = 11.0;
@@ -28,7 +30,7 @@ impl DocView {
             return None;
         }
         let (first, last) = self.table_around(self.sel.start().para)?;
-        let b = self.blocks.iter().find(|b| b.first == first)?;
+        let b = self.layout_cache.blocks.iter().find(|b| b.first == first)?;
         let left = b.row.as_ref()?.cells.first()?.2;
         let (x, y) = self.to_window(left, b.top);
         // In Normal view the table can start at the window's edge.
@@ -50,8 +52,8 @@ impl DocView {
         let (pos, _) = self.hit(d.to.0, d.to.1);
         let mut p = pos.para;
         // Below a paragraph's middle line, the drop goes after it.
-        if let Some(l) = self.layouts.get(p).and_then(|l| l.as_ref())
-            && let (_, wy) = self.to_window(0.0, self.tops[p] + l.height / 2.0)
+        if let Some(l) = self.layout_cache.layouts.get(p).and_then(|l| l.as_ref())
+            && let (_, wy) = self.to_window(0.0, self.layout_cache.tops[p] + l.height / 2.0)
             && d.to.1 > wy
         {
             p += 1;
@@ -183,7 +185,7 @@ impl DocView {
             && d.moved
             && let Some(p) = self.table_drop(d)
         {
-            let (x, y) = self.to_window(self.xs[p], self.tops[p]);
+            let (x, y) = self.to_window(self.layout_cache.xs[p], self.layout_cache.tops[p]);
             let w = (self.column_twips(p) as f32 / 20.0).max(40.0);
             c.fill(Rect::new(x, y - 1.0, w, 2.0), color::BLACK);
         }
@@ -193,6 +195,7 @@ impl DocView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quill_core::Document;
 
     #[test]
     fn normal_view_table_handle_stays_visible_and_selects_the_table() {
@@ -204,7 +207,7 @@ mod tests {
         view.sel = Selection::caret(Position::new(0, 0));
         view.area = Rect::new(20.0, 100.0, 800.0, 600.0);
         view.update_layout(&mut fonts);
-        let table_top = view.blocks[0].top;
+        let table_top = view.layout_cache.blocks[0].top;
         let (_, y) = view.to_window(0.0, table_top);
         // The table starts exactly at the top edge of the visible text.
         view.scroll_y = y - view.area.y;

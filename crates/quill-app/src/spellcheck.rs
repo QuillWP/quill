@@ -36,6 +36,63 @@ mod platform {
         words.iter().take(limit).map(ToString::to_string).collect()
     }
 
+    /// Flagged sentence ranges, in UTF-16, with the system's explanations.
+    pub fn grammar(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+
+        unsafe extern "C" {
+            static NSGrammarUserDescription: *const NSString;
+        }
+
+        let text = NSString::from_str(text);
+        let len = text.len_utf16();
+        let checker = unsafe { NSSpellChecker::sharedSpellChecker() };
+        // Automatic language detection can miss grammar results for short selections.
+        let language = unsafe { checker.language() };
+        let key = unsafe { &*NSGrammarUserDescription };
+        let mut issues = Vec::new();
+        let mut from = 0;
+        while from < len {
+            let mut details = None;
+            let range = unsafe {
+                checker
+                    .checkGrammarOfString_startingAt_language_wrap_inSpellDocumentWithTag_details(
+                        &text,
+                        from as isize,
+                        Some(&language),
+                        false,
+                        0,
+                        Some(&mut details),
+                    )
+            };
+            let Some(end) = range.location.checked_add(range.length) else {
+                break;
+            };
+            if range.length == 0 || range.location < from || end > len {
+                break;
+            }
+            let mut explanations = Vec::new();
+            if let Some(details) = details {
+                // Foundation documents this key as a user-facing NSString.
+                for detail in details.iter() {
+                    if let Some(value) = unsafe { detail.objectForKey(key) } {
+                        let is_string: bool =
+                            unsafe { msg_send![&*value, isKindOfClass: class!(NSString)] };
+                        if is_string {
+                            let description =
+                                unsafe { &*((&*value as *const AnyObject).cast::<NSString>()) };
+                            explanations.push(description.to_string());
+                        }
+                    }
+                }
+            }
+            issues.push((range.location..end, explanations.join(" ")));
+            from = end;
+        }
+        issues
+    }
+
     pub fn learn(word: &str) -> Result<(), String> {
         let word = NSString::from_str(word);
         unsafe { NSSpellChecker::sharedSpellChecker().learnWord(&word) };
@@ -350,4 +407,6 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use platform::grammar;
 pub use platform::{available, check, learn, suggest};

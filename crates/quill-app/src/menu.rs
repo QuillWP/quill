@@ -4,7 +4,7 @@
 //! whenever they are shown, so enabling, checkmarks and labels like
 //! "Undo Typing" are always current.
 
-use crate::canvas::{Canvas, Label, Rect, color, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
 
 pub const MENU_BAR_HEIGHT: f32 = 20.0;
 const ITEM_HEIGHT: f32 = 16.0;
@@ -61,6 +61,7 @@ pub struct ItemStyle {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(windows, derive(PartialEq))]
 pub struct Item {
     pub label: String,
     /// Shortcut text drawn at the right, like "⌘B".
@@ -132,6 +133,7 @@ impl Item {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(windows, derive(PartialEq))]
 pub struct Menu {
     pub title: String,
     pub items: Vec<Item>,
@@ -192,9 +194,7 @@ pub fn draw_bar(
         let fg = if on { color::WHITE } else { color::BLACK };
         label.draw(
             c,
-            interface_font(),
-            SIZE,
-            BOLD,
+            LabelFont::new(interface_font(), SIZE, BOLD),
             r.x + 7.0,
             15.0,
             &m.title,
@@ -472,7 +472,14 @@ fn draw_menu_face(
         };
         let base = ir.y + 12.5;
         if it.checked {
-            label.draw(c, font, SIZE, bold, ir.x + 4.0, base, "\u{2713}", fg);
+            label.draw(
+                c,
+                LabelFont::new(font, SIZE, bold),
+                ir.x + 4.0,
+                base,
+                "\u{2713}",
+                fg,
+            );
         }
         let x = ir.x + 16.0;
         let key = crate::commands::display_key(&it.key);
@@ -492,17 +499,23 @@ fn draw_menu_face(
         // Only visible rows reach this point, so a long installed-font list
         // remains lazy: opening it does not load every font on the machine.
         if let Some(font) = it.font.as_deref() {
-            if it.style.italic {
-                label.draw_italic(c, font, SIZE, it.style.bold, x, base, &it.label, fg)
-            } else {
-                label.draw(c, font, SIZE, it.style.bold, x, base, &it.label, fg)
-            }
+            let face = LabelFont::new(font, SIZE, it.style.bold);
+            let face = if it.style.italic { face.italic() } else { face };
+            label.draw(c, face, x, base, &it.label, fg)
         } else {
-            draw_styled(c, label, font, &it.label, it.style, bold, x, base, fg)
+            let face = LabelFont::new(font, SIZE, bold);
+            draw_styled(c, label, face, &it.label, it.style, (x, base), fg)
         };
         c.restore_clip(clip);
         if !key.is_empty() {
-            label.draw(c, font, SIZE, bold, ir.right() - kw - 10.0, base, &key, fg);
+            label.draw(
+                c,
+                LabelFont::new(font, SIZE, bold),
+                ir.right() - kw - 10.0,
+                base,
+                &key,
+                fg,
+            );
         }
         if it.submenu.is_some() {
             let cx = ir.right() - 8.0;
@@ -527,30 +540,30 @@ fn arrow_row(c: &mut Canvas, r: Rect, up: bool) {
 
 /// Draw a label in a style, the way the Format menu shows Bold, Italic and
 /// Underline in their own style. Returns the width.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_styled(
     c: &mut Canvas,
     label: &mut Label,
-    font: &str,
+    font: LabelFont,
     text: &str,
     style: ItemStyle,
-    base_bold: bool,
-    x: f32,
-    base: f32,
+    (x, base): (f32, f32),
     fg: u32,
 ) -> f32 {
-    let bold = base_bold || style.bold;
+    let font = LabelFont {
+        bold: font.bold || style.bold,
+        ..font
+    };
     let w = if style.italic {
-        label.draw_italic(c, font, SIZE, bold || style.bold, x, base, text, fg)
+        label.draw(c, font.italic(), x, base, text, fg)
     } else if style.outline {
         for (dx, dy) in [(-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.7)] {
-            label.draw(c, font, SIZE, bold, x + dx, base + dy, text, fg);
+            label.draw(c, font, x + dx, base + dy, text, fg);
         }
-        label.draw(c, font, SIZE, bold, x, base, text, color::GRAY)
+        label.draw(c, font, x, base, text, color::GRAY)
     } else {
-        let w = label.draw(c, font, SIZE, bold, x, base, text, fg);
+        let w = label.draw(c, font, x, base, text, fg);
         if style.bold {
-            label.draw(c, font, SIZE, bold, x + 0.7, base, text, fg);
+            label.draw(c, font, x + 0.7, base, text, fg);
         }
         w
     };

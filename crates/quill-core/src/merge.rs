@@ -404,201 +404,51 @@ fn merge_using(
     } else {
         expand_includes(source, include, 0, &mut room, &mut errors)
     };
-    // The output so far, counted as it grows, so a merge stops at Quill's
-    // limits instead of after building something too big to hold.
-    let mut size = crate::limits::Size::default();
-    let mut steps = 0usize;
-    let mut stopped = errors.iter().any(|e| e.message.starts_with(TOO_LARGE));
     let (first, last) = range.unwrap_or((0, data.records.len().saturating_sub(1)));
-    let last = last.min(data.records.len().saturating_sub(1));
-    let mut out: Vec<Paragraph> = Vec::new();
-    let mut sets: HashMap<String, String> = HashMap::new();
-    let mut known: Vec<String> = data.fields.clone();
-    let mut record = first;
-    let blank = |pap: &ParaProps, chp: CharProps| Paragraph::new(pap.clone(), chp);
-    'records: while !stopped && record <= last && !data.records.is_empty() {
-        let out_start = out.len();
-        let mut skip = false;
-        let mut para: Option<Paragraph> = None;
-        // Branches: whether each open IF is taking its text.
-        let mut stack: Vec<bool> = Vec::new();
+    let mut m = Merger {
+        data,
+        answers,
+        // The output so far, counted as it grows, so a merge stops at
+        // Quill's limits instead of after building something too big to
+        // hold.
+        size: crate::limits::Size::default(),
+        steps: 0,
+        stopped: errors.iter().any(|e| e.message.starts_with(TOO_LARGE)),
+        errors,
+        last: last.min(data.records.len().saturating_sub(1)),
+        out: Vec::new(),
+        sets: HashMap::new(),
+        known: data.fields.clone(),
+        record: first,
+    };
+    'records: while !m.stopped && m.record <= m.last && !data.records.is_empty() {
+        let out_start = m.out.len();
+        let mut rec = RecordState::default();
         for it in &items {
-            steps += 1;
-            if steps > MAX_STEPS {
-                errors.push(too_large("too many records for its size"));
-                stopped = true;
-                break 'records;
-            }
-            if let Some(why) = size.too_large() {
-                errors.push(too_large(&why));
-                stopped = true;
-                break 'records;
-            }
-            let active = stack.iter().all(|&b| b);
-            match it {
-                Item::Text(c, chp) if active => {
-                    let p = para.get_or_insert_with(|| blank(&ParaProps::default(), *chp));
-                    let at = p.len();
-                    p.insert(at, &c.to_string(), *chp);
-                    size.characters += 1;
-                }
-                Item::End(src) if active => {
-                    let mut p = para.take().unwrap_or_else(|| blank(&src.pap, src.mark_chp));
-                    p.pap = src.pap.clone();
-                    p.mark = if src.mark == Mark::SectionBreak {
-                        Mark::Paragraph
-                    } else {
-                        src.mark
-                    };
-                    p.mark_chp = src.mark_chp;
-                    p.row = src.row.clone();
-                    size.paragraphs += 1;
-                    size.runs += p.run_bounds().count();
-                    out.push(p);
-                }
-                Item::Field(f, chp) => {
-                    // The instruction word and the rest, split before
-                    // upper-casing: a letter can change its length in
-                    // upper case, so the length of the word's upper-case
-                    // form is not a place in the original text.
-                    let text = f.trim_start();
-                    let (first, rest) = match text.split_once(char::is_whitespace) {
-                        Some((first, rest)) => (first, rest.trim()),
-                        None => (text, ""),
-                    };
-                    let upper = first.to_uppercase();
-                    let word = upper.as_str();
-                    let value = |name: &str| {
-                        sets.get(&name.to_lowercase())
-                            .cloned()
-                            .or_else(|| data.value(record, name))
-                    };
-                    match word {
-                        // Each IF's own test; text is taken while all hold.
-                        "IF" => stack.push(test(rest, &value)),
-                        "ELSE" => {
-                            if let Some(top) = stack.last_mut() {
-                                *top = !*top;
-                            } else {
-                                errors.push(MergeError {
-                                    message: "ELSE without IF".into(),
-                                });
-                            }
-                        }
-                        "ENDIF" => {
-                            if stack.pop().is_none() {
-                                errors.push(MergeError {
-                                    message: "ENDIF without IF".into(),
-                                });
-                            }
-                        }
-                        "NEXT" if active => {
-                            if record < last {
-                                record += 1;
-                            }
-                        }
-                        "NEXTIF" if active => {
-                            if test(rest, &value) && record < last {
-                                record += 1;
-                            }
-                        }
-                        "SKIPIF" if active => {
-                            if test(rest, &value) {
-                                skip = true;
-                                break;
-                            }
-                        }
-                        "SET" if active => {
-                            if let Some((name, v)) = rest.split_once('=') {
-                                let name = name.trim().to_lowercase();
-                                known.push(name.clone());
-                                sets.insert(name, v.trim().trim_matches('"').to_string());
-                            }
-                        }
-                        "ASK" if active => {
-                            if let Some((name, prompt)) = rest.split_once('=') {
-                                let name = name.trim().to_lowercase();
-                                known.push(name.clone());
-                                let raw = prompt.trim().trim_matches('"');
-                                let prompt = raw.strip_prefix('?').unwrap_or(raw).trim();
-                                let answer = if let Some(answers) = answers {
-                                    let key = AskKey {
-                                        record,
-                                        name: name.clone(),
-                                    };
-                                    match answers.get(&key) {
-                                        Some(answer) => answer.clone(),
-                                        None => {
-                                            let default = answers
-                                                .iter()
-                                                .filter(|(other, _)| {
-                                                    other.name == name && other.record < record
-                                                })
-                                                .max_by_key(|(other, _)| other.record)
-                                                .map_or_else(String::new, |(_, answer)| {
-                                                    answer.clone()
-                                                });
-                                            return Err(AskRequest {
-                                                key,
-                                                prompt: if prompt.is_empty() {
-                                                    format!("Enter text for “{name}”:")
-                                                } else {
-                                                    prompt.to_string()
-                                                },
-                                                default,
-                                            });
-                                        }
-                                    }
-                                } else {
-                                    raw.to_string()
-                                };
-                                sets.insert(name, answer);
-                            }
-                        }
-                        _ if active => {
-                            let v = value(f);
-                            if v.is_none() && !known.iter().any(|k| k.eq_ignore_ascii_case(f)) {
-                                errors.push(MergeError {
-                                    message: format!(
-                                        "\u{201C}{f}\u{201D} is not a field in the data document"
-                                    ),
-                                });
-                            }
-                            let v = v.unwrap_or_default();
-                            size.characters += v.chars().count();
-                            if let Some(why) = size.too_large() {
-                                errors.push(too_large(&why));
-                                stopped = true;
-                                break 'records;
-                            }
-                            let p = para.get_or_insert_with(|| blank(&ParaProps::default(), *chp));
-                            let at = p.len();
-                            p.insert(at, &v, *chp);
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
+            match m.item(it, &mut rec)? {
+                Flow::Go => {}
+                Flow::SkipRecord => break,
+                Flow::Stop => break 'records,
             }
         }
-        if !stack.is_empty() {
-            errors.push(MergeError {
+        if !rec.stack.is_empty() {
+            m.errors.push(MergeError {
                 message: "IF without ENDIF".into(),
             });
         }
-        if let Some(p) = para.take() {
-            size.paragraphs += 1;
-            size.runs += p.run_bounds().count();
-            out.push(p);
+        if let Some(p) = rec.para.take() {
+            m.size.paragraphs += 1;
+            m.size.runs += p.run_bounds().count();
+            m.out.push(p);
         }
-        if skip {
-            out.truncate(out_start);
-            record += 1;
+        if rec.skip {
+            m.out.truncate(out_start);
+            m.record += 1;
             continue;
         }
         // Each copy ends its own section, starting the next on a new page.
-        if record < last
-            && let Some(p) = out.last_mut()
+        if m.record < m.last
+            && let Some(p) = m.out.last_mut()
         {
             p.mark = Mark::SectionBreak;
             p.section = Some(Box::new(crate::document::SectionProps {
@@ -606,8 +456,14 @@ fn merge_using(
                 ..main.section.clone()
             }));
         }
-        record += 1;
+        m.record += 1;
     }
+    let Merger {
+        mut errors,
+        mut out,
+        stopped,
+        ..
+    } = m;
     errors.dedup();
     let mut doc = main.clone();
     // A merge stopped at the limits has errors and no partial result.
@@ -622,6 +478,243 @@ fn merge_using(
     doc.forget_history();
     doc.touch();
     Ok((doc, errors))
+}
+
+/// A merge in progress: the data and answers it works from, what it has
+/// written, and where it is.
+struct Merger<'a> {
+    data: &'a Data,
+    answers: Option<&'a HashMap<AskKey, String>>,
+    errors: Vec<MergeError>,
+    /// The output so far, counted as it grows.
+    size: crate::limits::Size,
+    steps: usize,
+    /// Set when a limit was passed: the merge has no result.
+    stopped: bool,
+    /// The record being merged, and the last one to merge.
+    record: usize,
+    last: usize,
+    out: Vec<Paragraph>,
+    /// Values given by SET and ASK, by lower-case name.
+    sets: HashMap<String, String>,
+    /// Every field name the merge knows: the data's, and those SET or ASK.
+    known: Vec<String>,
+}
+
+/// One copy of the document being built for a record.
+#[derive(Default)]
+struct RecordState {
+    /// The paragraph being filled.
+    para: Option<Paragraph>,
+    /// Branches: whether each open IF is taking its text.
+    stack: Vec<bool>,
+    /// A SKIPIF held: the copy is dropped.
+    skip: bool,
+}
+
+/// What a step of the merge asks of the loop around it.
+enum Flow {
+    Go,
+    /// Stop reading this copy; it is left out.
+    SkipRecord,
+    /// A limit was passed: stop the whole merge.
+    Stop,
+}
+
+impl Merger<'_> {
+    fn blank(pap: &ParaProps, chp: CharProps) -> Paragraph {
+        Paragraph::new(pap.clone(), chp)
+    }
+
+    /// The value of field `name` for the current record: one set in the
+    /// document, or the data's.
+    fn value(&self, name: &str) -> Option<String> {
+        self.sets
+            .get(&name.to_lowercase())
+            .cloned()
+            .or_else(|| self.data.value(self.record, name))
+    }
+
+    /// One item of the document, for the current record.
+    fn item(&mut self, it: &Item, rec: &mut RecordState) -> Result<Flow, AskRequest> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            self.errors.push(too_large("too many records for its size"));
+            self.stopped = true;
+            return Ok(Flow::Stop);
+        }
+        if let Some(why) = self.size.too_large() {
+            self.errors.push(too_large(&why));
+            self.stopped = true;
+            return Ok(Flow::Stop);
+        }
+        let active = rec.stack.iter().all(|&b| b);
+        match it {
+            Item::Text(c, chp) if active => {
+                let p = rec
+                    .para
+                    .get_or_insert_with(|| Self::blank(&ParaProps::default(), *chp));
+                let at = p.len();
+                p.insert(at, &c.to_string(), *chp);
+                self.size.characters += 1;
+            }
+            Item::End(src) if active => {
+                let mut p = rec
+                    .para
+                    .take()
+                    .unwrap_or_else(|| Self::blank(&src.pap, src.mark_chp));
+                p.pap = src.pap.clone();
+                p.mark = if src.mark == Mark::SectionBreak {
+                    Mark::Paragraph
+                } else {
+                    src.mark
+                };
+                p.mark_chp = src.mark_chp;
+                p.row = src.row.clone();
+                self.size.paragraphs += 1;
+                self.size.runs += p.run_bounds().count();
+                self.out.push(p);
+            }
+            Item::Field(f, chp) => return self.field(f, chp, active, rec),
+            _ => {}
+        }
+        Ok(Flow::Go)
+    }
+
+    /// A merge field or instruction.
+    fn field(
+        &mut self,
+        f: &str,
+        chp: &CharProps,
+        active: bool,
+        rec: &mut RecordState,
+    ) -> Result<Flow, AskRequest> {
+        // The instruction word and the rest, split before
+        // upper-casing: a letter can change its length in
+        // upper case, so the length of the word's upper-case
+        // form is not a place in the original text.
+        let text = f.trim_start();
+        let (first, rest) = match text.split_once(char::is_whitespace) {
+            Some((first, rest)) => (first, rest.trim()),
+            None => (text, ""),
+        };
+        let upper = first.to_uppercase();
+        match upper.as_str() {
+            // Each IF's own test; text is taken while all hold.
+            "IF" => {
+                let taken = test(rest, &|name| self.value(name));
+                rec.stack.push(taken);
+            }
+            "ELSE" => {
+                if let Some(top) = rec.stack.last_mut() {
+                    *top = !*top;
+                } else {
+                    self.errors.push(MergeError {
+                        message: "ELSE without IF".into(),
+                    });
+                }
+            }
+            "ENDIF" => {
+                if rec.stack.pop().is_none() {
+                    self.errors.push(MergeError {
+                        message: "ENDIF without IF".into(),
+                    });
+                }
+            }
+            "NEXT" if active => {
+                if self.record < self.last {
+                    self.record += 1;
+                }
+            }
+            "NEXTIF" if active => {
+                if test(rest, &|name| self.value(name)) && self.record < self.last {
+                    self.record += 1;
+                }
+            }
+            "SKIPIF" if active => {
+                if test(rest, &|name| self.value(name)) {
+                    rec.skip = true;
+                    return Ok(Flow::SkipRecord);
+                }
+            }
+            "SET" if active => {
+                if let Some((name, v)) = rest.split_once('=') {
+                    let name = name.trim().to_lowercase();
+                    self.known.push(name.clone());
+                    self.sets
+                        .insert(name, v.trim().trim_matches('"').to_string());
+                }
+            }
+            "ASK" if active => self.ask(rest)?,
+            _ if active => return Ok(self.field_value(f, chp, rec)),
+            _ => {}
+        }
+        Ok(Flow::Go)
+    }
+
+    /// `ASK name = "? prompt"`: the answer given for this record, or a
+    /// request for one.
+    fn ask(&mut self, rest: &str) -> Result<(), AskRequest> {
+        let Some((name, prompt)) = rest.split_once('=') else {
+            return Ok(());
+        };
+        let name = name.trim().to_lowercase();
+        self.known.push(name.clone());
+        let raw = prompt.trim().trim_matches('"');
+        let prompt = raw.strip_prefix('?').unwrap_or(raw).trim();
+        let answer = if let Some(answers) = self.answers {
+            let key = AskKey {
+                record: self.record,
+                name: name.clone(),
+            };
+            match answers.get(&key) {
+                Some(answer) => answer.clone(),
+                None => {
+                    let default = answers
+                        .iter()
+                        .filter(|(other, _)| other.name == name && other.record < self.record)
+                        .max_by_key(|(other, _)| other.record)
+                        .map_or_else(String::new, |(_, answer)| answer.clone());
+                    return Err(AskRequest {
+                        key,
+                        prompt: if prompt.is_empty() {
+                            format!("Enter text for “{name}”:")
+                        } else {
+                            prompt.to_string()
+                        },
+                        default,
+                    });
+                }
+            }
+        } else {
+            raw.to_string()
+        };
+        self.sets.insert(name, answer);
+        Ok(())
+    }
+
+    /// The value of a data field, put in the paragraph being filled.
+    fn field_value(&mut self, f: &str, chp: &CharProps, rec: &mut RecordState) -> Flow {
+        let v = self.value(f);
+        if v.is_none() && !self.known.iter().any(|k| k.eq_ignore_ascii_case(f)) {
+            self.errors.push(MergeError {
+                message: format!("\u{201C}{f}\u{201D} is not a field in the data document"),
+            });
+        }
+        let v = v.unwrap_or_default();
+        self.size.characters += v.chars().count();
+        if let Some(why) = self.size.too_large() {
+            self.errors.push(too_large(&why));
+            self.stopped = true;
+            return Flow::Stop;
+        }
+        let p = rec
+            .para
+            .get_or_insert_with(|| Self::blank(&ParaProps::default(), *chp));
+        let at = p.len();
+        p.insert(at, &v, *chp);
+        Flow::Go
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use quill_core::Document;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const EXTENSION: &str = "wrec";
 const OPENING: &str = ".opening";
@@ -32,8 +33,8 @@ fn path_before_opening(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(format!("{stem}.{EXTENSION}")))
 }
 
-fn native_bytes(doc: &Document) -> Vec<u8> {
-    quill_formats::native::write(
+fn native_bytes(doc: Document) -> Vec<u8> {
+    quill_formats::native::write_owned(
         doc,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -98,6 +99,7 @@ pub fn slot(current: Option<&Path>, title: &str, serial: u64) -> Result<PathBuf,
 /// Refresh one document's recovery copy, creating its stable slot on the
 /// first autosave. `original` is the formatted document behind edited
 /// Markdown source, kept beside it so recovery can put Source view back.
+#[cfg(test)]
 pub fn save(
     current: Option<&Path>,
     doc: &Document,
@@ -106,27 +108,56 @@ pub fn save(
     serial: u64,
 ) -> Result<PathBuf, String> {
     let path = slot(current, title, serial)?;
-    // The text goes first: if Quill stops between the two writes, what
-    // was typed is there, at worst without the document behind it.
-    match original {
-        Some(original) => {
-            crate::settings::write_user_file(&path, &native_bytes(doc))?;
-            crate::settings::write_user_file(&original_path(&path), &native_bytes(original))?;
-        }
-        None => {
-            let _ = std::fs::remove_file(original_path(&path));
-            crate::settings::write_user_file(&path, &native_bytes(doc))?;
-        }
-    }
+    write_documents(
+        &path,
+        doc.snapshot_for_save(),
+        original.map(Document::snapshot_for_save),
+    )?;
     Ok(path)
 }
 
-/// One window's autosave: copies of its documents, so the typing thread
-/// does not wait for them to be written.
+fn write_documents(path: &Path, doc: Document, original: Option<Document>) -> Result<(), String> {
+    // The text goes first, so a stop between the two writes still leaves
+    // what was typed.
+    if let Some(original) = original {
+        crate::settings::write_user_file(path, &native_bytes(doc))?;
+        crate::settings::write_user_file(&original_path(path), &native_bytes(original))?;
+    } else {
+        let _ = std::fs::remove_file(original_path(path));
+        crate::settings::write_user_file(path, &native_bytes(doc))?;
+    }
+    Ok(())
+}
+
+/// The parts a writer needs to choose between formatted and source recovery.
+pub(crate) struct SourceSnapshot {
+    pub original: Document,
+    pub shown: Arc<String>,
+}
+
+pub(crate) struct Documents {
+    pub current: Document,
+    pub source: Option<SourceSnapshot>,
+}
+
+impl Documents {
+    pub(crate) fn for_recovery(self) -> (Document, Option<Document>) {
+        match self.source {
+            None => (self.current, None),
+            Some(source)
+                if quill_formats::markdown::source_text(&self.current) == *source.shown =>
+            {
+                (source.original, None)
+            }
+            Some(source) => (self.current, Some(source.original)),
+        }
+    }
+}
+
+/// One window's autosave, with independent copies of its live documents.
 pub struct Job {
     pub path: PathBuf,
-    pub doc: Document,
-    pub original: Option<Document>,
+    pub documents: Documents,
 }
 
 /// Each job's recovery path and whether it was written.
@@ -140,6 +171,11 @@ fn writer() -> std::sync::MutexGuard<'static, Option<std::thread::JoinHandle<Out
     WRITER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether a batch can be submitted without throwing away its snapshots.
+pub fn is_idle() -> bool {
+    writer().is_none()
+}
+
 /// Write the jobs on a background thread. Returns false, writing nothing,
 /// when the last batch is still running or its outcome has not been taken.
 pub fn start(jobs: Vec<Job>) -> bool {
@@ -150,8 +186,9 @@ pub fn start(jobs: Vec<Job>) -> bool {
     *slot = Some(std::thread::spawn(move || {
         jobs.into_iter()
             .map(|job| {
-                let done = save(Some(&job.path), &job.doc, job.original.as_ref(), "", 0);
-                (job.path, done.map(|_| ()))
+                let (doc, original) = job.documents.for_recovery();
+                let done = write_documents(&job.path, doc, original);
+                (job.path, done)
             })
             .collect()
     }));
@@ -322,14 +359,34 @@ mod tests {
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, b"x").unwrap();
         let bad = blocker.join("bad.wrec");
+        let mut doc = quill_core::text::from_plain_text("Draft");
+        let change = |doc: &mut Document, text: &str| {
+            use quill_core::{Position, Selection, StoryId};
+            let at = Position::new(0, doc.main.paras[0].len());
+            let sel = Selection::caret(at);
+            let props = doc.main.paras[0].chp_at(at.offset);
+            doc.begin("Edit", sel);
+            doc.insert_text(StoryId::Main, at, text, props);
+            doc.commit(sel);
+        };
+        change(&mut doc, " saved");
         let job = |path: &Path| Job {
             path: path.to_path_buf(),
-            doc: Document::new(),
-            original: None,
+            documents: Documents {
+                current: doc.snapshot_for_save(),
+                source: None,
+            },
         };
-        assert!(start(vec![job(&good), job(&bad)]));
-        // Only one batch at a time.
-        assert!(!start(vec![job(&good)]));
+        let first = job(&good);
+        let bad_job = job(&bad);
+        assert_eq!(doc.undo_label(), Some("Edit"));
+        assert_eq!(first.documents.current.undo_label(), None);
+        change(&mut doc, " later");
+        assert!(is_idle());
+        assert!(start(vec![first, bad_job]));
+        // Only one batch at a time, including a completed batch whose
+        // outcome the event loop has yet to collect.
+        assert!(!is_idle());
         let outcome = loop {
             if let Some(outcome) = finished() {
                 break outcome;
@@ -339,8 +396,18 @@ mod tests {
         assert_eq!(outcome.len(), 2);
         assert!(outcome[0].1.is_ok() && good.exists());
         assert!(outcome[1].1.is_err());
+        assert!(is_idle());
+        let recovered = quill_formats::load(&good).unwrap();
+        assert_eq!(recovered.main.paras[0].text, "Draft saved");
+        assert_eq!(doc.main.paras[0].text, "Draft saved later");
         // Removing waits for a batch that is still running.
-        assert!(start(vec![job(&good)]));
+        assert!(start(vec![Job {
+            path: good.clone(),
+            documents: Documents {
+                current: doc.snapshot_for_save(),
+                source: None,
+            },
+        }]));
         remove(Some(good.clone()));
         assert!(!good.exists());
         let _ = std::fs::remove_dir_all(&dir);

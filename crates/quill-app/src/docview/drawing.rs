@@ -1,6 +1,22 @@
 //! Paragraph, table, border, and glyph painting primitives.
 
-use super::*;
+use super::{BLINK, Block, DocView, RowGeom, SECTION_PAD, TEXT_TOP};
+use crate::canvas::{Canvas, PlacedGlyph, Rect, Surface, color};
+use quill_core::Position;
+use quill_core::para::{Mark, Paragraph, chars};
+use quill_core::props::{BorderStyle, CharProps, Underline};
+use quill_layout::layout::{Kind, Line, RuleKind};
+use quill_layout::{BorderBox, Fonts, GlyphCache, Joins, ParaLayout, border_width};
+use std::time::{Duration, Instant};
+
+/// Where text is drawn and what it is drawn with: the surface (a window,
+/// a printed page or a PDF page), the fonts, and the cache of rendered
+/// glyphs. Every drawing function that shows text takes one.
+pub struct Painter<'a> {
+    pub c: &'a mut dyn Surface,
+    pub fonts: &'a Fonts,
+    pub cache: &'a mut GlyphCache,
+}
 
 /// The annotation mark: a flat speech balloon 21 x 20 points, its tail
 /// at the bottom left on the baseline `base`. The writer's initials are
@@ -26,6 +42,21 @@ pub(super) fn draw_balloon(c: &mut dyn Surface, x: f32, base: f32, advance: f32)
 /// The shading behind text an annotation is about: the balloon's yellow,
 /// paler.
 const COMMENT_SHADE: u32 = 0xFCF0C4;
+/// The shade of the text the selected annotation in Review is about.
+const COMMENT_SHADE_STRONG: u32 = 0xF8DD8C;
+
+thread_local! {
+    /// The revision and the annotation selected in the Review list, marked
+    /// more strongly while the window's views are drawn; zero for none.
+    static EMPHASIS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Mark change `rev` and annotation `comment` (zero for none) more strongly
+/// in what is drawn next. The window clears it after drawing its views, so
+/// printing never shows it.
+pub fn set_review_emphasis(rev: u32, comment: u32) {
+    EMPHASIS.with(|e| e.set((rev, comment)));
+}
 /// Behind text in a font that is not installed.
 const MISSING_FONT: u32 = 0xFFD6C8;
 
@@ -136,11 +167,8 @@ const CAPTION_MIN_WIDTH: f32 = 150.0;
 
 /// A picture's caption, centered line by line under the picture at `x` and
 /// `width` wide, the first line's baseline at `base`.
-#[allow(clippy::too_many_arguments)]
 fn draw_caption(
-    c: &mut dyn Surface,
-    fonts: &Fonts,
-    cache: &mut GlyphCache,
+    paint: &mut Painter,
     look: &CaptionLook,
     text: &str,
     x: f32,
@@ -150,224 +178,69 @@ fn draw_caption(
     let Some(face) = look.face else {
         return;
     };
-    for (k, line) in look.lines(fonts, text, width).iter().enumerate() {
+    for (k, line) in look.lines(paint.fonts, text, width).iter().enumerate() {
         let glyphs: Vec<_> = line
             .chars()
             .map(|ch| {
-                let id = fonts.glyph_in(face, ch);
-                (id, fonts.advance(face, id, look.size))
+                let id = paint.fonts.glyph_in(face, ch);
+                (id, paint.fonts.advance(face, id, look.size))
             })
             .collect();
         let run: f32 = glyphs.iter().map(|g| g.1).sum();
         let mut pen = x + (width - run) / 2.0;
         let y = base + k as f32 * look.line();
         for (id, advance) in glyphs {
-            c.glyph(fonts, cache, face, id, look.size, pen, y, look.color);
+            paint.c.glyph(
+                paint.fonts,
+                paint.cache,
+                PlacedGlyph {
+                    face,
+                    id,
+                    size: look.size,
+                    x: pen,
+                    baseline: y,
+                },
+                look.color,
+            );
             pen += advance;
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// How a view draws its paragraphs: with or without the formatting marks
+/// and ligatures, with the document's pictures and the look of their
+/// captions.
+pub struct ParaLook<'a> {
+    pub marks: bool,
+    pub ligatures: bool,
+    pub objects: &'a [quill_core::Object],
+    pub caption: &'a CaptionLook,
+}
+
 pub fn paint_paragraph(
-    c: &mut dyn Surface,
-    fonts: &Fonts,
-    cache: &mut GlyphCache,
+    paint: &mut Painter,
     p: &Paragraph,
     l: &ParaLayout,
     ox: f32,
     py: f32,
-    marks: bool,
-    _width: f32,
-    objects: &[quill_core::Object],
-    caption: &CaptionLook,
-    ligatures: bool,
+    look: &ParaLook,
 ) {
+    let marks = look.marks;
     for (li, line) in l.lines.iter().enumerate() {
         let base = py + line.top + line.baseline;
         // Text an annotation is about is shaded on screen, as the original does.
-        if c.screen() {
-            for g in l.line_glyphs(line) {
-                if l.styles[g.style as usize].chp.comment != 0 && g.advance > 0.0 {
-                    c.fill(
-                        Rect::new(ox + g.x, py + line.top, g.advance, line.height),
-                        COMMENT_SHADE,
-                    );
-                }
-            }
+        let (strong_rev, strong_comment) = EMPHASIS.with(|e| e.get());
+        if paint.c.screen() {
+            shade_comments(paint, l, line, ox, py, strong_comment);
         }
-        let glyphs = l.line_glyphs(line);
-        let mut ligature_end = 0;
-        for (i, g) in glyphs.iter().enumerate() {
-            let st = &l.styles[g.style as usize];
-            let chp = &st.chp;
-            let col = chp.color.0;
-            let y = base - st.raise;
-            match g.kind {
-                Kind::Text | Kind::SoftHyphen if g.advance > 0.0 => {
-                    let size = glyph_size(chp, &p.text, g.offset as usize, st.size);
-                    if i < ligature_end {
-                        continue;
-                    }
-                    if ligatures
-                        && g.kind == Kind::Text
-                        && chp.spacing == 0
-                        && !chp.all_caps
-                        && !chp.small_caps
-                        && let Some((count, ligature)) =
-                            standard_ligature(fonts, &p.text, &glyphs[i..], size)
-                    {
-                        ligature_end = i + count;
-                        let start = g.offset as usize;
-                        c.begin_actual_text(&p.text[start..start + count]);
-                        draw_styled_glyph(
-                            c,
-                            fonts,
-                            cache,
-                            g.face,
-                            ligature,
-                            size,
-                            ox + g.x,
-                            y,
-                            chp,
-                            col,
-                        );
-                        c.end_actual_text();
-                    } else {
-                        draw_styled_glyph(
-                            c,
-                            fonts,
-                            cache,
-                            g.face,
-                            g.id,
-                            size,
-                            ox + g.x,
-                            y,
-                            chp,
-                            col,
-                        );
-                    }
-                }
-                Kind::Field => {
-                    // An annotation mark: the balloon, the initials in it.
-                    let balloon = p.text[g.offset as usize..].starts_with(chars::ANNOTATION);
-                    // In the comments pane the mark is only the line saying
-                    // who wrote the comment: its icon is drawn with the
-                    // comment's box, not as text.
-                    let card = balloon && l.card_text > 0.0;
-                    let (size, fy) = if card {
-                        (l.card_text, y)
-                    } else if balloon {
-                        draw_balloon(c, ox + g.x, y, g.advance);
-                        (quill_layout::layout::ANNOTATION_TEXT, y - 10.0)
-                    } else {
-                        (st.size, y)
-                    };
-                    let plain = CharProps {
-                        underline: Underline::None,
-                        ..*chp
-                    };
-                    let chp = if balloon { &plain } else { chp };
-                    for fg in l.field_glyphs(g.offset) {
-                        // The pane's line saying who wrote a comment is gray;
-                        // the initials and number in a balloon are not.
-                        let caption = card;
-                        draw_styled_glyph(
-                            c,
-                            fonts,
-                            cache,
-                            fg.face,
-                            fg.id,
-                            size,
-                            ox + g.x + fg.x,
-                            fy,
-                            chp,
-                            if caption { color::GRAY_DARK } else { col },
-                        );
-                    }
-                }
-                Kind::Object => match (chp.object as usize)
-                    .checked_sub(1)
-                    .and_then(|i| objects.get(i))
-                {
-                    Some(quill_core::Object::Picture(pic)) => {
-                        let (w, h) = (pic.size.0 as f32 / 20.0, pic.size.1 as f32 / 20.0);
-                        c.picture(pic, Rect::new(ox + g.x, base - h, w, h));
-                        if !pic.caption.is_empty() {
-                            draw_caption(
-                                c,
-                                fonts,
-                                cache,
-                                caption,
-                                &pic.caption,
-                                ox + g.x,
-                                w,
-                                base + 2.0 + caption.size,
-                            );
-                        }
-                    }
-                    Some(quill_core::Object::Vacant) | None => c.frame(
-                        Rect::new(
-                            ox + g.x + 1.0,
-                            y - st.size * 0.7,
-                            g.advance - 2.0,
-                            st.size * 0.7,
-                        ),
-                        col,
-                    ),
-                },
-                Kind::Space if marks => {
-                    c.fill(
-                        Rect::new(
-                            ox + g.x + g.advance / 2.0 - 0.5,
-                            y - st.size * 0.3,
-                            1.0,
-                            1.0,
-                        ),
-                        col,
-                    );
-                }
-                Kind::Tab(_) if marks => {
-                    let mid = ox + g.x + g.advance.min(10.0) / 2.0;
-                    let my = y - st.size * 0.3;
-                    c.hline(mid - 3.0, mid + 3.0, my, col);
-                    c.fill(Rect::new(mid + 1.0, my - 1.0, 1.0, 3.0), col);
-                }
-                Kind::LineBreak if marks => {
-                    // A small return arrow: down from the top, then left.
-                    let (x, h) = (ox + g.x + 1.0, st.size * 0.5);
-                    c.vline(x + 5.0, y - h, y - 1.0, col);
-                    c.hline(x, x + 6.0, y - 1.0, col);
-                    c.fill(Rect::new(x + 1.0, y - 3.0, 1.0, 5.0), col);
-                }
-                _ => {}
-            }
+        shade_changes(paint, l, line, ox, base, strong_rev);
+        if li == 0 {
+            paint_label(paint, l, ox, base);
         }
-        for r in l.rules.iter().filter(|r| r.line as usize == li) {
-            let y = base + r.dy;
-            match r.kind {
-                RuleKind::Solid => c.hline(ox + r.x0, ox + r.x1, y, r.color),
-                RuleKind::Double => {
-                    c.hline(ox + r.x0, ox + r.x1, y, r.color);
-                    c.hline(ox + r.x0, ox + r.x1, y + 2.0, r.color);
-                }
-                RuleKind::Dotted => c.dotted_hline(ox + r.x0, ox + r.x1, y, r.color),
-                RuleKind::Leader(ch) => {
-                    // Characters on a fixed step from the margin, so
-                    // leaders on different lines line up, with a little
-                    // space kept at each end.
-                    let id = fonts.glyph_in(r.face, ch);
-                    let step = fonts.advance(r.face, id, r.size).max(1.0);
-                    let mut x = ((r.x0 + step * 0.5) / step).ceil() * step;
-                    while x + step <= r.x1 - step * 0.25 {
-                        c.glyph(fonts, cache, r.face, id, r.size, ox + x, y, r.color);
-                        x += step;
-                    }
-                }
-            }
-        }
+        paint_glyphs(paint, p, l, line, (ox, base), look);
+        paint_rules(paint, l, li, ox, base);
         for &bx in &l.bars {
-            c.vline(
+            paint.c.vline(
                 ox + bx,
                 py + line.top,
                 py + line.top + line.height,
@@ -376,7 +249,7 @@ pub fn paint_paragraph(
         }
         // A tracked change: a bar in the left margin, as the original draws it.
         if line.changed {
-            c.vline(
+            paint.c.vline(
                 ox - CHANGE_BAR,
                 py + line.top,
                 py + line.top + line.height,
@@ -391,7 +264,7 @@ pub fn paint_paragraph(
         let r = (size / 6.0).max(1.5);
         let cx = ox + last.end_x + r + 1.0;
         let cy = py + last.top + last.baseline - size * 0.35;
-        c.fill(
+        paint.c.fill(
             Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r),
             color::GRAY_DARK,
         );
@@ -407,61 +280,356 @@ pub fn paint_paragraph(
         } else {
             color::BLACK
         };
-        draw_char(
-            c,
-            fonts,
-            cache,
-            face,
-            '¶',
-            size,
-            ox + last.end_x + 1.0,
-            base,
-            col,
+        draw_char(paint, face, '¶', size, ox + last.end_x + 1.0, base, col);
+    }
+}
+
+/// Shades the text an annotation is about, on screen, as the original does.
+fn shade_comments(
+    paint: &mut Painter,
+    l: &ParaLayout,
+    line: &Line,
+    ox: f32,
+    py: f32,
+    strong_comment: u32,
+) {
+    for g in l.line_glyphs(line) {
+        let comment = l.styles[g.style as usize].chp.comment;
+        if comment != 0 && g.advance > 0.0 {
+            paint.c.fill(
+                Rect::new(ox + g.x, py + line.top, g.advance, line.height),
+                if comment == strong_comment {
+                    COMMENT_SHADE_STRONG
+                } else {
+                    COMMENT_SHADE
+                },
+            );
+        }
+    }
+}
+
+/// Shades tracked changes in their author's color.
+fn shade_changes(
+    paint: &mut Painter,
+    l: &ParaLayout,
+    line: &Line,
+    ox: f32,
+    base: f32,
+    strong_rev: u32,
+) {
+    // Tracked changes are shaded in their author's color, leaving the
+    // text's own color and underline alone. The shade covers the
+    // letters, from a little above the capitals to under the
+    // descenders, not the line's leading.
+    // The last change looked up: neighbouring glyphs usually share it.
+    let mut last: (u32, Option<u32>) = (0, None);
+    for g in l.line_glyphs(line) {
+        let st = &l.styles[g.style as usize];
+        let rev = st.chp.rev;
+        if rev == 0 || g.advance <= 0.0 {
+            continue;
+        }
+        if last.0 != rev {
+            last = (
+                rev,
+                quill_layout::layout::change_shade(rev, rev == strong_rev),
+            );
+        }
+        if let Some(shade) = last.1 {
+            let vm = paint.fonts.vmetrics(g.face, st.size);
+            let y = base - st.raise;
+            let top = y - vm.ascent.min(st.size * 0.8);
+            let bottom = y + vm.descent.max(st.size * 0.22) + st.size * 0.04;
+            paint
+                .c
+                .fill(Rect::new(ox + g.x, top, g.advance, bottom - top), shade);
+        }
+    }
+}
+
+/// Draws a list's number or bullet, before the first line's text.
+fn paint_label(paint: &mut Painter, l: &ParaLayout, ox: f32, base: f32) {
+    let Some(label) = &l.label else {
+        return;
+    };
+    let st = &l.styles[label.style as usize];
+    for fg in &label.glyphs {
+        draw_styled_glyph(
+            paint,
+            PlacedGlyph {
+                face: fg.face,
+                id: fg.id,
+                size: st.size,
+                x: ox + label.x + fg.x,
+                baseline: base - st.raise,
+            },
+            &st.chp,
+            st.chp.color.0,
         );
     }
 }
 
+/// Draws the glyphs, objects and formatting marks of one line.
+fn paint_glyphs(
+    paint: &mut Painter,
+    p: &Paragraph,
+    l: &ParaLayout,
+    line: &Line,
+    (ox, base): (f32, f32),
+    look: &ParaLook,
+) {
+    let &ParaLook {
+        marks,
+        ligatures,
+        objects,
+        caption,
+    } = look;
+    let glyphs = l.line_glyphs(line);
+    let mut ligature_end = 0;
+    for (i, g) in glyphs.iter().enumerate() {
+        let st = &l.styles[g.style as usize];
+        let chp = &st.chp;
+        let col = chp.color.0;
+        let y = base - st.raise;
+        match g.kind {
+            Kind::Text | Kind::SoftHyphen if g.advance > 0.0 => {
+                let size = glyph_size(chp, &p.text, g.offset as usize, st.size);
+                if i < ligature_end {
+                    continue;
+                }
+                if ligatures
+                    && g.kind == Kind::Text
+                    && chp.spacing == 0
+                    && !chp.all_caps
+                    && !chp.small_caps
+                    && let Some((count, ligature)) =
+                        standard_ligature(paint.fonts, &p.text, &glyphs[i..], size)
+                {
+                    ligature_end = i + count;
+                    let start = g.offset as usize;
+                    paint.c.begin_actual_text(&p.text[start..start + count]);
+                    draw_styled_glyph(
+                        paint,
+                        PlacedGlyph {
+                            face: g.face,
+                            id: ligature,
+                            size,
+                            x: ox + g.x,
+                            baseline: y,
+                        },
+                        chp,
+                        col,
+                    );
+                    paint.c.end_actual_text();
+                } else {
+                    draw_styled_glyph(
+                        paint,
+                        PlacedGlyph {
+                            face: g.face,
+                            id: g.id,
+                            size,
+                            x: ox + g.x,
+                            baseline: y,
+                        },
+                        chp,
+                        col,
+                    );
+                }
+            }
+            Kind::Field => {
+                // An annotation mark: the balloon, the initials in it.
+                let balloon = p.text[g.offset as usize..].starts_with(chars::ANNOTATION);
+                // In the comments pane the mark is only the line saying
+                // who wrote the comment: its icon is drawn with the
+                // comment's box, not as text.
+                let card = balloon && l.card_text > 0.0;
+                let (size, fy) = if card {
+                    (l.card_text, y)
+                } else if balloon {
+                    draw_balloon(paint.c, ox + g.x, y, g.advance);
+                    (quill_layout::layout::ANNOTATION_TEXT, y - 10.0)
+                } else {
+                    (st.size, y)
+                };
+                let plain = CharProps {
+                    underline: Underline::None,
+                    ..*chp
+                };
+                let chp = if balloon { &plain } else { chp };
+                for fg in l.field_glyphs(g.offset) {
+                    // The pane's line saying who wrote a comment is gray;
+                    // the initials and number in a balloon are not.
+                    let caption = card;
+                    draw_styled_glyph(
+                        paint,
+                        PlacedGlyph {
+                            face: fg.face,
+                            id: fg.id,
+                            size,
+                            x: ox + g.x + fg.x,
+                            baseline: fy,
+                        },
+                        chp,
+                        if caption { color::GRAY_DARK } else { col },
+                    );
+                }
+            }
+            Kind::Object => match (chp.object as usize)
+                .checked_sub(1)
+                .and_then(|i| objects.get(i))
+            {
+                Some(quill_core::Object::Picture(pic)) => {
+                    let (w, h) = (pic.size.0 as f32 / 20.0, pic.size.1 as f32 / 20.0);
+                    paint.c.picture(pic, Rect::new(ox + g.x, base - h, w, h));
+                    if !pic.caption.is_empty() {
+                        draw_caption(
+                            paint,
+                            caption,
+                            &pic.caption,
+                            ox + g.x,
+                            w,
+                            base + 2.0 + caption.size,
+                        );
+                    }
+                }
+                Some(quill_core::Object::Vacant) | None => paint.c.frame(
+                    Rect::new(
+                        ox + g.x + 1.0,
+                        y - st.size * 0.7,
+                        g.advance - 2.0,
+                        st.size * 0.7,
+                    ),
+                    col,
+                ),
+            },
+            Kind::Space if marks => {
+                paint.c.fill(
+                    Rect::new(
+                        ox + g.x + g.advance / 2.0 - 0.5,
+                        y - st.size * 0.3,
+                        1.0,
+                        1.0,
+                    ),
+                    col,
+                );
+            }
+            Kind::Tab(_) if marks => {
+                let mid = ox + g.x + g.advance.min(10.0) / 2.0;
+                let my = y - st.size * 0.3;
+                paint.c.hline(mid - 3.0, mid + 3.0, my, col);
+                paint.c.fill(Rect::new(mid + 1.0, my - 1.0, 1.0, 3.0), col);
+            }
+            Kind::LineBreak if marks => {
+                // A small return arrow: down from the top, then left.
+                let (x, h) = (ox + g.x + 1.0, st.size * 0.5);
+                paint.c.vline(x + 5.0, y - h, y - 1.0, col);
+                paint.c.hline(x, x + 6.0, y - 1.0, col);
+                paint.c.fill(Rect::new(x + 1.0, y - 3.0, 1.0, 5.0), col);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Draws the underlines, double rules, dotted rules and leaders that belong to line `li`.
+fn paint_rules(paint: &mut Painter, l: &ParaLayout, li: usize, ox: f32, base: f32) {
+    for r in l.rules.iter().filter(|r| r.line as usize == li) {
+        let y = base + r.dy;
+        match r.kind {
+            RuleKind::Solid => paint.c.hline(ox + r.x0, ox + r.x1, y, r.color),
+            RuleKind::Double => {
+                paint.c.hline(ox + r.x0, ox + r.x1, y, r.color);
+                paint.c.hline(ox + r.x0, ox + r.x1, y + 2.0, r.color);
+            }
+            RuleKind::Dotted => paint.c.dotted_hline(ox + r.x0, ox + r.x1, y, r.color),
+            RuleKind::Leader(ch) => {
+                // Characters on a fixed step from the margin, so
+                // leaders on different lines line up, with a little
+                // space kept at each end.
+                let id = paint.fonts.glyph_in(r.face, ch);
+                let step = paint.fonts.advance(r.face, id, r.size).max(1.0);
+                let mut x = ((r.x0 + step * 0.5) / step).ceil() * step;
+                while x + step <= r.x1 - step * 0.25 {
+                    paint.c.glyph(
+                        paint.fonts,
+                        paint.cache,
+                        PlacedGlyph {
+                            face: r.face,
+                            id,
+                            size: r.size,
+                            x: ox + x,
+                            baseline: y,
+                        },
+                        r.color,
+                    );
+                    x += step;
+                }
+            }
+        }
+    }
+}
+
 /// Editing furniture only: a labeled rule never becomes printed content.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_break_rule(
-    c: &mut dyn Surface,
-    fonts: &Fonts,
-    cache: &mut GlyphCache,
+    paint: &mut Painter,
     x0: f32,
     x1: f32,
     y: f32,
     label: &str,
     double: bool,
 ) {
-    if !c.screen() {
+    if !paint.c.screen() {
         return;
     }
     // The system UI font, whatever the document's text is set in. The face
     // is resolved in update_layout, which can load it.
-    let face = fonts.find_resolved(quill_layout::fonts::UI_FONT, false, false);
+    let face = paint
+        .fonts
+        .find_resolved(quill_layout::fonts::UI_FONT, false, false);
     let size = 8.0;
     let width: f32 = label
         .chars()
-        .map(|ch| fonts.advance(face, fonts.glyph_in(face, ch), size))
+        .map(|ch| {
+            paint
+                .fonts
+                .advance(face, paint.fonts.glyph_in(face, ch), size)
+        })
         .sum();
     let left = (x0 + (x1 - x0 - width) / 2.0).max(x0);
     let right = (left + width).min(x1);
     for dy in if double { &[-1.0, 1.0][..] } else { &[0.0][..] } {
-        c.dotted_hline(x0, (left - 5.0).max(x0), y + dy, color::GRAY_DARK);
-        c.dotted_hline((right + 5.0).min(x1), x1, y + dy, color::GRAY_DARK);
+        paint
+            .c
+            .dotted_hline(x0, (left - 5.0).max(x0), y + dy, color::GRAY_DARK);
+        paint
+            .c
+            .dotted_hline((right + 5.0).min(x1), x1, y + dy, color::GRAY_DARK);
     }
-    c.push_clip(Rect::new(left, y - 6.0, (right - left).max(0.0), 12.0));
-    c.fill(
+    paint
+        .c
+        .push_clip(Rect::new(left, y - 6.0, (right - left).max(0.0), 12.0));
+    paint.c.fill(
         Rect::new(left, y - 6.0, (right - left).max(0.0), 12.0),
         color::WHITE,
     );
     let mut x = left;
     for ch in label.chars() {
-        let id = fonts.glyph_in(face, ch);
-        c.glyph(fonts, cache, face, id, size, x, y + 3.0, color::GRAY_DARK);
-        x += fonts.advance(face, id, size);
+        let id = paint.fonts.glyph_in(face, ch);
+        paint.c.glyph(
+            paint.fonts,
+            paint.cache,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline: y + 3.0,
+            },
+            color::GRAY_DARK,
+        );
+        x += paint.fonts.advance(face, id, size);
     }
-    c.pop_clip();
+    paint.c.pop_clip();
 }
 
 /// The vertical center of the line ending at each manual page break.
@@ -495,25 +663,23 @@ impl Gridlines {
 
 /// A table row's furniture: cell shading, the on-screen gridlines (when
 /// Preferences shows them) and cell borders. The row's top left is at
-/// (`ox`, `top`), `ox` being the left margin.
-/// Draw a table row's shading and lines. The `selected` cells are filled
-/// with `highlight` in place of their shading, under the lines.
-#[allow(clippy::too_many_arguments)]
+/// (`ox`, `top`), `ox` being the left margin. The `selected` cells, if
+/// any, are filled with `highlight` in place of their shading, under the
+/// lines.
 pub(super) fn draw_row(
     c: &mut dyn Surface,
     row: &RowGeom,
-    ox: f32,
-    top: f32,
+    (ox, top): (f32, f32),
     height: f32,
     grid: Option<Gridlines>,
-    selected: std::ops::RangeInclusive<usize>,
+    selected: Option<std::ops::RangeInclusive<usize>>,
     highlight: u32,
 ) {
     let bottom = top + height;
     for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
         let cell = &row.props.cells[k];
         let area = Rect::new(ox + x0, top, x1 - x0, height);
-        if selected.contains(&k) {
+        if selected.as_ref().is_some_and(|s| s.contains(&k)) {
             c.fill(area, highlight);
         } else if let Some(color) = cell.shading_color {
             c.fill(area, color.0);
@@ -666,11 +832,8 @@ pub(super) fn glyph_size(chp: &CharProps, text: &str, offset: usize, size: f32) 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_char(
-    c: &mut dyn Surface,
-    fonts: &Fonts,
-    cache: &mut GlyphCache,
+    paint: &mut Painter,
     face: quill_layout::FaceKey,
     ch: char,
     size: f32,
@@ -678,21 +841,31 @@ pub(super) fn draw_char(
     y: f32,
     col: u32,
 ) {
-    let id = fonts.glyph_in(face, ch);
-    c.glyph(fonts, cache, face, id, size, x, y, col);
+    let id = paint.fonts.glyph_in(face, ch);
+    paint.c.glyph(
+        paint.fonts,
+        paint.cache,
+        PlacedGlyph {
+            face,
+            id,
+            size,
+            x,
+            baseline: y,
+        },
+        col,
+    );
 }
 
 /// Draw a glyph with QuickDraw's outline and shadow styles when asked.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_styled_glyph(
-    c: &mut dyn Surface,
-    fonts: &Fonts,
-    cache: &mut GlyphCache,
-    face: quill_layout::FaceKey,
-    id: quill_layout::GlyphId,
-    size: f32,
-    x: f32,
-    y: f32,
+    paint: &mut Painter,
+    PlacedGlyph {
+        face,
+        id,
+        size,
+        x,
+        baseline: y,
+    }: PlacedGlyph,
     chp: &CharProps,
     col: u32,
 ) {
@@ -703,11 +876,44 @@ pub(super) fn draw_styled_glyph(
             offsets.extend([(2.0 * d, 2.0 * d), (2.0 * d, d), (d, 2.0 * d)]);
         }
         for (dx, dy) in offsets {
-            c.glyph_art(fonts, cache, face, id, size, x + dx, y + dy, col);
+            paint.c.glyph_art(
+                paint.fonts,
+                paint.cache,
+                PlacedGlyph {
+                    face,
+                    id,
+                    size,
+                    x: x + dx,
+                    baseline: y + dy,
+                },
+                col,
+            );
         }
-        c.glyph(fonts, cache, face, id, size, x, y, color::WHITE);
+        paint.c.glyph(
+            paint.fonts,
+            paint.cache,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline: y,
+            },
+            color::WHITE,
+        );
     } else {
-        c.glyph(fonts, cache, face, id, size, x, y, col);
+        paint.c.glyph(
+            paint.fonts,
+            paint.cache,
+            PlacedGlyph {
+                face,
+                id,
+                size,
+                x,
+                baseline: y,
+            },
+            col,
+        );
     }
 }
 
@@ -728,7 +934,7 @@ impl DocView {
             );
             c.dark_page = c.dark;
             let (_, ph) = self.page_size();
-            for k in 0..self.pages.len() {
+            for k in 0..self.pagination.pages.len() {
                 let top = area.y - self.scroll_y + self.page_top(k);
                 if top > area.bottom() {
                     break;
@@ -736,27 +942,36 @@ impl DocView {
                 if top + ph < area.y {
                     continue;
                 }
-                self.draw_page(c, fonts, cache, focused, k, area.x + self.page_left(k), top);
+                self.draw_page(
+                    &mut Painter { c, fonts, cache },
+                    focused,
+                    k,
+                    area.x + self.page_left(k),
+                    top,
+                );
             }
         } else {
-            if self.captions {
-                c.fill(area, comment_cards::PANE_BACKGROUND);
-                self.draw_comment_cards(c, focused);
-            } else {
-                c.fill(area, color::WHITE);
-            }
+            // The comments view is the Review list's text field for the
+            // open annotation: plain text on white, the list draws the rest.
+            c.fill(area, color::WHITE);
             let oy = area.y + TEXT_TOP - self.scroll_y;
             let top = self.scroll_y - TEXT_TOP;
-            self.draw_text(c, fonts, cache, focused, ox, oy, top, top + area.h, false);
+            self.draw_text(
+                &mut Painter { c, fonts, cache },
+                focused,
+                (ox, oy),
+                (top, top + area.h),
+                false,
+            );
             let (sel_from, sel_to) = self.sel.range();
             let hl = if focused {
                 color::HIGHLIGHT
             } else {
                 color::GRAY
             };
-            for (first, _) in self.secs.iter().skip(1) {
+            for (first, _) in self.pagination.secs.iter().skip(1) {
                 // In the middle of the room left for it.
-                let y = oy + self.tops[*first] - SECTION_PAD / 2.0;
+                let y = oy + self.layout_cache.tops[*first] - SECTION_PAD / 2.0;
                 if y >= area.y && y <= area.bottom() + 4.0 {
                     // The mark ends the paragraph before it, so a selection
                     // reaching from there into the next one includes it.
@@ -772,9 +987,7 @@ impl DocView {
                         );
                     }
                     self.draw_section_mark(
-                        c,
-                        fonts,
-                        cache,
+                        &mut Painter { c, fonts, cache },
                         first - 1,
                         area.x + 2.0,
                         area.right(),
@@ -787,14 +1000,13 @@ impl DocView {
             let pages = if self.outline {
                 &[][..]
             } else {
-                &self.pages[..]
+                &self.pagination.pages[..]
             };
             for page in pages.iter().skip(1).filter(|p| !p.manual) {
                 // A section break that starts a page has its own rule.
-                let starts_section =
-                    self.secs.iter().skip(1).any(|(first, _)| {
-                        (self.pad(page.y) - self.tops[*first]).abs() <= SECTION_PAD
-                    });
+                let starts_section = self.pagination.secs.iter().skip(1).any(|(first, _)| {
+                    (self.pad(page.y) - self.layout_cache.tops[*first]).abs() <= SECTION_PAD
+                });
                 if starts_section {
                     continue;
                 }
@@ -811,7 +1023,7 @@ impl DocView {
         }
 
         if focused && self.is_composing() {
-            self.draw_composing(c, fonts, cache);
+            self.draw_composing(&mut Painter { c, fonts, cache });
         } else if focused && self.sel.is_empty() && self.caret_visible() {
             let (x, ty, h) = self.caret_geometry(self.sel.focus, self.upstream);
             let (wx, wy) = self.to_window(x, ty);
@@ -828,45 +1040,41 @@ impl DocView {
     /// Draw page `k` as a framed sheet with its top left corner at
     /// (`left`, `top`): headers, footers, margin page numbers and its share
     /// of the text. Works at any canvas zoom, for Print Preview.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_page(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        focused: bool,
-        k: usize,
-        left: f32,
-        top: f32,
-    ) {
+    pub fn draw_page(&self, paint: &mut Painter, focused: bool, k: usize, left: f32, top: f32) {
         let (pw, ph) = self.page_size();
         let (margin_left, margin_right) = self.doc.props.page_margins(k);
         let mt = self.page_body_top(k);
         let ox = left + margin_left as f32 / 20.0;
-        let n = self.layouts.len();
-        let end = self.tops[n];
+        let n = self.layout_cache.layouts.len();
+        let end = self.layout_cache.tops[n];
         let page = Rect::new(left, top, pw, ph);
-        if c.screen() {
-            c.fill(page, color::WHITE);
-            c.frame(
+        if paint.c.screen() {
+            paint.c.fill(page, color::WHITE);
+            paint.c.frame(
                 page.inset(-1.0),
                 crate::settings::with(|s| s.page_layout_color_page_border),
             );
         }
-        if c.screen() && crate::settings::with(|s| s.text_boundaries) {
+        if paint.c.screen() && crate::settings::with(|s| s.text_boundaries) {
             // Preferences > Text Boundaries: the margins, dotted.
             let tr = left + pw - margin_right as f32 / 20.0;
             let tb = top + ph - self.page_body_bottom_margin(k);
-            c.dotted_hline(ox, tr, top + mt, color::GRAY_DARK);
-            c.dotted_hline(ox, tr, tb, color::GRAY_DARK);
+            paint.c.dotted_hline(ox, tr, top + mt, color::GRAY_DARK);
+            paint.c.dotted_hline(ox, tr, tb, color::GRAY_DARK);
             let mut y = (top + mt).floor();
             while y < tb {
-                c.fill(Rect::new(ox, y, c.hair(), c.hair()), color::GRAY_DARK);
-                c.fill(Rect::new(tr, y, c.hair(), c.hair()), color::GRAY_DARK);
+                paint.c.fill(
+                    Rect::new(ox, y, paint.c.hair(), paint.c.hair()),
+                    color::GRAY_DARK,
+                );
+                paint.c.fill(
+                    Rect::new(tr, y, paint.c.hair(), paint.c.hair()),
+                    color::GRAY_DARK,
+                );
                 y += 2.0;
             }
         }
-        self.draw_headers(c, fonts, cache, k, ox, top);
+        self.draw_headers(paint, k, ox, top);
         let sec = self.page_section(k);
         if sec.margin_page_numbers {
             // Section > Margin Page Numbers: the number alone, measured
@@ -874,14 +1082,27 @@ impl DocView {
             let (number, format) = self.page_number(k);
             let n = format.text(number);
             let chp = self.doc.styles.get(0).chp;
-            let face = fonts.find_resolved(self.doc.font_name(chp.font), false, false);
+            let face = paint
+                .fonts
+                .find_resolved(self.doc.font_name(chp.font), false, false);
             let size = chp.size as f32 / 2.0;
             let mut x = left + pw - sec.page_number_from_right as f32 / 20.0;
             let y = top + sec.page_number_from_top as f32 / 20.0 + size;
             for ch in n.chars() {
-                let id = fonts.glyph_in(face, ch);
-                c.glyph(fonts, cache, face, id, size, x, y, color::BLACK);
-                x += fonts.advance(face, id, size);
+                let id = paint.fonts.glyph_in(face, ch);
+                paint.c.glyph(
+                    paint.fonts,
+                    paint.cache,
+                    PlacedGlyph {
+                        face,
+                        id,
+                        size,
+                        x,
+                        baseline: y,
+                    },
+                    color::BLACK,
+                );
+                x += paint.fonts.advance(face, id, size);
             }
         }
         // This page's lines: each column's share of the text, shifted onto
@@ -889,44 +1110,39 @@ impl DocView {
         for b in self.page_bands(k) {
             let (from, to) = (b.y, b.end);
             let band = Rect::new(left, top + mt + b.top, pw, (to - from).max(0.0) + 0.5);
-            c.push_clip(band);
+            paint.c.push_clip(band);
             let oy = top + mt + b.top - from;
-            self.draw_text(c, fonts, cache, focused, ox + b.x, oy, from, to, true);
-            if (to - end).abs() < 0.01 && c.screen() {
-                c.fill(
+            self.draw_text(paint, focused, (ox + b.x, oy), (from, to), true);
+            if (to - end).abs() < 0.01 && paint.c.screen() {
+                paint.c.fill(
                     Rect::new(ox + b.x + 1.0, oy + end + 2.0, 12.0, 1.5),
                     color::BLACK,
                 );
             }
-            c.pop_clip();
+            paint.c.pop_clip();
         }
-        self.draw_page_frames(c, fonts, cache, focused, k, ox, top + mt);
-        self.draw_page_notes(c, fonts, cache, k, ox, top + mt);
-        self.draw_line_numbers(c, fonts, cache, k, ox, top + mt);
+        self.draw_page_frames(paint, focused, k, ox, top + mt);
+        self.draw_page_notes(paint, k, ox, top + mt);
+        self.draw_line_numbers(paint, k, ox, top + mt);
     }
 
     /// Draw the paragraphs between document y `top` and `bottom`, with
     /// document (0, 0) at window (`ox`, `oy`). `on_page` is set when this
     /// is one page's share of the text: boxes are closed off where the page
     /// cuts them, and frames are left to draw_page.
-    #[allow(clippy::too_many_arguments)]
     fn draw_text(
         &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        paint: &mut Painter,
         focused: bool,
-        ox: f32,
-        oy: f32,
-        top: f32,
-        bottom: f32,
+        (ox, oy): (f32, f32),
+        (top, bottom): (f32, f32),
         on_page: bool,
     ) {
         let (s, e) = self.sel.range();
-        let gridlines = Gridlines::current().filter(|_| c.screen());
-        let cells = self.selected_cells().filter(|_| c.screen());
-        let missing = if c.screen() {
-            self.missing_font_ids(fonts)
+        let gridlines = Gridlines::current().filter(|_| paint.c.screen());
+        let cells = self.selected_cells().filter(|_| paint.c.screen());
+        let missing = if paint.c.screen() {
+            self.missing_font_ids(paint.fonts)
         } else {
             Vec::new()
         };
@@ -952,7 +1168,7 @@ impl DocView {
         // text, in its top cell, may run down past that row.
         let mut first = self.block_at(top);
         while first > 0
-            && self.blocks[first - 1]
+            && self.layout_cache.blocks[first - 1]
                 .row
                 .as_ref()
                 .is_some_and(|r| r.joined_below.iter().any(|&j| j))
@@ -962,72 +1178,90 @@ impl DocView {
         // On a page, a block that starts where this share ends belongs to
         // the next page, though its top border would show in the clip.
         let blocks = || {
-            self.blocks[first..].iter().take_while(move |b| {
-                b.top <= bottom && !(on_page && b.top >= bottom && b.top > top)
-            })
+            self.layout_cache.blocks[first..]
+                .iter()
+                .take_while(move |b| {
+                    b.top <= bottom && !(on_page && b.top >= bottom && b.top > top)
+                })
         };
         for b in blocks() {
             if let Some(row) = &b.row {
                 let (y0, y1) = row_span(b);
                 // Selected cells are filled whole, in place of any shading.
-                #[allow(clippy::reversed_empty_ranges)]
-                let selected = cells
-                    .as_ref()
-                    .and_then(|block| {
-                        let r = block.rows.iter().find(|r| r.first == b.first)?;
-                        Some(block.columns(r))
-                    })
-                    .unwrap_or(1..=0);
+                let selected = cells.as_ref().and_then(|block| {
+                    let r = block.rows.iter().find(|r| r.first == b.first)?;
+                    Some(block.columns(r))
+                });
                 let h = (y1 - y0).max(0.0);
-                draw_row(c, row, ox, oy + y0, h, gridlines, selected, hl);
+                draw_row(paint.c, row, (ox, oy + y0), h, gridlines, selected, hl);
                 // Tables in its cells, outer ones first so inner shading
                 // and lines go over them.
                 for n in &row.nested {
-                    #[allow(clippy::reversed_empty_ranges)]
-                    draw_row(c, &n.geom, ox, oy + n.top, n.height, gridlines, 1..=0, hl);
+                    draw_row(
+                        paint.c,
+                        &n.geom,
+                        (ox, oy + n.top),
+                        n.height,
+                        gridlines,
+                        None,
+                        hl,
+                    );
                 }
             }
             // Outline view may show only a block's first line.
             let clipped =
                 self.outline && b.row.is_none() && b.height + 0.01 < self.layout(b.first).height;
             if clipped {
-                c.push_clip(Rect::new(-1.0e5, oy + b.top, 2.0e5, b.height));
+                paint
+                    .c
+                    .push_clip(Rect::new(-1.0e5, oy + b.top, 2.0e5, b.height));
             }
             for para in b.first..=b.last {
                 let l = self.layout(para);
-                let (px, py) = (ox + self.xs[para], oy + self.tops[para]);
+                let (px, py) = (
+                    ox + self.layout_cache.xs[para],
+                    oy + self.layout_cache.tops[para],
+                );
                 if let Some(bx) = &l.border {
                     let bx = if on_page {
                         self.cut_box(para, bx, top, bottom)
                     } else {
                         *bx
                     };
-                    draw_border_box(c, &bx, px, py);
+                    draw_border_box(paint.c, &bx, px, py);
                 }
                 let picture = self.selected_picture().is_some();
                 if !missing.is_empty() {
-                    self.mark_missing_fonts(c, para, l, px, py, &missing);
+                    self.mark_missing_fonts(paint.c, para, l, px, py, &missing);
                 }
-                if c.screen()
+                #[cfg(target_os = "macos")]
+                self.draw_grammar_mark(paint.c, para, l, px, py);
+                if paint.c.screen()
                     && !self.sel.is_empty()
                     && cells.is_none()
                     && !picture
                     && para >= s.para
                     && para <= e.para
                 {
-                    self.draw_selection(c, para, l, px, py, s, e, focused);
+                    self.draw_selection(paint.c, para, l, (px, py), (s, e), focused);
                 }
-                self.draw_paragraph(c, fonts, cache, para, l, px, py);
+                self.draw_paragraph(paint, para, l, px, py);
                 if self.outline
                     && b.row.is_none()
                     && let Some(line) = l.lines.first()
                 {
                     let base = py + line.top + line.baseline;
-                    self.draw_symbol(c, para, ox, base, self.xs[para] + line.end_x);
+                    self.draw_symbol(
+                        paint.c,
+                        para,
+                        ox,
+                        base,
+                        self.layout_cache.xs[para] + line.end_x,
+                    );
                 }
             }
             if clipped {
-                c.pop_clip();
+                paint.c.pop_clip();
             }
         }
         // Each selected cell is outlined just outside its borders, after
@@ -1038,7 +1272,7 @@ impl DocView {
             } else {
                 color::GRAY_DARK
             };
-            let t = c.hair();
+            let t = paint.c.hair();
             let whole = block.whole_table(&self.doc.main.paras);
             for b in blocks() {
                 let Some(row) = &b.row else {
@@ -1056,13 +1290,13 @@ impl DocView {
                     );
                     let (x, w) = (ox + left - t, right - left + 3.0 * t);
                     let (y, h) = (oy + y0 - t, (y1 - y0).max(0.0) + 3.0 * t);
-                    c.fill(Rect::new(x, y, t, h), edge);
-                    c.fill(Rect::new(x + w - t, y, t, h), edge);
+                    paint.c.fill(Rect::new(x, y, t, h), edge);
+                    paint.c.fill(Rect::new(x + w - t, y, t, h), edge);
                     if r.first == block.rows[0].first {
-                        c.fill(Rect::new(x, y, w, t), edge);
+                        paint.c.fill(Rect::new(x, y, w, t), edge);
                     }
                     if block.rows.last().is_some_and(|l| l.first == r.first) {
-                        c.fill(Rect::new(x, y + h - t, w, t), edge);
+                        paint.c.fill(Rect::new(x, y + h - t, w, t), edge);
                     }
                     continue;
                 }
@@ -1076,14 +1310,14 @@ impl DocView {
                         x1 - x0 + 3.0 * t,
                         (y1 - y0).max(0.0) + 3.0 * t,
                     );
-                    c.frame(outside, edge);
+                    paint.c.frame(outside, edge);
                 }
             }
         }
         if !on_page {
-            self.draw_frames(c, fonts, cache, focused, ox, oy, top, bottom);
+            self.draw_frames(paint, focused, ox, oy, top, bottom);
         }
-        self.draw_end_notes(c, fonts, cache, ox, oy, top, bottom);
+        self.draw_end_notes(paint, ox, oy, top, bottom);
     }
 
     /// Paragraph `para`'s box as a page holding document y `top` to
@@ -1098,16 +1332,17 @@ impl DocView {
         let paras = &self.doc.main.paras;
         let borders = &paras[para].pap.borders;
         let joins = Joins::around(paras, para);
-        let y = self.tops[para];
+        let y = self.layout_cache.tops[para];
         let starts_above = y + bx.top < top - 0.01;
-        let joined_above = joins.above && y >= top - 0.01 && self.tops[para - 1] < top - 0.01;
+        let joined_above =
+            joins.above && y >= top - 0.01 && self.layout_cache.tops[para - 1] < top - 0.01;
         if (starts_above || joined_above) && borders.top.style != BorderStyle::None {
             bx.top_line = borders.top.style;
             bx.colors[0] = borders.top.color;
             bx.top = bx.top.max(top - y) + border_width(bx.top_line);
         }
         let ends_below = y + bx.bottom > bottom + 0.01;
-        let joined_below = joins.below && self.tops[para + 1] >= bottom - 0.01;
+        let joined_below = joins.below && self.layout_cache.tops[para + 1] >= bottom - 0.01;
         if (ends_below || joined_below) && borders.bottom.style != BorderStyle::None {
             bx.bottom_line = borders.bottom.style;
             bx.colors[1] = borders.bottom.color;
@@ -1120,23 +1355,21 @@ impl DocView {
     /// How wide paragraph `para` was laid out: its column, or its table
     /// cell, which is narrower than the text area.
     fn para_width(&self, para: usize) -> f32 {
-        self.widths
+        self.layout_cache
+            .widths
             .get(para)
             .copied()
             .filter(|&w| w > 0.0)
-            .unwrap_or(self.laid_out_width)
+            .unwrap_or(self.layout_cache.laid_out_width)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_selection(
         &self,
         c: &mut dyn Surface,
         para: usize,
         l: &ParaLayout,
-        ox: f32,
-        py: f32,
-        s: Position,
-        e: Position,
+        (ox, py): (f32, f32),
+        (s, e): (Position, Position),
         focused: bool,
     ) {
         let text_len = self.doc.main.paras[para].len();
@@ -1151,7 +1384,15 @@ impl DocView {
         } else {
             color::GRAY
         };
-        Self::fill_chars(c, l, ox, py, from, to, text_len, self.para_width(para), hl);
+        Self::fill_chars(
+            c,
+            l,
+            (ox, py),
+            (from, to),
+            text_len,
+            self.para_width(para),
+            hl,
+        );
     }
 
     /// The font ids to mark on screen: those not installed, when Highlight
@@ -1182,10 +1423,8 @@ impl DocView {
                 Self::fill_chars(
                     c,
                     l,
-                    ox,
-                    py,
-                    from,
-                    to,
+                    (ox, py),
+                    (from, to),
                     p.len(),
                     self.para_width(para),
                     MISSING_FONT,
@@ -1195,14 +1434,11 @@ impl DocView {
     }
 
     /// Fill behind the characters `from..to`, line by line.
-    #[allow(clippy::too_many_arguments)]
     fn fill_chars(
         c: &mut dyn Surface,
         l: &ParaLayout,
-        ox: f32,
-        py: f32,
-        from: usize,
-        to: usize,
+        (ox, py): (f32, f32),
+        (from, to): (usize, usize),
         text_len: usize,
         width: f32,
         hl: u32,
@@ -1242,40 +1478,67 @@ impl DocView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_paragraph(
+    /// Paint behind the selection so selected text stays visible.
+    #[cfg(target_os = "macos")]
+    pub(super) fn draw_grammar_mark(
         &self,
         c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        para: usize,
+        l: &ParaLayout,
+        ox: f32,
+        py: f32,
+    ) {
+        if c.screen()
+            && let Some((generation, selection)) = self.grammar_mark
+            && generation == self.text_generation
+            && selection.anchor.para == para
+        {
+            let (start, end) = selection.range();
+            Self::fill_chars(
+                c,
+                l,
+                (ox, py),
+                (start.offset, end.offset),
+                self.doc.main.paras[para].len(),
+                self.para_width(para),
+                0xffe562,
+            );
+        }
+    }
+
+    /// How this view draws paragraphs, with formatting marks when `marks`.
+    pub(super) fn para_look(&self, marks: bool) -> ParaLook<'_> {
+        ParaLook {
+            marks,
+            ligatures: self.ligatures(),
+            objects: &self.doc.objects,
+            caption: &self.caption_look,
+        }
+    }
+
+    pub(super) fn draw_paragraph(
+        &self,
+        paint: &mut Painter,
         para: usize,
         l: &ParaLayout,
         ox: f32,
         py: f32,
     ) {
         paint_paragraph(
-            c,
-            fonts,
-            cache,
+            paint,
             &self.doc.main.paras[para],
             l,
             ox,
             py,
-            self.show_marks,
-            self.laid_out_width,
-            &self.doc.objects,
-            &self.caption_look,
-            self.ligatures(),
+            &self.para_look(self.show_marks),
         );
-        self.draw_spelling(c, para, l, ox, py);
-        if !self.page_view && c.screen() {
+        self.draw_spelling(paint.c, para, l, ox, py);
+        if !self.page_view && paint.c.screen() {
             for y in manual_page_break_rule_ys(l, py) {
                 // The break has its own line, so the guide runs the width of
                 // the window with a double rule, as a section break's does.
                 draw_break_rule(
-                    c,
-                    fonts,
-                    cache,
+                    paint,
                     self.area.x + 2.0,
                     self.area.right(),
                     y,
@@ -1287,20 +1550,20 @@ impl DocView {
     }
 
     fn caret_visible(&self) -> bool {
-        let t = self.caret_since.elapsed().as_millis() / BLINK.as_millis();
+        let t = self.editing.caret_since.elapsed().as_millis() / BLINK.as_millis();
         t.is_multiple_of(2)
     }
 
     /// When the caret next turns on or off.
     pub fn next_blink(&self) -> Instant {
-        let since = self.caret_since.elapsed().as_millis();
+        let since = self.editing.caret_since.elapsed().as_millis();
         let period = BLINK.as_millis();
         let next = (since / period + 1) * period;
-        self.caret_since + Duration::from_millis(next as u64)
+        self.editing.caret_since + Duration::from_millis(next as u64)
     }
 
     pub(super) fn reset_blink(&mut self) {
-        self.caret_since = Instant::now();
+        self.editing.caret_since = Instant::now();
     }
 }
 
@@ -1319,17 +1582,7 @@ mod break_tests {
         fn fill(&mut self, _: Rect, _: u32) {
             panic!("editing guide leaked into print output");
         }
-        fn glyph(
-            &mut self,
-            _: &Fonts,
-            _: &mut GlyphCache,
-            _: quill_layout::FaceKey,
-            _: quill_layout::GlyphId,
-            _: f32,
-            _: f32,
-            _: f32,
-            _: u32,
-        ) {
+        fn glyph(&mut self, _: &Fonts, _: &mut GlyphCache, _: PlacedGlyph, _: u32) {
             panic!("editing label leaked into print output");
         }
         fn push_clip(&mut self, _: Rect) {
@@ -1348,9 +1601,11 @@ mod break_tests {
         let fonts = Fonts::new(quill_layout::Catalog::from_files(&[]));
         for label in ["Page Break", "Section Break (Continuous)"] {
             draw_break_rule(
-                &mut PrintSurface,
-                &fonts,
-                &mut GlyphCache::new(),
+                &mut Painter {
+                    c: &mut PrintSurface,
+                    fonts: &fonts,
+                    cache: &mut GlyphCache::new(),
+                },
                 0.0,
                 400.0,
                 20.0,
@@ -1401,11 +1656,7 @@ mod page_cut_tests {
             &mut self,
             _: &Fonts,
             _: &mut GlyphCache,
-            _: quill_layout::FaceKey,
-            _: quill_layout::GlyphId,
-            _: f32,
-            x: f32,
-            baseline: f32,
+            PlacedGlyph { x, baseline, .. }: PlacedGlyph,
             _: u32,
         ) {
             if self.visible(x, baseline) {
@@ -1439,20 +1690,31 @@ mod page_cut_tests {
         view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
         view.update_layout(fonts);
         let p = &mut view.doc.props;
-        p.page_height = p.margin_top + p.margin_bottom + ((view.tops[7] + room) * 20.0) as i32;
+        p.page_height =
+            p.margin_top + p.margin_bottom + ((view.layout_cache.tops[7] + room) * 20.0) as i32;
         view.update_layout(fonts);
         view
     }
 
     /// Lay out again after changing paragraph properties.
     fn relayout(view: &mut DocView, fonts: &mut Fonts) {
-        view.layouts.clear();
+        view.layout_cache.layouts.clear();
         view.update_layout(fonts);
     }
 
     fn page(view: &DocView, fonts: &Fonts, k: usize) -> Shown {
         let mut s = Shown::default();
-        view.draw_page(&mut s, fonts, &mut GlyphCache::new(), false, k, 0.0, 0.0);
+        view.draw_page(
+            &mut Painter {
+                c: &mut s,
+                fonts,
+                cache: &mut GlyphCache::new(),
+            },
+            false,
+            k,
+            0.0,
+            0.0,
+        );
         s
     }
 
@@ -1473,7 +1735,7 @@ mod page_cut_tests {
         let mut clipboard = crate::docview::Clipboard::without_system();
         view.exec(crate::commands::Cmd::PageLayoutView, false, &mut clipboard);
         view.update_layout(&mut fonts);
-        assert_eq!(view.pages.len(), 3);
+        assert_eq!(view.pagination.pages.len(), 3);
         assert!(view.page_top(0) < view.page_top(1));
         assert_eq!(view.page_top(1), view.page_top(2));
         assert_eq!(view.page_left(2) - view.page_left(1), view.page_size().0);
@@ -1538,8 +1800,8 @@ mod page_cut_tests {
             p.pap.borders.right = line();
         }
         relayout(&mut view, &mut fonts);
-        assert_eq!(view.pages.len(), 2);
-        let first = view.pages[1].para;
+        assert_eq!(view.pagination.pages.len(), 2);
+        let first = view.pagination.pages[1].para;
         assert!(first > 7 && first < 15, "the box runs over the break");
         // Each page shows a top and a bottom edge across the box.
         for k in 0..2 {
@@ -1560,7 +1822,10 @@ mod page_cut_tests {
         ruled.borders.top = line();
         ruled.borders.bottom = line();
         relayout(&mut view, &mut fonts);
-        assert_eq!(view.pages[1].para, 7, "the ruled paragraph starts page 2");
+        assert_eq!(
+            view.pagination.pages[1].para, 7,
+            "the ruled paragraph starts page 2"
+        );
         assert!(page(&view, &fonts, 0).rules().is_empty());
         assert_eq!(page(&view, &fonts, 1).rules().len(), 2);
     }
@@ -1580,7 +1845,7 @@ mod page_cut_tests {
             ..Default::default()
         });
         relayout(&mut view, &mut fonts);
-        let f = view.frames[0];
+        let f = view.pagination.frames[0];
         // Placed where its paragraph is, which is too near the foot of
         // page 1 for it, so at the top of page 2.
         assert_eq!(view.on_page(f.y).0, 1);

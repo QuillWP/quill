@@ -1459,6 +1459,7 @@ fn map_file(path: &PathBuf) -> Option<&'static [u8]> {
 
 /// Map a font file from the Mac's read-only system volume.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn map_immutable(path: &Path) -> Option<&'static [u8]> {
     if !path.starts_with("/System/") {
         return None;

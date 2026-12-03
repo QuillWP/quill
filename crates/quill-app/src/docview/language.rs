@@ -2,7 +2,9 @@
 //! the next unknown word, changing words, and finding where an optional
 //! hyphen would let a line take part of the next line's first word.
 
-use super::*;
+use super::{DocView, MAIN};
+use quill_core::para::{Paragraph, chars};
+use quill_core::{Position, Selection};
 
 /// The original's hot zone: a line ending further than this from the right
 /// edge is worth hyphenating.
@@ -96,6 +98,7 @@ impl DocView {
         self.doc.begin(label, self.sel);
         let at = self.delete_selection();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let end = self.doc.insert_plain(MAIN, at, text, chp);
@@ -130,6 +133,58 @@ impl DocView {
         n
     }
 
+    /// Check only the text between two document positions.
+    #[cfg(target_os = "macos")]
+    pub fn grammar_issues(&self, start: Position, end: Position) -> Vec<(Selection, String)> {
+        let mut issues = Vec::new();
+        for (i, p) in self
+            .doc
+            .main
+            .paras
+            .iter()
+            .enumerate()
+            .take(end.para + 1)
+            .skip(start.para)
+        {
+            let from = if i == start.para { start.offset } else { 0 };
+            let to = if i == end.para { end.offset } else { p.len() };
+            let mut text = String::new();
+            let mut boundaries = Vec::new();
+            let mut utf16 = 0;
+            for (run_start, run_end, chp) in p.run_bounds() {
+                if run_start >= to {
+                    break;
+                }
+                if run_end <= from || chp.hidden || quill_core::revision::is_deleted(chp.rev) {
+                    continue;
+                }
+                let first = run_start.max(from);
+                let last = run_end.min(to);
+                for (offset, c) in p.text[first..last].char_indices() {
+                    boundaries.push((utf16, first + offset, c.len_utf8()));
+                    utf16 += c.len_utf16();
+                    text.push(c);
+                }
+            }
+            if text.trim().is_empty() {
+                continue;
+            }
+            for (range, detail) in crate::spellcheck::grammar(&text) {
+                let Ok(first) = boundaries.binary_search_by_key(&range.start, |b| b.0) else {
+                    continue;
+                };
+                let last = boundaries.partition_point(|b| b.0 < range.end) - 1;
+                let (_, offset, len) = boundaries[last];
+                let selection = Selection::new(
+                    Position::new(i, boundaries[first].1),
+                    Position::new(i, offset + len),
+                );
+                issues.push((selection, detail));
+            }
+        }
+        issues
+    }
+
     /// The word for Look Up, with its font name and size in points and
     /// where its baseline starts, in window coordinates before the
     /// document zoom.
@@ -141,7 +196,10 @@ impl DocView {
         let l = self.layout(a.para);
         let (li, x) = l.caret(a.offset, false);
         let line = &l.lines[li];
-        let (wx, wy) = self.to_window(self.xs[a.para] + x, self.tops[a.para] + line.top);
+        let (wx, wy) = self.to_window(
+            self.layout_cache.xs[a.para] + x,
+            self.layout_cache.tops[a.para] + line.top,
+        );
         let chp = p.chp_of_char(a.offset);
         let font = self.doc.font_name(chp.font).to_string();
         Some((word, font, chp.size as f32 / 2.0, wx, wy + line.baseline))
@@ -187,10 +245,11 @@ impl DocView {
             if p.pap.in_table {
                 continue;
             }
-            let Some(Some(l)) = self.layouts.get(i) else {
+            let Some(Some(l)) = self.layout_cache.layouts.get(i) else {
                 continue;
             };
-            let right = self.widths.get(i).copied().unwrap_or(0.0) - p.pap.right as f32 / 20.0;
+            let right =
+                self.layout_cache.widths.get(i).copied().unwrap_or(0.0) - p.pap.right as f32 / 20.0;
             for k in 0..l.lines.len().saturating_sub(1) {
                 let (line, next) = (&l.lines[k], &l.lines[k + 1]);
                 let ws = next.start;

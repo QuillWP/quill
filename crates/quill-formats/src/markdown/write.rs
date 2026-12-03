@@ -34,6 +34,8 @@ pub fn write_with_pictures(doc: &Document, folder: &str) -> (String, Vec<Picture
 }
 
 fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) {
+    let marked = with_list_marks(doc);
+    let doc = &*marked;
     let accepted;
     let paras = if quill_core::tracking::any_changes(&doc.main.paras) {
         accepted = quill_core::tracking::accepted(&doc.main.paras);
@@ -250,6 +252,41 @@ fn fenced(lines: &[String], first: bool) -> String {
     }
     out.push_str(&fence);
     out
+}
+
+/// `doc` with each list item's mark written at the start of its main-text
+/// paragraph, as the writer below turns into a Markdown list item: a
+/// bullet, or the item's number with a dot after it. Markdown has no
+/// letters or outline numbers, so those items go as their number alone.
+/// Other stories get their numbers as text.
+fn with_list_marks(doc: &Document) -> std::borrow::Cow<'_, Document> {
+    if doc.styles.numbering.lists.is_empty() {
+        return std::borrow::Cow::Borrowed(doc);
+    }
+    let labels = quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras);
+    let marks: Vec<Option<String>> = doc
+        .main
+        .paras
+        .iter()
+        .zip(labels)
+        .map(|(p, label)| {
+            let (r, label) = p.pap.list.zip(label)?;
+            Some(if doc.is_bulleted(r) {
+                "\u{2022}".to_string()
+            } else {
+                format!("{}.", label.number)
+            })
+        })
+        .collect();
+    let mut out = doc.clone();
+    for (p, mark) in out.main.paras.iter_mut().zip(marks) {
+        if let Some(mark) = mark {
+            let chp = p.chp_at(0);
+            p.insert(0, &format!("{mark}\t"), chp);
+        }
+        p.pap.list = None;
+    }
+    std::borrow::Cow::Owned(out.with_list_numbers_as_text().into_owned())
 }
 
 /// The bullet or number a paragraph starts with, and whether it counts.

@@ -6,6 +6,181 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.33.0 - 2026-12-03
+
+This beta adds lists that number themselves, citations and bibliographies, a combined
+Review pane with shaded tracked changes, annotations that round-trip through
+.docx, RTF and ODT, native Windows menus and toolbars, and macOS thesaurus,
+grammar and JPEG services. It also splits the longest functions in the code.
+
+### Lists
+
+- Lists work the way Word's do. Numbers and bullets are worked out from the
+  list and drawn, not typed, and count again by themselves. A list has nine
+  levels with their own formats and indents, as Word defines them (ECMA-376
+  17.9, with Word's own differences).
+- Word's lists open as lists, with their levels, restarts, legal and
+  outline numbering and numbering styles, and save back to .docx as the
+  same lists. Checked against Word's own numbers.
+- Insert > Numbered List and Bullet, Return, Backspace, Tab and Shift-Tab
+  work as in Word, and typing "1.", "a)" or "*" and a space or Tab starts a list.
+- A Normal paragraph that joins a list takes the List Paragraph style and
+  goes back to Normal when it leaves, as in Word. List Paragraph replaces
+  the List Item style, so a list's style is the one Word uses.
+- Format > Bullets and Numbering… offers galleries of bulleted, numbered and
+  outline lists and Customize… for each of a list's nine levels, and a numbered item's menu offers Restart Numbering,
+  Continue Numbering and Set Numbering Value…, as in Word.
+- RTF keeps lists as lists, read and written as Word and LibreOffice write
+  them, with each number also written as text for programs
+  without lists. Checked against Word's own lists.rtf and lists.docx.
+- A .docx paragraph that sets only its left indent now hangs its number as
+  its list level does, as in Word.
+- A .docx with two numbered paragraph styles whose names differ only in
+  case (Quill keeps them as one style) now opens the same way every time:
+  the style takes the list of the later one in the file. Before, it took
+  either list at random.
+- ODT keeps lists as lists too, read and written with OpenDocument's
+  lists and list styles, continued and restarted lists and numbered
+  headings included. Word's and LibreOffice's ODT of the same document
+  open with the same numbers and indents as its .docx.
+- An ODT list paragraph that sets only its first-line indent keeps its
+  list's left indent, and the other way round.
+- HTML and Markdown keep lists as lists too: HTML as ol and ul, with
+  start, value, type and list-style-type from other pages read as well,
+  and Markdown as its bullet and numbered lists. Quill's own HTML carries
+  each level's exact number text, so it reads back the same. Plain text
+  gets the numbers written into the text.
+- Starting or ending a list changes only the style and the indent the
+  list gives: a quote's border and indent and other paragraph format
+  stay.
+- Word's automatic paragraph spacing (w:beforeAutospacing,
+  w:afterAutospacing) is laid out as Word does: 14 pt, none between items
+  of one list, and one space where two meet. It saves back to .docx, .qwp
+  and RTF as automatic until a value is typed for it in Format >
+  Paragraph. Lists pasted from web pages no longer open with gaps between
+  their items.
+
+### Citations and bibliographies
+
+- Insert > Citation… (Command-Option-C) cites one or more sources, with
+  pages, a prefix and suffix, and the author, year or title left out. A
+  Search box narrows the list as you type, and Enter cites the first
+  match. Double-click a citation to edit it; its context menu also has
+  Edit Source… and Convert Citation to Text.
+- Insert > Manage Sources… adds, edits and deletes sources, imports them
+  from BibTeX (.bib) and RIS files (Zotero, Mendeley, EndNote), and exports
+  them as .bib. Its Style menu chooses APA 7, MLA 9, Chicago author-date or
+  IEEE for every citation and the bibliography at once.
+- Insert > Bibliography… makes the bibliography (Works Cited, References)
+  at the end of the document, and Update Bibliography makes it again.
+  Insert > Convert Citations to Text turns citations into plain text.
+- .docx keeps sources, citations and the bibliography as Word does, and
+  Word's own citations open as citations. ODT keeps them as OpenDocument
+  bibliography marks, which LibreOffice reads. .qwp keeps everything
+  (format 1.13). Other formats save the text each citation shows.
+
+### Review and tracked changes
+
+- The Review pane is one compact list of annotations and tracked changes
+  together, in the order of the text, in the Mac's own colors and controls.
+  Each row shows its kind (Annotation, Reply, Insertion, Deletion or
+  Formatting), who and when, and a line of its text. All, Annotations and
+  Changes filter it, and it scrolls on its own, apart from the document.
+- Selecting a row, clicking marked text or clicking a margin badge opens
+  that row: a change shows all its text, its other editors, and Accept and
+  Reject; an annotation shows its text in a field to edit. The other rows
+  stay one line. Arrows by the title move to the previous and next row.
+  The selected item is marked more strongly in the text, and a dotted line
+  joins its row to it.
+- The Review pane opens narrower: 30% of the window, 280 to 320 pt. A
+  width you drag to is kept as before.
+- Tracked changes are shaded behind the letters in a light tint of their
+  author's color, and keep their own color and underline, so an insertion
+  no longer looks like a link. Changes of format have a lighter tint.
+  Deletions are still struck through in the author's color.
+
+### Annotations
+
+- Edits to annotations are never tracked changes, even with Track Changes
+  on. Tracked changes inside comments from other programs are accepted
+  when the file opens, with a note.
+- Annotations round-trip through .docx, RTF and ODT, checked against Word
+  and LibreOffice: the text each is about, author, initials, date and
+  time, replies, resolved state, and formatted paragraphs.
+  - ODT kept only an annotation's plain text before.
+  - RTF now reads and writes Word's annotation dates and reply threads,
+    reads LibreOffice's annotations, and no longer gives Word an extra empty
+    paragraph at the end of each.
+  - No format writes a stray space at the start of an annotation's text.
+  - Known gaps: Word's RTF has no resolved state; LibreOffice drops the
+    time zone from ODT dates and its RTF loses ranges and replies; an ODT
+    annotation on only a picture anchored to a character can widen.
+- The notes Quill shows after opening an RTF file now include the ones
+  found while finishing the read (some were lost before).
+
+### Panes
+
+- Panes (annotations, footnotes, headers and footers) always show Normal
+  view. View > Normal, Outline and Page Layout given while one has the
+  keyboard change the main text's view instead.
+
+### macOS
+
+- Tools > Thesaurus (Look Up) and the right-click Look Up command open the
+  macOS panel. The panel displays synonyms from sources enabled in
+  Dictionary settings. To use a synonym, dismiss the panel and edit the
+  document. Quill uses macOS hyphenation and ships without bundled language
+  data on the Mac.
+- Tools > Check Grammar checks the selection or starts at the insertion
+  point. At the end of the document, Wrap to Beginning checks up to the
+  original insertion point. Find Next and Find Previous move between
+  flagged sentences with a temporary yellow highlight. Any selected text
+  shows the selection color over the highlight.
+- Quill uses Image I/O to decode JPEGs and make screen previews of large
+  photos. Saved documents and direct PDF exports preserve the original RGB
+  JPEG bytes.
+
+### Windows
+
+- Quill uses native Windows menus for the document menu bar and its
+  drop-downs. Ctrl+F opens Find.
+- The standard, formatting, and paragraph toolbars use flat native buttons
+  and split controls with aligned, softened icons. Toolbar customization and
+  the formatting and zoom editors use the shared toolbar layout.
+- Debug builds use the red Quill icon for the executable and window.
+
+### Fixes and robustness
+
+- A line spacing of "Multiple" applies to the text of a line only, not to an
+  inline picture, so a picture no longer makes its line taller by the multiple.
+- Grammar checking runs over formatting runs, and the selection color stays
+  visible over grammar highlights. A remaining gap is in Known Issues.
+- The ruler is one band with shaded indent markers. Paragraph handles stop
+  at zero during a drag. The lower left arrow moves both left indents
+  together, replacing the separate box, and the indent arrows fill in while
+  being dragged.
+- Autosave leaves undo history on the editing thread, skips snapshot
+  capture while the recovery writer is busy, and compacts recovery
+  copies in place on the writer thread.
+- Edits to an inherited header or footer in the final section survive
+  redraws and saving. Input method candidates follow the active toolbar
+  or dialog field, and composing in a field no longer draws in the document.
+- A refused import cannot roll back links or tracked changes another
+  document acquired concurrently. Rolling back a newer revision also
+  preserves the previous revision available for tracked typing.
+- A display setup failure while opening a document or the Style Sheets
+  window leaves existing documents open. A recovery file that could not
+  get a window stays in the recovery queue.
+
+### Code
+
+- The longest functions are split, and every function is now 200 code lines or
+  shorter (the aim is 150). Nothing changes for the person using Quill: the
+  86 sample documents save to identical .qwp, .docx, .odt, .rtf and PDF files,
+  and screenshots are pixel identical. Modules import the names they use
+  instead of globbing, the settings keys are defined in one schema, and
+  document open and save failures are classified at the file boundary.
+
 ## 0.32.0 - 2026-11-29
 
 This beta adds in-window toolbar customization, individual font faces,

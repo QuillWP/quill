@@ -2,7 +2,12 @@
 //! cells: the rectangle of rows and columns between the two, as in a
 //! spreadsheet. Formatting, Delete and Copy then work cell by cell.
 
-use super::*;
+use super::clipboard::Clip;
+use super::{DocView, MAIN};
+use quill_core::document::Fragment;
+use quill_core::para::{Mark, Paragraph};
+use quill_core::props::Align;
+use quill_core::{Document, Position, table};
 
 /// The selected cells: columns `from..=to` of each of `rows`.
 #[derive(Clone, Debug, PartialEq, Eq)]

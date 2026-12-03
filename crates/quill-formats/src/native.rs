@@ -36,6 +36,7 @@ use quill_core::props::{
     BorderLine, BorderStyle, Borders, CellProps, Frame, FrameH, FrameRel, FrameV, RowHeight,
     RowProps, Script, TabLeader, TableSpacing, VAlign, VMerge,
 };
+use quill_core::sources::{BibliographyOptions, Citation, CitationEntry, Name, Source, SourceKind};
 use quill_core::{
     Align, CharProps, Crop, Document, ImageFormat, LineSpacing, Mark, Object, ParaProps, Paragraph,
     Picture, Rgb, Run, Story, StoryId, Style, TabAlign, TabStop, Underline,
@@ -54,7 +55,9 @@ const MAJOR: u16 = 1;
 /// 1.7: named character styles and direct-format masks. 1.8: paragraph styles
 /// linked to a character style. 1.9: vertically merged cells. 1.10:
 /// superscript and subscript as a flag, and each document's sizes for them.
-const MINOR: u16 = 10;
+/// 1.11: lists as Word defines them. 1.12: automatic paragraph spacing.
+/// 1.13: sources, citations, the citation style and the live bibliography.
+const MINOR: u16 = 13;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -116,8 +119,15 @@ impl Out {
 
 /// Write the document as a `.qwp` file, its entries dated `secs`.
 pub fn write(doc: &Document, secs: u64) -> Vec<u8> {
-    let compact = doc.compact_for_save();
-    let doc = &compact;
+    write_compact(&doc.compact_for_save(), secs)
+}
+
+/// Write an owned snapshot without making a second copy of its stories.
+pub fn write_owned(doc: Document, secs: u64) -> Vec<u8> {
+    write_compact(&doc.compact_owned_for_save(), secs)
+}
+
+fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
     // Pictures: each file once, entries sharing data sharing the file.
     let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
     let mut file_of: Vec<(String, Option<String>)> = Vec::new();
@@ -166,6 +176,13 @@ pub fn write(doc: &Document, secs: u64) -> Vec<u8> {
             o.nest(3, |o| chp(o, &s.format.props));
         });
     }
+    let numbering = &doc.styles.numbering;
+    for d in &numbering.definitions {
+        o.nest(14, |o| list_definition(o, d));
+    }
+    for l in &numbering.lists {
+        o.nest(15, |o| list_instance(o, l));
+    }
     o.nest(3, |o| document_props(o, &doc.props));
     o.nest(4, |o| section(o, &doc.section));
     o.nest(5, |o| summary(o, &doc.summary));
@@ -211,6 +228,30 @@ pub fn write(doc: &Document, secs: u64) -> Vec<u8> {
                 o.uint(5, *parent as u64);
             }
             o.flag(6, *done);
+        });
+    }
+    for src in &doc.sources {
+        o.nest(16, |o| source(o, src));
+    }
+    let mut cites: Vec<_> = doc.citations.iter().collect();
+    cites.sort_by_key(|(id, _)| **id);
+    for (id, c) in cites {
+        o.nest(17, |o| {
+            o.uint(1, *id as u64);
+            for e in &c.entries {
+                o.nest(2, |o| {
+                    o.text(1, &e.tag);
+                    o.text(2, &e.prefix);
+                    o.text(3, &e.suffix);
+                    o.text(4, &e.pages);
+                    o.uint(
+                        5,
+                        u64::from(e.no_author)
+                            | u64::from(e.no_year) << 1
+                            | u64::from(e.no_title) << 2,
+                    );
+                });
+            }
         });
     }
 
@@ -440,6 +481,8 @@ fn pap(o: &mut Out, p: &ParaProps) {
         first,
         before,
         after,
+        before_is_auto: _,
+        after_is_auto: _,
         line,
         tabs,
         page_break_before,
@@ -453,6 +496,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
         nest,
         frame: fr,
         list_back,
+        list,
     } = p;
     o.uint(1, *style as u64);
     o.uint(2, align(*al));
@@ -518,6 +562,108 @@ fn pap(o: &mut Out, p: &ParaProps) {
     }
     if *list_back != 0 {
         o.uint(21, *list_back as u64);
+    }
+    if let Some(r) = list {
+        o.nest(22, |o| {
+            o.uint(1, r.list as u64);
+            o.uint(2, r.level as u64);
+        });
+    }
+    // Only automatic spacing still in force is kept.
+    if p.auto_before() {
+        o.flag(23, true);
+    }
+    if p.auto_after() {
+        o.flag(24, true);
+    }
+}
+
+fn list_definition(o: &mut Out, d: &quill_core::numbering::ListDefinition) {
+    let quill_core::numbering::ListDefinition {
+        name,
+        kind,
+        levels,
+        nsid,
+        template,
+        style_link,
+        num_style_link,
+    } = d;
+    o.text(1, name);
+    o.uint(2, *kind as u64);
+    o.uint(3, *nsid as u64);
+    o.uint(4, *template as u64);
+    if let Some(s) = style_link {
+        o.text(5, s);
+    }
+    if let Some(s) = num_style_link {
+        o.text(6, s);
+    }
+    for l in levels {
+        o.nest(7, |o| list_level(o, l));
+    }
+}
+
+fn list_level(o: &mut Out, l: &quill_core::numbering::ListLevel) {
+    let quill_core::numbering::ListLevel {
+        start,
+        format,
+        custom,
+        text,
+        restart,
+        legal,
+        align,
+        suffix,
+        left,
+        hanging,
+        tab,
+        style,
+        chp: format_chp,
+    } = l;
+    o.int(1, *start as i64);
+    o.text(2, format);
+    if let Some(c) = custom {
+        o.text(3, c);
+    }
+    o.text(4, text);
+    if let Some(r) = restart {
+        o.uint(5, *r as u64);
+    }
+    o.flag(6, *legal);
+    o.uint(7, *align as u64);
+    o.uint(8, *suffix as u64);
+    o.int(9, *left as i64);
+    o.int(10, *hanging as i64);
+    if let Some(t) = tab {
+        o.int(11, *t as i64);
+    }
+    if let Some(s) = style {
+        o.uint(12, *s as u64);
+    }
+    o.uint(13, format_chp.mask as u64);
+    o.nest(14, |o| chp(o, &format_chp.props));
+}
+
+fn list_instance(o: &mut Out, l: &quill_core::numbering::ListInstance) {
+    let quill_core::numbering::ListInstance {
+        definition,
+        overrides,
+    } = l;
+    o.uint(1, *definition as u64);
+    for ov in overrides {
+        let quill_core::numbering::LevelOverride {
+            level,
+            start,
+            definition,
+        } = ov;
+        o.nest(2, |o| {
+            o.uint(1, *level as u64);
+            if let Some(s) = start {
+                o.int(2, *s as i64);
+            }
+            if let Some(d) = definition {
+                o.nest(3, |o| list_level(o, d));
+            }
+        });
     }
 }
 
@@ -683,6 +829,8 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         footnote_start,
         track_changes,
         live_toc,
+        citation_style,
+        bibliography,
         view,
         scripts,
     } = p;
@@ -729,12 +877,50 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
             },
         );
     }
+    o.uint(22, citation_style.code() as u64);
+    if let Some(b) = bibliography {
+        o.nest(23, |o| {
+            o.text(1, &b.title);
+            o.flag(2, b.cited_only);
+        });
+    }
     o.nest(21, |o| {
         o.uint(1, scripts.raise as u64);
         o.uint(2, scripts.super_size as u64);
         o.uint(3, scripts.drop as u64);
         o.uint(4, scripts.sub_size as u64);
     });
+}
+
+/// A source's fields, then its names. The text fields are numbered from 10
+/// in the order `Source::fields` lists them.
+fn source(o: &mut Out, s: &Source) {
+    o.text(1, &s.tag);
+    o.uint(2, s.kind.code() as u64);
+    for (tag, list) in [(3, &s.authors), (4, &s.editors)] {
+        for n in list {
+            o.nest(tag, |o| match n {
+                Name::Person {
+                    last,
+                    first,
+                    middle,
+                } => {
+                    o.text(2, last);
+                    o.text(3, first);
+                    o.text(4, middle);
+                }
+                Name::Org(org) => {
+                    o.flag(1, true);
+                    o.text(2, org);
+                }
+            });
+        }
+    }
+    for (k, f) in s.fields().into_iter().enumerate() {
+        if !f.is_empty() {
+            o.text(10 + k as u32, f);
+        }
+    }
 }
 
 fn summary(o: &mut Out, s: &SummaryInfo) {
@@ -1150,6 +1336,106 @@ fn read_frame(b: &[u8]) -> Result<Frame, Damaged> {
     Ok(fr)
 }
 
+fn read_list_definition(b: &[u8]) -> Result<quill_core::numbering::ListDefinition, Damaged> {
+    use quill_core::numbering::{LEVELS, ListDefinition, ListKind, ListLevel};
+    let mut d = ListDefinition::standard(false);
+    d.levels.clear();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => d.name = text(f),
+            2 => {
+                d.kind = match uint(f)? {
+                    0 => ListKind::SingleLevel,
+                    2 => ListKind::Multilevel,
+                    _ => ListKind::HybridMultilevel,
+                }
+            }
+            3 => d.nsid = u32_of(f)?,
+            4 => d.template = u32_of(f)?,
+            5 => d.style_link = Some(text(f)),
+            6 => d.num_style_link = Some(text(f)),
+            7 if d.levels.len() < LEVELS => d.levels.push(read_list_level(f)?),
+            7 => return Err(Damaged),
+            _ => {}
+        }
+    }
+    while d.levels.len() < LEVELS {
+        d.levels.push(ListLevel::numbered(d.levels.len()));
+    }
+    Ok(d)
+}
+
+fn read_list_level(b: &[u8]) -> Result<quill_core::numbering::ListLevel, Damaged> {
+    use quill_core::numbering::{LevelAlign, LevelSuffix, ListLevel, MAX_LEVEL_TEXT};
+    let mut l = ListLevel::numbered(0);
+    let (mut mask, mut props) = (0, CharProps::default());
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => l.start = i32_of(f)?.max(0),
+            2 => l.format = text(f),
+            3 => l.custom = Some(text(f)),
+            4 => l.text = text(f).chars().take(MAX_LEVEL_TEXT).collect(),
+            5 => l.restart = Some(u16_of(f)?.min(8) as u8),
+            6 => l.legal = flag(f)?,
+            7 => {
+                l.align = match uint(f)? {
+                    1 => LevelAlign::Center,
+                    2 => LevelAlign::End,
+                    _ => LevelAlign::Start,
+                }
+            }
+            8 => {
+                l.suffix = match uint(f)? {
+                    1 => LevelSuffix::Space,
+                    2 => LevelSuffix::Nothing,
+                    _ => LevelSuffix::Tab,
+                }
+            }
+            9 => l.left = i32_of(f)?,
+            10 => l.hanging = i32_of(f)?,
+            11 => l.tab = Some(i32_of(f)?),
+            12 => l.style = Some(u16_of(f)?),
+            13 => mask = u16_of(f)?,
+            14 => props = read_chp(f)?,
+            _ => {}
+        }
+    }
+    l.chp = quill_core::character_styles::CharacterFormat::new(props, mask);
+    Ok(l)
+}
+
+fn read_list_instance(b: &[u8]) -> Result<quill_core::numbering::ListInstance, Damaged> {
+    use quill_core::numbering::{LEVELS, LevelOverride, ListInstance};
+    let mut l = ListInstance {
+        definition: 0,
+        overrides: Vec::new(),
+    };
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => l.definition = u32_of(f)?,
+            2 if l.overrides.len() < LEVELS => {
+                let mut o = LevelOverride {
+                    level: 0,
+                    start: None,
+                    definition: None,
+                };
+                for (tag, f) in fields(f)? {
+                    match tag {
+                        1 => o.level = u16_of(f)?.min(8) as u8,
+                        2 => o.start = Some(i32_of(f)?.max(0)),
+                        3 => o.definition = Some(read_list_level(f)?),
+                        _ => {}
+                    }
+                }
+                l.overrides.push(o);
+            }
+            2 => return Err(Damaged),
+            _ => {}
+        }
+    }
+    Ok(l)
+}
+
 fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
     let mut p = ParaProps::default();
     for (tag, f) in fields(b)? {
@@ -1207,6 +1493,19 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
             18 => p.nest = u16_of(f)?.min(quill_core::limits::MAX_TABLE_LEVEL as u16 - 1) as u8,
             17 => p.frame = Some(read_frame(f)?),
             21 => p.list_back = u16_of(f)?,
+            22 => {
+                let mut r = quill_core::numbering::ListRef::default();
+                for (tag, f) in fields(f)? {
+                    match tag {
+                        1 => r.list = u32_of(f)?,
+                        2 => r.level = u16_of(f)?.min(8) as u8,
+                        _ => {}
+                    }
+                }
+                p.list = Some(r);
+            }
+            23 => p.before_is_auto = flag(f)?,
+            24 => p.after_is_auto = flag(f)?,
             _ => {}
         }
     }
@@ -1395,6 +1694,18 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
                     _ => None,
                 }
             }
+            22 => p.citation_style = quill_core::bibstyle::BibStyle::from_code(uint(f)?),
+            23 => {
+                let mut b = BibliographyOptions::default();
+                for (tag, g) in fields(f)? {
+                    match tag {
+                        1 => b.title = text(g),
+                        2 => b.cited_only = flag(g)?,
+                        _ => {}
+                    }
+                }
+                p.bibliography = Some(b);
+            }
             21 => {
                 let s = &mut p.scripts;
                 for (tag, g) in fields(f)? {
@@ -1412,6 +1723,72 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
         }
     }
     Ok(p)
+}
+
+fn read_name(b: &[u8]) -> Result<Name, Damaged> {
+    let (mut org, mut a, mut first, mut middle) =
+        (false, String::new(), String::new(), String::new());
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => org = flag(f)?,
+            2 => a = text(f),
+            3 => first = text(f),
+            4 => middle = text(f),
+            _ => {}
+        }
+    }
+    Ok(if org {
+        Name::Org(a)
+    } else {
+        Name::Person {
+            last: a,
+            first,
+            middle,
+        }
+    })
+}
+
+fn read_source(b: &[u8]) -> Result<Source, Damaged> {
+    let mut s = Source::default();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => s.tag = text(f),
+            2 => s.kind = SourceKind::from_code(uint(f)?),
+            3 if s.authors.len() < quill_core::limits::MAX_SOURCE_NAMES => {
+                s.authors.push(read_name(f)?)
+            }
+            4 if s.editors.len() < quill_core::limits::MAX_SOURCE_NAMES => {
+                s.editors.push(read_name(f)?)
+            }
+            10..=23 => {
+                if let Some(slot) = s.fields_mut().into_iter().nth(tag as usize - 10) {
+                    *slot = text(f);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
+fn read_entry(b: &[u8]) -> Result<CitationEntry, Damaged> {
+    let mut e = CitationEntry::default();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => e.tag = text(f),
+            2 => e.prefix = text(f),
+            3 => e.suffix = text(f),
+            4 => e.pages = text(f),
+            5 => {
+                let bits = uint(f)?;
+                e.no_author = bits & 1 != 0;
+                e.no_year = bits & 2 != 0;
+                e.no_title = bits & 4 != 0;
+            }
+            _ => {}
+        }
+    }
+    Ok(e)
 }
 
 fn read_summary(b: &[u8]) -> Result<SummaryInfo, Damaged> {
@@ -1611,6 +1988,22 @@ fn read_body(
                     return Err(Damaged);
                 }
             }
+            14 => {
+                if doc.styles.numbering.definitions.len()
+                    >= quill_core::limits::MAX_LIST_DEFINITIONS
+                {
+                    return Err(Damaged);
+                }
+                let d = read_list_definition(f)?;
+                doc.styles.numbering.definitions.push(d);
+            }
+            15 => {
+                if doc.styles.numbering.lists.len() >= quill_core::limits::MAX_LISTS {
+                    return Err(Damaged);
+                }
+                let l = read_list_instance(f)?;
+                doc.styles.numbering.lists.push(l);
+            }
             3 => doc.props = read_document_props(f)?,
             4 => doc.section = read_section(f, budget)?,
             5 => doc.summary = read_summary(f)?,
@@ -1657,11 +2050,41 @@ fn read_body(
                 }
                 doc.annotation_info.insert(id, info);
             }
+            16 => {
+                let src = read_source(f)?;
+                if doc.sources.len() < quill_core::limits::MAX_SOURCES {
+                    doc.sources.push(src);
+                }
+            }
+            17 => {
+                let (mut id, mut c) = (0, Citation::default());
+                for (tag, g) in fields(f)? {
+                    match tag {
+                        1 => id = u32_of(g)?,
+                        2 if c.entries.len() < quill_core::limits::MAX_CITATION_ENTRIES => {
+                            c.entries.push(read_entry(g)?)
+                        }
+                        _ => {}
+                    }
+                }
+                if doc.citations.len() < quill_core::limits::MAX_CITATIONS {
+                    doc.citations.insert(id, c);
+                }
+            }
             _ => {}
         }
     }
     if !fonts.is_empty() {
         doc.fonts = fonts;
+    }
+    // Every list uses a definition the file holds.
+    let numbering = &doc.styles.numbering;
+    if numbering
+        .lists
+        .iter()
+        .any(|l| l.definition as usize >= numbering.definitions.len())
+    {
+        return Err(Damaged);
     }
     if !styles.is_empty() {
         doc.styles.styles = styles;
@@ -1788,6 +2211,7 @@ fn read_picture(
 /// Make what was read safe to use: every story has a paragraph, runs fit
 /// their text, and font, style and picture numbers point at something.
 fn repair(doc: &mut Document) {
+    doc.keep_sources_in_bounds();
     let fonts = doc.fonts.len().max(1) as u16;
     let styles = doc.styles.styles.len().max(1) as u16;
     let characters = doc.styles.characters.len();

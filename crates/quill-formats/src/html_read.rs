@@ -32,6 +32,11 @@ struct Frame {
     height: Option<i32>,
     /// list-style-type: none.
     list_none: bool,
+    /// list-style-type's numbers or bullet: '1', 'a', 'A', 'i', 'I' as
+    /// an ol's type, or the bullet itself.
+    list_type: Option<char>,
+    /// The element sets its own margin-left; not inherited.
+    own_left: bool,
     /// The parent's color, for `color: inherit`.
     parent_color: quill_core::Rgb,
 }
@@ -382,11 +387,13 @@ fn css(doc: &mut Document, frame: &mut Frame, style: &str) {
                 }
                 if let Some(n) = side(left) {
                     p.left = n;
+                    frame.own_left = true;
                 }
             }
             "margin-left" => {
                 if let Some(n) = twips() {
                     p.left = n;
+                    frame.own_left = true;
                 }
             }
             "margin-right" => {
@@ -437,7 +444,12 @@ fn css(doc: &mut Document, frame: &mut Frame, style: &str) {
                     frame.height = Some(h);
                 }
             }
-            "list-style" | "list-style-type" => frame.list_none = lower.contains("none"),
+            "list-style" | "list-style-type" => {
+                frame.list_none = lower.contains("none");
+                if let Some(kind) = list_style_type(value) {
+                    frame.list_type = Some(kind);
+                }
+            }
             "border" | "border-style" | "border-top" | "border-bottom" | "border-left"
             | "border-right" => {
                 frame.border =
@@ -882,6 +894,14 @@ fn find_all<'e>(e: &'e Element, name: &str, out: &mut Vec<&'e Element>) {
     }
 }
 
+/// The list an outermost ul or ol becomes, on a definition of its own
+/// whose levels the lists inside it set, first come first.
+struct HtmlList {
+    list: u32,
+    def: u32,
+    set: [bool; quill_core::numbering::LEVELS],
+}
+
 /// A list being read: numbered or not, the count so far and the style
 /// of its numbers.
 struct List {
@@ -907,10 +927,52 @@ struct Reader<'a> {
     /// the space before a link is not part of the link.
     space: Option<CharProps>,
     lists: Vec<List>,
+    /// The list being read, and the list item the next paragraph starts:
+    /// its list and level, and the level's indents.
+    html_list: Option<HtmlList>,
+    item: Option<(quill_core::numbering::ListRef, i32, i32)>,
     tables: u32,
     /// Reading a file rather than the clipboard: styles named by Quill's
     /// export are added to the document.
     file: bool,
+}
+
+/// What a CSS list-style-type shows: an ol type's letter for numbers, or
+/// the bullet itself (a quoted string's first character).
+fn list_style_type(value: &str) -> Option<char> {
+    let v = value.trim();
+    if let Some(quoted) = v
+        .strip_prefix(['"', '\''])
+        .and_then(|q| q.chars().next())
+        .filter(|c| !c.is_whitespace())
+    {
+        return Some(quoted);
+    }
+    v.split_whitespace().find_map(|word| {
+        Some(match word.to_ascii_lowercase().as_str() {
+            "decimal" => '1',
+            "lower-alpha" | "lower-latin" => 'a',
+            "upper-alpha" | "upper-latin" => 'A',
+            "lower-roman" => 'i',
+            "upper-roman" => 'I',
+            "disc" => '\u{2022}',
+            "circle" => '\u{25E6}',
+            "square" => '\u{25AA}',
+            _ => return None,
+        })
+    })
+}
+
+/// An element's own padding-left, in twips, from its style attribute:
+/// how far a list sits in from the one round it.
+fn padding_left(style: &str) -> Option<i32> {
+    style.split(';').find_map(|d| {
+        let (name, value) = d.split_once(':')?;
+        (name.trim().eq_ignore_ascii_case("padding-left"))
+            .then(|| length(value, 24))
+            .flatten()
+            .map(|pt| (pt * 20.).round().clamp(0., 31_680.) as i32)
+    })
 }
 
 /// The bullet for a list this deep.
@@ -980,6 +1042,7 @@ impl<'a> Reader<'a> {
         f.width = None;
         f.height = None;
         f.border = false;
+        f.own_left = false;
         let size = f.chp.size;
         match e.name.as_str() {
             "b" | "strong" => f.chp.bold = true,
@@ -1143,14 +1206,145 @@ impl<'a> Reader<'a> {
     /// Start a paragraph for a block in format `f`.
     fn start(&mut self, out: &mut Vec<Paragraph>, f: &Frame, keep: bool) {
         self.flush(out);
-        self.cur = Some(Paragraph::new(f.pap.clone(), f.chp));
+        self.cur = Some(self.new_para(f));
         self.keep = keep;
     }
 
     /// The paragraph being written, starting one in format `f` if none is.
     fn para(&mut self, f: &Frame) -> &mut Paragraph {
-        self.cur
-            .get_or_insert_with(|| Paragraph::new(f.pap.clone(), f.chp))
+        if self.cur.is_none() {
+            self.cur = Some(self.new_para(f));
+        }
+        self.cur.as_mut().expect("just set")
+    }
+
+    /// A new paragraph in format `f`: a list item's first paragraph when
+    /// one is waiting, in its list and hanging its number from the level's
+    /// indents, in List Paragraph when it would be Normal. A margin or
+    /// text-indent of the paragraph's own (as Quill's export writes for
+    /// one whose indents differ from its level's) moves it from there.
+    fn new_para(&mut self, f: &Frame) -> Paragraph {
+        let mut p = Paragraph::new(f.pap.clone(), f.chp);
+        if let Some((r, left, hanging)) = self.item.take() {
+            p.pap.list = Some(r);
+            let own = if f.own_left { f.pap.left } else { 0 };
+            p.pap.left = left.saturating_add(own);
+            p.pap.first = f.pap.first.saturating_sub(hanging);
+            if p.pap.style == 0
+                && let Some(id) = self.doc.styles.find("List Paragraph")
+            {
+                p.pap.style = id;
+            }
+        }
+        p
+    }
+
+    /// Set level `depth` of the list being read from a ul or ol (numbered
+    /// in `kind`, or bulleted with it) the first time a list that deep
+    /// comes; a later one that starts elsewhere starts the level again.
+    /// An outermost one starts a list of its own.
+    fn list_level(
+        &mut self,
+        depth: usize,
+        ordered: bool,
+        kind: char,
+        start: Option<i32>,
+        padding: Option<i32>,
+        quill: Option<&Element>,
+    ) {
+        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
+        use quill_core::numbering::{LEVELS, LevelAlign, ListDefinition, ListLevel};
+        let numbering = &mut self.doc.styles.numbering;
+        if depth == 0 {
+            self.html_list = None;
+            if numbering.definitions.len() < MAX_LIST_DEFINITIONS
+                && numbering.lists.len() < MAX_LISTS
+            {
+                numbering
+                    .definitions
+                    .push(ListDefinition::standard(!ordered));
+                let def = numbering.definitions.len() as u32 - 1;
+                self.html_list = Some(HtmlList {
+                    list: numbering.add_list(def),
+                    def,
+                    set: [false; LEVELS],
+                });
+            }
+        }
+        let Some(h) = &mut self.html_list else {
+            return;
+        };
+        if depth >= LEVELS {
+            return;
+        }
+        if !h.set[depth] {
+            h.set[depth] = true;
+            let level = if ordered {
+                ListLevel {
+                    format: match kind {
+                        'a' => "lowerLetter",
+                        'A' => "upperLetter",
+                        'i' => "lowerRoman",
+                        'I' => "upperRoman",
+                        _ => "decimal",
+                    }
+                    .into(),
+                    text: format!("%{}.", depth + 1),
+                    start: start.unwrap_or(1).max(0),
+                    align: LevelAlign::Start,
+                    hanging: 360,
+                    ..ListLevel::numbered(depth)
+                }
+            } else {
+                let mut level = ListLevel::bulleted(depth);
+                if !matches!(kind, '1' | 'a' | 'A' | 'i' | 'I') {
+                    level.text = kind.to_string();
+                }
+                level
+            };
+            let levels = &mut numbering.definitions[h.def as usize].levels;
+            let mut level = level;
+            // Quill's export says the level's text and format exactly.
+            if let Some(e) = quill {
+                if let Some(text) = e.attr("data-quill-text") {
+                    level.text = text
+                        .chars()
+                        .take(quill_core::numbering::MAX_LEVEL_TEXT)
+                        .collect();
+                }
+                if let Some(format) = e.attr("data-quill-format").filter(|f| {
+                    !f.is_empty() && f.len() <= 32 && f.bytes().all(|b| b.is_ascii_alphanumeric())
+                }) {
+                    level.format = format.to_string();
+                }
+                level.legal = e.attr("data-quill-legal") == Some("1");
+            }
+            let quill_hanging = quill
+                .and_then(|e| e.attr("data-quill-hanging"))
+                .and_then(|h| h.parse::<i32>().ok())
+                .map(|h| h.clamp(-31_680, 31_680));
+            // A list's padding sets where its text starts; its number
+            // hangs a quarter inch out, or as far as there is room.
+            if let Some(pad) = padding {
+                let parent = if depth == 0 {
+                    0
+                } else {
+                    levels[depth - 1].left
+                };
+                level.left = parent + pad;
+                level.hanging = level.hanging.min(level.left);
+            }
+            if let Some(h) = quill_hanging {
+                level.hanging = h;
+            }
+            levels[depth] = level;
+        } else if let Some(start) = start.filter(|_| ordered)
+            && numbering.lists.len() < MAX_LISTS
+        {
+            h.list = numbering
+                .restart(h.list, depth as u8, start.max(0))
+                .unwrap_or(h.list);
+        }
     }
 
     fn text(&mut self, t: &str, f: &Frame) {
@@ -1252,16 +1446,33 @@ impl<'a> Reader<'a> {
             "table" => self.table(e, &f, out),
             "ul" | "ol" | "menu" | "dir" => {
                 self.flush(out);
-                let kind = e.attr("type").and_then(|t| t.chars().next()).unwrap_or('1');
+                let ordered = name == "ol";
+                let depth = self.lists.len();
+                // The list's own CSS, then its type, then the default.
+                let kind = f
+                    .list_type
+                    .filter(|k| ordered == matches!(k, '1' | 'a' | 'A' | 'i' | 'I'))
+                    .or_else(|| {
+                        e.attr("type")
+                            .and_then(|t| t.chars().next())
+                            .filter(|_| ordered)
+                    })
+                    .unwrap_or(if ordered { '1' } else { bullet(depth + 1) });
+                let start = list_value(e.attr("start"));
+                let padding = e.attr("style").and_then(padding_left);
+                self.list_level(depth, ordered, kind, start, padding, Some(e));
                 self.lists.push(List {
-                    ordered: name == "ol",
-                    n: list_value(e.attr("start")).unwrap_or(1) - 1,
+                    ordered,
+                    n: start.unwrap_or(1) - 1,
                     kind,
                     none: f.list_none,
                 });
                 self.children(e, &f, out);
                 self.flush(out);
                 self.lists.pop();
+                if self.lists.is_empty() {
+                    self.html_list = None;
+                }
             }
             "li" => {
                 let depth = self.lists.len().max(1);
@@ -1269,6 +1480,57 @@ impl<'a> Reader<'a> {
                 // Each list sits a level in from what holds it.
                 f.pap.left = parent.pap.left + 360;
                 f.pap.first = -360;
+                // An item outside any list is a bullet of a list of its own.
+                let stray = self.lists.is_empty();
+                if stray {
+                    self.list_level(0, false, bullet(1), None, None, None);
+                }
+                // Quill's export marks an item whose number it writes as
+                // text, since a browser cannot show it.
+                let own = e
+                    .attr("class")
+                    .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-numbered"));
+                let numbered = own || (self.lists.last().is_none_or(|l| !l.none) && !f.list_none);
+                let ordered = self.lists.last().is_some_and(|l| l.ordered);
+                if let Some(h) = self.html_list.as_mut().filter(|_| numbered) {
+                    let level = (depth - 1).min(quill_core::numbering::LEVELS - 1);
+                    let numbering = &mut self.doc.styles.numbering;
+                    if let Some(value) = list_value(e.attr("value")).filter(|_| ordered)
+                        && numbering.lists.len() < quill_core::limits::MAX_LISTS
+                    {
+                        h.list = numbering
+                            .restart(h.list, level as u8, value.max(0))
+                            .unwrap_or(h.list);
+                    }
+                    let lvl = numbering
+                        .levels(h.list)
+                        .and_then(|l| l.get(level).cloned())
+                        .unwrap_or_else(|| quill_core::numbering::ListLevel::numbered(level));
+                    let r = quill_core::numbering::ListRef {
+                        list: h.list,
+                        level: level as u8,
+                    };
+                    self.flush(out);
+                    self.item = Some((r, lvl.left, lvl.hanging));
+                    // The item's later paragraphs line up with its text.
+                    f.pap.left = lvl.left;
+                    f.pap.first = 0;
+                    self.children(e, &f, out);
+                    // An empty item is still an item.
+                    if self.item.is_some() {
+                        self.para(&f);
+                        self.keep = true;
+                    }
+                    self.flush(out);
+                    if stray {
+                        self.html_list = None;
+                    }
+                    self.path.pop();
+                    return;
+                }
+                if stray {
+                    self.html_list = None;
+                }
                 let label = match self.lists.last_mut() {
                     Some(l) if !l.none && !f.list_none => {
                         if l.ordered {
@@ -1284,8 +1546,8 @@ impl<'a> Reader<'a> {
                     None => Some(bullet(1).to_string()),
                     Some(_) => None,
                 };
-                self.start(out, &f, true);
                 if let Some(label) = label {
+                    self.start(out, &f, true);
                     self.report.note(notes::NUMBERING);
                     let p = self.para(&f);
                     append(p, &format!("{label}\t"), f.chp);
@@ -1295,6 +1557,13 @@ impl<'a> Reader<'a> {
                 self.children(e, &f, out);
                 self.flush(out);
             }
+            // The number Quill's export writes for a browser that cannot
+            // show it; a list item Quill reads shows its own.
+            "span"
+                if e.attr("class")
+                    .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-label"))
+                    && (self.item.is_some()
+                        || self.cur.as_ref().is_some_and(|p| p.pap.list.is_some())) => {}
             "q" => {
                 self.text("\u{201C}", &f);
                 self.children(e, &f, out);
@@ -1663,6 +1932,8 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
         keep: false,
         space: None,
         lists: Vec::new(),
+        html_list: None,
+        item: None,
         tables: 0,
         file,
     };
@@ -1736,6 +2007,8 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
         width: None,
         height: None,
         list_none: false,
+        list_type: None,
+        own_left: false,
         parent_color: normal.chp.color,
     };
     let mut paras = Vec::new();
@@ -1995,7 +2268,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc.summary.title, "My Page");
-        let texts: Vec<&str> = doc.main.paras.iter().map(|p| p.text.as_str()).collect();
+        // The lists are lists; their numbers as Quill shows them.
+        assert!(doc.main.paras[2].pap.list.is_some());
+        let shown = doc.with_list_numbers_as_text();
+        let texts: Vec<&str> = shown.main.paras.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(
             texts,
             [
@@ -2016,7 +2292,8 @@ mod tests {
         assert_eq!(doc.styles.get(p[0].pap.style).name, "heading 1");
         assert_eq!(p[1].chp_of_char(0).color, Rgb(0xff0000));
         assert_eq!(p[1].chp_of_char(4).size, 48);
-        assert_eq!(p[4].pap.left, 720);
+        assert_eq!((p[2].pap.left, p[2].pap.first), (720, -360));
+        assert_eq!(p[4].pap.left, 1440);
         assert_eq!(p[5].mark, Mark::CellEnd);
         assert!(p[5].chp_of_char(0).bold);
         let row = p[7].row.as_ref().unwrap();
@@ -2029,11 +2306,7 @@ mod tests {
         assert_eq!(link.underline, Underline::Single);
         assert_eq!(
             report.notes(),
-            [
-                notes::STYLE_SHEETS,
-                notes::NUMBERING,
-                notes::LINKED_PICTURES
-            ]
+            [notes::STYLE_SHEETS, notes::LINKED_PICTURES]
         );
     }
 

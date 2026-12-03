@@ -1,6 +1,9 @@
 //! Application settings remain available without any document windows.
 
-use super::*;
+use super::{Env, WinState};
+use crate::docview::{Clipboard, DialogId, DocView};
+use quill_core::Document;
+use quill_layout::FontFamilyInfo;
 
 pub(super) struct ApplicationPreferences {
     state: WinState,
@@ -11,7 +14,7 @@ impl ApplicationPreferences {
     pub(super) fn new(font_names: &[String], font_families: &[FontFamilyInfo]) -> Self {
         let mut state = WinState::new(DocView::new(Document::new(), String::new()));
         // Colors' boxes edit with the system Colors panel, as in a window.
-        state.on_screen = true;
+        state.native.on_screen = true;
         state.open_dialog(
             DialogId::Preferences,
             &Env {
@@ -103,6 +106,8 @@ impl ApplicationPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialog::Outcome;
+    use crate::format_dialogs::Which;
 
     #[test]
     fn preferences_without_a_document_reuse_the_normal_settings_and_close_path() {

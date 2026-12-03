@@ -1,4 +1,20 @@
 use super::*;
+use crate::app::doc_windows::{RECOVERED, strip_ext};
+use crate::app::doc_windows::{hand_over, initial_window_size};
+use crate::app::sessions::restore_frame;
+use crate::canvas::Canvas;
+use crate::canvas::Label;
+use crate::chrome::BAR;
+use crate::commands::Mods;
+use crate::dialog::Outcome;
+use crate::docview::DialogId;
+use crate::docview::Port;
+use crate::format_dialogs;
+use crate::pane;
+use crate::pane::PaneHit;
+use quill_core::Document;
+use winit::dpi::LogicalSize;
+use winit::window::CursorIcon;
 
 #[test]
 fn formatted_paste_special_requests_replacement_after_pasting() {
@@ -689,22 +705,24 @@ fn comment_sidebar_resizes_scrolls_independently_and_keeps_edits() {
         Default::default(),
     );
     let mut state = WinState::new(DocView::new(doc, "Review".into()));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.open_note_in(StoryId::Annotations, id);
     paint_editor(&mut state, 900, 700, &mut fonts);
     let panel = state.pane.as_ref().unwrap().bounds;
     assert_eq!(panel.right(), 900.0 - BAR);
     assert_eq!(panel.y, state.text_top());
     assert!(state.main_view().area.right() <= panel.x);
-    assert!(state.pane_view().unwrap().max_scroll() > 0.0);
+    // The open annotation's field holds all of its long text, so the
+    // Review list scrolls, apart from the document.
+    assert!(state.pane_view().unwrap().area.h > 100.0);
     state.pointer = (20.0, 200.0);
     state.wheel(60.0);
     let body_scroll = state.main_view().scroll_y;
     assert!(body_scroll > 0.0);
-    assert_eq!(state.pane_view().unwrap().scroll_y, 0.0);
+    assert_eq!(state.review.scroll, 0.0);
     state.pointer = (panel.x + 20.0, panel.y + 140.0);
     state.wheel(60.0);
-    assert!(state.pane_view().unwrap().scroll_y > 0.0);
+    assert!(state.review.scroll > 0.0);
     assert_eq!(state.main_view().scroll_y, body_scroll);
     state.view.type_text("Edited comment. ");
     state.focus_main();
@@ -729,9 +747,11 @@ fn comment_sidebar_resizes_scrolls_independently_and_keeps_edits() {
         ),
         PaneHit::Close
     );
-    state.native_scrollbars = true;
+    state.native.scrollbars = true;
     paint_editor(&mut state, 480, 700, &mut fonts);
-    assert!(state.pane_view().unwrap().area.right() <= state.vscroll_other.x);
+    // The field scrolls with the list: no scroll bar of its own.
+    assert_eq!(state.split.other_scrollbar, Rect::default());
+    assert!(state.pane_view().unwrap().area.right() <= panel.right());
     assert!(state.main_view().area.right() <= state.vscroll.x);
     state.close_pane();
     paint_editor(&mut state, 480, 700, &mut fonts);
@@ -789,12 +809,16 @@ fn shared_review_filters_preserve_comment_edits_and_badges_reopen_the_pane() {
         quill_core::StoryId::Annotations
     );
     let panel = state.pane.as_ref().unwrap().bounds;
-    assert!(state.pane_view().unwrap().area.y > panel.y + 100.0);
+    // The annotation and the two changes, in the order of the text.
+    assert_eq!(state.review.rows.len(), 3);
+    assert_eq!(state.pane_view().unwrap().area.h, 0.0);
     state.focus_pane();
     state.view.set_selection(Selection::caret(at));
     state.view.insert_text("Edited ");
+    // The window paints between events: editing the annotation selects it.
+    paint_editor(&mut state, 900, 700, &mut fonts);
     state.revision_click(panel.x + panel.w * 0.85, panel.y + 45.0);
-    assert!(state.review_filter == revisions::Filter::Changes);
+    assert!(state.review.filter == revisions::Filter::Changes);
     paint_editor(&mut state, 900, 700, &mut fonts);
     assert_eq!(state.pane_view().unwrap().area.h, 0.0);
     assert!(
@@ -806,33 +830,46 @@ fn shared_review_filters_preserve_comment_edits_and_badges_reopen_the_pane() {
     );
     state.revision_click(panel.x + panel.w * 0.5, panel.y + 45.0);
     paint_editor(&mut state, 900, 700, &mut fonts);
-    assert!(state.review_filter == revisions::Filter::Comments);
+    assert!(state.review.filter == revisions::Filter::Comments);
+    // Clicking the annotation's row opens its text to edit.
+    let row = state.review.rows[0].rect;
+    state.revision_click(row.x + 20.0, row.y + 10.0);
+    paint_editor(&mut state, 900, 700, &mut fonts);
     assert!(state.pane_view().unwrap().area.h > 0.0);
-    assert_eq!(state.revision_badges.len(), 1);
-    assert!(state.revision_badges[0].tip.contains("Ada"));
-    assert!(state.revision_badges[0].tip.contains("Grace"));
-    state.revision_hover = Some(0);
+    assert_eq!(state.review.badges.len(), 1);
+    assert!(state.review.badges[0].tip.contains("Ada"));
+    assert!(state.review.badges[0].tip.contains("Grace"));
+    state.review.badge_hover = Some(0);
     state.retip(0.0, 0.0);
-    assert!(state.tip.as_ref().unwrap().text.contains("Inserted by Ada"));
     assert!(
         state
+            .toolbar
+            .tip
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Inserted by Ada")
+    );
+    assert!(
+        state
+            .toolbar
             .tip
             .as_ref()
             .unwrap()
             .text
             .contains("Inserted by Grace")
     );
-    let badge = state.revision_badges[0].rect;
+    let badge = state.review.badges[0].rect;
     state.revision_click(badge.x + 5.0, badge.y + 5.0);
-    assert!(state.review_filter == revisions::Filter::All);
+    assert!(state.review.filter == revisions::Filter::All);
     let first = state.main_view().change_here().unwrap();
     state.revision_click(badge.x + 5.0, badge.y + 5.0);
     assert_ne!(state.main_view().change_here().unwrap(), first);
     state.close_pane();
     paint_editor(&mut state, 480, 700, &mut fonts);
     assert!(state.pane.is_none());
-    let badge = state.revision_badges[0].rect;
-    assert!(badge.x >= state.main_view().area.right() * state.document_zoom / state.ui);
+    let badge = state.review.badges[0].rect;
+    assert!(badge.x >= state.main_view().area.right() * state.zoom.scale / state.ui);
     state.revision_click(badge.x + 5.0, badge.y + 5.0);
     paint_editor(&mut state, 480, 700, &mut fonts);
     assert!(state.pane.is_some());
@@ -845,7 +882,7 @@ fn shared_review_filters_preserve_comment_edits_and_badges_reopen_the_pane() {
     );
     state.main_view_mut().show_changes = false;
     paint_editor(&mut state, 480, 700, &mut fonts);
-    assert!(state.revision_badges.is_empty());
+    assert!(state.review.badges.is_empty());
 }
 
 #[test]
@@ -879,11 +916,9 @@ fn review_accept_reject_keeps_comments_and_is_undoable() {
     state.width = 900.0;
     state.height = 700.0;
     state.ensure_review();
-    let r = state.revisions_bounds().unwrap();
-    let buttons = revisions::review_buttons(r);
-    let center = |b: Rect| (b.x + b.w / 2.0, b.y + b.h / 2.0);
-    let (x, y) = center(buttons[2]);
-    state.revision_click(x, y);
+    state.review.filter = revisions::Filter::Changes;
+    state.step_review(true);
+    state.resolve_selected(true);
     assert!(!state.main_view().doc.has_changes());
     assert_eq!(
         state.main_view().doc.annotation_text(id),
@@ -891,8 +926,9 @@ fn review_accept_reject_keeps_comments_and_is_undoable() {
     );
     assert!(state.main_view_mut().doc.undo().is_some());
     assert!(state.main_view().doc.has_changes());
-    let (x, y) = center(buttons[3]);
-    state.revision_click(x, y);
+    state.refresh_review();
+    state.step_review(true);
+    state.resolve_selected(false);
     assert!(!state.main_view().doc.has_changes());
     assert!(
         state.main_view().doc.main.paras[0]
@@ -923,7 +959,7 @@ fn review_divider_drag_resizes_both_sides_without_editing() {
         doc.forget_history();
         let mut state = WinState::new(DocView::new(doc, "Review".into()));
         state.ui = ui;
-        state.document_zoom = 1.25;
+        state.zoom.scale = 1.25;
         paint_editor(&mut state, 900, 700, &mut fonts);
         let before = state.pane.as_ref().unwrap().bounds;
         let body_width = state.main_view().area.w;
@@ -945,10 +981,10 @@ fn review_divider_drag_resizes_both_sides_without_editing() {
         let y = (before.y + 120.0) * ui;
         assert_eq!(state.cursor_icon(x, y), CursorIcon::ColResize);
         state.mouse_down(x, y, Mods::default(), &mut label, &env, &mut clip);
-        assert!(state.review_resize.is_some());
+        assert!(state.review.resize.is_some());
         state.mouse_move(x - 40.0 * ui, y, &mut label, &env);
         state.mouse_up(x - 40.0 * ui, y, &mut clip);
-        assert!(state.review_resize.is_none());
+        assert!(state.review.resize.is_none());
         paint_editor(&mut state, 900, 700, &mut fonts);
         let after = state.pane.as_ref().unwrap().bounds;
         assert!((after.w - before.w - 40.0).abs() < 0.01);
@@ -962,12 +998,12 @@ fn review_divider_drag_resizes_both_sides_without_editing() {
         state.open_pane(quill_core::StoryId::Annotations);
         paint_editor(&mut state, 900, 700, &mut fonts);
         assert_eq!(state.pane.as_ref().unwrap().bounds.w, after.w);
-        state.review_resize = Some(0.0);
+        state.review.resize = Some(0.0);
         state.resize_review(-10000.0);
         assert!(state.revisions_bounds().unwrap().x >= 240.0);
         state.resize_review(10000.0);
         assert_eq!(state.revisions_bounds().unwrap().w, 200.0);
-        state.review_resize = None;
+        state.review.resize = None;
     }
 }
 
@@ -990,8 +1026,8 @@ fn review_divider_redraw_timing() {
     }
     doc.forget_history();
     let mut state = WinState::new(DocView::new(doc, "Resize timing".into()));
-    state.document_zoom = 1.0;
-    state.review_filter = revisions::Filter::Comments;
+    state.zoom.scale = 1.0;
+    state.review.filter = revisions::Filter::Comments;
     let env = Env {
         font_names: &[],
         font_families: &[],
@@ -1065,7 +1101,7 @@ fn divider_moves_live_but_rewraps_comments_only_on_release() {
     );
     doc.forget_history();
     let mut state = WinState::new(DocView::new(doc, "Review".into()));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.open_note_in(quill_core::StoryId::Annotations, id);
     paint_editor(&mut state, 900, 700, &mut fonts);
     let panel = state.revisions_bounds().unwrap();
@@ -1114,7 +1150,7 @@ fn divider_moves_live_but_rewraps_comments_only_on_release() {
     state.view.type_text("Added ");
     paint_editor(&mut state, 900, 700, &mut fonts);
     state.mouse_up(panel.x + 60.0, panel.y + 120.0, &mut clip);
-    assert!(state.review_resize_text_width.is_none());
+    assert!(state.review.resize_text_width.is_none());
     paint_editor(&mut state, 900, 700, &mut fonts);
     assert!(
         state.pane_view().unwrap().total_height() > old_height,
@@ -1151,7 +1187,7 @@ fn every_divider_grab_point_is_clear_of_the_native_scrollbar() {
                 doc.insert_annotation(Position::new(0, 0), Default::default(), Default::default());
                 let mut state = WinState::new(DocView::new(doc, "Review".into()));
                 state.ui = ui;
-                state.native_scrollbars = native;
+                state.native.scrollbars = native;
                 paint_editor(&mut state, 1200, 800, &mut fonts);
                 let r = state.revisions_bounds().unwrap();
                 // mac_widgets positions the native NSScrollView by this
@@ -1178,7 +1214,7 @@ fn every_divider_grab_point_is_clear_of_the_native_scrollbar() {
                     &mut clip,
                 );
                 assert!(
-                    state.review_resize.is_some(),
+                    state.review.resize.is_some(),
                     "the first click must grab the divider"
                 );
                 state.mouse_move(
@@ -1221,11 +1257,11 @@ fn review_resizing_keeps_document_scrollbar_at_the_window_edge() {
             Default::default(),
         );
         let mut state = WinState::new(DocView::new(doc, "Review".into()));
-        state.native_scrollbars = native;
-        state.document_zoom = 1.0;
+        state.native.scrollbars = native;
+        state.zoom.scale = 1.0;
         paint_editor(&mut state, 900, 700, &mut fonts);
         let bar = state.vscroll;
-        let comments_bar_x = state.vscroll_other.x;
+        let comments_bar_x = state.split.other_scrollbar.x;
         assert_eq!(bar.right(), 900.0);
         assert_eq!(state.revisions_bounds().unwrap().right(), bar.x);
         let panel = state.revisions_bounds().unwrap();
@@ -1255,7 +1291,7 @@ fn review_resizing_keeps_document_scrollbar_at_the_window_edge() {
                 state.vscroll, bar,
                 "document scrollbar must not follow the divider"
             );
-            assert_eq!(state.vscroll_other.x, comments_bar_x);
+            assert_eq!(state.split.other_scrollbar.x, comments_bar_x);
             assert!((state.revisions_bounds().unwrap().x - x).abs() < 0.01);
         }
         state.mouse_up(panel.x + 60.0, panel.y + 120.0, &mut clip);
@@ -1391,7 +1427,7 @@ fn initial_window_uses_the_display_without_filling_it() {
 #[test]
 fn document_zoom_and_pointer_coordinates_are_inverse() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    state.document_zoom = 1.25;
+    state.zoom.scale = 1.25;
     assert_eq!(state.document_point(125.0, 250.0), (100.0, 200.0));
 }
 
@@ -1463,7 +1499,7 @@ fn collapsed_replace_cannot_change_document_from_stale_actions() {
         Outcome::Button("replaceall"),
         Outcome::Ok,
     ] {
-        state.tool_outcome(&outcome, &mut clip);
+        state.dialog_outcome(outcome, &mut clip);
         assert_eq!(state.view.doc.main.paras[0].text, "cat dog cat");
         assert_eq!(state.dialogs.len(), 1);
     }
@@ -1479,9 +1515,9 @@ fn collapsed_replace_cannot_change_document_from_stale_actions() {
         (0, false)
     );
     assert_eq!(state.view.doc.main.paras[0].text, "cat dog cat");
-    state.tool_outcome(&Outcome::Button("mode"), &mut clip);
+    state.dialog_outcome(Outcome::Button("mode"), &mut clip);
     assert_eq!(state.dialogs[0].1.field_text("with"), "bird");
-    state.tool_outcome(&Outcome::Button("replace"), &mut clip);
+    state.dialog_outcome(Outcome::Button("replace"), &mut clip);
     assert_eq!(state.view.doc.main.paras[0].text, "bird dog cat");
 }
 
@@ -1503,7 +1539,7 @@ fn native_find_releases_document_input_after_a_search() {
     let hit = crate::find_dialog::find_next(&mut state.view, &search);
     state.after_search(hit, &search);
     assert_eq!(hit, crate::find_dialog::Hit::Match);
-    state.native_dialogs = true;
+    state.native.dialogs = true;
     let env = Env {
         font_names: &[],
         font_families: &[],
@@ -1553,57 +1589,9 @@ fn modal_dialogs_block_commands_but_find_remains_modeless() {
 }
 
 #[test]
-fn more_colors_opens_the_palette_and_what_it_picks_goes_into_the_popup() {
-    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let (character, which) = format_dialogs::character_for_find(&state.view, &[]);
-    state.dialogs.push((which, character));
-    let mut clip = Clipboard::without_system();
-
-    // More Colors… from the Color popup opens the palette on top.
-    let n = state.dialogs[0].1.options("color").len();
-    state.dialogs[0].1.set_selected("color", n - 1);
-    state.dialog_outcome(Outcome::Changed("color"), &mut clip);
-    assert_eq!(state.dialogs.len(), 2);
-    assert!(matches!(state.dialogs[1].0, Which::Palette(_)));
-
-    // A color typed as an HTML code, then OK: the popup shows it.
-    state.dialogs[1].1.set_field("hex", "#336699");
-    state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(state.dialogs[0].1.selected_text("color"), "#336699");
-
-    // Cancel in the palette puts back the color the popup had.
-    let n = state.dialogs[0].1.options("color").len();
-    state.dialogs[0].1.set_selected("color", n - 1);
-    state.dialog_outcome(Outcome::Changed("color"), &mut clip);
-    state.dialogs[1].1.set_field("hex", "#FF00FF");
-    state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
-    state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(state.dialogs[0].1.selected_text("color"), "Black");
-
-    // Edit… opens the editor; its OK adds the color to the palette.
-    let n = state.dialogs[0].1.options("color").len();
-    state.dialogs[0].1.set_selected("color", n - 1);
-    state.dialog_outcome(Outcome::Changed("color"), &mut clip);
-    state.dialog_outcome(Outcome::Button("edit"), &mut clip);
-    assert!(matches!(state.dialogs[2].0, Which::EditColor(_)));
-    state.dialogs[2].1.set_field("hex", "#102030");
-    state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs.len(), 2);
-    let Which::Palette(p) = &state.dialogs[1].0 else {
-        panic!("the palette is back on top");
-    };
-    assert_eq!(p.custom.first(), Some(&quill_core::props::Rgb(0x102030)));
-    assert_eq!(p.current, quill_core::props::Rgb(0x102030));
-}
-
-#[test]
 fn the_color_button_pops_out_a_palette_and_boxes_choose_and_edit() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let (character, which) = format_dialogs::build_character_with_button(&state.view);
+    let (character, which) = format_dialogs::character(&state.view, &[]);
     state.dialogs.push((which, character));
     let mut clip = Clipboard::without_system();
     let rgb = |s: &WinState| s.dialogs[0].1.swatch_rgb("color").unwrap();
@@ -1694,7 +1682,7 @@ fn blue_words() -> WinState {
     );
     doc.forget_history();
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
-    let (character, which) = format_dialogs::build_character_with_button(&state.view);
+    let (character, which) = format_dialogs::character(&state.view, &[]);
     state.dialogs.push((which, character));
     state
 }
@@ -1913,42 +1901,6 @@ fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
 }
 
 #[test]
-fn the_color_dialog_deletes_a_color_the_same_way() {
-    let mut state = blue_words();
-    state.dialogs.clear();
-    let (palette, st) = crate::palette::palette(Some(Rgb(0x336699)), &state.view.doc);
-    state.dialogs.push((Which::Palette(st), palette));
-    let mut clip = Clipboard::without_system();
-    assert!(state.dialogs[0].1.is_enabled("delete_color"));
-    state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
-    assert_eq!(state.dialogs.len(), 2);
-    assert!(matches!(
-        state.dialogs[1].0,
-        Which::Alert(format_dialogs::Alert::DeleteColor(Rgb(0x336699), _))
-    ));
-    // Cancel changes nothing.
-    state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(
-        state.view.doc.main.paras[0].chp_of_char(0).color,
-        Rgb(0x336699)
-    );
-    state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(
-        state.view.doc.main.paras[0].chp_of_char(0).color,
-        Rgb::BLACK
-    );
-    let Which::Palette(ps) = &state.dialogs[0].0 else {
-        panic!("the palette stays");
-    };
-    assert!(!ps.custom.contains(&Rgb(0x336699)));
-    // Standard colors have nothing to delete.
-    assert!(!state.dialogs[0].1.is_enabled("delete_color"));
-}
-
-#[test]
 fn deleting_an_unused_or_saved_color() {
     let mut state = blue_words();
     let mut clip = Clipboard::without_system();
@@ -2115,17 +2067,14 @@ fn colors_saved_in_settings_reach_every_color_palette() {
     );
     assert_eq!(state.dialogs[0].1.swatch_rgb("color"), Some(0xC04000));
 
-    // The standalone Color dialog.
-    let (_, st) = crate::palette::palette(None, &state.view.doc);
-    assert_eq!(
-        st.custom[..3],
-        [Rgb(0xC04000), Rgb(0x00AA88), Rgb(0x336699)]
-    );
-
     // The toolbar's Font Color.
     state.dialogs.clear();
     state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
-    let tool = state.tool_pal.as_ref().expect("the palette opens");
+    let tool = state
+        .toolbar
+        .color_palette
+        .as_ref()
+        .expect("the palette opens");
     let cus0 = tool.pop.items.iter().find(|i| i.id == "cus0").unwrap();
     assert_eq!(cus0.rgb, Some(0xC04000));
     assert_eq!(cus0.tip.as_deref(), Some("Brick"));
@@ -2171,12 +2120,14 @@ fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
         Some(saved[most - 1].0)
     );
 
-    // The standalone Color dialog and the toolbar's Font Color.
-    let (_, st) = crate::palette::palette(None, &state.view.doc);
-    assert_eq!(st.custom.len(), most + 1);
+    // The toolbar's Font Color.
     state.dialogs.clear();
     state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
-    let tool = state.tool_pal.as_ref().expect("the palette opens");
+    let tool = state
+        .toolbar
+        .color_palette
+        .as_ref()
+        .expect("the palette opens");
     assert!(
         tool.pop
             .items
@@ -2193,7 +2144,7 @@ fn colors_added_in_settings_reach_no_palette_until_saved() {
     let mut clip = Clipboard::without_system();
     add_saved_color(&mut state, &mut clip, "#C04000", "Brick");
     // Still a draft: no palette has it yet.
-    let (_, st) = crate::palette::palette(None, &state.view.doc);
+    let st = crate::palette::PaletteState::new(None, &state.view.doc);
     assert!(!st.custom.contains(&Rgb(0xC04000)));
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert!(crate::settings::get().named_colors.is_empty());
@@ -2302,20 +2253,20 @@ fn split_panes_keep_independent_scroll_positions() {
     state.view.scroll_y = 40.0;
     state.toggle_split();
 
-    let split = state.split.unwrap();
+    let split = state.split.panes.unwrap();
     assert!(!split.upper_active);
     assert_eq!(split.other_scroll, 40.0);
 
     state.view.scroll_y = 120.0;
     state.switch_pane();
-    let split = state.split.unwrap();
+    let split = state.split.panes.unwrap();
     assert!(split.upper_active);
     assert_eq!(state.view.scroll_y, 40.0);
     assert_eq!(split.other_scroll, 120.0);
 
     state.view.scroll_y = 75.0;
     state.switch_pane();
-    let split = state.split.unwrap();
+    let split = state.split.panes.unwrap();
     assert!(!split.upper_active);
     assert_eq!(state.view.scroll_y, 120.0);
     assert_eq!(split.other_scroll, 75.0);
@@ -2334,7 +2285,7 @@ fn joining_a_split_keeps_the_surviving_panes_scroll_position() {
 
     let bottom = state.height - BAR;
     state.finish_split_drag(bottom);
-    assert!(state.split.is_none());
+    assert!(state.split.panes.is_none());
     assert_eq!(state.view.scroll_y, 30.0);
 
     state.toggle_split();
@@ -2343,7 +2294,7 @@ fn joining_a_split_keeps_the_surviving_panes_scroll_position() {
     state.view.scroll_y = 30.0;
     let top = state.text_top();
     state.finish_split_drag(top);
-    assert!(state.split.is_none());
+    assert!(state.split.panes.is_none());
     assert_eq!(state.view.scroll_y, 180.0);
 }
 
@@ -2412,7 +2363,7 @@ fn zooming_far_down_a_long_document_stays_on_the_same_page() {
     let doc = quill_core::text::from_plain_text(&format!("{paragraph}\n").repeat(1200));
     for page_view in [false, true] {
         let mut state = WinState::new(DocView::new(doc.clone(), "Zoom".into()));
-        state.document_zoom = 1.0;
+        state.zoom.scale = 1.0;
         state.ui = 1.0;
         state.view.page_view = page_view;
         paint_editor(&mut state, 900, 700, &mut fonts);
@@ -2445,7 +2396,7 @@ fn zooming_in_on_a_page_keeps_it_centered_sideways() {
     };
     let doc = quill_core::text::from_plain_text(&"A paragraph of text.\n".repeat(200));
     let mut state = WinState::new(DocView::new(doc, "Zoom".into()));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.ui = 1.0;
     state.view.page_view = true;
     paint_editor(&mut state, 900, 700, &mut fonts);
@@ -2474,7 +2425,7 @@ fn stationary_selection_drag_keeps_scrolling_until_release() {
     };
     let doc = quill_core::text::from_plain_text(&"A paragraph for selection.\n".repeat(150));
     let mut state = WinState::new(DocView::new(doc, "Selection".into()));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.ui = 1.0;
     paint_editor(&mut state, 720, 480, &mut fonts);
     let a = state.view.area;
@@ -2510,7 +2461,7 @@ fn horizontal_pan_keeps_page_hit_testing_and_shared_ports_aligned() {
         quill_core::text::from_plain_text("Hello world"),
         "Pan".into(),
     ));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.view.page_view = true;
     paint_editor(&mut state, 420, 480, &mut fonts);
     let a = state.view.area;
@@ -2562,7 +2513,7 @@ fn horizontal_scrollbar_click_drag_and_release_pan_the_document() {
         return;
     };
     let mut state = WinState::new(DocView::new(Document::new(), "Horizontal".into()));
-    state.document_zoom = 1.0;
+    state.zoom.scale = 1.0;
     state.view.page_view = true;
     paint_editor(&mut state, 420, 480, &mut fonts);
     let bar = state.horizontal_bar();
@@ -2727,7 +2678,11 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
     };
     state.open_popup(Hit::ColorPopup, &mut label, &env);
     assert!(state.menu.is_none(), "the palette is not a menu");
-    let t = state.tool_pal.as_ref().expect("the palette opens");
+    let t = state
+        .toolbar
+        .color_palette
+        .as_ref()
+        .expect("the palette opens");
     // The selection's own color is in the custom row, marked.
     assert!(
         t.pop
@@ -2748,18 +2703,21 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
     assert!(red.tip.is_some());
     // Pressing it only marks it: the palette stays and the text is as it was.
     state.tool_palette_down(x, y);
-    assert!(state.tool_pal.is_some(), "choosing only marks the box");
+    assert!(
+        state.toolbar.color_palette.is_some(),
+        "choosing only marks the box"
+    );
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0x336699)
     );
     // OK colors the text and puts the palette away.
-    let t = state.tool_pal.as_ref().unwrap();
+    let t = state.toolbar.color_palette.as_ref().unwrap();
     let ok = t.pop.items.iter().find(|i| i.id == "ok").unwrap();
     let (x, y) = (t.panel.x + ok.rect.x + 2.0, t.panel.y + ok.rect.y + 2.0);
     assert_eq!(state.tool_palette_item_at(x, y), Some("ok"));
     state.tool_palette_down(x, y);
-    assert!(state.tool_pal.is_none(), "OK puts it away");
+    assert!(state.toolbar.color_palette.is_none(), "OK puts it away");
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0xFF0000)
@@ -2771,7 +2729,7 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
     // A press outside only puts it away.
     state.open_popup(Hit::ColorPopup, &mut label, &env);
     assert!(state.tool_palette_down(2.0, 2.0).is_some());
-    assert!(state.tool_pal.is_none());
+    assert!(state.toolbar.color_palette.is_none());
 }
 
 #[test]
@@ -2785,7 +2743,11 @@ fn the_toolbar_palette_deletes_a_custom_color_with_the_same_question() {
     state.view.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
     state.open_tool_palette(Rect::new(100.0, 40.0, 30.0, 20.0));
     let press = |state: &mut WinState, id: &str| {
-        let t = state.tool_pal.as_ref().expect("the palette is out");
+        let t = state
+            .toolbar
+            .color_palette
+            .as_ref()
+            .expect("the palette is out");
         let it = t.pop.items.iter().find(|i| i.id == id).unwrap();
         assert!(it.enabled, "{id}");
         let (x, y) = (t.panel.x + it.rect.x + 2.0, t.panel.y + it.rect.y + 2.0);
@@ -2793,7 +2755,7 @@ fn the_toolbar_palette_deletes_a_custom_color_with_the_same_question() {
     };
     // The selection's color is chosen when it opens, so Delete is ready.
     press(&mut state, "delete_color");
-    assert!(state.tool_pal.is_none());
+    assert!(state.toolbar.color_palette.is_none());
     assert!(matches!(
         state.dialogs[0].0,
         Which::Alert(format_dialogs::Alert::DeleteColor(Rgb(0x336699), _))
@@ -2960,14 +2922,18 @@ fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
     state.width = 900.0;
     state.height = 700.0;
     state.open_tool_palette(Rect::new(100.0, 40.0, 30.0, 20.0));
-    let t = state.tool_pal.as_ref().unwrap();
+    let t = state.toolbar.color_palette.as_ref().unwrap();
     let new = t.pop.items.iter().find(|i| i.id == "new_color").unwrap();
     let (x, y) = (t.panel.x + new.rect.x + 2.0, t.panel.y + new.rect.y + 2.0);
     state.tool_palette_down(x, y);
-    assert!(state.tool_pal.is_none() && state.tool_return);
+    assert!(state.toolbar.color_palette.is_none() && state.toolbar.return_to_color);
     // The editor hands the color back.
     state.color_edited(crate::palette::Target::Text, Rgb(0x123456));
-    let t = state.tool_pal.as_ref().expect("the palette comes back");
+    let t = state
+        .toolbar
+        .color_palette
+        .as_ref()
+        .expect("the palette comes back");
     let chip = t.pop.items.iter().find(|i| i.rgb == Some(0x123456));
     assert!(
         chip.is_some_and(|i| i.selected),
@@ -3084,10 +3050,10 @@ fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_contro
     assert!(crate::editable_toolbar::editing());
     // Eight rows, as many as a toolbar can have.
     let row = crate::editable_toolbar::defaults()[0].clone();
-    state.editable_toolbar = Some(vec![row; crate::editable_toolbar::MAX_ROWS]);
+    state.toolbar.rows = Some(vec![row; crate::editable_toolbar::MAX_ROWS]);
     let bottom = state.height - crate::chrome::BAR;
     let card = state.edit_card();
-    let edit = state.toolbar_edit.as_ref().unwrap();
+    let edit = state.toolbar.edit.as_ref().unwrap();
     // Done, Cancel and the other buttons are in the window.
     for (id, _, r) in edit.buttons(card) {
         assert!(r.y >= 0.0 && r.bottom() <= bottom, "{id} at {r:?}");
@@ -3099,7 +3065,7 @@ fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_contro
     let first = shown[0].0;
     let (x, y) = (card.x + card.w / 2.0, card.bottom() - 10.0);
     assert!(state.toolbar_edit_wheel(x, y, -1000.0));
-    let edit = state.toolbar_edit.as_ref().unwrap();
+    let edit = state.toolbar.edit.as_ref().unwrap();
     let shown = edit.palette_tiles(card);
     assert!(shown[0].0 > first);
     assert_eq!(shown.last().unwrap().0, edit.catalog.len() - 1);
@@ -3109,7 +3075,7 @@ fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_contro
     // lines inside the card, Done and Cancel on the first.
     state.width = 400.0;
     let card = state.edit_card();
-    let buttons = state.toolbar_edit.as_ref().unwrap().buttons(card);
+    let buttons = state.toolbar.edit.as_ref().unwrap().buttons(card);
     for (id, _, r) in &buttons {
         assert!(r.x >= card.x && r.right() <= card.right(), "{id} at {r:?}");
         assert!(r.bottom() <= bottom, "{id} at {r:?}");
@@ -3121,7 +3087,7 @@ fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_contro
     // In a tall window everything fits and nothing scrolls.
     state.height = 2000.0;
     let card = state.edit_card();
-    let edit = state.toolbar_edit.as_ref().unwrap();
+    let edit = state.toolbar.edit.as_ref().unwrap();
     assert_eq!(edit.palette_tiles(card).len(), edit.catalog.len());
     state.end_toolbar_edit(false);
     assert!(!crate::editable_toolbar::editing());
@@ -3146,16 +3112,17 @@ fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
     let rows: Vec<Vec<_>> = (1..=crate::editable_toolbar::MAX_ROWS)
         .map(|n| standard[..n].to_vec())
         .collect();
-    state.editable_toolbar = Some(rows.clone());
+    state.toolbar.rows = Some(rows.clone());
     let card = state.edit_card();
     // Choose the first row, which is in view, by pressing in it.
     let top = state.toolbar_top();
     assert!(top + 5.0 < card.y, "the first row is above the card");
     state.toolbar_edit_down(card.right() - 5.0, top + 5.0, &mut label);
-    assert_eq!(state.toolbar_edit.as_ref().unwrap().selected, 0);
+    assert_eq!(state.toolbar.edit.as_ref().unwrap().selected, 0);
     // Delete Row sits over a row the card covers; it deletes the chosen one.
     let (_, _, delete) = state
-        .toolbar_edit
+        .toolbar
+        .edit
         .as_ref()
         .unwrap()
         .buttons(card)
@@ -3166,7 +3133,8 @@ fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
     assert!(top + covered > delete.y, "rows lie under the button");
     state.toolbar_edit_down(delete.x + 2.0, delete.y + 2.0, &mut label);
     let left: Vec<usize> = state
-        .editable_toolbar
+        .toolbar
+        .rows
         .as_ref()
         .unwrap()
         .iter()
@@ -3175,16 +3143,17 @@ fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
     assert_eq!(left, [2, 3, 4, 5, 6, 7, 8]);
     // A press on the card's background picks up nothing from a row under it.
     state.toolbar_edit_down(card.x + 3.0, card.y + 3.0, &mut label);
-    assert!(state.toolbar_edit.as_ref().unwrap().drag.is_none());
+    assert!(state.toolbar.edit.as_ref().unwrap().drag.is_none());
     // A control dropped on the card is out of the rows, not in one under it.
     let item = standard[0];
-    state.toolbar_edit.as_mut().unwrap().drag = Some(crate::editable_toolbar::Drag {
+    state.toolbar.edit.as_mut().unwrap().drag = Some(crate::editable_toolbar::Drag {
         item,
         source: Some((0, 0)),
     });
     state.toolbar_edit_up(card.x + 3.0, card.y + 3.0);
     let lens: Vec<usize> = state
-        .editable_toolbar
+        .toolbar
+        .rows
         .as_ref()
         .unwrap()
         .iter()
@@ -3192,4 +3161,122 @@ fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
         .collect();
     assert_eq!(lens, [1, 3, 4, 5, 6, 7, 8]);
     state.end_toolbar_edit(false);
+}
+
+#[test]
+fn view_commands_in_a_pane_change_the_main_text() {
+    use crate::commands::Cmd;
+    use crate::docview::Effect;
+    let mut doc = quill_core::text::from_plain_text("Body");
+    doc.headers[0] = quill_core::text::from_plain_text("Header").main;
+    let mut clip = crate::docview::Clipboard::without_system();
+    for story in [
+        quill_core::StoryId::Annotations,
+        quill_core::StoryId::Header,
+    ] {
+        let mut state = WinState::new(DocView::new(doc.clone(), "Test".into()));
+        state.open_pane(story);
+        assert!(state.view.in_pane);
+        for cmd in [Cmd::PageLayoutView, Cmd::OutlineView, Cmd::NormalView] {
+            // The pane asks for the main text's view to change, and stays
+            // in Normal itself with the keyboard.
+            assert_eq!(
+                state.view.exec(cmd, false, &mut clip),
+                Effect::MainView(cmd)
+            );
+            state.main_view_mut().set_view(cmd);
+            assert!(
+                !state.view.page_view && !state.view.outline,
+                "{story:?} {cmd:?}"
+            );
+            assert!(state.view.in_pane);
+            let main = state.main_view();
+            assert_eq!(
+                main.page_view,
+                cmd == Cmd::PageLayoutView,
+                "{story:?} {cmd:?}"
+            );
+            assert_eq!(main.outline, cmd == Cmd::OutlineView, "{story:?} {cmd:?}");
+        }
+        state.main_view_mut().set_view(Cmd::PageLayoutView);
+        state.focus_main();
+        assert!(!state.view.in_pane && state.view.page_view);
+        assert_eq!(
+            state.view.exec(Cmd::NormalView, false, &mut clip),
+            Effect::None
+        );
+        assert!(!state.view.page_view);
+    }
+}
+
+#[test]
+fn typing_in_an_annotation_is_not_tracked_and_tracking_stays_on() {
+    use quill_core::notes::AnnotationInfo;
+    let mut doc = quill_core::text::from_plain_text("Body text");
+    let id = doc.insert_annotation(
+        Position::new(0, 4),
+        Default::default(),
+        AnnotationInfo::default(),
+    );
+    doc.props.track_changes = true;
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state.open_note_in(quill_core::StoryId::Annotations, id);
+    state.view.type_text("Untracked remark");
+    state.focus_main();
+    state.sync_pane();
+    let main = state.main_view();
+    assert!(main.doc.annotation_text(id).contains("Untracked remark"));
+    assert!(!quill_core::tracking::any_changes(
+        &main.doc.annotations.paras
+    ));
+    assert!(main.doc.props.track_changes);
+    // Typing in the text is still tracked.
+    state.view.type_text("x");
+    assert!(state.main_view().doc.has_changes());
+}
+
+#[test]
+fn pane_sync_keeps_edits_to_an_inherited_final_section_header() {
+    let mut doc = quill_core::text::from_plain_text("First");
+    doc.insert_section_break(Position::new(0, 5));
+    let story = quill_core::StoryId::Header;
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state.open_pane_in(story, 1);
+    assert_eq!(state.main_view().doc.header_source(1), 0);
+
+    state.view.type_text("Final header");
+    state.sync_pane();
+    state.view.type_text(" edit");
+    state.close_pane();
+
+    let doc = &state.main_view().doc;
+    assert_eq!(doc.header_source(1), 1);
+    assert_eq!(
+        doc.header_story(1, story).paras[0].text,
+        "Final header edit"
+    );
+    assert!(doc.header_story(0, story).paras[0].text.is_empty());
+}
+
+#[test]
+fn ime_candidates_follow_the_focused_field() {
+    use super::input::TextTarget;
+
+    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
+    state.ui = 2.0;
+    let mut dialog = Dialog::new("Find", 200.0, 100.0);
+    dialog.modeless = true;
+    dialog.field("find", "", 10.0, 20.0, 80.0);
+    dialog.place(600.0, 400.0, 50.0);
+    let field = dialog.item_rect("find").unwrap();
+    state.dialogs.push((Which::GoTo, dialog));
+
+    assert_eq!(state.text_target(), TextTarget::Dialog);
+    let area = state.ime_cursor_area().unwrap();
+    assert_eq!((area.x, area.y), (field.x * 2.0, field.y * 2.0));
+
+    state.dialogs.last_mut().unwrap().1.inactive = true;
+    assert_eq!(state.text_target(), TextTarget::Document);
+    state.begin_zoom_edit();
+    assert_eq!(state.text_target(), TextTarget::Zoom);
 }

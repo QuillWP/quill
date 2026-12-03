@@ -5,8 +5,8 @@
 //! Every change Quill sees is kept once in a table shared by all open
 //! documents and runs hold its number. Equal changes get the same number,
 //! so neighboring runs of one change still merge, and undo, copy and the
-//! layout cache need nothing new. Entries are never removed, so the table
-//! has a budget (see `MAX_REVISIONS`).
+//! layout cache need nothing new. Entries from successful reads stay for
+//! the process lifetime, so the table has a budget (see `MAX_REVISIONS`).
 
 use crate::props::CharProps;
 use std::cell::Cell;
@@ -71,9 +71,15 @@ impl Revision {
     }
 }
 
+struct Entry {
+    revision: Arc<Revision>,
+    /// Previous entry of this shape, or 0. Restored when this one is rolled back.
+    previous: u32,
+}
+
 #[derive(Default)]
 struct Table {
-    revisions: Vec<Arc<Revision>>,
+    revisions: Vec<Entry>,
     ids: HashMap<Arc<Revision>, u32>,
     /// The newest entry of each shape: a change with its dates left blank.
     /// Once the table is full, a change made while typing reuses the entry
@@ -100,8 +106,8 @@ fn shape(rev: &Revision) -> Revision {
 /// What an entry costs against `MAX_TABLE_BYTES`.
 fn cost(rev: &Revision) -> usize {
     let stamp = |s: &Stamp| s.author.len() + s.date.len();
-    // Two map slots and the vector's pointer, as a round number.
-    const SLOTS: usize = 96;
+    // Two map slots and the vector entry, counted roughly.
+    const SLOTS: usize = 88 + std::mem::size_of::<Entry>();
     std::mem::size_of::<Revision>()
         + rev.inserted.as_ref().map_or(0, stamp)
         + rev.deleted.as_ref().map_or(0, stamp)
@@ -132,9 +138,12 @@ impl Table {
         self.bytes += c;
         let key = shape(&rev);
         let rev = Arc::new(rev);
-        self.revisions.push(rev.clone());
-        let id = self.revisions.len() as u32;
-        self.latest.insert(key, id);
+        let id = self.revisions.len() as u32 + 1;
+        let previous = self.latest.insert(key, id).unwrap_or(0);
+        self.revisions.push(Entry {
+            revision: rev.clone(),
+            previous,
+        });
         self.ids.insert(rev, id);
         (id, false)
     }
@@ -144,11 +153,16 @@ impl Table {
         if len >= self.revisions.len() {
             return;
         }
-        for rev in self.revisions.drain(len..) {
-            self.ids.remove(&rev);
-            self.bytes -= cost(&rev);
+        for entry in self.revisions.drain(len..).rev() {
+            let key = shape(&entry.revision);
+            if entry.previous == 0 {
+                self.latest.remove(&key);
+            } else {
+                self.latest.insert(key, entry.previous);
+            }
+            self.ids.remove(&entry.revision);
+            self.bytes -= cost(&entry.revision);
         }
-        self.latest.retain(|_, id| (*id as usize) <= len);
     }
 }
 
@@ -170,21 +184,33 @@ thread_local! {
     static OWN_CALLS: Cell<u64> = const { Cell::new(0) };
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct RevisionLimit;
+
+impl std::fmt::Display for RevisionLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The file has more tracked changes than Quill can keep ({}). Accept or reject some of them where it was made, then open it again.",
+            MAX_REVISIONS - TYPING_RESERVE
+        )
+    }
+}
+
+impl std::error::Error for RevisionLimit {}
+
 /// Run `read`, which makes the changes of a file being opened. If the table
 /// had no room for one of them, the file is refused: a change would
 /// otherwise take a stranger's date, or come in untracked.
-pub fn strict<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn strict<T>(read: impl FnOnce() -> T) -> Result<T, RevisionLimit> {
     let was = STRICT.replace(true);
     let before = REFUSED.get();
     let result = read();
     STRICT.set(was);
     if REFUSED.get() != before {
-        return Err(format!(
-            "The file has more tracked changes than Quill can keep ({}). Accept or reject some of them where it was made, then open it again.",
-            MAX_REVISIONS - TYPING_RESERVE
-        ));
+        return Err(RevisionLimit);
     }
-    result
+    Ok(result)
 }
 
 /// The number for `rev`, adding it to the table if it is new. An empty
@@ -194,9 +220,6 @@ pub fn intern(mut rev: Revision) -> u32 {
     if rev.is_empty() {
         return 0;
     }
-    // Counted before the table is looked at; see `rollback`.
-    CALLS.fetch_add(1, Ordering::SeqCst);
-    OWN_CALLS.set(OWN_CALLS.get() + 1);
     // A format change keeps formatting only: what the text is (a picture,
     // a note's mark) and its link are not part of it, and Reject leaves
     // them as they are.
@@ -206,15 +229,15 @@ pub fn intern(mut rev: Revision) -> u32 {
         old.link = 0;
         old.comment = 0;
     }
-    if let Some(&id) = table()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .ids
-        .get(&rev)
     {
-        return id;
+        let t = table().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(&id) = t.ids.get(&rev) {
+            count_call();
+            return id;
+        }
     }
     let mut t = table().write().unwrap_or_else(|e| e.into_inner());
+    count_call();
     if let Some(&id) = t.ids.get(&rev) {
         return id;
     }
@@ -234,13 +257,24 @@ pub fn intern(mut rev: Revision) -> u32 {
     id
 }
 
+/// Count only while holding the table lock, so a lookup waiting for the
+/// lock cannot be counted in a checkpoint taken before it sees the table.
+fn count_call() {
+    CALLS.fetch_add(1, Ordering::SeqCst);
+    OWN_CALLS.set(OWN_CALLS.get().wrapping_add(1));
+}
+
 /// Where the table stood, so the changes of a file Quill then refuses can
 /// be taken out again (`rollback`).
-#[derive(Clone, Copy, Debug)]
+///
+/// Keep the checkpoint on the reader thread. Roll it back only after
+/// discarding all IDs acquired by the failed read on that thread.
+#[derive(Debug)]
 pub struct Mark {
     len: usize,
     calls: u64,
     own: u64,
+    same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 pub fn mark() -> Mark {
@@ -249,6 +283,7 @@ pub fn mark() -> Mark {
         len: t.revisions.len(),
         calls: CALLS.load(Ordering::SeqCst),
         own: OWN_CALLS.get(),
+        same_thread: std::marker::PhantomData,
     }
 }
 
@@ -258,8 +293,9 @@ pub fn mark() -> Mark {
 /// then, since it could hold one of the numbers. True if it was done.
 pub fn rollback(mark: Mark) -> bool {
     let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    let others = CALLS.load(Ordering::SeqCst) - mark.calls - (OWN_CALLS.get() - mark.own);
-    if others != 0 {
+    let calls = CALLS.load(Ordering::SeqCst).wrapping_sub(mark.calls);
+    let own = OWN_CALLS.get().wrapping_sub(mark.own);
+    if calls != own {
         return false;
     }
     t.truncate(mark.len);
@@ -274,7 +310,7 @@ pub fn get(id: u32) -> Option<Arc<Revision>> {
         .unwrap_or_else(|e| e.into_inner())
         .revisions
         .get(i)
-        .cloned()
+        .map(|entry| entry.revision.clone())
 }
 
 /// Revision `id` changed by `f`, as a number.
@@ -479,6 +515,18 @@ mod tests {
     }
 
     #[test]
+    fn rollback_restores_the_latest_retained_date_for_each_shape() {
+        let mut t = Table::default();
+        for date in ["earliest", "kept", "discarded", "also discarded"] {
+            t.add(by("Ada", date), 4, usize::MAX, true);
+        }
+        t.truncate(2);
+        assert_eq!(t.add(by("Ada", "new"), 2, usize::MAX, false), (2, false));
+        t.truncate(1);
+        assert_eq!(t.add(by("Ada", "new"), 1, usize::MAX, false), (1, false));
+    }
+
+    #[test]
     fn a_file_cannot_use_the_room_kept_for_typing() {
         let mut t = Table::default();
         let limit = 3;
@@ -510,14 +558,15 @@ mod tests {
 
     #[test]
     fn reading_a_file_that_was_refused_a_change_fails() {
-        assert_eq!(strict(|| Ok(5)), Ok(5));
+        assert_eq!(strict(|| 5), Ok(5));
         let refused = strict(|| {
             REFUSED.set(REFUSED.get() + 1);
-            Ok(5)
+            5
         });
-        assert!(refused.unwrap_err().contains("tracked changes"));
+        assert_eq!(refused, Err(RevisionLimit));
+        assert!(RevisionLimit.to_string().contains("tracked changes"));
         // The next read starts clean, and typing is not strict.
         assert!(!STRICT.get());
-        assert_eq!(strict(|| Ok(1)), Ok(1));
+        assert_eq!(strict(|| 1), Ok(1));
     }
 }

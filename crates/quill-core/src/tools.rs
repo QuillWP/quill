@@ -746,8 +746,8 @@ pub const LIST_STEP: Twips = TWIPS_PER_INCH / 4;
 /// Bullets by level, so a sublist's stand apart from the list round it.
 const BULLETS: [&str; 3] = ["•", "\u{25E6}", "\u{25AA}"];
 
-/// A list paragraph's level, from its left indent: 1 at the List Item
-/// style's indent, 2 for a list nested under that, and so on. Indents
+/// A list paragraph's level, from its left indent: 1 at one step (the
+/// indent a typed list's first level takes), 2 for a list nested under that, and so on. Indents
 /// within half a step of each other are one level, so a list from another
 /// program a few twips off still lines up.
 pub fn list_level(p: &Paragraph) -> i32 {
@@ -759,7 +759,7 @@ fn bullet_at(level: i32) -> &'static str {
     BULLETS[(level - 1).rem_euclid(BULLETS.len() as i32) as usize]
 }
 
-/// A story's paragraphs read as lists, which may nest. The List Item style
+/// A story's paragraphs read as lists, which may nest. The List Paragraph style
 /// is looked up once, since renumbering runs after every edit in a list.
 struct Lists<'a> {
     paras: &'a [Paragraph],
@@ -770,7 +770,7 @@ impl<'a> Lists<'a> {
     fn new(doc: &'a Document, story: StoryId) -> Self {
         Lists {
             paras: &doc.story(story).paras,
-            item: doc.styles.find("List Item"),
+            item: doc.styles.find("List Paragraph"),
         }
     }
 
@@ -900,7 +900,7 @@ fn put_paras(doc: &mut Document, story: StoryId, changed: Vec<(usize, Paragraph)
 }
 
 /// Insert > Bullet: a bullet and a tab at the start of each paragraph,
-/// with a quarter-inch hanging indent, in the List Item style. On items of
+/// with a quarter-inch hanging indent, in the List Paragraph style. On items of
 /// a list it nests them under the item above, or changes the list they
 /// are at the top of (see `set_list_marks`).
 pub fn bullet(doc: &mut Document, story: StoryId, first: usize, last: usize) {
@@ -908,7 +908,7 @@ pub fn bullet(doc: &mut Document, story: StoryId, first: usize, last: usize) {
 }
 
 /// A numbered list: "1." and a tab at the start of each paragraph, counting
-/// up, in the List Item style. On items of a list it nests them under the
+/// up, in the List Paragraph style. On items of a list it nests them under the
 /// item above, or numbers the list they are at the top of (see
 /// `set_list_marks`).
 pub fn numbered(doc: &mut Document, story: StoryId, first: usize, last: usize) {
@@ -1039,12 +1039,12 @@ fn nest_items(doc: &mut Document, story: StoryId, first: usize, last: usize, num
 }
 
 /// Whether `p` is an item of a list: a bullet and a tab, or a number and a
-/// tab in a paragraph that has the List Item style (a number and a tab
+/// tab in a paragraph that has the List Paragraph style (a number and a tab
 /// alone could be typed text).
 pub fn is_list_item(doc: &Document, p: &Paragraph) -> bool {
     list_mark_len(&p.text).is_some()
         || (numbered_mark_len(&p.text).is_some()
-            && doc.styles.find("List Item") == Some(p.pap.style))
+            && doc.styles.find("List Paragraph") == Some(p.pap.style))
 }
 
 /// Change the list that paragraph `para` is in to a numbered list (or,
@@ -1245,11 +1245,11 @@ pub fn renumber_list(doc: &mut Document, story: StoryId, para: usize) -> bool {
     put_paras(doc, story, changed)
 }
 
-/// Give `p` the List Item style, remembering the style it had so the list
+/// Give `p` the List Paragraph style, remembering the style it had so the list
 /// can give it back. Its place in a table or frame stays. A document with no
-/// List Item style leaves `p` as it is.
+/// List Paragraph style leaves `p` as it is.
 fn take_list_style(doc: &Document, p: &mut Paragraph) {
-    let Some(item) = doc.styles.find("List Item") else {
+    let Some(item) = doc.styles.find("List Paragraph") else {
         return;
     };
     if p.pap.style == item {
@@ -1261,10 +1261,14 @@ fn take_list_style(doc: &Document, p: &mut Paragraph) {
     p.pap.nest = nest;
     p.pap.frame = frame;
     p.pap.list_back = back;
+    // A list typed as text hangs its mark a step out from its own indent,
+    // whatever indent the style has; its level is read from that indent.
+    p.pap.left = LIST_STEP;
+    p.pap.first = -LIST_STEP;
 }
 
 /// Put `mark` and a tab at the start of `p`, with a hanging indent (which
-/// the List Item style has already given it).
+/// the List Paragraph style has already given it).
 fn add_list_mark(p: &mut Paragraph, mark: &str) {
     let quarter = TWIPS_PER_INCH / 4;
     let chp = p.chp_at(0);
@@ -1308,7 +1312,7 @@ pub fn next_list_mark(mark: &str) -> String {
 }
 
 /// Turn the `typed` bytes at the start of paragraph `para` into a list mark
-/// (a bullet, or a number such as "1."), and the paragraph into a List Item.
+/// (a bullet, or a number such as "1."), and the paragraph into a List Paragraph.
 pub fn start_list(doc: &mut Document, story: StoryId, para: usize, typed: usize, mark: &str) {
     let mut p = doc.story(story).paras[para].clone();
     p.remove(0, typed);
@@ -1318,7 +1322,7 @@ pub fn start_list(doc: &mut Document, story: StoryId, para: usize, typed: usize,
 }
 
 /// Take the list mark and hanging indent off paragraph `para`, keeping its
-/// text, and give a List Item back the style it had before the list. Returns
+/// text, and give a List Paragraph back the style it had before the list. Returns
 /// the length of what went.
 pub fn end_list(doc: &mut Document, story: StoryId, para: usize) -> usize {
     let mut p = doc.story(story).paras[para].clone();
@@ -1326,7 +1330,7 @@ pub fn end_list(doc: &mut Document, story: StoryId, para: usize) -> usize {
         return 0;
     };
     p.remove(0, len);
-    if doc.styles.find("List Item") == Some(p.pap.style) {
+    if doc.styles.find("List Paragraph") == Some(p.pap.style) {
         let (in_table, nest, frame) = (p.pap.in_table, p.pap.nest, p.pap.frame);
         p.pap = doc.styles.get(p.pap.list_back).pap.clone();
         p.pap.in_table = in_table;
@@ -1340,20 +1344,32 @@ pub fn end_list(doc: &mut Document, story: StoryId, para: usize) -> usize {
     len
 }
 
+/// How a drop cap looks: `lines` lines of `line_height` (twips) tall, in
+/// font `font`, hanging in the margin or not, in small capitals or not.
+#[derive(Clone, Copy, Debug)]
+pub struct DropCapLook {
+    pub lines: u8,
+    pub line_height: crate::props::Twips,
+    pub font: crate::props::FontId,
+    pub in_margin: bool,
+    pub small_caps: bool,
+}
+
 /// Insert > Drop Cap: put the first `len` bytes of paragraph `para` in a
-/// framed paragraph of their own, `lines` lines of `line_height` (twips)
-/// tall, in font `font`. Returns false for a framed or table paragraph.
-#[allow(clippy::too_many_arguments)]
+/// framed paragraph of their own, looking as `look` says. Returns false
+/// for a framed or table paragraph.
 pub fn drop_cap(
     doc: &mut Document,
     story: StoryId,
     para: usize,
     len: usize,
-    lines: u8,
-    line_height: crate::props::Twips,
-    font: crate::props::FontId,
-    in_margin: bool,
-    small_caps: bool,
+    DropCapLook {
+        lines,
+        line_height,
+        font,
+        in_margin,
+        small_caps,
+    }: DropCapLook,
 ) -> bool {
     let p = doc.story(story).paras[para].clone();
     if p.pap.frame.is_some() || p.pap.in_table || len == 0 || len > p.len() {
@@ -1616,7 +1632,7 @@ mod tests {
     #[test]
     fn a_list_takes_the_list_item_style_and_gives_the_old_style_back() {
         let mut d = doc(&["* one", "two"]);
-        let item = d.styles.find("List Item").unwrap();
+        let item = d.styles.find("List Paragraph").unwrap();
         let heading = d.styles.find("heading 2").unwrap();
         d.apply_style(StoryId::Main, 0, 0, heading);
         start_list(&mut d, StoryId::Main, 0, 2, "•");
@@ -1635,7 +1651,7 @@ mod tests {
     #[test]
     fn a_numbered_list_counts_and_changes_to_bullets_and_back() {
         let mut d = doc(&["one", "two", "three", "after"]);
-        let item = d.styles.find("List Item").unwrap();
+        let item = d.styles.find("List Paragraph").unwrap();
         numbered(&mut d, StoryId::Main, 0, 2);
         assert_eq!(texts(&d), ["1.\tone", "2.\ttwo", "3.\tthree", "after"]);
         assert!(d.main.paras[..3].iter().all(|p| p.pap.style == item));
@@ -1818,7 +1834,7 @@ mod tests {
     #[test]
     fn insert_bullet_and_numbered_list_replace_marks_instead_of_stacking_them() {
         let mut d = doc(&["one", "two", "three"]);
-        let item = d.styles.find("List Item").unwrap();
+        let item = d.styles.find("List Paragraph").unwrap();
         bullet(&mut d, StoryId::Main, 0, 2);
         let indent = (d.main.paras[0].pap.left, d.main.paras[0].pap.first);
         numbered(&mut d, StoryId::Main, 0, 2);
@@ -1873,11 +1889,13 @@ mod tests {
             StoryId::Main,
             0,
             1,
-            3,
-            320,
-            0,
-            false,
-            false
+            DropCapLook {
+                lines: 3,
+                line_height: 320,
+                font: 0,
+                in_margin: false,
+                small_caps: false,
+            }
         ));
         assert_eq!(texts(&d), ["O", "nce upon a time"]);
         let cap = &d.main.paras[0];
@@ -1889,11 +1907,13 @@ mod tests {
             StoryId::Main,
             0,
             1,
-            3,
-            320,
-            0,
-            false,
-            false
+            DropCapLook {
+                lines: 3,
+                line_height: 320,
+                font: 0,
+                in_margin: false,
+                small_caps: false,
+            }
         ));
     }
 }

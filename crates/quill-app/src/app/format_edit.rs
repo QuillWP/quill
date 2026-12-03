@@ -1,6 +1,8 @@
 //! Editable Font and Size fields in the formatting toolbar.
 
-use super::*;
+use super::WinState;
+use crate::dialog::DKey;
+use quill_layout::FontFamilyInfo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -105,7 +107,7 @@ impl WinState {
             Kind::Size => crate::bars::format_size(self.view.current_chp().size),
         };
         let end = text.len();
-        self.format_edit = Some(Edit {
+        self.toolbar.field_edit = Some(Edit {
             kind,
             text,
             anchor: 0,
@@ -120,7 +122,7 @@ impl WinState {
     }
 
     pub(super) fn commit_format_edit(&mut self) -> bool {
-        let Some(edit) = &self.format_edit else {
+        let Some(edit) = &self.toolbar.field_edit else {
             return true;
         };
         match edit.kind {
@@ -145,19 +147,19 @@ impl WinState {
                 self.view.set_size(size);
             }
         }
-        self.format_edit = None;
+        self.toolbar.field_edit = None;
         self.view.status = None;
         true
     }
 
     pub(super) fn format_edit_text(&mut self, text: &str) {
-        if let Some(edit) = &mut self.format_edit {
+        if let Some(edit) = &mut self.toolbar.field_edit {
             edit.replace(text, true);
         }
     }
 
     pub(super) fn format_edit_selection(&self) -> Option<String> {
-        let edit = self.format_edit.as_ref()?;
+        let edit = self.toolbar.field_edit.as_ref()?;
         let (a, b) = (edit.anchor.min(edit.caret), edit.anchor.max(edit.caret));
         (a != b).then(|| edit.text[a..b].to_string())
     }
@@ -167,9 +169,9 @@ impl WinState {
             DKey::Return | DKey::Tab { .. } => {
                 self.commit_format_edit();
             }
-            DKey::Escape => self.format_edit = None,
+            DKey::Escape => self.toolbar.field_edit = None,
             _ => {
-                let Some(edit) = &mut self.format_edit else {
+                let Some(edit) = &mut self.toolbar.field_edit else {
                     return;
                 };
                 match key {
@@ -220,6 +222,8 @@ impl WinState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docview::DocView;
+    use quill_core::Document;
     fn family(name: &str) -> FontFamilyInfo {
         FontFamilyInfo {
             draws_name: true,
@@ -232,11 +236,11 @@ mod tests {
         let mut state = WinState::new(DocView::new(Document::new(), "Edit fields".into()));
         state.begin_format_edit(Kind::Font, &[family("Georgia"), family("Gill Sans")]);
         state.format_edit_text("Gi");
-        let edit = state.format_edit.as_ref().unwrap();
+        let edit = state.toolbar.field_edit.as_ref().unwrap();
         assert_eq!(&edit.text, "Gill Sans");
         assert_eq!(&edit.text[edit.anchor..edit.caret], "ll Sans");
         state.format_edit_key(DKey::Backspace, None);
-        assert_eq!(state.format_edit.as_ref().unwrap().text, "Gi");
+        assert_eq!(state.toolbar.field_edit.as_ref().unwrap().text, "Gi");
         state.format_edit_text("ll");
         assert!(state.commit_format_edit());
         assert_eq!(
@@ -278,7 +282,10 @@ mod tests {
         // A face's name completes, and is taken.
         state.begin_format_edit(Kind::Font, &families);
         state.format_edit_text("Avenir L");
-        assert_eq!(state.format_edit.as_ref().unwrap().text, "Avenir Light");
+        assert_eq!(
+            state.toolbar.field_edit.as_ref().unwrap().text,
+            "Avenir Light"
+        );
         assert!(state.commit_format_edit());
         let font = |s: &WinState| s.view.doc.font_name(s.view.current_chp().font).to_string();
         assert_eq!(font(&state), "Avenir Light");
@@ -289,15 +296,15 @@ mod tests {
         // The family still comes first.
         state.begin_format_edit(Kind::Font, &families);
         state.format_edit_text("Ave");
-        assert_eq!(state.format_edit.as_ref().unwrap().text, "Avenir");
-        state.format_edit = None;
+        assert_eq!(state.toolbar.field_edit.as_ref().unwrap().text, "Avenir");
+        state.toolbar.field_edit = None;
         // Typed a key at a time, as from the keyboard: the space after
         // "Avenir" stays, and "L" goes on to Avenir Light.
         state.begin_format_edit(Kind::Font, &families);
         for key in ["A", "v", "e", "n", "i", "r", " ", "L"] {
             state.format_edit_text(key);
         }
-        let edit = state.format_edit.as_ref().unwrap();
+        let edit = state.toolbar.field_edit.as_ref().unwrap();
         assert_eq!(edit.text, "Avenir Light");
         assert_eq!(&edit.text[edit.anchor..edit.caret], "ight");
         assert!(state.commit_format_edit());
@@ -310,12 +317,12 @@ mod tests {
         state.begin_format_edit(Kind::Font, &[family("Georgia")]);
         state.format_edit_text("Missing");
         assert!(!state.commit_format_edit());
-        assert!(state.format_edit.is_some());
-        state.format_edit = None;
+        assert!(state.toolbar.field_edit.is_some());
+        state.toolbar.field_edit = None;
 
         state.begin_format_edit(Kind::Size, &[]);
         state.format_edit_text("0");
         assert!(!state.commit_format_edit());
-        assert!(state.format_edit.is_some());
+        assert!(state.toolbar.field_edit.is_some());
     }
 }

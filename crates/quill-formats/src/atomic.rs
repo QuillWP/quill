@@ -1,6 +1,10 @@
 //! Saving a file so a crash or a full disk cannot leave half of it.
 
-use super::*;
+use super::TEMP_NUMBER;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 /// Where the app wants a save's temporary file made instead of beside the
 /// document, set once at start. On the Mac this is the folder the system
@@ -112,6 +116,7 @@ pub(crate) fn replace_path(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub(crate) fn replace_path(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -204,6 +209,7 @@ pub(crate) fn through_links(path: &Path) -> PathBuf {
 /// file has changed. This is best effort: a file system without them, or
 /// an owner this user may not give, leaves the save as it was.
 #[allow(unused_variables)]
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
 pub(crate) fn keep_metadata(from: &Path, tmp: &Path, file: &std::fs::File) {
     #[cfg(unix)]
     {
@@ -521,6 +527,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[allow(unsafe_code)]
     fn a_save_keeps_the_files_extended_attributes() {
         use std::os::unix::ffi::OsStrExt;
         let dir = scratch("xattr");

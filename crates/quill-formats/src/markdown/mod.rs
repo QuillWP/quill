@@ -130,6 +130,48 @@ mod tests {
     use quill_core::para::chars;
 
     #[test]
+    fn lists_are_lists_and_save_back_as_markdown_lists() {
+        let src =
+            "- one\n- two\n  1. inner\n  2. inner two\n- three\n\nBetween\n\n3. three\n4. four\n";
+        let (doc, report) = read(src, None);
+        assert!(report.is_empty(), "{:?}", report.notes());
+        let labels = quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras);
+        let shown: Vec<String> = labels
+            .iter()
+            .zip(&doc.main.paras)
+            .map(|(l, p)| match l {
+                Some(l) => format!("{}|{}", l.text, p.text),
+                None => p.text.clone(),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "\u{2022}|one",
+                "\u{2022}|two",
+                "1.|inner",
+                "2.|inner two",
+                "\u{2022}|three",
+                "Between",
+                "3.|three",
+                "4.|four"
+            ]
+        );
+        let out = write(&doc);
+        assert!(out.contains("- one\n- two\n"), "{out}");
+        assert!(out.contains("\n    1. inner\n    2. inner two\n"), "{out}");
+        assert!(out.contains("\n- three\n"), "{out}");
+        assert!(out.contains("3. three\n4. four"), "{out}");
+        assert!(
+            losses(&doc, &doc.props).is_empty(),
+            "{:?}",
+            losses(&doc, &doc.props)
+        );
+        let (back, _) = read(&out, None);
+        assert_eq!(texts(&back), texts(&doc));
+    }
+
+    #[test]
     fn leaving_a_quote_takes_off_one_level() {
         let (doc, _) = read("> > deep\n", None);
         let mut pap = doc.main.paras[0].pap.clone();
@@ -172,8 +214,15 @@ mod tests {
         assert_eq!(doc.styles.get(h1).chp.size, 80);
     }
 
+    /// Each paragraph's text, with a list item's number or bullet before
+    /// it as Quill shows it.
     fn texts(doc: &Document) -> Vec<String> {
-        doc.main.paras.iter().map(|p| p.text.clone()).collect()
+        doc.with_list_numbers_as_text()
+            .main
+            .paras
+            .iter()
+            .map(|p| p.text.clone())
+            .collect()
     }
 
     const SAMPLE: &str = "\
@@ -772,8 +821,8 @@ fn main() {}
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("big.md");
         std::fs::write(&path, "x\n".repeat(quill_core::limits::MAX_PARAGRAPHS + 1)).unwrap();
-        let error = crate::load(&path).err().unwrap_or_default();
-        assert!(error.contains("too large"), "{error}");
+        let error = crate::load(&path).unwrap_err();
+        assert!(matches!(error, crate::LoadError::TooLarge(_)), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -30,7 +30,9 @@ const AROUND_CARET: usize = 40;
 impl DocView {
     /// Whether glyphs may be dropped at all just now.
     fn may_strip(&self) -> bool {
-        !self.keep_all && self.hyph_job.is_none() && self.layouts.len() > STRIP_ABOVE
+        !self.layout_cache.keep_all
+            && self.hyph_job.is_none()
+            && self.layout_cache.layouts.len() > STRIP_ABOVE
     }
 
     /// Whether paragraph `i` keeps its glyphs: near what was drawn or the
@@ -38,7 +40,8 @@ impl DocView {
     /// away from its place in the text).
     fn keeps(&self, i: usize) -> bool {
         let focus = self.sel.focus.para;
-        self.drawn
+        self.layout_cache
+            .drawn
             .iter()
             .any(|&(a, b)| i + MARGIN >= a && i <= b + MARGIN)
             || (i + MARGIN >= focus && i <= focus + MARGIN)
@@ -68,8 +71,9 @@ impl DocView {
         let paras = &self.doc.main.paras;
         let j = Joins::around(paras, i);
         let o = LayoutOptions {
-            width: self.widths[i],
-            wrap: self.wraps.get(i).cloned().unwrap_or_default(),
+            width: self.layout_cache.widths[i],
+            wrap: self.pagination.wraps.get(i).cloned().unwrap_or_default(),
+            label: self.list_label(i),
             ..opts.clone()
         };
         if self.captions {
@@ -96,7 +100,7 @@ impl DocView {
                 }
             };
             layout_paragraph_joined(&p, &name, fonts, &o, j)
-        } else if self.outline && !self.show_formatting {
+        } else if self.outline && !self.outline_state.show_formatting {
             // Outline view without formatting: everything in the Normal
             // style's font and size.
             let normal = self.doc.styles.get(0).chp;
@@ -121,11 +125,16 @@ impl DocView {
     /// Give back the glyphs of the paragraphs in `range` (and at the
     /// selection) that had them dropped.
     fn restore(&mut self, fonts: &mut Fonts, range: std::ops::Range<usize>) {
-        let n = self.layouts.len();
+        let n = self.layout_cache.layouts.len();
         let sel = [self.sel.anchor.para, self.sel.focus.para];
         let wanted: Vec<usize> = range
             .chain(sel)
-            .filter(|&i| i < n && self.layouts[i].as_ref().is_some_and(|l| l.stripped))
+            .filter(|&i| {
+                i < n
+                    && self.layout_cache.layouts[i]
+                        .as_ref()
+                        .is_some_and(|l| l.stripped)
+            })
             .collect();
         if wanted.is_empty() {
             return;
@@ -134,7 +143,7 @@ impl DocView {
         let fonts_table = self.doc.fonts.clone();
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         for i in wanted {
-            self.layouts[i] = Some(self.layout_one(i, fonts, &opts, &name));
+            self.layout_cache.layouts[i] = Some(self.layout_one(i, fonts, &opts, &name));
         }
     }
 
@@ -143,9 +152,9 @@ impl DocView {
         if !self.may_strip() {
             return;
         }
-        for i in 0..self.layouts.len() {
+        for i in 0..self.layout_cache.layouts.len() {
             if !self.keeps(i)
-                && let Some(l) = &mut self.layouts[i]
+                && let Some(l) = &mut self.layout_cache.layouts[i]
                 && !l.stripped
             {
                 l.strip();
@@ -160,16 +169,18 @@ impl DocView {
     /// the place, and the range then takes in the whole row at each end: a
     /// row never splits across pages, so it is never more than a page.
     fn paras_between(&self, y0: f32, y1: f32) -> std::ops::Range<usize> {
-        let n = self.layouts.len();
-        if self.tops.len() != n + 1 {
+        let n = self.layout_cache.layouts.len();
+        if self.layout_cache.tops.len() != n + 1 {
             return 0..n;
         }
         // The paragraph before the first top inside the window may reach
         // into it, so it comes too.
-        let a = self.tops[..n]
+        let a = self.layout_cache.tops[..n]
             .partition_point(|&t| t < y0)
             .saturating_sub(1);
-        let b = self.tops[..n].partition_point(|&t| t <= y1).min(n);
+        let b = self.layout_cache.tops[..n]
+            .partition_point(|&t| t <= y1)
+            .min(n);
         let paras = &self.doc.main.paras;
         let a = merged_start(paras, row_start(paras, a.min(n.saturating_sub(1))));
         let b = row_end(paras, b.max(a));
@@ -182,7 +193,7 @@ impl DocView {
         let range = if self.page_view {
             let (_, ph) = self.page_size();
             let (y0, y1) = (self.scroll_y, self.scroll_y + self.area.h);
-            let pages: Vec<usize> = (0..self.pages.len())
+            let pages: Vec<usize> = (0..self.pagination.pages.len())
                 .filter(|&k| {
                     let top = self.page_top(k);
                     top <= y1 && top + ph >= y0
@@ -220,19 +231,19 @@ impl DocView {
     fn prepare_range(&mut self, fonts: &mut Fonts, range: std::ops::Range<usize>) {
         self.restore(fonts, range.clone());
         let focus = self.sel.focus.para;
-        let n = self.layouts.len();
+        let n = self.layout_cache.layouts.len();
         self.restore(
             fonts,
             focus.saturating_sub(AROUND_CARET)..(focus + AROUND_CARET + 1).min(n),
         );
         let drawn = (range.start, range.end);
-        if self.drawn.first() != Some(&drawn) {
+        if self.layout_cache.drawn.first() != Some(&drawn) {
             // Newest first; a range seen before moves up rather than being
             // added again, so two panes do not push each other out.
-            let known = self.drawn.contains(&drawn);
-            self.drawn.retain(|&d| d != drawn);
-            self.drawn.insert(0, drawn);
-            self.drawn.truncate(RANGES);
+            let known = self.layout_cache.drawn.contains(&drawn);
+            self.layout_cache.drawn.retain(|&d| d != drawn);
+            self.layout_cache.drawn.insert(0, drawn);
+            self.layout_cache.drawn.truncate(RANGES);
             if !known {
                 self.sweep();
             }
@@ -242,7 +253,7 @@ impl DocView {
     /// Give every paragraph its glyphs back, for work that reads the whole
     /// document's (Hyphenate All).
     pub fn restore_all(&mut self, fonts: &mut Fonts) {
-        let n = self.layouts.len();
+        let n = self.layout_cache.layouts.len();
         self.restore(fonts, 0..n);
     }
 }
@@ -347,8 +358,8 @@ mod tests {
         tops.push(y);
         let mut v = DocView::new(quill_core::Document::new(), "t".into());
         v.doc.main.paras = paras;
-        v.layouts = (0..n).map(|_| None).collect();
-        v.tops = tops.clone();
+        v.layout_cache.layouts = (0..n).map(|_| None).collect();
+        v.layout_cache.tops = tops.clone();
         // A window over the middle of the tall cell.
         let (y0, y1) = (tops[row_first] + 40.0, tops[row_first] + 60.0);
         let range = v.paras_between(y0, y1);
@@ -394,8 +405,8 @@ mod tests {
         }
         let mut v = DocView::new(quill_core::Document::new(), "t".into());
         v.doc.main.paras = paras;
-        v.layouts = (0..n).map(|_| None).collect();
-        v.tops = tops;
+        v.layout_cache.layouts = (0..n).map(|_| None).collect();
+        v.layout_cache.tops = tops;
         // A window over the last row only.
         let range = v.paras_between(720.0, 790.0);
         assert!(
@@ -425,7 +436,7 @@ mod tests {
 
     fn view(fonts: &mut Fonts, keep_all: bool) -> DocView {
         let mut v = DocView::new(long_doc(), "Long".into());
-        v.keep_all = keep_all;
+        v.layout_cache.keep_all = keep_all;
         v.area = Rect::new(0.0, 0.0, 600.0, 400.0);
         v.update_layout(fonts);
         v.prepare(fonts);
@@ -444,12 +455,19 @@ mod tests {
         };
         let full = view(&mut fonts, true);
         let mut lean = view(&mut fonts, false);
-        let kept = |v: &DocView| v.layouts.iter().flatten().filter(|l| !l.stripped).count();
+        let kept = |v: &DocView| {
+            v.layout_cache
+                .layouts
+                .iter()
+                .flatten()
+                .filter(|l| !l.stripped)
+                .count()
+        };
         assert_eq!(kept(&full), 900);
         assert!(kept(&lean) < 200, "{} paragraphs kept", kept(&lean));
         // Pagination and positions do not depend on the glyphs.
-        assert_eq!(lean.pages, full.pages);
-        assert_eq!(lean.tops, full.tops);
+        assert_eq!(lean.pagination.pages, full.pagination.pages);
+        assert_eq!(lean.layout_cache.tops, full.layout_cache.tops);
 
         // Jump to the end: the paragraphs there come back exactly as a
         // full layout has them, and the insertion point is in the same place.
@@ -462,12 +480,15 @@ mod tests {
             lean.caret_geometry(at, false),
             full.caret_geometry(at, false)
         );
-        let (a, b) = (lean.layouts[last].as_ref(), full.layouts[last].as_ref());
+        let (a, b) = (
+            lean.layout_cache.layouts[last].as_ref(),
+            full.layout_cache.layouts[last].as_ref(),
+        );
         assert!(!a.unwrap().stripped);
         assert_eq!(placed(a.unwrap()), placed(b.unwrap()));
         // The middle, never near anything drawn, has no glyphs, and what
         // is kept stays bounded.
-        assert!(lean.layouts[450].as_ref().unwrap().stripped);
+        assert!(lean.layout_cache.layouts[450].as_ref().unwrap().stripped);
         assert!(kept(&lean) < 400, "{} paragraphs kept", kept(&lean));
     }
 
@@ -477,10 +498,10 @@ mod tests {
             return;
         };
         let mut v = view(&mut fonts, false);
-        let k = v.pages.len() / 2;
+        let k = v.pagination.pages.len() / 2;
         v.prepare_pages(&mut fonts, &[k]);
-        let first = v.pages[k].para;
-        assert!(!v.layouts[first].as_ref().unwrap().stripped);
+        let first = v.pagination.pages[k].para;
+        assert!(!v.layout_cache.layouts[first].as_ref().unwrap().stripped);
     }
 
     #[test]
@@ -491,6 +512,6 @@ mod tests {
         let mut v = DocView::new(quill_core::text::from_plain_text("One\nTwo"), "S".into());
         v.update_layout(&mut fonts);
         v.prepare(&mut fonts);
-        assert!(v.layouts.iter().flatten().all(|l| !l.stripped));
+        assert!(v.layout_cache.layouts.iter().flatten().all(|l| !l.stripped));
     }
 }

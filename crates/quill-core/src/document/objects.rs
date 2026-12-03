@@ -1,0 +1,267 @@
+//! Pictures and other objects the text refers to by id.
+
+use super::history::History;
+use super::{Document, StoryId};
+use crate::para::chars;
+use crate::picture::{Object, Picture};
+use crate::props::CharProps;
+use crate::story::{Position, Story};
+
+impl Document {
+    /// A picture that sits inside linked text keeps the link on the picture
+    /// itself, so copying the picture takes the link with it. A picture
+    /// that already has a link of its own keeps that one. Readers call this
+    /// for formats that only link text.
+    pub fn move_picture_links(&mut self) {
+        let Document {
+            main,
+            notes,
+            annotations,
+            headers,
+            objects,
+            ..
+        } = self;
+        let stories = [main, notes, annotations]
+            .into_iter()
+            .chain(headers.iter_mut());
+        for story in stories {
+            for para in &mut story.paras {
+                let mut at = Vec::new();
+                for (offset, c) in para.text.char_indices() {
+                    if c != crate::para::chars::OBJECT {
+                        continue;
+                    }
+                    let chp = para.chp_of_char(offset);
+                    if chp.link == 0 {
+                        continue;
+                    }
+                    if let Some(Object::Picture(pic)) =
+                        objects.get_mut((chp.object as usize).wrapping_sub(1))
+                        && pic.link.is_empty()
+                    {
+                        pic.link = crate::link::url(chp.link);
+                        at.push(offset);
+                    }
+                }
+                for offset in at {
+                    para.format_range(
+                        offset,
+                        offset + crate::para::chars::OBJECT.len_utf8(),
+                        &mut |c| c.link = 0,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The object an object character names.
+    pub fn object(&self, id: u32) -> Option<&Object> {
+        match self.objects.get((id as usize).checked_sub(1)?)? {
+            Object::Vacant => None,
+            object => Some(object),
+        }
+    }
+
+    pub fn picture(&self, id: u32) -> Option<&Picture> {
+        match self.object(id)? {
+            Object::Picture(p) => Some(p),
+            Object::Vacant => None,
+        }
+    }
+
+    /// A small, history-free document for editing one story in a pane.
+    /// Picture bytes remain shared through `Arc`; unrelated body, note and
+    /// header text is not copied into the pane merely to supply its fonts and
+    /// page settings.
+    pub fn copy_story_for_edit(&self, id: StoryId) -> Document {
+        let mut out = Document::new();
+        out.main = self.story(id).clone();
+        out.fonts = self.fonts.clone();
+        out.styles = self.styles.clone();
+        out.props = self.props.clone();
+        // Edits to annotations are never tracked (see `tracking`), and here
+        // the annotations are this copy's main text.
+        if id == StoryId::Annotations {
+            out.props.track_changes = false;
+        }
+        out.section = self.section.clone();
+        out.section.headers = None;
+        out.header_section = self.header_section;
+        out.objects = self.objects.clone();
+        out.note_marks = self.note_marks.clone();
+        out.annotation_info = self.annotation_info.clone();
+        out.sources = self.sources.clone();
+        out.citations = self.citations.clone();
+        out.next_note = self.next_note;
+        out.forget_history();
+        out
+    }
+
+    /// Add an object (or find the same one already there) and return its
+    /// id.
+    pub fn add_object(&mut self, o: Object) -> u32 {
+        if o == Object::Vacant {
+            return 0;
+        }
+        if let Some(i) = self.objects.iter().position(|x| *x == o) {
+            return i as u32 + 1;
+        }
+        if let Some(i) = self.objects.iter().position(|x| *x == Object::Vacant) {
+            self.objects[i] = o;
+            return i as u32 + 1;
+        }
+        self.objects.push(o);
+        self.objects.len() as u32
+    }
+
+    /// Copy the live document for a background save without copying undo,
+    /// redo, deleted-note storage, or pending layout notifications.
+    /// Object numbers are preserved until the writer compacts the copy.
+    pub fn snapshot_for_save(&self) -> Document {
+        Document {
+            main: self.main.clone(),
+            fonts: self.fonts.clone(),
+            styles: self.styles.clone(),
+            props: self.props.clone(),
+            section: self.section.clone(),
+            headers: self.headers.clone(),
+            header_section: 0,
+            summary: self.summary.clone(),
+            objects: self.objects.clone(),
+            notes: self.notes.clone(),
+            note_marks: self.note_marks.clone(),
+            annotations: self.annotations.clone(),
+            annotation_info: self.annotation_info.clone(),
+            sources: self.sources.clone(),
+            citations: self.citations.clone(),
+            note_bank: Default::default(),
+            next_note: self.next_note,
+            author: self.author.clone(),
+            history: History::default(),
+            changes: Vec::new(),
+            saved_state: 0,
+            pruning: false,
+        }
+    }
+
+    /// A history-free copy containing only objects reachable from the text.
+    /// Saving uses this so an image retained solely by Undo is not kept in
+    /// the file after its last placement has been deleted.
+    pub fn compact_for_save(&self) -> Document {
+        self.snapshot_for_save().compact_owned_for_save()
+    }
+
+    /// Compact a document the caller owns without cloning its stories.
+    pub fn compact_owned_for_save(self) -> Document {
+        fn visit_story(s: &Story, ids: &mut std::collections::BTreeSet<u32>) {
+            for p in &s.paras {
+                let mut at: usize = 0;
+                for r in &p.runs {
+                    let end = at.saturating_add(r.len).min(p.text.len());
+                    if p.text
+                        .get(at..end)
+                        .is_some_and(|t| t.contains(chars::OBJECT))
+                    {
+                        ids.insert(r.chp.object);
+                    }
+                    at = end;
+                }
+                if let Some(section) = &p.section
+                    && let Some(headers) = &section.headers
+                {
+                    for h in headers.iter() {
+                        visit_story(h, ids);
+                    }
+                }
+            }
+        }
+        fn map_story(s: &mut Story, map: &[u32]) {
+            for p in &mut s.paras {
+                let mut at: usize = 0;
+                for r in &mut p.runs {
+                    let end = at.saturating_add(r.len).min(p.text.len());
+                    if p.text
+                        .get(at..end)
+                        .is_some_and(|t| t.contains(chars::OBJECT))
+                    {
+                        r.chp.object = map.get(r.chp.object as usize).copied().unwrap_or(0);
+                    }
+                    at = end;
+                }
+                if let Some(section) = &mut p.section
+                    && let Some(headers) = &mut section.headers
+                {
+                    for h in std::sync::Arc::make_mut(headers) {
+                        map_story(h, map);
+                    }
+                }
+            }
+        }
+
+        let mut ids = std::collections::BTreeSet::new();
+        visit_story(&self.main, &mut ids);
+        visit_story(&self.notes, &mut ids);
+        visit_story(&self.annotations, &mut ids);
+        for h in &self.headers {
+            visit_story(h, &mut ids);
+        }
+        if let Some(headers) = &self.section.headers {
+            for h in headers.iter() {
+                visit_story(h, &mut ids);
+            }
+        }
+        ids.remove(&0);
+
+        let mut map = vec![0; self.objects.len() + 1];
+        let mut objects = Vec::new();
+        for old in ids {
+            if let Some(object) = self.object(old) {
+                objects.push(object.clone());
+                map[old as usize] = objects.len() as u32;
+            }
+        }
+        let mut out = self;
+        out.header_section = 0;
+        out.objects = objects;
+        out.note_bank.clear();
+        out.history = History::default();
+        out.changes.clear();
+        out.saved_state = 0;
+        out.pruning = false;
+        out.forget_unused_citations();
+        map_story(&mut out.main, &map);
+        map_story(&mut out.notes, &map);
+        map_story(&mut out.annotations, &map);
+        for h in &mut out.headers {
+            map_story(h, &map);
+        }
+        if let Some(headers) = &mut out.section.headers {
+            for h in std::sync::Arc::make_mut(headers) {
+                map_story(h, &map);
+            }
+        }
+        out
+    }
+
+    /// Insert a picture at `at` in the format `chp`. Returns the position
+    /// after it.
+    pub fn insert_picture(
+        &mut self,
+        story: StoryId,
+        at: Position,
+        pic: Picture,
+        chp: CharProps,
+    ) -> Position {
+        let id = self.add_object(Object::Picture(pic));
+        let chp = CharProps { object: id, ..chp };
+        self.insert_text(story, at, &chars::OBJECT.to_string(), chp)
+    }
+
+    /// Replace the picture whose character starts at `at` (after scaling
+    /// or cropping it).
+    pub fn set_picture(&mut self, story: StoryId, at: Position, pic: Picture) {
+        let id = self.add_object(Object::Picture(pic));
+        let end = Position::new(at.para, at.offset + chars::OBJECT.len_utf8());
+        self.format_chars(story, at, end, |c| c.object = id);
+    }
+}

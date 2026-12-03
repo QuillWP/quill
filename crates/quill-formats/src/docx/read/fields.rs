@@ -1,0 +1,402 @@
+//! Fields: which Quill keeps as its own, which keep their text, and
+//! citations and bibliographies.
+
+use super::runs::{flush, insert_object};
+use super::{Part, Reader, descendant};
+use crate::report as notes;
+use crate::xml::Element;
+use quill_core::para::{Paragraph, chars};
+use quill_core::props::CharProps;
+
+/// Where we are inside complex fields: text between "begin" and
+/// "separate" is the field code (skipped); between "separate" and "end" is
+/// the result (kept).
+#[derive(Default)]
+pub(super) struct FieldState {
+    pub(super) depth: u32,
+    pub(super) showing: u32,
+    /// The outermost field's instruction, as read so far.
+    pub(super) instr: String,
+    /// The outermost field is a page number, date or time: Quill keeps it
+    /// as that field's character and drops the stored result.
+    pub(super) known: Option<char>,
+    /// The known field's character has been written.
+    pub(super) placed: bool,
+    /// The outermost field is locked (w:fldLock): Word doesn't update it.
+    pub(super) locked: bool,
+    /// The outermost field has a stored result.
+    pub(super) separated: bool,
+    /// The outermost field is a hyperlink: its number, for the runs of
+    /// its result.
+    pub(super) link: u32,
+    /// A field directly inside a hyperlink's result (a page number in a
+    /// link, as Word nests them): its instruction, whether it is one Quill
+    /// keeps as its own character, and whether it is locked or has a
+    /// stored result.
+    pub(super) inner: String,
+    pub(super) inner_known: Option<char>,
+    pub(super) inner_locked: bool,
+    pub(super) inner_separated: bool,
+    /// The outermost field is a CITATION Quill keeps: the citation's id.
+    pub(super) cite: Option<u32>,
+}
+
+/// A field starting (w:fldChar begin).
+pub(super) fn field_begin(x: &Element, field: &mut FieldState) {
+    field.depth += 1;
+    if field.depth == 2 && field.link != 0 && field.showing == 1 {
+        field.inner.clear();
+        field.inner_known = None;
+        field.inner_separated = false;
+        field.inner_locked = x
+            .attr("fldLock")
+            .is_some_and(|v| v == "1" || v == "true" || v == "on");
+    }
+    if field.depth == 1 {
+        field.instr.clear();
+        field.cite = None;
+        field.known = None;
+        field.placed = false;
+        field.separated = false;
+        field.locked = x
+            .attr("fldLock")
+            .is_some_and(|v| v == "1" || v == "true" || v == "on");
+    }
+}
+
+impl Reader<'_, '_> {
+    /// The end of a field's instruction and the start of its stored result
+    /// (w:fldChar separate): decides what the field becomes.
+    pub(super) fn field_separate(
+        &mut self,
+        p: &mut Paragraph,
+        chp: &mut CharProps,
+        text: &mut String,
+        field: &mut FieldState,
+    ) {
+        if field.depth == 1 {
+            field.separated = true;
+            // A locked field keeps the result Word stored.
+            field.known = known_field(&field.instr).filter(|_| !field.locked);
+            field.link = hyperlink_field(&field.instr).map_or(0, quill_core::link::intern);
+            field.cite = if field.link == 0 && field.known.is_none() {
+                self.citation_for(&field.instr)
+            } else {
+                None
+            };
+            if let Some(id) = field.cite {
+                flush(p, text, *chp);
+                insert_object(p, chars::CITATION, id, *chp);
+            }
+            if field.link != 0 {
+                chp.link = field.link;
+            } else if field.known.is_none() && field.cite.is_none() {
+                let instr = field.instr.clone();
+                self.note_field(&instr);
+            }
+        }
+        if let Some(c) = field.known.filter(|_| !field.placed) {
+            text.push(c);
+            field.placed = true;
+        }
+        if field.depth == 2 && field.link != 0 && field.showing == 1 {
+            field.inner_separated = true;
+            field.inner_known = known_field(&field.inner).filter(|_| !field.inner_locked);
+            text.extend(field.inner_known);
+        }
+        field.showing = field.depth;
+    }
+
+    /// A field ending (w:fldChar end). A field with no stored result
+    /// becomes what Quill makes of its instruction here.
+    pub(super) fn field_end(
+        &mut self,
+        p: &mut Paragraph,
+        chp: &mut CharProps,
+        text: &mut String,
+        field: &mut FieldState,
+    ) {
+        if field.depth == 1 {
+            // An index entry becomes Quill's hidden entry.
+            if let Some(entry) = crate::docx::write::marked_entry(&field.instr) {
+                flush(p, text, *chp);
+                let at = p.len();
+                p.insert(
+                    at,
+                    &entry,
+                    CharProps {
+                        hidden: true,
+                        ..*chp
+                    },
+                );
+            // A field with no stored result.
+            } else if let Some(c) = field_kind(&field.instr).filter(|_| !field.separated) {
+                text.push(c);
+            } else if let Some(id) = self.citation_for(&field.instr).filter(|_| !field.separated) {
+                flush(p, text, *chp);
+                insert_object(p, chars::CITATION, id, *chp);
+            } else if !field.separated {
+                let instr = field.instr.clone();
+                self.note_field(&instr);
+                text.push_str(&button_text(&instr).unwrap_or_default());
+            }
+            field.known = None;
+            field.cite = None;
+            if field.link != 0 {
+                // The result's text so far is the link's.
+                flush(p, text, *chp);
+                field.link = 0;
+                chp.link = 0;
+            }
+        }
+        if field.depth == 2 && field.link != 0 {
+            if !field.inner_separated {
+                text.extend(field_kind(&field.inner));
+            }
+            field.inner_known = None;
+        }
+        field.depth = field.depth.saturating_sub(1);
+        field.showing = field.showing.min(field.depth);
+    }
+}
+
+/// The link a HYPERLINK field instruction makes, as Word writes it:
+/// `HYPERLINK "address" \l "place" \t "_blank"`. None for other fields
+/// and for links to a place in this document (only `\l`).
+pub(crate) fn hyperlink_field(instr: &str) -> Option<quill_core::Link> {
+    let mut words = field_words(instr).into_iter();
+    if !words.next()?.eq_ignore_ascii_case("HYPERLINK") {
+        return None;
+    }
+    let (mut url, mut place, mut new_window) = (String::new(), String::new(), false);
+    while let Some(w) = words.next() {
+        match w.as_str() {
+            "\\l" => place = words.next().unwrap_or_default(),
+            "\\t" => new_window = words.next().is_some_and(|t| t == "_blank"),
+            "\\o" | "\\s" => {
+                words.next();
+            }
+            "\\m" | "\\n" | "\\h" => {}
+            _ if url.is_empty() => url = w,
+            _ => {}
+        }
+    }
+    if url.is_empty() {
+        return None;
+    }
+    if !place.is_empty() {
+        url = format!("{url}#{place}");
+    }
+    Some(quill_core::Link {
+        new_window,
+        ..quill_core::Link::new(&url)
+    })
+}
+
+/// A field instruction's words, with quoted ones unquoted and Word's
+/// doubled backslashes in them undone.
+fn field_words(instr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = instr.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut w = String::new();
+        if c == '"' {
+            chars.next();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' if matches!(chars.peek(), Some('\\' | '"')) => {
+                        w.extend(chars.next());
+                    }
+                    _ => w.push(c),
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                w.push(c);
+                chars.next();
+            }
+        }
+        out.push(w);
+    }
+    out
+}
+
+/// The Quill field a field instruction stands for: page, date or time,
+/// however Word shows it.
+pub(super) fn field_kind(instr: &str) -> Option<char> {
+    match instr
+        .split_whitespace()
+        .next()?
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "PAGE" => Some(chars::FIELD_PAGE),
+        "DATE" => Some(chars::FIELD_DATE),
+        "TIME" => Some(chars::FIELD_TIME),
+        _ => None,
+    }
+}
+
+/// The Quill field a field becomes: a page number, or a date or time Word
+/// shows the way Quill does. A date or time Word shows some other way,
+/// "21 October 2026" say, keeps the text Word stored for it instead.
+pub(crate) fn known_field(instr: &str) -> Option<char> {
+    let c = field_kind(instr)?;
+    let words = field_words(instr);
+    // The picture can follow \@ with or without a space between.
+    let picture = words.iter().position(|w| w.starts_with("\\@")).map(|i| {
+        match words[i][2..].trim_matches('"') {
+            "" => words.get(i + 1).cloned().unwrap_or_default(),
+            p => p.to_string(),
+        }
+    });
+    let shown_as_quill = match (c, picture) {
+        (_, None) | (chars::FIELD_PAGE, _) => true,
+        (chars::FIELD_DATE, Some(p)) => p == "M/d/yy",
+        (_, Some(p)) => p.eq_ignore_ascii_case("h:mm am/pm"),
+    };
+    shown_as_quill.then_some(c)
+}
+
+/// The text a MACROBUTTON or GOTOBUTTON field shows, which Word keeps in
+/// the instruction after the macro or bookmark name rather than in a result.
+pub(crate) fn button_text(instr: &str) -> Option<String> {
+    let (name, rest) = instr.trim_start().split_once(char::is_whitespace)?;
+    if !["MACROBUTTON", "GOTOBUTTON"].contains(&name.to_ascii_uppercase().as_str()) {
+        return None;
+    }
+    let (_, shown) = rest.trim_start().split_once(char::is_whitespace)?;
+    Some(shown.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The brackets ruby guide text goes in: full width beside Chinese,
+/// Japanese or Korean.
+pub(crate) fn ruby_brackets(guide: &str) -> (&'static str, &'static str) {
+    let cjk = guide.chars().any(|c| {
+        matches!(c as u32, 0x3040..=0x30FF | 0x3100..=0x312F | 0x3400..=0x9FFF | 0xAC00..=0xD7AF)
+    });
+    if cjk {
+        ("\u{FF08}", "\u{FF09}")
+    } else {
+        ("(", ")")
+    }
+}
+
+impl Reader<'_, '_> {
+    /// A field Quill keeps as its current text.
+    /// A new citation for a CITATION field instruction, if the file's
+    /// sources have the one it names.
+    pub(super) fn citation_for(&mut self, instr: &str) -> Option<u32> {
+        if !self.citing || self.part != Part::Main {
+            return None;
+        }
+        let c = crate::docx::sources::parse_citation(instr)?;
+        let known = c
+            .entries
+            .first()
+            .is_some_and(|e| self.doc.source(&e.tag).is_some());
+        if !known || self.doc.citations.len() >= quill_core::limits::MAX_CITATIONS {
+            return None;
+        }
+        let id = self.doc.citations.keys().max().map_or(1, |m| m + 1);
+        self.doc.citations.insert(id, c);
+        Some(id)
+    }
+
+    /// The bibliography the file has, as Quill's options for it: the heading
+    /// just above its entries is its title. Word's lists every source, not
+    /// only the cited ones.
+    pub(super) fn read_bibliography_options(&mut self) {
+        let doc = &mut self.doc;
+        let Some(entry) = doc.styles.find("bibliography") else {
+            return;
+        };
+        let paras = &doc.main.paras;
+        let Some(first) = paras.iter().position(|p| p.pap.style == entry) else {
+            return;
+        };
+        let title = first
+            .checked_sub(1)
+            .map(|i| &paras[i])
+            .filter(|h| {
+                doc.styles.heading_level(h.pap.style).is_some()
+                    || doc.styles.find("bibliography heading") == Some(h.pap.style)
+            })
+            .map(quill_core::contents::visible_text)
+            .unwrap_or_default();
+        doc.props.bibliography = Some(quill_core::sources::BibliographyOptions {
+            title,
+            cited_only: false,
+        });
+    }
+
+    pub(super) fn note_field(&mut self, instr: &str) {
+        if crate::docx::write::marked_entry(instr).is_some() {
+            return;
+        }
+        let first = instr.split_whitespace().next().unwrap_or_default();
+        if self.citing && first.eq_ignore_ascii_case("BIBLIOGRAPHY") {
+            self.saw_bibliography |= self.part == Part::Main;
+            return;
+        }
+        let toc = crate::docx::write::toc_options(instr);
+        if self.part == Part::Main && self.toc_field.is_none() && toc.is_some() {
+            self.toc_field = toc;
+        } else if self.part == Part::Main
+            && !self.index_field
+            && instr
+                .split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("INDEX"))
+        {
+            self.index_field = true;
+        } else if matches!(
+            instr
+                .split_whitespace()
+                .next()
+                .map(str::to_ascii_uppercase)
+                .as_deref(),
+            Some("TOC" | "INDEX")
+        ) {
+            self.other_generated = true;
+        }
+        let name = instr.split_whitespace().next().unwrap_or_default();
+        let what = match name.to_ascii_uppercase().as_str() {
+            "" => return,
+            "HYPERLINK" => notes::HYPERLINKS,
+            "TOC" | "INDEX" => notes::GENERATED_INDEXES,
+            _ => notes::FIELDS,
+        };
+        self.report.note(what);
+    }
+
+    /// A content control: a table of contents in one is a generated index.
+    pub(super) fn note_control(&mut self, sdt: &Element) {
+        // The controls around citations and the bibliography are kept.
+        if self.citing
+            && sdt.child("sdtPr").is_some_and(|pr| {
+                pr.child("citation").is_some()
+                    || pr.child("bibliography").is_some()
+                    || descendant(pr, "docPartGallery")
+                        .and_then(|g| g.attr("val"))
+                        .is_some_and(|g| g == "Bibliographies")
+            })
+        {
+            return;
+        }
+        let gallery = descendant(sdt, "docPartGallery").and_then(|g| g.attr("val"));
+        if gallery.is_some_and(|g| g.contains("Table of Contents")) {
+            self.report.note(notes::GENERATED_INDEXES);
+        } else if gallery.is_none() {
+            self.report.note(notes::CONTROLS);
+        }
+    }
+}

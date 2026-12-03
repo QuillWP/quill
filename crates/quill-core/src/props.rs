@@ -534,6 +534,13 @@ pub struct ParaProps {
     pub first: Twips,
     pub before: Twips,
     pub after: Twips,
+    /// Word's automatic spacing (w:beforeAutospacing and
+    /// w:afterAutospacing): `before` or `after` is `AUTO_SPACING`, except
+    /// that none is left between paragraphs of one list. It holds only
+    /// while the value is still `AUTO_SPACING`, so setting the spacing to
+    /// anything else ends it. See `auto_before` and `auto_after`.
+    pub before_is_auto: bool,
+    pub after_is_auto: bool,
     pub line: LineSpacing,
     /// Sorted by position.
     pub tabs: Vec<TabStop>,
@@ -561,6 +568,9 @@ pub struct ParaProps {
     /// For a paragraph of a list: the style the paragraph had before the
     /// list took it over, which it goes back to when the list ends.
     pub list_back: StyleId,
+    /// The list the paragraph is in, and its level (Word's `w:numPr`).
+    /// The list's number or bullet is drawn, not typed.
+    pub list: Option<crate::numbering::ListRef>,
 }
 
 /// Where a frame sits across the page.
@@ -642,6 +652,8 @@ impl Default for ParaProps {
             first: 0,
             before: 0,
             after: 0,
+            before_is_auto: false,
+            after_is_auto: false,
             line: LineSpacing::Auto,
             tabs: Vec::new(),
             page_break_before: false,
@@ -655,11 +667,42 @@ impl Default for ParaProps {
             nest: 0,
             frame: None,
             list_back: 0,
+            list: None,
         }
     }
 }
 
+/// The space Word's automatic spacing puts before or after a paragraph:
+/// 14 pt.
+pub const AUTO_SPACING: Twips = 280;
+
 impl ParaProps {
+    /// Whether the space before is Word's automatic spacing. Changing the
+    /// space before to another value ends it.
+    pub fn auto_before(&self) -> bool {
+        self.before_is_auto && self.before == AUTO_SPACING
+    }
+
+    /// Whether the space after is Word's automatic spacing.
+    pub fn auto_after(&self) -> bool {
+        self.after_is_auto && self.after == AUTO_SPACING
+    }
+
+    /// Make the space before automatic, or a set value again.
+    pub fn set_auto_before(&mut self, on: bool) {
+        self.before_is_auto = on;
+        if on {
+            self.before = AUTO_SPACING;
+        }
+    }
+
+    pub fn set_auto_after(&mut self, on: bool) {
+        self.after_is_auto = on;
+        if on {
+            self.after = AUTO_SPACING;
+        }
+    }
+
     /// How many tables deep the paragraph is: 0 outside any table, 1 in an
     /// ordinary cell, 2 in a table inside a cell.
     pub fn level(&self) -> u8 {

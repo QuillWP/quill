@@ -1,6 +1,9 @@
 //! System HTML/RTF/plain-text exchange and Quill's exact selection cache.
 
-use super::*;
+use quill_core::Document;
+use quill_core::document::Fragment;
+use quill_core::para::Paragraph;
+use quill_core::props::{CharProps, ParaProps};
 
 #[path = "clipboard_rich.rs"]
 mod rich;

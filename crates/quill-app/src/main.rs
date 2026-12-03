@@ -37,12 +37,14 @@ mod licenses;
 mod link_dialog;
 #[cfg(target_os = "linux")]
 mod linux_window;
+mod list_dialog;
 mod listbox;
 mod local_dictionary;
 #[cfg(target_os = "macos")]
 mod mac_alert;
 #[cfg(target_os = "macos")]
 mod mac_text_mirror;
+mod source_dialogs;
 // Its only callers are left out of tests, which keep Quill's own editor.
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac_color_panel;
@@ -101,10 +103,21 @@ mod system_clipboard;
 mod table_dialogs;
 mod tool_dialogs;
 mod toolbar;
+// win_dialog, win_print and win_toolbar take the Win32 API modules they use
+// whole (`windows::Win32::...::*`), dozens of constants and functions each.
+// They are the system's names, not Quill's modules, so the wildcard lint
+// does not apply.
 #[cfg(windows)]
+#[allow(clippy::wildcard_imports)]
 mod win_dialog;
 #[cfg(windows)]
+mod win_menu;
+#[cfg(windows)]
+#[allow(clippy::wildcard_imports)]
 mod win_print;
+#[cfg(windows)]
+#[allow(clippy::wildcard_imports)]
+mod win_toolbar;
 
 use winit::event_loop::EventLoop;
 

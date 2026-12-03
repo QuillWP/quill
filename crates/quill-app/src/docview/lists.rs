@@ -4,12 +4,13 @@
 //! In a Markdown file numbered items work the same way, and Return on an
 //! empty paragraph in a quote takes it out of the quote.
 
-use super::*;
+use super::{DocView, MAIN};
 use quill_core::CharProps;
 use quill_core::tools::{
     can_change_list_level, change_list_level, convert_list, end_list, is_list_item, list_mark_len,
-    next_list_mark, numbered_mark_len, renumber_list, start_list,
+    next_list_mark, numbered_mark_len, renumber_list,
 };
+use quill_core::{Position, Selection};
 
 impl DocView {
     /// The length of the list mark of paragraph `para`, if it has one.
@@ -21,7 +22,7 @@ impl DocView {
         let text = &p.text;
         list_mark_len(text).or_else(|| {
             // A number and a tab is a list mark in a Markdown file and in a
-            // paragraph the list took over (the List Item style).
+            // paragraph the list took over (the List Paragraph style).
             (self.is_markdown_file() || is_list_item(&self.doc, p))
                 .then(|| numbered_mark_len(text))
                 .flatten()
@@ -89,14 +90,99 @@ impl DocView {
         Selection::new(shift(sel.anchor, before[0]), shift(sel.focus, before[1]))
     }
 
+    /// The list paragraph `para` is in, as Word's lists are: its number is
+    /// drawn, not typed. Lists typed as text are the older kind.
+    fn real_list(&self, para: usize) -> Option<quill_core::numbering::ListRef> {
+        self.doc.main.paras.get(para)?.pap.list
+    }
+
     /// Whether the caret is in a paragraph of a list.
     pub fn in_list(&self) -> bool {
-        !self.in_markdown_source() && self.list_mark(self.sel.focus.para).is_some()
+        !self.in_markdown_source()
+            && (self.real_list(self.sel.focus.para).is_some()
+                || self.list_mark(self.sel.focus.para).is_some())
+    }
+
+    /// Whether the caret is in a numbered list of the kind Word keeps
+    /// (not one typed as text).
+    pub fn in_numbered_list(&self) -> bool {
+        self.real_list(self.sel.focus.para)
+            .is_some_and(|r| !self.doc.is_bulleted(r))
+    }
+
+    /// The number of the list item at the caret.
+    pub fn list_number_here(&self) -> Option<i32> {
+        let para = self.sel.focus.para;
+        quill_core::numbering::labels(&self.doc.styles.numbering, &self.doc.main.paras)
+            .get(para)?
+            .as_ref()
+            .map(|l| l.number)
+    }
+
+    /// Restart Numbering, or Set Numbering Value with `start`, at the
+    /// caret's item.
+    pub fn restart_numbering_here(&mut self, start: Option<i32>) {
+        let para = self.sel.focus.para;
+        if self.real_list(para).is_none() {
+            return;
+        }
+        self.doc.begin(
+            if start.is_some() {
+                "Set Numbering Value"
+            } else {
+                "Restart Numbering"
+            },
+            self.sel,
+        );
+        self.doc.restart_numbering(MAIN, para, start);
+        self.finish_edit(self.sel);
+    }
+
+    /// Bullets and Numbering's OK, for the selected paragraphs.
+    pub fn apply_list_look(&mut self, choice: crate::list_dialog::ListChoice) {
+        let (first, last) = self.selected_paras();
+        self.doc.begin("Bullets and Numbering", self.sel);
+        self.doc
+            .apply_list_look(MAIN, first, last, choice.def, choice.whole);
+        if choice.restart {
+            self.doc.restart_numbering(MAIN, first, None);
+        }
+        self.editing.typing_chp = None;
+        self.finish_edit(self.sel);
+    }
+
+    /// Customize's OK: list `list` numbers with `def`, for the whole list
+    /// or from paragraph `from` on.
+    pub fn set_list_definition_here(
+        &mut self,
+        list: u32,
+        def: quill_core::numbering::ListDefinition,
+        from: Option<usize>,
+    ) {
+        self.doc.begin("Customize List", self.sel);
+        self.doc.set_list_definition(MAIN, list, def, from);
+        self.finish_edit(self.sel);
+    }
+
+    /// Continue Numbering at the caret's item.
+    pub fn continue_numbering_here(&mut self) {
+        let para = self.sel.focus.para;
+        if self.real_list(para).is_none() {
+            return;
+        }
+        self.doc.begin("Continue Numbering", self.sel);
+        if !self.doc.continue_numbering(MAIN, para) {
+            self.status = Some("There is no list above to continue.".into());
+        }
+        self.finish_edit(self.sel);
     }
 
     /// Whether the list the caret is in is numbered rather than bulleted.
     pub fn list_is_numbered(&self) -> bool {
-        numbered_mark_len(&self.doc.main.paras[self.sel.focus.para].text).is_some()
+        match self.real_list(self.sel.focus.para) {
+            Some(r) => !self.doc.is_bulleted(r),
+            None => numbered_mark_len(&self.doc.main.paras[self.sel.focus.para].text).is_some(),
+        }
     }
 
     /// Right-click on a list: make the list round the caret numbered, or
@@ -106,6 +192,19 @@ impl DocView {
             return;
         }
         let para = self.sel.focus.para;
+        if let Some(r) = self.real_list(para) {
+            self.doc.begin(
+                if numbered {
+                    "Numbered List"
+                } else {
+                    "Bulleted List"
+                },
+                self.sel,
+            );
+            self.doc.convert_list(MAIN, r.list, !numbered);
+            self.finish_edit(self.sel);
+            return;
+        }
         let before = self.mark_lengths(self.sel);
         self.doc.begin(
             if numbered {
@@ -123,7 +222,7 @@ impl DocView {
     /// A bullet and a number are not the same length, so the selection
     /// moves with its text, and the caret stays after its mark.
     fn finish_list_change(&mut self, before: [(usize, bool); 2]) {
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let sel = self.after_marks_changed(self.sel, before);
         let at = sel.focus;
         let len = self.list_mark(at.para).unwrap_or(0);
@@ -145,6 +244,15 @@ impl DocView {
         }
         let at = self.sel.focus;
         let (first, last) = self.selected_paras();
+        // A list item moves a level with the caret at its start, or with
+        // items selected, as in Word.
+        if (first..=last).any(|i| self.real_list(i).is_some()) {
+            return if self.sel.is_empty() {
+                at.offset == 0
+            } else {
+                first != last || self.sel.range().0.offset == 0
+            };
+        }
         let placed = if self.sel.is_empty() {
             self.list_mark(at.para) == Some(at.offset)
         } else {
@@ -157,6 +265,12 @@ impl DocView {
     /// level in or out (see `tools::change_list_level`).
     pub(super) fn change_list_level_here(&mut self, deeper: bool) {
         let (first, last) = self.selected_paras();
+        if (first..=last).any(|i| self.real_list(i).is_some()) {
+            self.doc.begin("List Level", self.sel);
+            self.doc.change_list_level(MAIN, first, last, deeper);
+            self.finish_edit(self.sel);
+            return;
+        }
         let before = self.mark_lengths(self.sel);
         self.doc.begin("List Level", self.sel);
         change_list_level(&mut self.doc, MAIN, first, last, deeper);
@@ -167,6 +281,12 @@ impl DocView {
     /// into the list round it; an item of an outer list ends the list.
     pub(super) fn leave_list_item(&mut self) {
         let para = self.sel.focus.para;
+        if self.real_list(para).is_some() {
+            self.doc.begin("List", self.sel);
+            self.doc.leave_list(MAIN, para);
+            self.finish_edit(self.sel);
+            return;
+        }
         if can_change_list_level(&self.doc, MAIN, para, para, false) {
             self.change_list_level_here(false);
         } else {
@@ -189,6 +309,10 @@ impl DocView {
     /// mark at the caret, which goes as a whole.
     pub(super) fn on_list_mark(&self, back: bool) -> bool {
         let at = self.sel.focus;
+        // Backspace at the start of an item takes its number off.
+        if self.real_list(at.para).is_some() {
+            return back && self.sel.is_empty() && at.offset == 0;
+        }
         self.sel.is_empty()
             && self.list_mark(at.para).is_some_and(|len| {
                 if back {
@@ -202,6 +326,9 @@ impl DocView {
     /// Whether the caret is in a list paragraph with nothing after its mark.
     pub(super) fn on_empty_list_item(&self) -> bool {
         let at = self.sel.focus;
+        if self.real_list(at.para).is_some() {
+            return self.sel.is_empty() && self.doc.main.paras[at.para].is_empty();
+        }
         self.sel.is_empty()
             && self.list_mark(at.para) == Some(self.doc.main.paras[at.para].len())
             && at.offset > 0
@@ -211,9 +338,15 @@ impl DocView {
     /// caret stays where it was in that text.
     pub(super) fn end_list_here(&mut self) {
         let at = self.sel.focus;
+        if self.real_list(at.para).is_some() {
+            self.doc.begin("Remove Number", self.sel);
+            self.doc.remove_list_number(MAIN, at.para);
+            self.finish_edit(self.sel);
+            return;
+        }
         self.doc.begin("Bullet", self.sel);
         let len = end_list(&mut self.doc, MAIN, at.para);
-        self.typing_chp = None;
+        self.editing.typing_chp = None;
         let offset = at.offset.saturating_sub(len);
         self.finish_edit(Selection::caret(Position::new(at.para, offset)));
     }
@@ -255,27 +388,34 @@ impl DocView {
         if !crate::settings::with(|s| s.auto_lists) || self.in_markdown_source() {
             return;
         }
-        // "* " and "- " start a bulleted list, "1. " and "1) " a numbered
-        // one, only at the start of a paragraph.
-        let typed = &self.doc.main.paras[at.para].text;
-        let (mark, len) = match (at.offset, typed.get(..at.offset)) {
-            (1, Some("*")) => ("•", 2),
-            (1, Some("-")) => ("-", 2),
-            (2, Some("1.")) | (2, Some("1)")) => ("1.", 3),
-            _ => return,
+        // "* ", "- " or "> " starts a bulleted list, and "1. ", "a) ",
+        // "i. " and the like a numbered one, at the start of a paragraph
+        // that is not in a list yet, as Word's AutoFormat does.
+        let p = &self.doc.main.paras[at.para];
+        if p.pap.list.is_some() {
+            return;
+        }
+        let Some(kind) = p
+            .text
+            .get(..at.offset)
+            .and_then(quill_core::numbering::TypedList::parse)
+        else {
+            return;
         };
         let sel = self.sel;
-        self.doc.begin("List", sel);
-        start_list(&mut self.doc, MAIN, at.para, len, mark);
-        self.typing_chp = None;
-        let end = self.list_mark(at.para).unwrap_or(0);
-        self.finish_edit(Selection::caret(Position::new(at.para, end)));
+        self.doc.begin("Automatic List", sel);
+        self.doc
+            .start_typed_list(MAIN, at.para, at.offset + 1, &kind);
+        self.editing.typing_chp = None;
+        self.finish_edit(Selection::caret(Position::new(at.para, 0)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::Cmd;
+    use crate::docview::Clipboard;
 
     fn view(text: &str) -> DocView {
         DocView::new(quill_core::text::from_plain_text(text), "Lists".into())
@@ -285,219 +425,224 @@ mod tests {
         v.doc.main.paras.iter().map(|p| p.text.as_str()).collect()
     }
 
+    /// Each paragraph as it shows: its list number or bullet, a tab, and
+    /// its text.
+    fn shown(v: &DocView) -> Vec<String> {
+        quill_core::numbering::labels(&v.doc.styles.numbering, &v.doc.main.paras)
+            .into_iter()
+            .zip(&v.doc.main.paras)
+            .map(|(l, p)| match l {
+                Some(l) => format!("{}\t{}", l.text, p.text),
+                None => p.text.clone(),
+            })
+            .collect()
+    }
+
     #[test]
-    fn typing_a_star_or_hyphen_starts_a_list_and_undo_leaves_the_typing() {
+    fn typing_a_star_or_a_number_starts_a_real_list_and_undo_leaves_the_typing() {
         let mut clip = Clipboard::without_system();
         let mut v = view("");
         v.type_text("*");
         v.type_text(" ");
         v.type_text("one");
-        assert_eq!(texts(&v), ["•\tone"]);
-        assert_eq!(v.doc.main.paras[0].pap.first, -360);
-
+        // The bullet is not text: the paragraph holds only what was typed
+        // after it, and hangs half an inch in, as Word's lists do.
+        assert_eq!(texts(&v), ["one"]);
+        assert_eq!(shown(&v), ["\u{2022}\tone"]);
+        assert_eq!(
+            (v.doc.main.paras[0].pap.left, v.doc.main.paras[0].pap.first),
+            (720, -360)
+        );
+        let mut v = view("");
+        v.type_text("a)");
+        v.type_text(" ");
+        v.type_text("first");
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+        v.type_text("second");
+        assert_eq!(shown(&v), ["a)\tfirst", "b)\tsecond"]);
         let mut v = view("");
         v.type_text("-");
         v.type_text(" ");
-        assert_eq!(texts(&v), ["-\t"]);
         v.exec(Cmd::Undo, false, &mut clip);
         assert_eq!(texts(&v), ["- "]);
-
-        // Only at the start of a paragraph.
-        let mut v = view("a");
-        v.sel = Selection::caret(Position::new(0, 1));
-        v.type_text("-");
-        v.type_text(" ");
-        assert_eq!(texts(&v), ["a- "]);
+        assert!(v.doc.main.paras[0].pap.list.is_none());
     }
 
     #[test]
-    fn return_carries_the_bullet_and_ends_the_list_on_an_empty_one() {
+    fn a_normal_paragraph_in_a_list_takes_list_paragraph_and_gives_it_back() {
         let mut clip = Clipboard::without_system();
+        let mut v = view("One\nTwo");
+        let list_style = v.doc.styles.find("List Paragraph").unwrap();
+        let heading = v.doc.styles.find("heading 1").unwrap();
+        v.doc.apply_style(MAIN, 1, 1, heading);
+        v.exec(Cmd::SelectAll, false, &mut clip);
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        let styles =
+            |v: &DocView| -> Vec<u16> { v.doc.main.paras.iter().map(|p| p.pap.style).collect() };
+        // A heading keeps its style, as in Word.
+        assert_eq!(styles(&v), [list_style, heading]);
+        assert_eq!(v.doc.main.paras[0].pap.left, 720);
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        assert_eq!(styles(&v), [0, heading]);
+        assert_eq!(v.doc.main.paras[0].pap.left, 0);
+        // So does a list typed at the start of a paragraph.
         let mut v = view("");
-        v.type_text("*");
+        v.type_text("1.");
         v.type_text(" ");
-        v.type_text("one");
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v), ["•\tone", "•\t"]);
-        assert_eq!(v.sel.focus, Position::new(1, 4));
-        assert_eq!(v.doc.main.paras[1].pap.first, -360);
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v), ["•\tone", ""]);
-        assert_eq!(v.sel.focus, Position::new(1, 0));
-        assert_eq!(v.doc.main.paras[1].pap.first, 0);
-        assert_eq!(v.doc.main.paras[1].pap.left, 0);
-        v.type_text("after");
-        assert_eq!(texts(&v), ["•\tone", "after"]);
+        assert_eq!(v.doc.main.paras[0].pap.style, list_style);
     }
 
     #[test]
-    fn a_numbered_list_continues_until_return_on_an_empty_item_and_the_style_comes_back() {
+    fn a_tab_after_a_number_or_a_star_starts_a_real_list_too() {
         let mut clip = Clipboard::without_system();
         let mut v = view("");
-        let item = v.doc.styles.find("List Item").unwrap();
-        v.type_text("1");
-        v.type_text(".");
-        v.type_text(" ");
+        v.type_text("1.");
+        v.exec(Cmd::Tab, false, &mut clip);
         v.type_text("one");
-        assert_eq!(texts(&v), ["1.\tone"]);
-        assert_eq!(v.doc.main.paras[0].pap.style, item);
         v.exec(Cmd::NewParagraph, false, &mut clip);
         v.type_text("two");
+        assert_eq!(texts(&v), ["one", "two"]);
+        assert_eq!(shown(&v), ["1.\tone", "2.\ttwo"]);
+        let mut v = view("");
+        v.type_text("*");
+        v.exec(Cmd::Tab, false, &mut clip);
+        assert_eq!(shown(&v), ["\u{2022}\t"]);
+        // Option-Tab types a plain tab and starts nothing.
+        let mut v = view("");
+        v.type_text("1.");
+        v.exec(Cmd::TabChar, false, &mut clip);
+        assert_eq!(texts(&v), ["1.\t"]);
+        assert!(v.doc.main.paras[0].pap.list.is_none());
+    }
+
+    #[test]
+    fn return_carries_the_list_and_an_empty_item_steps_out() {
+        let mut clip = Clipboard::without_system();
+        let mut v = view("One");
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        v.set_selection(Selection::caret(Position::new(0, 3)));
         v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "2.\ttwo", "3.\t"]);
-        assert!(v.doc.main.paras.iter().all(|p| p.pap.style == item));
-        // Return on the empty item ends the list: Normal text again.
+        v.type_text("Two");
         v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "2.\ttwo", ""]);
-        assert_eq!(v.doc.main.paras[2].pap.style, 0);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\t"]);
+        // Return on the empty item ends the list.
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", ""]);
         assert_eq!(v.doc.main.paras[2].pap.left, 0);
-        v.type_text("after");
-        assert_eq!(texts(&v), ["1.\tone", "2.\ttwo", "after"]);
-        // Right-click on the list switches its kind, one undo step.
-        v.sel = Selection::caret(Position::new(1, 3));
-        assert!(v.in_list() && v.list_is_numbered());
-        v.exec(Cmd::ListToBulleted, false, &mut clip);
-        assert_eq!(texts(&v), ["•\tone", "•\ttwo", "after"]);
-        assert!(!v.list_is_numbered());
-        v.exec(Cmd::Undo, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "2.\ttwo", "after"]);
     }
 
     #[test]
-    fn changing_a_list_keeps_the_selection_on_its_text_when_the_marks_change_length() {
+    fn tab_and_shift_tab_change_an_item_s_level_and_numbers_follow() {
         let mut clip = Clipboard::without_system();
-        // "•\t" is four bytes and "1.\t" three: a caret after the bullet
-        // must not land inside the "é" that follows it.
-        let mut v = view("éa\nb");
-        v.sel = Selection::new(Position::new(0, 0), Position::new(1, 1));
-        v.exec(Cmd::Bullet, false, &mut clip);
-        assert_eq!(texts(&v), ["•\téa", "•\tb"]);
-        v.sel = Selection::caret(Position::new(0, 4));
-        v.exec(Cmd::ListToNumbered, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\téa", "2.\tb"]);
-        assert_eq!(v.sel, Selection::caret(Position::new(0, 3)));
-        v.type_text("x");
-        assert_eq!(texts(&v), ["1.\txéa", "2.\tb"]);
-        v.exec(Cmd::Undo, false, &mut clip);
-        v.exec(Cmd::Undo, false, &mut clip);
-        assert_eq!(texts(&v), ["•\téa", "•\tb"]);
-        v.exec(Cmd::Redo, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\téa", "2.\tb"]);
-
-        // Both ends of a selection stay on the same text, in different
-        // items whose marks change by different amounts.
-        let lines: Vec<String> = (1..=10).map(|n| format!("“{n}")).collect();
-        let mut v = view(&lines.join("\n"));
-        v.sel = Selection::new(Position::new(0, 0), Position::new(9, 5));
+        let mut v = view("One\nTwo\nThree");
+        v.exec(Cmd::SelectAll, false, &mut clip);
         v.exec(Cmd::NumberedList, false, &mut clip);
-        assert_eq!(v.doc.main.paras[9].text, "10.\t“10");
-        // From after the quote in item 2 to after the quote in item 10.
-        v.sel = Selection::new(Position::new(1, 6), Position::new(9, 7));
-        v.exec(Cmd::ListToBulleted, false, &mut clip);
-        assert_eq!(v.doc.main.paras[1].text, "•\t“2");
-        assert_eq!(v.doc.main.paras[9].text, "•\t“10");
-        assert_eq!(
-            v.sel,
-            Selection::new(Position::new(1, 7), Position::new(9, 7))
-        );
-        let chosen = v.doc.main.text_of(v.sel.anchor, v.sel.focus);
-        assert!(chosen.starts_with("2\n") && chosen.ends_with("\n•\t“"));
-        v.exec(Cmd::ListToNumbered, false, &mut clip);
-        assert_eq!(
-            v.sel,
-            Selection::new(Position::new(1, 6), Position::new(9, 7))
-        );
-    }
-
-    #[test]
-    fn tab_shift_tab_and_return_move_items_between_nested_lists() {
-        let mut clip = Clipboard::without_system();
-        let mut v = view("item 1\nitem 2\nitem 3");
-        v.sel = Selection::new(Position::new(0, 0), Position::new(2, 1));
-        v.exec(Cmd::NumberedList, false, &mut clip);
-        // Return after item 3, then Tab just after the new mark: a list
-        // nested under item 3, numbered from 1.
-        v.sel = Selection::caret(Position::new(2, 9));
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(
-            texts(&v),
-            ["1.\titem 1", "2.\titem 2", "3.\titem 3", "4.\t"]
-        );
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\tThree"]);
+        v.set_selection(Selection::caret(Position::new(1, 0)));
         v.exec(Cmd::Tab, false, &mut clip);
-        assert_eq!(texts(&v)[3], "1.\t");
-        assert_eq!(v.sel, Selection::caret(Position::new(3, 3)));
-        v.type_text("item 3a");
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        v.type_text("item 3b");
-        assert_eq!(
-            texts(&v),
-            [
-                "1.\titem 1",
-                "2.\titem 2",
-                "3.\titem 3",
-                "1.\titem 3a",
-                "2.\titem 3b"
-            ]
-        );
-        // Right-click the nested list to bullets: the outer one stays.
-        v.exec(Cmd::ListToBulleted, false, &mut clip);
-        assert_eq!(
-            texts(&v)[2..],
-            ["3.\titem 3", "\u{25E6}\titem 3a", "\u{25E6}\titem 3b"]
-        );
-        // Return on an empty nested item moves it out to the outer list;
-        // Return again ends the list.
-        v.sel = Selection::caret(Position::new(4, 11));
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v)[5], "\u{25E6}\t");
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v)[5], "4.\t");
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(texts(&v)[5], "");
-        // Shift-Tab after the mark of 3a moves it out, and Undo puts it back.
-        v.sel = Selection::caret(Position::new(3, 4));
+        assert_eq!(shown(&v), ["1.\tOne", "a.\tTwo", "2.\tThree"]);
+        assert_eq!(v.doc.main.paras[1].pap.left, 1440);
+        // A Tab in the text is an ordinary tab.
+        v.set_selection(Selection::caret(Position::new(1, 3)));
+        v.exec(Cmd::Tab, false, &mut clip);
+        assert_eq!(texts(&v)[1], "Two\t");
+        v.set_selection(Selection::caret(Position::new(1, 0)));
         v.exec(Cmd::PrevCell, false, &mut clip);
-        assert_eq!(
-            texts(&v)[2..5],
-            ["3.\titem 3", "4.\titem 3a", "\u{25E6}\titem 3b"]
-        );
-        v.exec(Cmd::Undo, false, &mut clip);
-        assert_eq!(
-            texts(&v)[2..5],
-            ["3.\titem 3", "\u{25E6}\titem 3a", "\u{25E6}\titem 3b"]
-        );
-        // Tab on the first item has nothing to nest under: it types a tab,
-        // as before. Inside an item's text Tab types a tab too.
-        v.sel = Selection::caret(Position::new(0, 3));
+        assert_eq!(shown(&v)[1], "2.\tTwo\t");
+        // Return on an empty nested item moves it out a level first.
+        v.set_selection(Selection::caret(Position::new(2, 5)));
+        v.exec(Cmd::NewParagraph, false, &mut clip);
         v.exec(Cmd::Tab, false, &mut clip);
-        assert_eq!(texts(&v)[0], "1.\t\titem 1");
-        v.exec(Cmd::Undo, false, &mut clip);
-        v.sel = Selection::caret(Position::new(1, 5));
-        v.exec(Cmd::Tab, false, &mut clip);
-        assert_eq!(texts(&v)[1], "2.\tit\tem 2");
+        assert_eq!(shown(&v)[3], "a.\t");
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+        assert_eq!(shown(&v)[3], "4.\t");
     }
 
     #[test]
-    fn a_numbered_list_counts_again_when_an_item_is_added_or_taken_out() {
+    fn numbers_count_again_when_items_come_and_go_and_lists_convert() {
         let mut clip = Clipboard::without_system();
-        let mut v = view("one\ntwo\nthree");
-        v.sel = Selection::new(Position::new(0, 0), Position::new(2, 5));
+        let mut v = view("One\nTwo\nThree");
+        v.exec(Cmd::SelectAll, false, &mut clip);
         v.exec(Cmd::NumberedList, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "2.\ttwo", "3.\tthree"]);
-        // Return at the end of the first item makes a new 2 and moves the rest on.
-        v.sel = Selection::caret(Position::new(0, 6));
-        v.exec(Cmd::NewParagraph, false, &mut clip);
-        v.type_text("new");
-        assert_eq!(texts(&v), ["1.\tone", "2.\tnew", "3.\ttwo", "4.\tthree"]);
-        assert_eq!(v.sel.focus, Position::new(1, 6));
-        // Ending an item in the middle leaves the rest as a list of its own,
-        // keeping the numbers it has.
-        v.sel = Selection::caret(Position::new(1, 3));
-        v.exec(Cmd::Backspace, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "new", "3.\ttwo", "4.\tthree"]);
-        // Undo puts back the whole step, numbers included.
+        // Take the middle paragraph out of the list: the third becomes 2.
+        v.set_selection(Selection::caret(Position::new(1, 0)));
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "Two", "2.\tThree"]);
+        // Back in, it joins the list above.
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\tThree"]);
+        v.exec(Cmd::ListToBulleted, false, &mut clip);
+        assert_eq!(
+            shown(&v),
+            ["\u{2022}\tOne", "\u{2022}\tTwo", "\u{2022}\tThree"]
+        );
         v.exec(Cmd::Undo, false, &mut clip);
-        assert_eq!(texts(&v), ["1.\tone", "2.\tnew", "3.\ttwo", "4.\tthree"]);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\tThree"]);
+    }
+
+    #[test]
+    fn list_items_pasted_into_another_document_keep_their_own_list() {
+        let mut clip = Clipboard::without_system();
+        let mut a = view("One\nTwo");
+        a.exec(Cmd::SelectAll, false, &mut clip);
+        a.exec(Cmd::NumberedList, false, &mut clip);
+        a.exec(Cmd::SelectAll, false, &mut clip);
+        a.exec(Cmd::Copy, false, &mut clip);
+        // The other document's first list is a bulleted one, with the
+        // same number the copied list has in its own document.
+        let mut b = view("Dot\n");
+        b.set_selection(Selection::caret(Position::new(0, 0)));
+        b.exec(Cmd::Bullet, false, &mut clip);
+        b.set_selection(Selection::caret(Position::new(1, 0)));
+        b.exec(Cmd::Paste, false, &mut clip);
+        // The copied list comes in as a numbered list of its own. The last
+        // paragraph, copied without its mark, takes the format of the one
+        // it lands in, as in Word.
+        assert_eq!(shown(&b), ["\u{2022}\tDot", "1.\tOne", "Two"]);
+        // Within one document, a copy stays in its list and counts on.
+        a.set_selection(Selection::caret(Position::new(1, 3)));
+        a.exec(Cmd::NewParagraph, false, &mut clip);
+        a.exec(Cmd::Paste, false, &mut clip);
+        assert_eq!(shown(&a), ["1.\tOne", "2.\tTwo", "3.\tOne", "4.\tTwo"]);
+    }
+
+    #[test]
+    fn restart_and_continue_numbering_at_an_item() {
+        let mut clip = Clipboard::without_system();
+        let mut v = view("One\nTwo\nThree");
+        v.exec(Cmd::SelectAll, false, &mut clip);
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        v.set_selection(Selection::caret(Position::new(1, 1)));
+        assert!(v.in_numbered_list());
+        assert_eq!(v.list_number_here(), Some(2));
+        v.exec(Cmd::RestartNumbering, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "1.\tTwo", "2.\tThree"]);
+        v.exec(Cmd::ContinueNumbering, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\tThree"]);
+        v.restart_numbering_here(Some(10));
+        assert_eq!(shown(&v), ["1.\tOne", "10.\tTwo", "11.\tThree"]);
+        v.exec(Cmd::Undo, false, &mut clip);
+        assert_eq!(shown(&v), ["1.\tOne", "2.\tTwo", "3.\tThree"]);
+    }
+
+    #[test]
+    fn backspace_at_an_item_s_start_takes_its_number_off_and_keeps_the_text() {
+        let mut clip = Clipboard::without_system();
+        let mut v = view("One\nTwo");
+        v.exec(Cmd::SelectAll, false, &mut clip);
+        v.exec(Cmd::Bullet, false, &mut clip);
+        v.set_selection(Selection::caret(Position::new(1, 0)));
+        v.exec(Cmd::Backspace, false, &mut clip);
+        assert_eq!(texts(&v), ["One", "Two"]);
+        assert_eq!(shown(&v), ["\u{2022}\tOne", "Two"]);
+        // The text stays where it was, its first line no longer hanging.
+        assert_eq!(
+            (v.doc.main.paras[1].pap.left, v.doc.main.paras[1].pap.first),
+            (720, 0)
+        );
+        // Then Backspace joins it to the paragraph above, as usual.
+        v.exec(Cmd::Backspace, false, &mut clip);
+        assert_eq!(texts(&v), ["OneTwo"]);
     }
 
     #[test]
@@ -506,28 +651,6 @@ mod tests {
         let mut v = view("•\tone");
         v.exec(Cmd::NewParagraph, false, &mut clip);
         assert_eq!(texts(&v), ["", "•\tone"]);
-    }
-
-    #[test]
-    fn backspace_and_delete_take_the_bullet_and_tab_together() {
-        let mut clip = Clipboard::without_system();
-        let mut v = view("");
-        v.type_text("*");
-        v.type_text(" ");
-        v.type_text("one");
-        v.exec(Cmd::Left, false, &mut clip);
-        v.exec(Cmd::Left, false, &mut clip);
-        v.exec(Cmd::Left, false, &mut clip);
-        assert_eq!(v.sel.focus, Position::new(0, 4));
-        v.exec(Cmd::Backspace, false, &mut clip);
-        assert_eq!(texts(&v), ["one"]);
-        assert_eq!(v.sel.focus, Position::new(0, 0));
-        assert_eq!(v.doc.main.paras[0].pap.first, 0);
-        v.exec(Cmd::Undo, false, &mut clip);
-        assert_eq!(texts(&v), ["•\tone"]);
-        v.sel = Selection::caret(Position::new(0, 0));
-        v.exec(Cmd::DeleteForward, false, &mut clip);
-        assert_eq!(texts(&v), ["one"]);
     }
 
     #[test]
@@ -559,13 +682,18 @@ mod tests {
         let last = v.doc.main.paras.len() - 1;
         let end = v.doc.main.paras[last].len();
         v.sel = Selection::caret(Position::new(last, end));
-        // Return carries the next number.
+        // Markdown's lists are lists. Return carries the next number.
+        assert_eq!(shown(&v)[last], "1.\tone");
         v.exec(Cmd::NewParagraph, false, &mut clip);
-        assert_eq!(v.doc.main.paras[last + 1].text, "2.\t");
+        assert_eq!(shown(&v)[last + 1], "2.\t");
         // On the empty item it ends the list, still in the quote.
         v.exec(Cmd::NewParagraph, false, &mut clip);
         assert_eq!(v.doc.main.paras.len(), last + 2);
-        assert_eq!(v.doc.main.paras[last + 1].text, "");
+        assert_eq!(shown(&v)[last + 1], "");
+        assert_ne!(
+            v.doc.main.paras[last + 1].pap.borders.left.style,
+            quill_core::props::BorderStyle::None
+        );
         // Once more and it is out of the quote, back to normal text.
         v.exec(Cmd::NewParagraph, false, &mut clip);
         v.type_text("Plain");

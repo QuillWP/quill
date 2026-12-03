@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.32.0.** Beta testers wanted.
+**Status: beta · version 0.33.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -39,19 +39,24 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="A two-column index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.32.0
+## New in 0.33.0
 
-- Customize the toolbar in the document window. Drag commands, fields and
-  spacers into rows and use the overflow menu in narrow windows.
-- Find Preferences panels in a sidebar, manage up to 256 saved colors, and
-  use the native Font Color popover on macOS.
-- Preview individual font faces and load a font from a file, folder or app.
-  Replace Missing Fonts can locate a source or point to a substitute.
-- Give pictures captions, alt text and links, or mark them as decorative.
-- Nest bulleted and numbered lists, renumber automatically and control cell
-  padding and the space around tables.
-- Keep unrelated formatting when removing links, and open documents and
-  Print Merge inputs without getting stuck on non-regular files.
+- Lists that number themselves. Numbers and bullets are worked out and drawn, with nine
+  levels, restarts, legal and outline numbering, and a Bullets and Numbering
+  gallery. They open and save as real lists in DOCX, RTF, ODT, HTML and
+  Markdown.
+- Cite sources and make a bibliography in APA 7, MLA 9, Chicago author-date
+  or IEEE, with sources imported from BibTeX and RIS files. DOCX and ODT keep
+  citations as citations.
+- Review annotations and tracked changes in one compact Review pane. Changes
+  are shaded in their author's color, and annotations round-trip through
+  DOCX, RTF and ODT.
+- On the Mac, look words up in the system thesaurus, check grammar and decode
+  JPEGs with the system's own services.
+- Windows builds use native menus and toolbars (Windows is still not a
+  supported build).
+- The longest functions in the code are split, with no change to how Quill
+  behaves.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -69,6 +74,8 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
   and cell borders you can drag.
 - **Review.** Comments with replies and resolution, and tracked changes with
   accept and reject in one Review pane.
+- **Lists and citations.** Lists that number themselves, as Word's do, and
+  sources, citations and a bibliography in four styles.
 - **Writing tools.** Live spelling, custom dictionaries, thesaurus, hyphenation,
   Find and Replace, word count, sorting and print merge.
 - **Markdown.** Open Markdown files. Saving as Markdown and the Source and

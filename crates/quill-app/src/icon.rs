@@ -38,7 +38,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::canvas::{Canvas, Label};
+use crate::canvas::{Canvas, Label, LabelFont};
 
 /// Letters an icon wants drawn over its picture, in points from the icon's
 /// top left corner.
@@ -275,200 +275,7 @@ pub fn render(spec: &str, w: u32, h: u32, n: f32, face: u32) -> Image<'_> {
     };
     let mut texts = Vec::new();
     for line in spec.lines() {
-        let line = line.trim();
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some((&op, args)) = words.split_first() else {
-            continue;
-        };
-        let (c, wt) = args.first().map_or((None, None), |t| toned(t, face));
-        let tw = weight(nf, wt);
-        match op {
-            "poly" if args.len() >= 2 => {
-                let v = nums(&args[2..]);
-                let (stroke, swt) = toned(args[1], face);
-                let tw = weight(nf, swt);
-                let pts: Vec<Pt> = pairs(&v)
-                    .into_iter()
-                    .map(|(x, y)| {
-                        if stroke.is_some() {
-                            (p.snap(x, tw), p.snap(y, tw))
-                        } else {
-                            (p.dev(x), p.dev(y))
-                        }
-                    })
-                    .collect();
-                if let Some(f) = c {
-                    p.fill(std::slice::from_ref(&pts), f);
-                }
-                if let Some(s) = stroke {
-                    p.stroke(&pts, true, tw, s);
-                }
-            }
-            "line" => {
-                let pts: Vec<Pt> = pairs(&nums(&args[1..]))
-                    .into_iter()
-                    .map(|(x, y)| (p.snap(x, tw), p.snap(y, tw)))
-                    .collect();
-                if let (Some(c), true) = (c, pts.len() >= 2) {
-                    p.stroke(&pts, false, tw, c);
-                }
-            }
-            "rrect" if args.len() >= 2 => {
-                let (stroke, swt) = toned(args[1], face);
-                let tw = weight(nf, swt);
-                if let [x0, y0, x1, y1, r] = nums(&args[2..]).as_slice() {
-                    let pts = p.rounded(*x0, *y0, *x1, *y1, *r, tw);
-                    if let Some(f) = c {
-                        p.fill(std::slice::from_ref(&pts), f);
-                    }
-                    if let Some(s) = stroke {
-                        p.stroke(&pts, true, tw, s);
-                    }
-                }
-            }
-            "dash" => {
-                if let (Some(c), [x0, y0, x1, y1, on, off]) = (c, nums(&args[1..]).as_slice()) {
-                    let (dx, dy) = (x1 - x0, y1 - y0);
-                    let len = (dx * dx + dy * dy).sqrt().max(1e-3);
-                    let (ux, uy) = (dx / len, dy / len);
-                    let h = tw / 2.0;
-                    let (nx, ny) = (uy * h, -ux * h);
-                    let mut quads = Vec::new();
-                    let mut d = 0.0;
-                    while d <= len + 0.01 {
-                        // Each dash runs from the middle of its first square
-                        // to the middle of its last, plus half a point each
-                        // way, so a one-point dash fills one square.
-                        let e = (d + on - 1.0).min(len);
-                        let end = |k: f32| (x0 + ux * k, y0 + uy * k);
-                        let (a, b) = (end(d - 0.5), end(e + 0.5));
-                        let mut a = (p.dev(a.0), p.dev(a.1));
-                        let mut b = (p.dev(b.0), p.dev(b.1));
-                        // Lines along the grid stay on whole pixels.
-                        if dx == 0.0 {
-                            (a.0, b.0) = (p.snap(*x0, tw), p.snap(*x0, tw));
-                        }
-                        if dy == 0.0 {
-                            (a.1, b.1) = (p.snap(*y0, tw), p.snap(*y0, tw));
-                        }
-                        quads.push(vec![
-                            (a.0 + nx, a.1 + ny),
-                            (b.0 + nx, b.1 + ny),
-                            (b.0 - nx, b.1 - ny),
-                            (a.0 - nx, a.1 - ny),
-                        ]);
-                        d += (on + off).max(1.0);
-                    }
-                    p.fill(&quads, c);
-                }
-            }
-            "arc" => {
-                if let (Some(c), [cx, cy, r, a0, a1]) = (c, nums(&args[1..]).as_slice()) {
-                    let steps = ((a1 - a0).abs() / 10.0).ceil().max(2.0) as usize;
-                    let pts: Vec<Pt> = (0..=steps)
-                        .map(|i| {
-                            let a = (a0 + (a1 - a0) * i as f32 / steps as f32).to_radians();
-                            (p.dev(cx + r * a.cos()), p.dev(cy + r * a.sin()))
-                        })
-                        .collect();
-                    p.stroke(&pts, false, tw, c);
-                }
-            }
-            "curve" => {
-                let v = nums(&args[1..]);
-                if let (Some(c), [x0, y0, cx, cy, x1, y1]) = (c, v.as_slice()) {
-                    let pts: Vec<Pt> = (0..=12)
-                        .map(|i| {
-                            let t = i as f32 / 12.0;
-                            let u = 1.0 - t;
-                            let x = u * u * x0 + 2.0 * u * t * cx + t * t * x1;
-                            let y = u * u * y0 + 2.0 * u * t * cy + t * t * y1;
-                            (p.dev(x), p.dev(y))
-                        })
-                        .collect();
-                    p.stroke(&pts, false, tw, c);
-                }
-            }
-            "rect" => {
-                if let (Some(c), [x0, y0, x1, y1]) = (c, nums(&args[1..]).as_slice()) {
-                    let r = p.whole(*x0, *y0, *x1, *y1);
-                    p.fill(&[r], c);
-                }
-            }
-            "box" => {
-                if let (Some(c), [x0, y0, x1, y1]) = (c, nums(&args[1..]).as_slice()) {
-                    let o = p.whole(*x0, *y0, *x1, *y1);
-                    let (l, t, r, b) = (o[0].0, o[0].1, o[2].0, o[2].1);
-                    let side =
-                        |a: f32, b: f32, c: f32, d: f32| vec![(a, b), (c, b), (c, d), (a, d)];
-                    p.fill(
-                        &[
-                            side(l, t, r, t + tw),
-                            side(l, b - tw, r, b),
-                            side(l, t + tw, l + tw, b - tw),
-                            side(r - tw, t + tw, r, b - tw),
-                        ],
-                        c,
-                    );
-                }
-            }
-            "bar" => {
-                if let (Some(c), [x0, x1, y]) = (c, nums(&args[1..]).as_slice()) {
-                    let (l, r) = (p.dev(x0 - 0.5), p.dev(x1 + 0.5));
-                    let mid = p.snap(*y, tw);
-                    let (t, b) = (mid - tw / 2.0, mid + tw / 2.0);
-                    p.fill(&[vec![(l, t), (r, t), (r, b), (l, b)]], c);
-                }
-            }
-            "dot" => {
-                if let (Some(c), [x, y, r]) = (c, nums(&args[1..]).as_slice()) {
-                    let e = p.ellipse(*x, *y, *r, *r);
-                    p.fill(&[e], c);
-                }
-            }
-            "ring" => {
-                if let (Some(c), [x, y, rx, ry]) = (c, nums(&args[1..]).as_slice()) {
-                    let e = p.ellipse(*x, *y, *rx, *ry);
-                    p.stroke(&e, true, tw, c);
-                }
-            }
-            "clip" => {
-                p.clip = match nums(args).as_slice() {
-                    [x0, y0, x1, y1] => {
-                        let r = p.whole(*x0, *y0, *x1, *y1);
-                        (
-                            r[0].0 as usize,
-                            r[0].1 as usize,
-                            r[2].0 as usize,
-                            r[2].1 as usize,
-                        )
-                    }
-                    _ => (0, 0, rw, rh),
-                };
-            }
-            "text" if args.len() >= 7 => {
-                if let (Some(color), Ok(size), Ok(x), Ok(base)) =
-                    (c, args[2].parse(), args[4].parse(), args[5].parse())
-                {
-                    // The string is everything after the sixth argument.
-                    let mut rest = line;
-                    for _ in 0..7 {
-                        rest = rest.trim_start();
-                        rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
-                    }
-                    texts.push(Text {
-                        color,
-                        font: args[1],
-                        size,
-                        bold: args[3] == "1",
-                        x,
-                        base,
-                        text: rest.trim(),
-                    });
-                }
-            }
-            _ => {}
-        }
+        draw_line(&mut p, &mut texts, line.trim(), face);
     }
     // Drop the padding and pack the pixels.
     let mut px = Vec::with_capacity((ow * oh) as usize);
@@ -480,6 +287,226 @@ pub fn render(spec: &str, w: u32, h: u32, n: f32, face: u32) -> Image<'_> {
         }
     }
     Image { w: ow, px, texts }
+}
+
+/// Draws one line of an icon spec onto `p`: an operation, its tone and
+/// its arguments. Text is not drawn here but collected in `texts`.
+fn draw_line<'a>(p: &mut Painter, texts: &mut Vec<Text<'a>>, line: &'a str, face: u32) {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let Some((&op, args)) = words.split_first() else {
+        return;
+    };
+    let (c, wt) = args.first().map_or((None, None), |t| toned(t, face));
+    let tw = weight(p.n, wt);
+    match op {
+        "poly" if args.len() >= 2 => draw_poly(p, c, args, face),
+        "line" => {
+            let pts: Vec<Pt> = pairs(&nums(&args[1..]))
+                .into_iter()
+                .map(|(x, y)| (p.snap(x, tw), p.snap(y, tw)))
+                .collect();
+            if let (Some(c), true) = (c, pts.len() >= 2) {
+                p.stroke(&pts, false, tw, c);
+            }
+        }
+        "rrect" if args.len() >= 2 => draw_rrect(p, c, args, face),
+        "dash" => {
+            if let (Some(c), [x0, y0, x1, y1, on, off]) = (c, nums(&args[1..]).as_slice()) {
+                draw_dashes(p, c, tw, (*x0, *y0, *x1, *y1), (*on, *off));
+            }
+        }
+        "arc" => {
+            if let (Some(c), [cx, cy, r, a0, a1]) = (c, nums(&args[1..]).as_slice()) {
+                let steps = ((a1 - a0).abs() / 10.0).ceil().max(2.0) as usize;
+                let pts: Vec<Pt> = (0..=steps)
+                    .map(|i| {
+                        let a = (a0 + (a1 - a0) * i as f32 / steps as f32).to_radians();
+                        (p.dev(cx + r * a.cos()), p.dev(cy + r * a.sin()))
+                    })
+                    .collect();
+                p.stroke(&pts, false, tw, c);
+            }
+        }
+        "curve" => {
+            let v = nums(&args[1..]);
+            if let (Some(c), [x0, y0, cx, cy, x1, y1]) = (c, v.as_slice()) {
+                let pts: Vec<Pt> = (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        let u = 1.0 - t;
+                        let x = u * u * x0 + 2.0 * u * t * cx + t * t * x1;
+                        let y = u * u * y0 + 2.0 * u * t * cy + t * t * y1;
+                        (p.dev(x), p.dev(y))
+                    })
+                    .collect();
+                p.stroke(&pts, false, tw, c);
+            }
+        }
+        "rect" => {
+            if let (Some(c), [x0, y0, x1, y1]) = (c, nums(&args[1..]).as_slice()) {
+                let r = p.whole(*x0, *y0, *x1, *y1);
+                p.fill(&[r], c);
+            }
+        }
+        "box" => {
+            if let (Some(c), [x0, y0, x1, y1]) = (c, nums(&args[1..]).as_slice()) {
+                draw_box(p, c, tw, (*x0, *y0, *x1, *y1));
+            }
+        }
+        "bar" => {
+            if let (Some(c), [x0, x1, y]) = (c, nums(&args[1..]).as_slice()) {
+                let (l, r) = (p.dev(x0 - 0.5), p.dev(x1 + 0.5));
+                let mid = p.snap(*y, tw);
+                let (t, b) = (mid - tw / 2.0, mid + tw / 2.0);
+                p.fill(&[vec![(l, t), (r, t), (r, b), (l, b)]], c);
+            }
+        }
+        "dot" => {
+            if let (Some(c), [x, y, r]) = (c, nums(&args[1..]).as_slice()) {
+                let e = p.ellipse(*x, *y, *r, *r);
+                p.fill(&[e], c);
+            }
+        }
+        "ring" => {
+            if let (Some(c), [x, y, rx, ry]) = (c, nums(&args[1..]).as_slice()) {
+                let e = p.ellipse(*x, *y, *rx, *ry);
+                p.stroke(&e, true, tw, c);
+            }
+        }
+        "clip" => {
+            p.clip = match nums(args).as_slice() {
+                [x0, y0, x1, y1] => {
+                    let r = p.whole(*x0, *y0, *x1, *y1);
+                    (
+                        r[0].0 as usize,
+                        r[0].1 as usize,
+                        r[2].0 as usize,
+                        r[2].1 as usize,
+                    )
+                }
+                _ => (0, 0, p.w, p.h),
+            };
+        }
+        "text" if args.len() >= 7 => {
+            if let (Some(color), Ok(size), Ok(x), Ok(base)) =
+                (c, args[2].parse(), args[4].parse(), args[5].parse())
+            {
+                // The string is everything after the sixth argument.
+                let mut rest = line;
+                for _ in 0..7 {
+                    rest = rest.trim_start();
+                    rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+                }
+                texts.push(Text {
+                    color,
+                    font: args[1],
+                    size,
+                    bold: args[3] == "1",
+                    x,
+                    base,
+                    text: rest.trim(),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `poly FILL STROKE x y x y ...`: a filled and outlined polygon.
+fn draw_poly(p: &mut Painter, fill: Option<u32>, args: &[&str], face: u32) {
+    let v = nums(&args[2..]);
+    let (stroke, swt) = toned(args[1], face);
+    let tw = weight(p.n, swt);
+    let pts: Vec<Pt> = pairs(&v)
+        .into_iter()
+        .map(|(x, y)| {
+            if stroke.is_some() {
+                (p.snap(x, tw), p.snap(y, tw))
+            } else {
+                (p.dev(x), p.dev(y))
+            }
+        })
+        .collect();
+    if let Some(f) = fill {
+        p.fill(std::slice::from_ref(&pts), f);
+    }
+    if let Some(s) = stroke {
+        p.stroke(&pts, true, tw, s);
+    }
+}
+
+/// `rrect FILL STROKE x0 y0 x1 y1 r`: a rounded rectangle.
+fn draw_rrect(p: &mut Painter, fill: Option<u32>, args: &[&str], face: u32) {
+    let (stroke, swt) = toned(args[1], face);
+    let tw = weight(p.n, swt);
+    if let [x0, y0, x1, y1, r] = nums(&args[2..]).as_slice() {
+        let pts = p.rounded(*x0, *y0, *x1, *y1, *r, tw);
+        if let Some(f) = fill {
+            p.fill(std::slice::from_ref(&pts), f);
+        }
+        if let Some(s) = stroke {
+            p.stroke(&pts, true, tw, s);
+        }
+    }
+}
+
+/// A dashed line from `(x0, y0)` to `(x1, y1)`, `on` points drawn and `off`
+/// skipped.
+fn draw_dashes(
+    p: &mut Painter,
+    c: u32,
+    tw: f32,
+    (x0, y0, x1, y1): (f32, f32, f32, f32),
+    (on, off): (f32, f32),
+) {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+    let (ux, uy) = (dx / len, dy / len);
+    let h = tw / 2.0;
+    let (nx, ny) = (uy * h, -ux * h);
+    let mut quads = Vec::new();
+    let mut d = 0.0;
+    while d <= len + 0.01 {
+        // Each dash runs from the middle of its first square
+        // to the middle of its last, plus half a point each
+        // way, so a one-point dash fills one square.
+        let e = (d + on - 1.0).min(len);
+        let end = |k: f32| (x0 + ux * k, y0 + uy * k);
+        let (a, b) = (end(d - 0.5), end(e + 0.5));
+        let mut a = (p.dev(a.0), p.dev(a.1));
+        let mut b = (p.dev(b.0), p.dev(b.1));
+        // Lines along the grid stay on whole pixels.
+        if dx == 0.0 {
+            (a.0, b.0) = (p.snap(x0, tw), p.snap(x0, tw));
+        }
+        if dy == 0.0 {
+            (a.1, b.1) = (p.snap(y0, tw), p.snap(y0, tw));
+        }
+        quads.push(vec![
+            (a.0 + nx, a.1 + ny),
+            (b.0 + nx, b.1 + ny),
+            (b.0 - nx, b.1 - ny),
+            (a.0 - nx, a.1 - ny),
+        ]);
+        d += (on + off).max(1.0);
+    }
+    p.fill(&quads, c);
+}
+
+/// An outline of weight `tw` around the rectangle `(x0, y0, x1, y1)`.
+fn draw_box(p: &mut Painter, c: u32, tw: f32, (x0, y0, x1, y1): (f32, f32, f32, f32)) {
+    let o = p.whole(x0, y0, x1, y1);
+    let (l, t, r, b) = (o[0].0, o[0].1, o[2].0, o[2].1);
+    let side = |a: f32, b: f32, c: f32, d: f32| vec![(a, b), (c, b), (c, d), (a, d)];
+    p.fill(
+        &[
+            side(l, t, r, t + tw),
+            side(l, b - tw, r, b),
+            side(l, t + tw, l + tw, b - tw),
+            side(r - tw, t + tw, r, b - tw),
+        ],
+        c,
+    );
 }
 
 /// `spec` rendered on a `w` x `h` grid at `n` device pixels a point, kept
@@ -507,7 +534,6 @@ pub fn cached_on(spec: &'static str, w: u32, h: u32, n: f32, face: u32) -> Rc<Im
 /// Draw a rendered icon with its top left corner at (`x`, `y`) in points,
 /// and any letters it carries. `alpha` below 255 fades a disabled icon,
 /// its letters toward `back`.
-#[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, label: &mut Label, im: &Image, x: f32, y: f32, alpha: u8, back: u32) {
     let k = c.scale;
     c.image(
@@ -526,9 +552,7 @@ pub fn paint(c: &mut Canvas, label: &mut Label, im: &Image, x: f32, y: f32, alph
         let ink = ch(16) | ch(8) | ch(0);
         label.draw(
             c,
-            tx.font,
-            tx.size,
-            tx.bold,
+            LabelFont::new(tx.font, tx.size, tx.bold),
             x + tx.x,
             y + tx.base,
             tx.text,

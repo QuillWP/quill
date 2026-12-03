@@ -44,7 +44,7 @@ fn check(path: &Path) -> String {
             notes,
             String::new(),
         ),
-        Ok(Err(error)) => ("refused", "-".into(), "-", String::new(), error),
+        Ok(Err(error)) => ("refused", "-".into(), "-", String::new(), error.to_string()),
         Err(_) => {
             let message = PANIC.lock().map(|m| m.clone()).unwrap_or_default();
             ("panic", "-".into(), "-", String::new(), message)

@@ -2,8 +2,9 @@
 //! widths of the cells either side of it (the last one grows the table), a
 //! horizontal one the height of the row above it.
 
-use super::*;
+use super::{DocView, MAIN, RowGeom};
 use quill_core::props::RowProps;
+use quill_core::table;
 
 /// How near, in points, the pointer has to be to a border to grab it.
 const GRAB: f32 = 3.0;
@@ -50,7 +51,7 @@ impl DocView {
 
     /// The row geometry of the row whose first paragraph is `first`.
     fn row_geom(&self, first: usize) -> Option<&RowGeom> {
-        let b = &self.blocks[self.block_at(*self.tops.get(first)?)];
+        let b = &self.layout_cache.blocks[self.block_at(*self.layout_cache.tops.get(first)?)];
         let row = b.row.as_ref()?;
         if b.first == first {
             return Some(row);
@@ -63,12 +64,15 @@ impl DocView {
 
     /// The border at a document point, the innermost table's first.
     fn border_hit(&self, x: f32, y: f32) -> Option<BorderHit> {
-        if self.outline || self.blocks.is_empty() {
+        if self.outline || self.layout_cache.blocks.is_empty() {
             return None;
         }
         let from = self.block_at(y - GRAB);
         let mut found: Vec<(u8, usize, &RowGeom, f32, f32)> = Vec::new();
-        for b in self.blocks[from..].iter().take_while(|b| b.top - GRAB <= y) {
+        for b in self.layout_cache.blocks[from..]
+            .iter()
+            .take_while(|b| b.top - GRAB <= y)
+        {
             let Some(row) = &b.row else {
                 continue;
             };

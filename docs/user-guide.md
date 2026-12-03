@@ -52,8 +52,8 @@ formatted document into a Markdown window loses its fonts and more, and that nee
 better design first. Markdown carries headings 1 to 6, bold, italic,
 strikethrough, links, bulleted and numbered lists, block quotes, code, rules, tables
 (with column alignment) and pictures; underline, superscript and subscript are written
-as the HTML tags <u>, <sup> and <sub>. Bullets and numbers are typed text in Quill, so a
-paragraph that starts with a bullet or a number and a tab is written as a list item. Saving
+as the HTML tags <u>, <sup> and <sub>. Markdown's lists open as lists and save as bullets
+and 1, 2, 3 numbering (see Lists below). Saving
 copies the pictures into a folder beside the file (for Trip.md, a folder called
 Trip_images) and names them where they stand, so keep the folder with the file.
 Changed pictures get new file names; existing picture files are never overwritten.
@@ -70,9 +70,9 @@ views (a Markdown file as its text, and formatted again) are on hold along with 
 Markdown, so no menu offers them for now.
 
 Paste puts text only into a Markdown file, in either view: the copied text's fonts and pictures
-are not brought along. In a Markdown file, Return carries on a numbered list with the next
-number, Return on an empty item ends the list, and Return on an empty paragraph in a quote takes
-it out of the quote, one level each time.
+are not brought along. In a Markdown file, as in any document, Return carries on a list with
+the next item and Return on an empty item ends the list; Return on an empty paragraph in a
+quote takes it out of the quote, one level each time.
 
 DOCX itself can carry all the document content of Lucas's favorite word
 processor from 1992 that Quill implements. Two Quill preferences have no
@@ -157,33 +157,41 @@ undoable edit. macOS may ask to enable Dictation the first time it is used.
 ## Tracked changes
 
 Tools > Track Changes (Command-Shift-E) records insertions, deletions and
-character format changes, signed with Preferences' Your Name and dated. They show
-in their author's color: insertions underlined, deletions struck through, format
-changes double underlined, with a bar in the margin. View > Show Changes switches
+character format changes, signed with Preferences' Your Name and dated. Changed
+text is shaded in a light tint of its author's color and keeps its own color and
+underline, so a change never looks like a link. Format changes have a lighter
+tint, deletions are also struck through in the author's color, and a bar in the
+margin marks each changed line. View > Show Changes switches
 to the text as it would be with every change accepted. Tools > Review Changes steps
 through them to accept or reject each one, or all at once.
 When changes are hidden, Left/Right and Shift+Left/Right skip deleted text;
 showing the markup makes those original characters navigable again.
 
-One Review pane on the right holds comments and tracked changes. All shows the
-selected change above the editable comment threads; Comments and Changes show
-each on its own. Click marked text or use Previous and Next to see who changed
-it and when, then Accept or Reject in the pane. Every contributor is listed when
-different people inserted, deleted or formatted the same text. Long change
-details scroll independently from comments.
+The Review sidebar on the right lists annotations and tracked changes together,
+in the order they come in the text. Each row says what it is (Annotation, Reply,
+Insertion, Deletion or Formatting), who made it and when, and a line of its text.
+All is the default; Annotations and Changes show one kind. Click a row, or the
+marked text, to select it: the text is shown and marked a little more strongly,
+a dotted line joins the row to it, and the row opens. An open change shows all
+of its text, everyone who inserted, deleted or formatted it, and Accept and
+Reject. An open annotation shows its text in a field to edit. The other rows stay
+one line, and the arrows beside Review's title move to the previous and next row.
+The list scrolls on its own, apart from the document.
 Drag the divider between the document and Review left or right to adjust their
 widths. The pane keeps its width when switching filters or reopening it in the
 same window.
-The document scrollbar stays at the window's right edge as the divider moves;
-comments keep their own scroll control inside Review.
+The document scrollbar stays at the window's right edge as the divider moves.
 While dragging, the pane follows the divider with its current text wrapping;
-comments rewrap to the new width when you release the mouse.
+an open annotation rewraps to the new width when you release the mouse.
 
 Initials badges beside changed lines identify their editors. Hover for full
 names and change types; click to select a change and reveal it in Review.
 Changes sharing a line are grouped in one badge; click again to cycle them.
 A plus sign means the group includes multiple authors. Closing Review keeps the
 badges available, and View > Annotations reopens the pane for comments.
+Panes always show their text in Normal view. View > Normal, Outline and Page
+Layout given while the annotations, footnote, header or footer pane has the
+keyboard change the main text's view, and the pane keeps the keyboard.
 
 Tracked changes are kept in .qwp, .docx and RTF, and Word reads and writes them
 the same way. Word's tracked changes to paragraph, table and section formatting are
@@ -195,8 +203,37 @@ exports and copies to other programs get the text with every change accepted.
 Insert > Annotation adds a note in the annotations pane, signed with Preferences'
 initials. With text selected, the annotation is about that text, which is shaded.
 Insert > Reply to Annotation answers one, and Insert > Resolve Annotation marks the
-thread resolved. They are Word's comments in .docx, replies and resolved state
-included; RTF keeps each annotation at its point.
+thread resolved. Edits to annotations are never tracked changes, even with Track
+Changes on.
+
+Annotations travel with the document. In .docx, RTF and ODT each one keeps the text
+it is about, its author, initials, date and time, its own paragraphs and their
+formatting, and its replies; .docx and ODT keep the resolved state too. Word's RTF
+has no resolved state, so it is kept only when Quill reads the file back. Tracked
+changes inside comments, which other programs can write, are accepted when the file
+opens, with a note saying so.
+
+## Citations and bibliographies
+
+Quill keeps a list of the sources a document cites. Insert > Manage Sources… adds, edits
+and deletes them, and Import… reads a BibTeX (.bib) or RIS file from Zotero, Mendeley,
+EndNote or a LaTeX project; a source already listed is skipped. Export… writes the list as a
+.bib file.
+
+Insert > Citation… (Command-Option-C) puts a citation at the insertion point. Type in Search
+to narrow the list, then press Enter to cite the first match, or fill in pages, a prefix or a
+suffix first. Add Another cites a further source in the same citation. Double-click a
+citation to change it, or right-click it for Edit Source… and Convert Citation to Text.
+
+Insert > Bibliography… makes the list of works cited at the end of the document, with its
+own heading, and Update Bibliography makes it again after you add or change citations. The
+Style menu in Manage Sources sets APA 7, MLA 9, Chicago author-date or IEEE for the whole
+document; changing it is one Undo step.
+
+Citations, sources and the bibliography are kept in .qwp and .docx, where Word sees them as
+its own, and in ODT, where LibreOffice sees them as bibliography marks. RTF, HTML, Markdown
+and text keep the text each citation shows. Insert > Convert Citations to Text does that
+in the document itself.
 
 ## Document size and damaged files
 
@@ -262,6 +299,10 @@ are each limited to 1,000 characters, and the link to 16 KB like any other link:
 when one is longer, and leaves the dialog open with your text to shorten. A picture's description, caption and link are saved in Quill, Word, OpenDocument,
 RTF and HTML files (Decorative in Quill, Word and HTML).
 
+On the Mac, Quill decodes JPEG pictures with the system's Image I/O, which also makes the
+screen previews of large photos. Saving a document or exporting PDF keeps the picture's
+original JPEG bytes when they are RGB.
+
 ## Preferences
 
 Changes remain in a draft while you switch panels. **Save** applies all edited settings and
@@ -279,38 +320,61 @@ Report.docx-backup. Each save replaces the backup with the version before it.
 A backup opens in Quill like the document it copies; Save As offers its
 original name.
 
-General > Start Lists from Typed Markers is on by default. With it, typing `* ` or `- ` at
-the start of a paragraph makes a bulleted or dashed list, typing `1. ` or `1) ` makes a numbered
-one, and Undo gives back what was typed. Insert > Bullet and Insert > Numbered List do the same
-to the paragraphs you have selected. A list works like an HTML list: Return starts the next
-item (the next number, in a numbered list), Return on an empty item ends the list, and the
-paragraph goes back to the style it had before the list. A Quill file remembers that style;
-a list opened from another format goes back to Normal. Backspace at the start of an item
-takes off its bullet or number and keeps the text. The paragraphs of a list have the List
-Item style, which hangs the mark a quarter inch out and keeps items close together; edit it
-like any style.
+Lists work the way Word's do. A list's numbers and bullets are not text: Quill works them out
+from the list and draws them in front of each item, so they cannot be selected or typed over,
+and they count again by themselves when items are added, moved, deleted or change level. A
+list has nine levels, each with its own numbers or bullet, indent and text around the number
+(1. a. i., or 1.1, 1.1.1 in an outline), as Word defines them.
 
-Lists can nest. Insert > Numbered List (or Insert > Bullet) on items of a list makes them a
-new list nested under the item above, a quarter inch further in and numbered from 1, so a
-bulleted list can hold a numbered one. On the first items of a list, where there is nothing
-above to nest under, it changes that list to numbers (or bullets) instead. When the selection
-also holds paragraphs that are not in a list, every selected paragraph becomes one list, at the
-level of the first item if the selection starts on one; lists nested deeper inside the
-selection stay as they are. Tab just after an item's mark moves the item in a level, under the
-item above, and Shift-Tab moves it back out. With several items selected, Tab and Shift-Tab
-move every one that can, in each list the selection reaches: the first item of a list has
-nothing to nest under, and an outermost item nothing to come out of, so those stay where they
-are. An item that moves joins the list
-at its new level, taking its bullets or numbers, or starts a new one. Return on an empty item
-of a nested list moves it out a level; Return on an empty item of the outermost list ends the
-list. Each level has its own bullet (•, ◦, ▪).
+As in Word, a Normal paragraph that joins a list takes the List Paragraph style, and goes back
+to Normal when it leaves the list. Paragraphs in other styles, such as headings, keep theirs.
+List Paragraph is a built-in style that shows in the style list once a document uses it. It is
+Word's own List Paragraph, so a .docx from Word and a list pasted from Word use the same style.
 
-To change a list to the other kind, right-click it and choose Change to Numbered List or Change
-to Bulleted List. That changes only the list you clicked: not the list it is nested in, and
-not the lists nested in it. Numbers are typed text, but each numbered list counts again when
-you add, end or move an item, from the number its first item has, and the list round a nested
-list counts on after it. Tools > Renumber numbers other paragraphs. A nested list is saved as
-paragraphs indented further in, so other programs show it indented but not as their own list.
+Insert > Numbered List and Insert > Bullet (and their toolbar buttons) put the selected
+paragraphs in a list. Paragraphs right after a list of the same kind join it; paragraphs already
+all in a list of that kind come out of it. Return starts the next item. Return on an empty item
+moves it out a level, and at the top level ends the list. Backspace at the start of an item
+takes off its number or bullet and leaves the text where it was. Tab at the start of an item,
+or with items selected, moves them in a level, and Shift-Tab moves them out. To change a list to
+the other kind, right-click it and choose Change to Numbered List or Change to Bulleted List.
+
+Format > Bullets and Numbering… shows galleries of bulleted, numbered and outline lists. A
+bulleted or numbered look changes the first level of the selection's list (or starts a list);
+an outline look sets all nine levels, such as 1. 1.1. 1.1.1. or "Article I. / Section 1.01".
+None takes the paragraphs out of their list. Customize… changes the list the insertion point
+is in, one level at a time: its number format (where %1 to %9 stand for each level's number,
+which Insert Level Number puts in), number style, start, when it restarts, legal numbering, where
+the number and the text sit, what follows the number, and the style linked to the level. A
+preview shows the list as it will number. Apply To This Point Forward makes the change a new list
+from the insertion point on. Right-click an item of a numbered list for Restart
+Numbering, Continue Numbering (from the list above) and Set Numbering Value…, which starts a new
+list at a number.
+
+General > Start Lists from Typed Markers is on by default. With it, typing `* `, `- ` or `> ` at
+the start of a paragraph starts a bulleted list, and `1. `, `1) `, `a. `, `A) `, `i. ` and the
+like a numbered one in that style, as Word's AutoFormat does. Tab after the marker starts the
+list too; Option-Tab types a plain tab. Undo gives back what was typed.
+
+Word's lists open as lists and save back to .docx, RTF and ODT as the same lists, with their
+levels, restarts, legal and outline numbering and numbering styles. RTF and ODT files from
+LibreOffice and other programs keep their lists too. HTML's ol and ul lists and Markdown's lists
+open as lists and save as them; numbers HTML cannot show itself, such as 1.1., are written into
+the page for browsers, and Markdown keeps bullets and 1, 2, 3 numbering only. Plain text gets
+the numbers and bullets written into the text.
+Lists typed as text in documents from earlier versions of Quill stay text; select them and
+choose Insert > Numbered List to make them lists. Tools > Renumber still numbers paragraphs as
+text, as the original did.
+
+Some Word documents, often text pasted from a web page, use Word's automatic spacing before
+and after paragraphs. Quill lays it out as Word does: 14 pt, none between items of one list,
+and one 14 pt space, not two, between two such paragraphs. Format > Paragraph shows it as
+14 pt. It stays automatic, and saves back to .docx, .qwp and RTF as automatic, until you type
+a value for it; after that it is that value. Other formats save it as 14 pt.
+
+A line spacing of Multiple applies to the text of a line, not to a picture in it: a line that
+holds text and an inline picture is as tall as the picture needs, plus the extra room the
+multiple gives the text.
 
 The Font menu, the toolbar's font list and the font pop-ups in dialogs list each family once,
 with a submenu of its faces by their own names, each drawn in that face: Avenir's Book, Book
@@ -410,9 +474,16 @@ edge. Its menu contains only the controls hidden at the current width, with the 
 and selected states as their buttons. Widening the window returns controls to the bar and
 removes them from the menu; the arrow disappears when everything fits.
 
-The ruler's upper left triangle changes only the first-line indent. The lower triangle changes
-the remaining lines while leaving the first line in place. Drag the small box below them to
-move both left indents together. The right triangle changes the right indent.
+The ruler is one band, with the text area shaded between the indent markers. Its upper
+left arrow adjusts the first line relative to the other lines. Drag it to the left of the
+lower arrow for a hanging indent. The lower left arrow moves both left indents together and
+keeps the offset between them. The right arrow adjusts the right indent. An arrow fills in
+while you drag it, and a left indent stops at zero.
+
+On Windows (not a supported build yet), Quill uses the native menu bar and drop-down menus,
+and the standard, formatting and paragraph toolbars use flat native buttons and split
+controls with softened icons. Ctrl+F opens Find. Customize Toolbar and the formatting and
+zoom editors use the same toolbar layout as on the Mac.
 
 The Print Preview command, toolbar button and shortcut open the macOS print
 panel, which shows its own preview.
@@ -708,9 +779,21 @@ compiled applications, Git history, and generated fuzzing output. `--with-source
 builds both the disk image and the source ZIP; `--output <folder>` selects a
 different output directory.
 
-Hyphenation patterns and thesaurus data are in `data/`, loaded on first
-use; packages carry them beside the program. Spelling uses the host OS
-service and its installed languages. Added words default to Quill's own
+On macOS, Quill uses system hyphenation. Tools > Thesaurus (Look Up) opens
+the macOS lookup panel for the word at the insertion point or selection.
+Synonyms depend on the sources enabled in Dictionary settings. To use a
+synonym, edit the document after dismissing the panel.
+
+Tools > Check Grammar on macOS checks the selection or starts at the insertion
+point and continues to the end of the document. Choose Wrap to Beginning to
+check the text before the original insertion point. The Grammar window highlights each flagged
+sentence in yellow as you move through the results with Find Next and Find
+Previous. It shows explanations supplied by macOS. If you edit the document,
+run Check Grammar again to refresh the results.
+
+Windows and Linux packages carry Quill's hyphenation patterns and thesaurus
+data in `data/` beside the program. Spelling uses the host OS service and
+its installed languages. Added words default to Quill's own
 dictionary. Settings > Spelling now provides New and Choose for custom UTF-8
 word lists and an Add New Words To chooser. System Dictionary is an explicit opt-in,
 remembered across sessions; the Spelling window also lets you change that choice. The Quill dictionary is created on

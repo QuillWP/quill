@@ -1,5 +1,8 @@
 //! Reading and writing Quill documents.
 
+#![deny(unsafe_code)]
+
+pub mod bibtex;
 mod character_styles;
 mod comments;
 pub mod docx;
@@ -11,18 +14,20 @@ pub mod images;
 pub mod markdown;
 mod math;
 pub mod native;
-mod numfmt;
+use quill_core::numfmt;
 pub mod odt;
 pub mod odt_read;
+mod odt_sources;
 pub mod png;
 pub mod report;
+pub mod ris;
 pub mod rtf;
 pub mod xml;
 pub mod zip;
 
 mod atomic;
 #[allow(unused_imports)]
-use atomic::*;
+use atomic::{TempCleanup, file_error, sync_parent};
 pub use atomic::{copy_atomic, set_save_folder, write_atomic};
 /// Base64 as pictures use it in HTML and ODT, for the app's own small files.
 pub use export::base64;
@@ -32,10 +37,9 @@ use quill_core::Document;
 use quill_core::limits::Size;
 use quill_core::para::Paragraph;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::AtomicU64;
 
 static TEMP_NUMBER: AtomicU64 = AtomicU64::new(0);
 
@@ -261,15 +265,53 @@ pub const READABLE: &[&str] = &[
     "text-backup",
 ];
 
+/// Why a document could not be opened. Display preserves the detail shown
+/// to the person opening the file.
+#[derive(Debug)]
+pub enum LoadError {
+    Io {
+        message: String,
+        source: std::io::Error,
+    },
+    TooLarge(String),
+    InvalidDocument(String),
+    Unsupported(String),
+    PlainTextInstead(String),
+    RevisionLimit(quill_core::revision::RevisionLimit),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { message, .. }
+            | Self::TooLarge(message)
+            | Self::InvalidDocument(message)
+            | Self::Unsupported(message)
+            | Self::PlainTextInstead(message) => f.write_str(message),
+            Self::RevisionLimit(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::RevisionLimit(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// Open a file, deciding the format from its contents first and its name
 /// second, the way Word's "Readable Files" does.
-pub fn load(path: &Path) -> Result<Document, String> {
+pub fn load(path: &Path) -> Result<Document, LoadError> {
     load_with(path, true)
 }
 
 /// Like `load`, but with `interpret_rtf` false RTF opens as its plain
 /// codes, as Word does with Always Interpret RTF turned off.
-pub fn load_with(path: &Path, interpret_rtf: bool) -> Result<Document, String> {
+pub fn load_with(path: &Path, interpret_rtf: bool) -> Result<Document, LoadError> {
     load_reported(path, interpret_rtf).map(|(doc, _)| doc)
 }
 
@@ -278,7 +320,7 @@ pub fn load_with(path: &Path, interpret_rtf: bool) -> Result<Document, String> {
 pub fn load_reported(
     path: &Path,
     interpret_rtf: bool,
-) -> Result<(Document, report::ImportReport), String> {
+) -> Result<(Document, report::ImportReport), LoadError> {
     load_reported_trusting(path, interpret_rtf, false)
 }
 
@@ -289,18 +331,20 @@ pub fn load_reported_trusting(
     path: &Path,
     interpret_rtf: bool,
     trust_outside_pictures: bool,
-) -> Result<(Document, report::ImportReport), String> {
+) -> Result<(Document, report::ImportReport), LoadError> {
     // Whatever the file says, its measurements end up within Word's range,
     // and it's no bigger than Quill can save and open again.
     // A file with more tracked changes than the table can keep is refused
     // rather than opened with changes missing or re-dated.
-    // A file that is read and then refused takes its links and changes out
-    // of the shared tables again, so it cannot fill them for the session.
+    // Reclaim a refused file's links and changes when no other thread
+    // could have acquired their IDs from the shared tables.
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
     let dropped = quill_core::link::dropped();
     let read =
         quill_core::revision::strict(|| read_any(path, interpret_rtf, trust_outside_pictures))
+            .map_err(LoadError::RevisionLimit)
+            .and_then(|read| read)
             .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
     let (mut doc, mut report) = match read {
         Ok(read) => read,
@@ -322,8 +366,8 @@ pub fn load_reported_trusting(
 
 /// Open a file as plain text, whatever its name says: for a file named as
 /// a document that holds text instead (`holds_text_not_its_format`).
-pub fn load_as_text(path: &Path) -> Result<Document, String> {
-    let bytes = read_file_with_limit(path, MAX_FILE_BYTES)?;
+pub fn load_as_text(path: &Path) -> Result<Document, LoadError> {
+    let bytes = read_bounded(path, MAX_FILE_BYTES)?;
     plain_text(path, bytes)
 }
 
@@ -423,31 +467,12 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// Whether `path` has a document's name (.docx, .odt, .qwp) but holds
-/// plain text, so Open can offer to show it as text.
-pub fn holds_text_not_its_format(path: &Path) -> bool {
-    let Some(_) = named_as_package(path) else {
-        return false;
-    };
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return false;
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut head = Vec::new();
-    if file.take(8192).read_to_end(&mut head).is_err() {
-        return false;
-    }
-    !head.starts_with(b"PK\x03\x04") && !head.is_empty() && looks_like_text(&head)
-}
-
-fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), String> {
+fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadError> {
     match size.too_large() {
-        Some(why) => Err(format!(
+        Some(why) => Err(LoadError::TooLarge(format!(
             "\u{201c}{}\u{201d} is too large for Quill: {why}.",
             path.display()
-        )),
+        ))),
         None => Ok(()),
     }
 }
@@ -477,7 +502,7 @@ fn decode_text(bytes: Vec<u8>) -> String {
 
 /// A file read as plain text, checked for size before any paragraphs are
 /// made, since a huge file of short lines would otherwise fill memory.
-fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, String> {
+fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, LoadError> {
     let text = decode_text(bytes);
     too_large(path, quill_core::limits::Size::of_text(&text))?;
     Ok(quill_core::text::from_plain_text(&text))
@@ -487,9 +512,9 @@ fn read_any(
     path: &Path,
     interpret_rtf: bool,
     trust_outside_pictures: bool,
-) -> Result<(Document, report::ImportReport), String> {
+) -> Result<(Document, report::ImportReport), LoadError> {
     let plain = |doc: Document| (doc, report::ImportReport::default());
-    let bytes = read_file_with_limit(path, MAX_FILE_BYTES)?;
+    let bytes = read_bounded(path, MAX_FILE_BYTES)?;
     let name = || {
         path.file_name().map_or_else(
             || path.display().to_string(),
@@ -498,28 +523,36 @@ fn read_any(
     };
     if bytes.starts_with(OLD_OFFICE) {
         if has_password(&bytes) {
-            return Err(format!(
+            return Err(LoadError::Unsupported(format!(
                 "\u{201c}{}\u{201d} is protected by a password, which Quill can't open. \
                  Remove the password in Word or LibreOffice and save it again.",
                 name()
-            ));
+            )));
         }
-        return Err(format!(
+        return Err(LoadError::Unsupported(format!(
             "\u{201c}{}\u{201d} is an old Word 97-2003 document (.doc), which Quill can't open. \
              Open it in Word or LibreOffice and save it as .docx.",
             name()
-        ));
+        )));
     }
     if !bytes.starts_with(b"PK\x03\x04")
         && let Some(kind) = named_as_package(path)
     {
         return Err(if looks_like_text(&bytes) {
-            format!(
+            let message = format!(
                 "\u{201c}{}\u{201d} isn't a {kind} document: it holds plain text.",
                 name()
-            )
+            );
+            if bytes.is_empty() {
+                LoadError::InvalidDocument(message)
+            } else {
+                LoadError::PlainTextInstead(message)
+            }
         } else {
-            format!("\u{201c}{}\u{201d} isn't a {kind} document.", name())
+            LoadError::InvalidDocument(format!(
+                "\u{201c}{}\u{201d} isn't a {kind} document.",
+                name()
+            ))
         });
     }
     if bytes.starts_with(b"PK\x03\x04") {
@@ -531,16 +564,12 @@ fn read_any(
         if odt::is_odt(&bytes) {
             return odt_read::read_reported(&bytes).map_err(|e| document_error(path, "ODT", e));
         }
-        return docx::read::read_reported(&bytes).map_err(|e| {
-            // A zip with no Word document in it is some other archive.
-            if e.contains("no document part") {
-                format!(
-                    "\u{201c}{}\u{201d} is a zip archive, not a document Quill can open.",
-                    name()
-                )
-            } else {
-                document_error(path, "DOCX", e)
-            }
+        return docx::read::read_classified(&bytes).map_err(|error| match error {
+            docx::read::ReadError::MissingDocumentPart => LoadError::Unsupported(format!(
+                "\u{201c}{}\u{201d} is a zip archive, not a document Quill can open.",
+                name()
+            )),
+            docx::read::ReadError::Invalid(message) => document_error(path, "DOCX", message),
         });
     }
     if interpret_rtf && bytes.starts_with(b"{\\rtf") {
@@ -566,17 +595,17 @@ fn read_any(
             .map_err(|e| document_error(path, "HTML", e));
     }
     if Format::from_path(path) == Some(Format::Odt) {
-        return Err(format!(
+        return Err(LoadError::Unsupported(format!(
             "\u{201c}{}\u{201d} is not an OpenDocument Text file Quill can read.",
             path.display()
-        ));
+        )));
     }
     // Anything else is read as text, if it is text.
     if !looks_like_text(&bytes) {
-        return Err(format!(
+        return Err(LoadError::Unsupported(format!(
             "\u{201c}{}\u{201d} isn't a document Quill can read.",
             name()
-        ));
+        )));
     }
     plain_text(path, bytes).map(|doc| {
         let (doc, mut report) = plain(doc);
@@ -603,11 +632,11 @@ pub(crate) fn half_points(twips: i32) -> i32 {
     (twips + 5 * twips.signum()) / 10
 }
 
-fn document_error(path: &Path, feature: &str, error: String) -> String {
-    format!(
+fn document_error(path: &Path, feature: &str, error: String) -> LoadError {
+    LoadError::InvalidDocument(format!(
         "Could not read the {feature} document data in \u{201c}{}\u{201d}: {error}",
         path.display()
-    )
+    ))
 }
 
 /// Open `path` for reading only if it is a regular file. Opening a named
@@ -650,34 +679,45 @@ fn not_a_file(path: &Path) -> std::io::Error {
 /// `open_regular_file`), and the size is checked both from the file and
 /// from the bytes read, in case the file grows while it is read.
 pub fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let file = open_regular_file(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            e.to_string()
+    read_bounded(path, limit).map_err(|error| error.to_string())
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
+    let file = open_regular_file(path).map_err(|source| {
+        let message = if source.kind() == std::io::ErrorKind::InvalidInput {
+            source.to_string()
         } else {
-            format!("Could not open \u{201c}{}\u{201d}: {e}", path.display())
-        }
+            format!(
+                "Could not open \u{201c}{}\u{201d}: {source}",
+                path.display()
+            )
+        };
+        LoadError::Io { message, source }
     })?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| file_error("inspect", path, e))?;
-    let len = metadata.len();
-    if len > limit {
-        return Err(format!(
+    let io = |operation, source| LoadError::Io {
+        message: format!(
+            "Could not {operation} \u{201c}{}\u{201d}: {source}",
+            path.display()
+        ),
+        source,
+    };
+    let oversized = || {
+        LoadError::TooLarge(format!(
             "\u{201c}{}\u{201d} is too large for Quill to open ({} MB maximum).",
             path.display(),
             limit / (1024 * 1024)
-        ));
+        ))
+    };
+    let len = file.metadata().map_err(|e| io("inspect", e))?.len();
+    if len > limit {
+        return Err(oversized());
     }
     let mut bytes = Vec::with_capacity(len as usize);
-    file.take(limit + 1)
+    file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Could not read \u{201c}{}\u{201d}: {e}", path.display()))?;
+        .map_err(|e| io("read", e))?;
     if bytes.len() as u64 > limit {
-        return Err(format!(
-            "\u{201c}{}\u{201d} is too large for Quill to open ({} MB maximum).",
-            path.display(),
-            limit / (1024 * 1024)
-        ));
+        return Err(oversized());
     }
     Ok(bytes)
 }
@@ -685,59 +725,59 @@ pub fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> 
 /// Save a document. Writes a temporary file next to the target and
 /// renames it into place, so a failed save never damages the old file.
 pub fn save(doc: &Document, path: &Path, format: Format) -> Result<(), String> {
-    save_reading_back(doc, path, format, false, &mut false).map(drop)
+    save_checked(doc, path, format).map_err(|error| error.to_string())
 }
 
-/// A save that failed, and whether the failure was the system refusing
-/// access to the folder a Markdown file keeps its pictures in.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SaveFailure {
-    pub message: String,
-    /// Making, looking at or writing into the pictures folder beside a
-    /// Markdown file was refused. In the Mac's App Sandbox that means the
-    /// person has not allowed the file's folder yet. Never set for a
-    /// failure of the file itself or of anything else.
-    pub picture_folder_denied: bool,
+pub enum SaveFailure {
+    TooLarge(String),
+    ReadBack(String),
+    /// The system refused access to a Markdown document's pictures folder.
+    PictureFolderDenied(String),
+    Other(String),
 }
+
+impl std::fmt::Display for SaveFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge(message)
+            | Self::ReadBack(message)
+            | Self::PictureFolderDenied(message)
+            | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SaveFailure {}
 
 impl From<String> for SaveFailure {
     fn from(message: String) -> Self {
-        SaveFailure {
-            message,
-            picture_folder_denied: false,
-        }
+        Self::Other(message)
     }
 }
 
 /// `save`, saying which way it failed.
 pub fn save_checked(doc: &Document, path: &Path, format: Format) -> Result<(), SaveFailure> {
-    let mut denied = false;
-    save_reading_back(doc, path, format, false, &mut denied)
-        .map(drop)
-        .map_err(|message| SaveFailure {
-            message,
-            picture_folder_denied: denied,
-        })
+    save_reading_back(doc, path, format, false).map(drop)
 }
 
 /// Save as .qwp even though the file does not read back exactly as the
 /// document is (see `native_check`). The file must still open. Returns
 /// the document as it reads back, which is what the file now holds.
 pub fn save_anyway(doc: &Document, path: &Path) -> Result<Document, String> {
-    save_reading_back(doc, path, Format::Quill, true, &mut false)
+    save_reading_back(doc, path, Format::Quill, true)
         .map(|back| back.expect("a .qwp save reads back"))
+        .map_err(|error| error.to_string())
 }
 
 /// `save`, and for .qwp the document as it reads back. With `accept_loss`
-/// a .qwp is saved even when that differs from `doc`. `picture_denied` is
-/// set when the system refused access to a Markdown file's pictures folder.
+/// a .qwp is saved even when that differs from `doc`.
 fn save_reading_back(
     doc: &Document,
     path: &Path,
     format: Format,
     accept_loss: bool,
-    picture_denied: &mut bool,
-) -> Result<Option<Document>, String> {
+) -> Result<Option<Document>, SaveFailure> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -746,7 +786,9 @@ fn save_reading_back(
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Some(why) = doc.size().too_large() {
-        return Err(format!("Quill didn't save \u{201c}{file}\u{201d}: {why}."));
+        return Err(SaveFailure::TooLarge(format!(
+            "Quill didn't save \u{201c}{file}\u{201d}: {why}."
+        )));
     }
     // The exports and plain text carry no tracked changes: they get the
     // text with every change accepted.
@@ -765,6 +807,15 @@ fn save_reading_back(
     } else {
         doc
     };
+    // Only .qwp keeps citations as such; the others get the text they show.
+    let cited;
+    let doc =
+        if !matches!(format, Format::Quill | Format::Docx | Format::Odt) && doc.has_citations() {
+            cited = doc.with_citations_as_text();
+            &cited
+        } else {
+            doc
+        };
     // Markdown keeps its pictures as files in a folder beside it.
     let mut pictures: Vec<markdown::PictureFile> = Vec::new();
     let bytes = match format {
@@ -780,7 +831,7 @@ fn save_reading_back(
         }
         Format::Text => {
             let eol = if cfg!(windows) { "\r\n" } else { "\n" };
-            quill_core::text::to_plain_text(doc, eol).into_bytes()
+            quill_core::text::to_plain_text(&doc.with_list_numbers_as_text(), eol).into_bytes()
         }
     };
     // Read the result back before it replaces anything, so a save that
@@ -816,7 +867,7 @@ fn save_reading_back(
         Format::Text => Ok(()),
     };
     if let Err(e) = back {
-        return Err(format!(
+        return Err(SaveFailure::ReadBack(format!(
             "Quill didn't save \u{201c}{file}\u{201d}, because it couldn't read the result back \
              correctly ({e}). The file on disk is unchanged.{}",
             if format == Format::Quill {
@@ -824,31 +875,26 @@ fn save_reading_back(
             } else {
                 " Saving in Quill's own format may work."
             }
-        ));
+        )));
     }
     if !pictures.is_empty() {
         // The pictures go in first, so the Markdown never names a file that
         // is not there.
         let folder = path.with_file_name(markdown_pictures_folder(path));
-        std::fs::create_dir_all(&folder).map_err(|e| {
-            *picture_denied |= refused(&e);
-            file_error("create", &folder, e)
-        })?;
+        std::fs::create_dir_all(&folder).map_err(|e| picture_folder_error("create", &folder, e))?;
         if !std::fs::symlink_metadata(&folder)
-            .map_err(|e| {
-                *picture_denied |= refused(&e);
-                file_error("inspect", &folder, e)
-            })?
+            .map_err(|e| picture_folder_error("inspect", &folder, e))?
             .file_type()
             .is_dir()
         {
             return Err(format!(
                 "Picture folder is not a regular directory: {}",
                 folder.display()
-            ));
+            )
+            .into());
         }
         for picture in &pictures {
-            write_picture_file(&folder.join(&picture.name), &picture.bytes, picture_denied)?;
+            write_picture_file(&folder.join(&picture.name), &picture.bytes)?;
         }
     }
     write_atomic(path, &bytes)?;
@@ -933,6 +979,8 @@ fn native_loss(doc: &Document, back: &Document) -> Option<NativeLoss> {
     [
         ("styles", back.styles == doc.styles),
         ("document settings", back.props == doc.props),
+        ("sources", back.sources == doc.sources),
+        ("citations", back.citations == doc.citations),
         ("section settings", back.section == doc.section),
         ("pictures", back.objects == doc.objects),
         ("fonts", back.fonts == doc.fonts),
@@ -982,7 +1030,7 @@ fn story_loss(a: &[quill_core::Paragraph], b: &[quill_core::Paragraph]) -> Optio
 
 // Assets are immutable once published: even an unlikely checksum collision
 // or a user-owned file must not overwrite pictures used by an older save.
-fn write_picture_file(path: &Path, bytes: &[u8], denied: &mut bool) -> Result<(), String> {
+fn write_picture_file(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> {
     let file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1004,12 +1052,10 @@ fn write_picture_file(path: &Path, bytes: &[u8], denied: &mut bool) -> Result<()
             return Err(format!(
                 "Quill did not replace the existing picture file: {}",
                 path.display()
-            ));
+            )
+            .into());
         }
-        Err(e) => {
-            *denied |= refused(&e);
-            return Err(file_error("create", path, e));
-        }
+        Err(e) => return Err(picture_folder_error("create", path, e)),
     };
     let mut cleanup = TempCleanup {
         path: Some(path.to_path_buf()),
@@ -1022,13 +1068,17 @@ fn write_picture_file(path: &Path, bytes: &[u8], denied: &mut bool) -> Result<()
     file.sync_all().map_err(|e| file_error("sync", path, e))?;
     drop(cleanup.file.take());
     cleanup.path = None;
-    sync_parent(path)
+    Ok(sync_parent(path)?)
 }
 
-/// Whether the system refused access (permission denied, or the App
-/// Sandbox's "operation not permitted").
-fn refused(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::PermissionDenied
+fn picture_folder_error(operation: &str, path: &Path, error: std::io::Error) -> SaveFailure {
+    let kind = error.kind();
+    let message = file_error(operation, path, error);
+    if kind == std::io::ErrorKind::PermissionDenied {
+        SaveFailure::PictureFolderDenied(message)
+    } else {
+        SaveFailure::Other(message)
+    }
 }
 
 /// The folder a Markdown file's pictures are saved in, beside it: its name
@@ -1058,15 +1108,62 @@ pub fn markdown_pictures_folder(path: &Path) -> String {
 
 /// Save Markdown text exactly as it is: for a document being edited as
 /// Markdown source, where the text is the file.
-pub fn save_markdown_text(text: &str, path: &Path) -> Result<(), String> {
+pub fn save_markdown_text(text: &str, path: &Path) -> Result<(), SaveFailure> {
     let file = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Some(why) = quill_core::limits::Size::of_text(text).too_large() {
-        return Err(format!("Quill didn't save \u{201c}{file}\u{201d}: {why}."));
+        return Err(SaveFailure::TooLarge(format!(
+            "Quill didn't save \u{201c}{file}\u{201d}: {why}."
+        )));
     }
-    write_atomic(path, text.as_bytes())
+    Ok(write_atomic(path, text.as_bytes())?)
 }
 
 #[cfg(test)]
 mod tests;
+
+/// Sources read from a reference file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Imported {
+    pub sources: Vec<quill_core::sources::Source>,
+    /// Entries that could not be read as a source.
+    pub skipped: usize,
+}
+
+/// The largest reference file Quill reads: far more than the most sources
+/// a document holds could take.
+const MAX_REFERENCE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read the sources in a .bib (BibTeX) or RIS file, whichever its contents
+/// are, with the extension as the tie-breaker.
+pub fn import_sources(path: &Path) -> Result<Imported, String> {
+    let bytes = read_file_with_limit(path, MAX_REFERENCE_FILE_BYTES)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ris = head.starts_with("TY  -")
+        || head.starts_with("TY -")
+        || (!head.starts_with('@') && matches!(ext.as_str(), "ris" | "enw"));
+    let found = if ris {
+        ris::parse(&text)
+    } else {
+        bibtex::parse(&text)
+    };
+    if found.sources.is_empty() && found.skipped == 0 {
+        return Err(format!(
+            "{} has no BibTeX or RIS references in it.",
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        ));
+    }
+    Ok(found)
+}
+
+/// Save `sources` as a .bib file at `path`.
+pub fn save_bibtex(sources: &[quill_core::sources::Source], path: &Path) -> Result<(), String> {
+    write_atomic(path, bibtex::write(sources).as_bytes())
+}

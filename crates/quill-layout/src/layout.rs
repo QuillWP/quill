@@ -4,8 +4,9 @@
 //! kerning. All positions are in points, measured from the left edge of
 //! the text column (the left margin) and the top of the paragraph.
 
-use crate::fonts::{EmojiSequence, FaceKey, Fonts};
+use crate::fonts::{EmojiSequence, FaceKey, Fonts, VMetrics};
 use ab_glyph::GlyphId;
+use quill_core::numbering::{LevelAlign, LevelSuffix};
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, TabAlign, TabLeader,
@@ -34,6 +35,8 @@ pub struct LayoutOptions {
     pub note_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
     /// The initials in each annotation mark, by id.
     pub annotation_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
+    /// What each citation shows, by id.
+    pub citation_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
     pub date: String,
     pub time: String,
     /// Width and height in points of each object (picture), by id less
@@ -49,6 +52,8 @@ pub struct LayoutOptions {
     pub comment_scale: f32,
     /// How the document draws superscripts and subscripts.
     pub scripts: quill_core::ScriptSizes,
+    /// The paragraph's list number or bullet, when it is in a list.
+    pub label: Option<quill_core::numbering::ListLabel>,
 }
 
 /// An annotation mark's width and the size of the initials in it, in
@@ -79,12 +84,14 @@ impl Default for LayoutOptions {
             page_format: quill_core::PageNumberFormat::Arabic,
             note_labels: Default::default(),
             annotation_labels: Default::default(),
+            citation_labels: Default::default(),
             date: String::new(),
             time: String::new(),
             objects: Default::default(),
             wrap: Vec::new(),
             comment_scale: 1.0,
             scripts: quill_core::ScriptSizes::default(),
+            label: None,
         }
     }
 }
@@ -225,22 +232,38 @@ pub fn joins(a: &ParaProps, b: &ParaProps) -> bool {
         && a.shading_color == b.shading_color
 }
 
-/// Whether the paragraph above and below share this paragraph's box.
+/// What a paragraph's layout takes from its neighbors: whether the
+/// paragraph above and below share its box, whether they are in the same
+/// list, and whether the one above ends in automatic spacing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Joins {
     pub above: bool,
     pub below: bool,
+    /// The paragraph above is in the same list. Automatic spacing leaves
+    /// no room between paragraphs of one list.
+    pub list_above: bool,
+    pub list_below: bool,
+    /// The paragraph above has automatic spacing after it. Automatic
+    /// spacing after one paragraph and before the next is one space, not
+    /// two, as on a web page.
+    pub auto_above: bool,
 }
 
 impl Joins {
-    /// Which neighbors share paragraph `i`'s box. Only a paragraph with
-    /// borders or shading has one.
+    /// Which neighbors share paragraph `i`'s box (only a paragraph with
+    /// borders or shading has one), which are in its list, and whether the
+    /// one above ends in automatic spacing.
     pub fn around(paras: &[Paragraph], i: usize) -> Joins {
         let pap = &paras[i].pap;
         let boxed = !pap.borders.is_none() || pap.shading_color.is_some();
+        let list = pap.list.map(|l| l.list);
+        let same_list = |j: usize| list.is_some() && paras[j].pap.list.map(|l| l.list) == list;
         Joins {
             above: boxed && i > 0 && joins(&paras[i - 1].pap, pap),
             below: boxed && i + 1 < paras.len() && joins(pap, &paras[i + 1].pap),
+            list_above: i > 0 && same_list(i - 1),
+            list_below: i + 1 < paras.len() && same_list(i + 1),
+            auto_above: i > 0 && paras[i - 1].pap.auto_after(),
         }
     }
 }
@@ -280,6 +303,19 @@ pub struct ParaLayout {
     /// writer-and-date line, drawn at this size, and the pane draws the
     /// comment's icon. Zero for any other paragraph.
     pub card_text: f32,
+    /// The list number or bullet on the first line, before its text.
+    pub label: Option<LabelLayout>,
+}
+
+/// A list paragraph's number or bullet as placed: not part of the text,
+/// drawn on the first line in its own format.
+#[derive(Clone, Debug)]
+pub struct LabelLayout {
+    /// Where it starts, from the left margin.
+    pub x: f32,
+    pub glyphs: Vec<FieldGlyph>,
+    /// Index into `ParaLayout::styles`.
+    pub style: u32,
 }
 
 /// Measured character before line breaking.
@@ -318,23 +354,23 @@ pub fn layout_paragraph_joined(
 ) -> ParaLayout {
     let pap = &para.pap;
     let pt = |t: i32| t as f32 / 20.0;
-    // Room for the border lines and their distance from the text.
     let b = &pap.borders;
     let boxed = !b.is_none() || pap.shading_color.is_some();
-    let edge = |l: &BorderLine| border_width(l.style) + pt(l.space);
-    let (above, below) = if !boxed {
-        (0.0, 0.0)
+    let (above, below) = border_room(pap, joins, boxed);
+    // Automatic spacing leaves none between paragraphs of one list, and
+    // joins the automatic spacing after the paragraph above into one.
+    let before = if pap.auto_before() && (joins.list_above || joins.auto_above) {
+        0
     } else {
-        let above = if joins.above {
-            edge(&b.between)
-        } else {
-            edge(&b.top)
-        };
-        let below = if joins.below { 0.0 } else { edge(&b.bottom) };
-        (above, below)
+        pap.before
+    };
+    let after = if pap.auto_after() && joins.list_below {
+        0
+    } else {
+        pap.after
     };
     let mut out = ParaLayout {
-        before: pt(pap.before) + above,
+        before: pt(before) + above,
         card_text: if para.text.starts_with(chars::ANNOTATION)
             && opts
                 .annotation_labels
@@ -369,6 +405,16 @@ pub fn layout_paragraph_joined(
     let left = pt(pap.left);
     let right_edge = opts.width - pt(pap.right);
     let tabs: Vec<TabStop> = pap.tabs.clone();
+    let stops = TabStops {
+        stops: &tabs,
+        default: opts.default_tab,
+        left,
+    };
+    let first_start = opts.label.as_ref().map(|label| {
+        let (placed, start) = place_label(label, pap, stops, font_name, fonts, &mut out);
+        out.label = Some(placed);
+        start
+    });
 
     let mut glyphs: Vec<Glyph> = Vec::with_capacity(items.len());
     let mut i = 0;
@@ -376,193 +422,42 @@ pub fn layout_paragraph_joined(
     let mut first_line = true;
     let mut last_height = mark_vm.ascent + mark_vm.descent + mark_vm.line_gap;
     loop {
-        let mut indent = if first_line {
-            left + pt(pap.first)
+        let indent = if first_line {
+            first_start.unwrap_or(left + pt(pap.first))
         } else {
             left
         };
-        // Text flowing round a frame: the line takes the wider side of
-        // any frame beside it, and drops below the frame when that side is
-        // under an inch.
-        let mut right_edge = right_edge;
-        loop {
-            let (mut ind, mut edge, mut beside) = (indent, right_edge, None::<f32>);
-            for c in &opts.wrap {
-                if c.top < y + last_height && c.bottom > y && c.right > ind && c.left < edge {
-                    if right_edge - c.right >= c.left - indent {
-                        ind = ind.max(c.right);
-                    } else {
-                        edge = edge.min(c.left);
-                    }
-                    beside = Some(beside.map_or(c.bottom, |b: f32| b.min(c.bottom)));
-                }
-            }
-            match beside {
-                Some(bottom) if edge - ind < 72.0 && bottom > y => y = bottom,
-                _ => {
-                    indent = ind;
-                    right_edge = edge;
-                    break;
-                }
-            }
-        }
+        let (indent, right_edge) =
+            beside_frames(&opts.wrap, indent, right_edge, &mut y, last_height);
         let line_start = i;
-        let (end, hyphenated) = break_line(
+        let (end, hyphenated) = break_line(&items, i, indent, (right_edge, opts.width), stops);
+        let first_glyph = glyphs.len();
+        let x = place_glyphs(
             &items,
-            i,
+            line_start..end,
+            hyphenated,
             indent,
             (right_edge, opts.width),
-            &tabs,
-            opts.default_tab,
-            left,
+            stops,
+            &mut glyphs,
         );
-        // Place the line's glyphs.
-        let mut x = indent;
-        let mut pending: Option<(usize, f32, TabAlign)> = None;
-        let mut seg_start_x = x;
-        let first_glyph = glyphs.len();
-        // Decimal tabs line up on the first period after them.
-        let is_point = |gk: usize| items[line_start + gk - first_glyph].ch == '.';
-        for (k, item) in items[line_start..end].iter().enumerate() {
-            let mut adv = item.advance;
-            if item.kind == Kind::SoftHyphen {
-                adv = if hyphenated && line_start + k + 1 == end {
-                    item.advance
-                } else {
-                    0.0
-                };
-            }
-            let mut kind = item.kind;
-            if let Kind::Tab(_) = item.kind {
-                if let Some(p) = pending.take() {
-                    finish_tab(&mut glyphs, p, x, seg_start_x, &is_point);
-                    x = glyphs.last().map(|g| g.x + g.advance).unwrap_or(x);
-                }
-                let (stop, align, leader) = next_tab(x, &tabs, opts.default_tab, left);
-                kind = Kind::Tab(leader);
-                let stop = stop.min(right_edge.max(opts.width.min(stop)).max(x));
-                adv = (stop - x).max(0.0);
-                if align != TabAlign::Left && align != TabAlign::Bar {
-                    pending = Some((glyphs.len(), stop, align));
-                    adv = 0.0;
-                }
-                seg_start_x = x + adv;
-            }
-            glyphs.push(Glyph {
-                offset: item.offset,
-                x,
-                advance: adv,
-                id: item.id,
-                face: item.face,
-                kind,
-                style: item.style,
-            });
-            x += adv;
-        }
-        if let Some(p) = pending.take() {
-            finish_tab(&mut glyphs, p, x, seg_start_x, &is_point);
-            x = glyphs.last().map(|g| g.x + g.advance).unwrap_or(x);
-        }
         let line_glyphs = &mut glyphs[first_glyph..];
-
-        // Width without trailing spaces, for alignment.
-        let mut content_end = x;
-        for g in line_glyphs.iter().rev() {
-            if matches!(g.kind, Kind::Space | Kind::LineBreak | Kind::PageBreak) {
-                content_end = g.x;
-            } else {
-                break;
-            }
-        }
         let last_line = end >= items.len();
-        let ends_with_break = line_glyphs
+        let goes_on = line_glyphs
             .last()
-            .is_some_and(|g| g.kind == Kind::LineBreak);
-        let goes_on = ends_with_break
-            || line_glyphs
-                .last()
-                .is_some_and(|g| g.kind == Kind::PageBreak);
-        let slack = (right_edge - content_end).max(0.0);
-        let has_tab = line_glyphs.iter().any(|g| matches!(g.kind, Kind::Tab(_)));
-        let shift = match pap.align {
-            Align::Center if !has_tab => slack / 2.0,
-            Align::Right if !has_tab => slack,
-            _ => 0.0,
-        };
-        if pap.align == Align::Justify && !last_line && !ends_with_break && !has_tab {
-            let inner: Vec<usize> = line_glyphs
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| g.kind == Kind::Space && g.x < content_end)
-                .map(|(k, _)| k)
-                .collect();
-            if !inner.is_empty() {
-                let extra = slack / inner.len() as f32;
-                let mut add = 0.0;
-                for (k, g) in line_glyphs.iter_mut().enumerate() {
-                    g.x += add;
-                    if inner.contains(&k) {
-                        g.advance += extra;
-                        add += extra;
-                    }
-                }
-            }
-        }
-        for g in line_glyphs.iter_mut() {
-            g.x += shift;
-        }
+            .is_some_and(|g| matches!(g.kind, Kind::LineBreak | Kind::PageBreak));
+        let shift = align_line(line_glyphs, x, right_edge, pap.align, last_line);
 
-        // Line height from the tallest thing on it.
-        let (mut asc, mut desc, mut gap) = (0.0f32, 0.0f32, 0.0f32);
-        for item in &items[line_start..end] {
-            if item.kind == Kind::Hidden {
-                continue;
-            }
-            let raise = out.styles[item.style as usize].raise;
-            asc = asc.max(item.ascent + raise.max(0.0));
-            desc = desc.max(item.descent - raise.min(0.0));
-            gap = gap.max(item.gap);
-        }
-        if asc == 0.0 && desc == 0.0 {
-            asc = mark_vm.ascent;
-            desc = mark_vm.descent;
-            gap = mark_vm.line_gap;
-        }
-        let natural = asc + desc + gap;
-        let height = match pap.line {
-            LineSpacing::Auto => natural,
-            LineSpacing::AtLeast(t) => natural.max(pt(t)),
-            LineSpacing::Exactly(t) => pt(t),
-            LineSpacing::Multiple(m) => natural * m as f32 / 240.0,
-        };
-        // Extra height from spacing rules goes above the text, as on the Mac.
-        let baseline = (height - desc - gap).max(asc.min(height));
-        let start = items
-            .get(line_start)
-            .map(|it| it.offset as usize)
-            .unwrap_or(para.len());
-        let line_end = items
-            .get(end)
-            .map(|it| it.offset as usize)
-            .unwrap_or(para.len());
-        let end_x = glyphs[first_glyph..]
-            .iter()
-            .rev()
-            .find(|g| !matches!(g.kind, Kind::LineBreak | Kind::PageBreak))
-            .map(|g| g.x + g.advance)
-            .unwrap_or(indent + shift);
-        let line_left = glyphs
-            .get(first_glyph)
-            .map(|g| g.x)
-            .unwrap_or(indent + shift);
-        let hard_break = glyphs[first_glyph..]
-            .last()
-            .is_some_and(|g| g.kind == Kind::PageBreak);
+        let (height, baseline) =
+            line_height(&items[line_start..end], &out.styles, mark_vm, pap.line);
+        // Where the line's text starts and ends in the paragraph.
+        let offset = |k: usize| items.get(k).map_or(para.len(), |it| it.offset as usize);
+        let (line_left, end_x, hard_break) = line_extent(&glyphs[first_glyph..], indent + shift);
         out.lines.push(Line {
             first: first_glyph,
             last: glyphs.len(),
-            start,
-            end: line_end,
+            start: offset(line_start),
+            end: offset(end),
             top: y,
             height,
             baseline,
@@ -584,32 +479,9 @@ pub fn layout_paragraph_joined(
         }
     }
     out.glyphs = glyphs;
-    out.height = y + pt(pap.after) + below;
+    out.height = y + pt(after) + below;
     if boxed {
-        let (top_line, top, top_color) = if joins.above {
-            let line = b.between;
-            (line.style, border_width(line.style), line.color)
-        } else {
-            (b.top.style, border_width(b.top.style), b.top.color)
-        };
-        let (bottom_line, bottom) = if joins.below {
-            (BorderStyle::None, out.height)
-        } else {
-            (b.bottom.style, out.height - border_width(b.bottom.style))
-        };
-        out.border = Some(BorderBox {
-            left: left.min(left + pt(pap.first)) - pt(b.left.space),
-            right: right_edge + pt(b.right.space),
-            top,
-            bottom,
-            top_line,
-            bottom_line,
-            left_line: b.left.style,
-            right_line: b.right.style,
-            colors: [top_color, b.bottom.color, b.left.color, b.right.color],
-            shading_color: pap.shading_color,
-            shadow: b.shadow,
-        });
+        out.border = Some(border_box(pap, joins, left, right_edge, out.height));
     }
     out.bars = tabs
         .iter()
@@ -623,34 +495,350 @@ pub fn layout_paragraph_joined(
     out
 }
 
-/// How a run looks with its tracked change shown: in its author's color,
-/// underlined when inserted, struck through when deleted, and double
-/// underlined when only its format changed.
+/// Room above and below the text for the border lines and their distance
+/// from it. A side shared with the paragraph above or below has the line
+/// between them on top and nothing at the bottom.
+fn border_room(pap: &ParaProps, joins: Joins, boxed: bool) -> (f32, f32) {
+    if !boxed {
+        return (0.0, 0.0);
+    }
+    let b = &pap.borders;
+    let edge = |l: &BorderLine| border_width(l.style) + l.space as f32 / 20.0;
+    let above = if joins.above {
+        edge(&b.between)
+    } else {
+        edge(&b.top)
+    };
+    let below = if joins.below { 0.0 } else { edge(&b.bottom) };
+    (above, below)
+}
+
+/// Places a list's number or bullet. It sits where the first line would
+/// start (at, centered on or ending there, as its level says), and the
+/// first line's text starts after it: at the next tab stop, which a
+/// hanging indent's left edge counts as, after a space, or straight after
+/// it (17.9.7, 17.9.28). Gives the label and where that text starts.
+fn place_label(
+    label: &quill_core::numbering::ListLabel,
+    pap: &ParaProps,
+    stops: TabStops,
+    font_name: &dyn Fn(u16) -> String,
+    fonts: &mut Fonts,
+    out: &mut ParaLayout,
+) -> (LabelLayout, f32) {
+    let pt = |t: i32| t as f32 / 20.0;
+    let chp = label.chp;
+    let style = style_for(&mut out.styles, chp);
+    let size = out.styles[style as usize].size;
+    let face = fonts.resolve(&font_name(chp.font), chp.bold, chp.italic);
+    let mut glyphs = Vec::new();
+    let mut width = 0.0;
+    for c in label.text.chars() {
+        let (f, g) = fonts.glyph(face, c);
+        glyphs.push(FieldGlyph {
+            face: f,
+            id: g,
+            x: width,
+        });
+        width += fonts.advance(f, g, size);
+    }
+    let at = stops.left + pt(pap.first);
+    let x = match label.align {
+        LevelAlign::Start => at,
+        LevelAlign::Center => at - width / 2.0,
+        LevelAlign::End => at - width,
+    };
+    let end = x + width;
+    let start = match label.suffix {
+        LevelSuffix::Tab => label
+            .tab
+            .map(pt)
+            .filter(|&t| t > end + 0.01)
+            .unwrap_or_else(|| next_tab(end, stops).0),
+        LevelSuffix::Space => {
+            let (f, g) = fonts.glyph(face, ' ');
+            end + fonts.advance(f, g, size)
+        }
+        LevelSuffix::Nothing => end,
+    };
+    (LabelLayout { x, glyphs, style }, start)
+}
+
+/// Text flowing round a frame: the line takes the wider side of any frame
+/// beside it, and drops below the frame (moving `y` down) when that side
+/// is under an inch. Gives the line's indent and right edge.
+fn beside_frames(
+    wrap: &[Clear],
+    indent: f32,
+    right_edge: f32,
+    y: &mut f32,
+    last_height: f32,
+) -> (f32, f32) {
+    loop {
+        let (mut ind, mut edge, mut beside) = (indent, right_edge, None::<f32>);
+        for c in wrap {
+            if c.top < *y + last_height && c.bottom > *y && c.right > ind && c.left < edge {
+                if right_edge - c.right >= c.left - indent {
+                    ind = ind.max(c.right);
+                } else {
+                    edge = edge.min(c.left);
+                }
+                beside = Some(beside.map_or(c.bottom, |b: f32| b.min(c.bottom)));
+            }
+        }
+        match beside {
+            Some(bottom) if edge - ind < 72.0 && bottom > *y => *y = bottom,
+            _ => return (ind, edge),
+        }
+    }
+}
+
+/// Places the glyphs of one line's `items` from `indent`, settling its
+/// tabs. Gives where the line's text ends.
+fn place_glyphs(
+    items: &[Item],
+    line: std::ops::Range<usize>,
+    hyphenated: bool,
+    indent: f32,
+    (right_edge, width): (f32, f32),
+    stops: TabStops,
+    glyphs: &mut Vec<Glyph>,
+) -> f32 {
+    let (line_start, end) = (line.start, line.end);
+    let mut x = indent;
+    let mut pending: Option<(usize, f32, TabAlign)> = None;
+    let mut seg_start_x = x;
+    let first_glyph = glyphs.len();
+    // Decimal tabs line up on the first period after them.
+    let is_point = |gk: usize| items[line_start + gk - first_glyph].ch == '.';
+    for (k, item) in items[line_start..end].iter().enumerate() {
+        let mut adv = item.advance;
+        if item.kind == Kind::SoftHyphen {
+            adv = if hyphenated && line_start + k + 1 == end {
+                item.advance
+            } else {
+                0.0
+            };
+        }
+        let mut kind = item.kind;
+        if let Kind::Tab(_) = item.kind {
+            if let Some(p) = pending.take() {
+                finish_tab(glyphs, p, x, seg_start_x, &is_point);
+                x = glyphs.last().map(|g| g.x + g.advance).unwrap_or(x);
+            }
+            let (stop, align, leader) = next_tab(x, stops);
+            kind = Kind::Tab(leader);
+            let stop = stop.min(right_edge.max(width.min(stop)).max(x));
+            adv = (stop - x).max(0.0);
+            if align != TabAlign::Left && align != TabAlign::Bar {
+                pending = Some((glyphs.len(), stop, align));
+                adv = 0.0;
+            }
+            seg_start_x = x + adv;
+        }
+        glyphs.push(Glyph {
+            offset: item.offset,
+            x,
+            advance: adv,
+            id: item.id,
+            face: item.face,
+            kind,
+            style: item.style,
+        });
+        x += adv;
+    }
+    if let Some(p) = pending.take() {
+        finish_tab(glyphs, p, x, seg_start_x, &is_point);
+        x = glyphs.last().map(|g| g.x + g.advance).unwrap_or(x);
+    }
+    x
+}
+
+/// Centers, right-aligns or justifies a line whose text ends at `x`.
+/// Gives how far the whole line moved right.
+fn align_line(line: &mut [Glyph], x: f32, right_edge: f32, align: Align, last_line: bool) -> f32 {
+    // Width without trailing spaces, for alignment.
+    let mut content_end = x;
+    for g in line.iter().rev() {
+        if matches!(g.kind, Kind::Space | Kind::LineBreak | Kind::PageBreak) {
+            content_end = g.x;
+        } else {
+            break;
+        }
+    }
+    let ends_with_break = line.last().is_some_and(|g| g.kind == Kind::LineBreak);
+    let slack = (right_edge - content_end).max(0.0);
+    let has_tab = line.iter().any(|g| matches!(g.kind, Kind::Tab(_)));
+    let shift = match align {
+        Align::Center if !has_tab => slack / 2.0,
+        Align::Right if !has_tab => slack,
+        _ => 0.0,
+    };
+    if align == Align::Justify && !last_line && !ends_with_break && !has_tab {
+        let inner: Vec<usize> = line
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.kind == Kind::Space && g.x < content_end)
+            .map(|(k, _)| k)
+            .collect();
+        if !inner.is_empty() {
+            let extra = slack / inner.len() as f32;
+            let mut add = 0.0;
+            for (k, g) in line.iter_mut().enumerate() {
+                g.x += add;
+                if inner.contains(&k) {
+                    g.advance += extra;
+                    add += extra;
+                }
+            }
+        }
+    }
+    for g in line.iter_mut() {
+        g.x += shift;
+    }
+    shift
+}
+
+/// A line's height, from the tallest thing on it (or the paragraph
+/// mark's, when it has nothing that shows) and the line spacing, and
+/// where its baseline is from its top.
+fn line_height(
+    items: &[Item],
+    styles: &[GlyphStyle],
+    mark: VMetrics,
+    spacing: LineSpacing,
+) -> (f32, f32) {
+    let (mut asc, mut desc, mut gap) = (0.0f32, 0.0f32, 0.0f32);
+    // The same, for the text alone: a line multiple scales this and leaves
+    // a picture on the line at its own height, as Word does.
+    let (mut text_asc, mut text_desc, mut text_gap) = (0.0f32, 0.0f32, 0.0f32);
+    let mut has_object = false;
+    for item in items {
+        if item.kind == Kind::Hidden {
+            continue;
+        }
+        let raise = styles[item.style as usize].raise;
+        let (a, d) = (item.ascent + raise.max(0.0), item.descent - raise.min(0.0));
+        asc = asc.max(a);
+        desc = desc.max(d);
+        gap = gap.max(item.gap);
+        has_object |= item.kind == Kind::Object;
+        if item.kind != Kind::Object {
+            text_asc = text_asc.max(a);
+            text_desc = text_desc.max(d);
+            text_gap = text_gap.max(item.gap);
+        }
+    }
+    if asc == 0.0 && desc == 0.0 {
+        asc = mark.ascent;
+        desc = mark.descent;
+        gap = mark.line_gap;
+    }
+    let natural = asc + desc + gap;
+    let height = match spacing {
+        LineSpacing::Auto => natural,
+        LineSpacing::AtLeast(t) => natural.max(t as f32 / 20.0),
+        LineSpacing::Exactly(t) => t as f32 / 20.0,
+        LineSpacing::Multiple(m) => {
+            let k = m as f32 / 240.0;
+            if text_asc + text_desc + text_gap > 0.0 {
+                natural + (text_asc + text_desc + text_gap) * (k - 1.0)
+            } else if has_object {
+                // Only pictures: nothing to scale.
+                natural
+            } else {
+                // Nothing shows: the paragraph mark's line.
+                natural * k
+            }
+        }
+    };
+    // Extra height from spacing rules goes above the text, as on the Mac.
+    let baseline = (height - desc - gap).max(asc.min(height));
+    (height, baseline)
+}
+
+/// Where a placed line's glyphs start and its text ends (`empty` for a
+/// line with no glyphs, or only a break), and whether it ends in a page
+/// break.
+fn line_extent(line: &[Glyph], empty: f32) -> (f32, f32, bool) {
+    let left = line.first().map_or(empty, |g| g.x);
+    let end_x = line
+        .iter()
+        .rev()
+        .find(|g| !matches!(g.kind, Kind::LineBreak | Kind::PageBreak))
+        .map_or(empty, |g| g.x + g.advance);
+    let hard_break = line.last().is_some_and(|g| g.kind == Kind::PageBreak);
+    (left, end_x, hard_break)
+}
+
+/// The box a bordered or shaded paragraph `height` tall draws.
+fn border_box(pap: &ParaProps, joins: Joins, left: f32, right_edge: f32, height: f32) -> BorderBox {
+    let pt = |t: i32| t as f32 / 20.0;
+    let b = &pap.borders;
+    let (top_line, top, top_color) = if joins.above {
+        let line = b.between;
+        (line.style, border_width(line.style), line.color)
+    } else {
+        (b.top.style, border_width(b.top.style), b.top.color)
+    };
+    let (bottom_line, bottom) = if joins.below {
+        (BorderStyle::None, height)
+    } else {
+        (b.bottom.style, height - border_width(b.bottom.style))
+    };
+    BorderBox {
+        left: left.min(left + pt(pap.first)) - pt(b.left.space),
+        right: right_edge + pt(b.right.space),
+        top,
+        bottom,
+        top_line,
+        bottom_line,
+        left_line: b.left.style,
+        right_line: b.right.style,
+        colors: [top_color, b.bottom.color, b.left.color, b.right.color],
+        shading_color: pap.shading_color,
+        shadow: b.shadow,
+    }
+}
+
+/// How a run looks with its tracked change shown. Inserted text and text
+/// whose format changed keep their own look; the drawing shades them in
+/// their author's color (`change_shade`), so they are not mistaken for
+/// links. Deleted text is struck through in its author's color. With
+/// changes hidden the run loses its change, so nothing is shaded.
 pub fn shown(chp: CharProps, show_changes: bool) -> CharProps {
+    let mut c = chp;
+    if !show_changes {
+        c.rev = 0;
+        return c;
+    }
     let Some(r) = quill_core::revision::get(chp.rev) else {
         return chp;
     };
-    if !show_changes {
-        return chp;
-    }
-    let by = r
-        .deleted
-        .as_ref()
-        .or(r.inserted.as_ref())
-        .or(r.formatted.as_ref().map(|f| &f.0));
-    let mut c = chp;
-    if let Some(by) = by {
+    if let Some(by) = &r.deleted {
         c.color = quill_core::revision::author_color(&by.author);
-    }
-    if r.inserted.is_some() {
-        c.underline = Underline::Single;
-    } else if r.formatted.is_some() && r.deleted.is_none() {
-        c.underline = Underline::Double;
-    }
-    if r.deleted.is_some() {
         c.strike = true;
     }
     c
+}
+
+/// The background behind text with tracked change `rev`: its author's
+/// color mixed into white, lighter for a change of format only, and
+/// stronger for the change selected in Review (`strong`).
+pub fn change_shade(rev: u32, strong: bool) -> Option<u32> {
+    let r = quill_core::revision::get(rev)?;
+    let boost = if strong { 0.14 } else { 0.0 };
+    let (by, strength) = match (&r.inserted, &r.deleted, &r.formatted) {
+        (_, Some(by), _) | (Some(by), None, _) => (by, 0.18 + boost),
+        (None, None, Some((by, _))) => (by, 0.10 + boost),
+        (None, None, None) => return None,
+    };
+    let color = quill_core::revision::author_color(&by.author).0;
+    let mix = |shift: u32| {
+        let channel = ((color >> shift) & 0xFF) as f32;
+        ((255.0 - (255.0 - channel) * strength).round() as u32) << shift
+    };
+    Some(mix(16) | mix(8) | mix(0))
 }
 
 /// Mark the lines that hold a tracked change, the paragraph mark's
@@ -675,9 +863,7 @@ fn break_line(
     i: usize,
     indent: f32,
     (right, column): (f32, f32),
-    tabs: &[TabStop],
-    default_tab: f32,
-    left: f32,
+    stops: TabStops,
 ) -> (usize, bool) {
     let mut x = indent;
     let mut last_break: Option<(usize, bool)> = None;
@@ -717,7 +903,7 @@ fn break_line(
                 if let Some(p) = pending.take() {
                     x = end_of(p);
                 }
-                let (stop, align, _) = next_tab(x, tabs, default_tab, left);
+                let (stop, align, _) = next_tab(x, stops);
                 match align {
                     TabAlign::Right | TabAlign::Center | TabAlign::Decimal => {
                         pending = Some((stop, align, x, 0.0));
@@ -763,9 +949,25 @@ fn break_line(
     (items.len(), false)
 }
 
+/// A paragraph's tab stops: its own `stops`, then default stops every
+/// `default` points, with its left indent `left` also acting as a stop.
+#[derive(Clone, Copy)]
+struct TabStops<'a> {
+    stops: &'a [TabStop],
+    default: f32,
+    left: f32,
+}
+
 /// Next tab stop after `x`: a custom stop if one is further right, else the
 /// next default stop. A hanging indent's left indent also acts as a stop.
-fn next_tab(x: f32, tabs: &[TabStop], default_tab: f32, left: f32) -> (f32, TabAlign, TabLeader) {
+fn next_tab(
+    x: f32,
+    TabStops {
+        stops: tabs,
+        default: default_tab,
+        left,
+    }: TabStops,
+) -> (f32, TabAlign, TabLeader) {
     let eps = 0.01;
     let custom = tabs.iter().find(|t| t.pos as f32 / 20.0 > x + eps);
     let mut best = custom.map(|t| (t.pos as f32 / 20.0, t.align, t.leader));
@@ -844,6 +1046,7 @@ fn measure(
 ) -> Vec<Item> {
     let mut items = Vec::with_capacity(para.text.len());
     for (start, end, chp) in para.run_bounds() {
+        let deleted = quill_core::revision::is_deleted(chp.rev);
         let mut shown = opts.scripts.shown(shown(*chp, opts.show_changes));
         // Text about an annotation that is gone isn't shaded.
         if shown.comment != 0 && !opts.annotation_labels.contains_key(&shown.comment) {
@@ -855,8 +1058,7 @@ fn measure(
         let face = fonts.resolve(&font_name(chp.font), chp.bold, chp.italic);
         let vm = fonts.vmetrics(face, size);
         let spacing = chp.spacing as f32 / 20.0;
-        let hidden = (chp.hidden && !opts.show_hidden)
-            || (!opts.show_changes && quill_core::revision::is_deleted(chp.rev));
+        let hidden = (chp.hidden && !opts.show_hidden) || (!opts.show_changes && deleted);
         let mut prev: Option<(FaceKey, GlyphId)> = None;
         // Emoji the color font draws as one picture. The first character
         // of each takes the picture and its width, the rest take no room.
@@ -877,44 +1079,8 @@ fn measure(
                 current = starts;
             }
             let inside = current.filter(|_| starts.is_none());
-            let kind = if hidden {
-                Kind::Hidden
-            } else {
-                match c {
-                    ' ' => Kind::Space,
-                    chars::TAB => Kind::Tab(TabLeader::None),
-                    chars::LINE_BREAK => Kind::LineBreak,
-                    chars::PAGE_BREAK => Kind::PageBreak,
-                    chars::OPTIONAL_HYPHEN => Kind::SoftHyphen,
-                    chars::OBJECT => Kind::Object,
-                    chars::FIELD_PAGE
-                    | chars::FIELD_DATE
-                    | chars::FIELD_TIME
-                    | chars::FOOTNOTE
-                    | chars::ANNOTATION => Kind::Field,
-                    _ => Kind::Text,
-                }
-            };
-            // What actually gets drawn: caps styles change the letter, small
-            // caps also shrink it.
-            let (shown, glyph_size) = if chp.all_caps || (chp.small_caps && c.is_lowercase()) {
-                let up = c.to_uppercase().next().unwrap_or(c);
-                let sz = if chp.small_caps && !chp.all_caps && c.is_lowercase() {
-                    size * 0.8
-                } else {
-                    size
-                };
-                (up, sz)
-            } else {
-                (c, size)
-            };
-            let shown = match kind {
-                Kind::SoftHyphen => '-',
-                Kind::Tab(_) | Kind::LineBreak | Kind::PageBreak => ' ',
-                _ if c == chars::NONBREAKING_SPACE => ' ',
-                _ if c == chars::NONBREAKING_HYPHEN => '-',
-                _ => shown,
-            };
+            let kind = kind_of(c, hidden);
+            let (shown, glyph_size) = drawn_char(c, kind, chp, size);
             let (gface, id) = match current {
                 Some(s) => (s.face, s.glyph),
                 None => fonts.glyph(face, shown),
@@ -951,89 +1117,16 @@ fn measure(
             }
             let mut break_after = false;
             if kind == Kind::Field {
-                let value = match c {
-                    chars::FIELD_PAGE => opts.page_format.text(opts.page_number),
-                    chars::FIELD_DATE => opts.date.clone(),
-                    chars::FOOTNOTE => opts
-                        .note_labels
-                        .get(&chp.object)
-                        .cloned()
-                        .unwrap_or_else(|| "?".into()),
-                    chars::ANNOTATION => opts
-                        .annotation_labels
-                        .get(&chp.object)
-                        .cloned()
-                        .unwrap_or_default(),
-                    _ => opts.time.clone(),
+                let look = FieldLook {
+                    face,
+                    glyph_size,
+                    spacing,
                 };
-                // An annotation mark is the original's balloon with the initials
-                // inside, in a small size. In the comments pane (a tab in
-                // its label) the mark is only the line saying who wrote the
-                // comment and when: the pane draws the icon itself, outside
-                // the text, so it can never be selected or copied.
-                let balloon = c == chars::ANNOTATION;
-                let card = balloon && value.contains('\t');
-                let size = if card {
-                    COMMENT_CAPTION_TEXT * opts.comment_scale
-                } else if balloon {
-                    ANNOTATION_TEXT
-                } else {
-                    glyph_size
-                };
-                let mut x = if balloon && !card { 7.0 } else { 0.0 };
-                let mut glyphs = Vec::new();
-                // In the annotations pane the initials are followed, after
-                // a tab, by who wrote it and when, beside the balloon.
-                let (inside, caption) = match value.split_once('\t') {
-                    Some((i, c)) if balloon => (i, c),
-                    _ => (value.as_str(), ""),
-                };
-                for vc in inside.chars() {
-                    let (f, g) = fonts.glyph(face, vc);
-                    glyphs.push(FieldGlyph { face: f, id: g, x });
-                    x += fonts.advance(f, g, size) + if balloon { 0.0 } else { spacing };
-                }
-                // The balloon widens to hold the initials and the number.
-                let mut end = if balloon && !card {
-                    ANNOTATION_WIDTH.max(x + 5.0)
-                } else {
-                    ANNOTATION_WIDTH
-                };
-                if card {
-                    end = 0.0;
-                }
-                if card || !caption.is_empty() {
-                    // A comment with nobody's name or date has no heading
-                    // line: its text starts at the top.
-                    break_after = !caption.is_empty() || !card;
-                    x = if card { 0.0 } else { end + 3.0 };
-                    let (ef, eg) = fonts.glyph(face, '…');
-                    let ellipsis_width = fonts.advance(ef, eg, size);
-                    for vc in caption.chars() {
-                        let (f, g) = fonts.glyph(face, vc);
-                        let advance = fonts.advance(f, g, size);
-                        if x + advance + ellipsis_width > opts.width {
-                            glyphs.push(FieldGlyph {
-                                face: ef,
-                                id: eg,
-                                x,
-                            });
-                            x += ellipsis_width;
-                            break;
-                        }
-                        glyphs.push(FieldGlyph { face: f, id: g, x });
-                        x += advance;
-                    }
-                    end = if card && caption.is_empty() {
-                        0.0
-                    } else {
-                        x + 6.0
-                    };
-                }
-                fields.push((offset, glyphs));
-                advance = if balloon { end } else { x };
-                if balloon && !card {
-                    ascent = ascent.max(20.0);
+                let field = field_item(c, chp.object, look, opts, fonts, offset, fields);
+                break_after = field.break_after;
+                advance = field.advance;
+                if let Some(floor) = field.ascent_floor {
+                    ascent = ascent.max(floor);
                 }
             }
             items.push(Item {
@@ -1062,6 +1155,181 @@ fn measure(
         }
     }
     items
+}
+
+/// What kind of item `c` is, in text that is `hidden` or not.
+fn kind_of(c: char, hidden: bool) -> Kind {
+    if hidden {
+        return Kind::Hidden;
+    }
+    match c {
+        ' ' => Kind::Space,
+        chars::TAB => Kind::Tab(TabLeader::None),
+        chars::LINE_BREAK => Kind::LineBreak,
+        chars::PAGE_BREAK => Kind::PageBreak,
+        chars::OPTIONAL_HYPHEN => Kind::SoftHyphen,
+        chars::OBJECT => Kind::Object,
+        chars::FIELD_PAGE
+        | chars::FIELD_DATE
+        | chars::FIELD_TIME
+        | chars::FOOTNOTE
+        | chars::CITATION
+        | chars::ANNOTATION => Kind::Field,
+        _ => Kind::Text,
+    }
+}
+
+/// The character that is drawn for `c` of `kind`, and its size: caps
+/// styles change the letter, small caps also shrink it, and breaks and tabs
+/// are drawn as a space.
+fn drawn_char(c: char, kind: Kind, chp: &CharProps, size: f32) -> (char, f32) {
+    let (shown, glyph_size) = if chp.all_caps || (chp.small_caps && c.is_lowercase()) {
+        let up = c.to_uppercase().next().unwrap_or(c);
+        let sz = if chp.small_caps && !chp.all_caps && c.is_lowercase() {
+            size * 0.8
+        } else {
+            size
+        };
+        (up, sz)
+    } else {
+        (c, size)
+    };
+    let shown = match kind {
+        Kind::SoftHyphen => '-',
+        Kind::Tab(_) | Kind::LineBreak | Kind::PageBreak => ' ',
+        _ if c == chars::NONBREAKING_SPACE => ' ',
+        _ if c == chars::NONBREAKING_HYPHEN => '-',
+        _ => shown,
+    };
+    (shown, glyph_size)
+}
+
+/// How a field's glyphs are drawn: the face, size and letter spacing of the
+/// text it is in.
+#[derive(Clone, Copy)]
+struct FieldLook {
+    face: FaceKey,
+    glyph_size: f32,
+    spacing: f32,
+}
+
+/// A field laid out as one item.
+struct FieldItem {
+    advance: f32,
+    /// A line breaks after it: the heading line of a comment.
+    break_after: bool,
+    /// The item needs at least this much height above the baseline.
+    ascent_floor: Option<f32>,
+}
+
+/// The glyphs of the value of field `c` (a page number, date, time, note
+/// mark, citation or annotation mark) in text of object `object`, added to
+/// `fields` under the text offset.
+fn field_item(
+    c: char,
+    object: u32,
+    look: FieldLook,
+    opts: &LayoutOptions,
+    fonts: &mut Fonts,
+    offset: u32,
+    fields: &mut Vec<(u32, Vec<FieldGlyph>)>,
+) -> FieldItem {
+    let FieldLook {
+        face,
+        glyph_size,
+        spacing,
+    } = look;
+    let mut break_after = false;
+    let value = match c {
+        chars::FIELD_PAGE => opts.page_format.text(opts.page_number),
+        chars::FIELD_DATE => opts.date.clone(),
+        chars::FOOTNOTE => opts
+            .note_labels
+            .get(&object)
+            .cloned()
+            .unwrap_or_else(|| "?".into()),
+        chars::ANNOTATION => opts
+            .annotation_labels
+            .get(&object)
+            .cloned()
+            .unwrap_or_default(),
+        chars::CITATION => opts
+            .citation_labels
+            .get(&object)
+            .cloned()
+            .unwrap_or_else(|| "(?)".into()),
+        _ => opts.time.clone(),
+    };
+    // An annotation mark is the original's balloon with the initials
+    // inside, in a small size. In the comments pane (a tab in
+    // its label) the mark is only the line saying who wrote the
+    // comment and when: the pane draws the icon itself, outside
+    // the text, so it can never be selected or copied.
+    let balloon = c == chars::ANNOTATION;
+    let card = balloon && value.contains('\t');
+    let size = if card {
+        COMMENT_CAPTION_TEXT * opts.comment_scale
+    } else if balloon {
+        ANNOTATION_TEXT
+    } else {
+        glyph_size
+    };
+    let mut x = if balloon && !card { 7.0 } else { 0.0 };
+    let mut glyphs = Vec::new();
+    // In the annotations pane the initials are followed, after
+    // a tab, by who wrote it and when, beside the balloon.
+    let (inside, caption) = match value.split_once('\t') {
+        Some((i, c)) if balloon => (i, c),
+        _ => (value.as_str(), ""),
+    };
+    for vc in inside.chars() {
+        let (f, g) = fonts.glyph(face, vc);
+        glyphs.push(FieldGlyph { face: f, id: g, x });
+        x += fonts.advance(f, g, size) + if balloon { 0.0 } else { spacing };
+    }
+    // The balloon widens to hold the initials and the number.
+    let mut end = if balloon && !card {
+        ANNOTATION_WIDTH.max(x + 5.0)
+    } else {
+        ANNOTATION_WIDTH
+    };
+    if card {
+        end = 0.0;
+    }
+    if card || !caption.is_empty() {
+        // A comment with nobody's name or date has no heading
+        // line: its text starts at the top.
+        break_after = !caption.is_empty() || !card;
+        x = if card { 0.0 } else { end + 3.0 };
+        let (ef, eg) = fonts.glyph(face, '…');
+        let ellipsis_width = fonts.advance(ef, eg, size);
+        for vc in caption.chars() {
+            let (f, g) = fonts.glyph(face, vc);
+            let advance = fonts.advance(f, g, size);
+            if x + advance + ellipsis_width > opts.width {
+                glyphs.push(FieldGlyph {
+                    face: ef,
+                    id: eg,
+                    x,
+                });
+                x += ellipsis_width;
+                break;
+            }
+            glyphs.push(FieldGlyph { face: f, id: g, x });
+            x += advance;
+        }
+        end = if card && caption.is_empty() {
+            0.0
+        } else {
+            x + 6.0
+        };
+    }
+    fields.push((offset, glyphs));
+    FieldItem {
+        advance: if balloon { end } else { x },
+        break_after,
+        ascent_floor: (balloon && !card).then_some(20.0),
+    }
 }
 
 /// Underlines, strike-throughs and tab leaders for every line.
@@ -1265,6 +1533,89 @@ impl ParaLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item(kind: Kind, ascent: f32, descent: f32) -> Item {
+        Item {
+            offset: 0,
+            id: Default::default(),
+            face: Default::default(),
+            advance: 0.0,
+            kind,
+            style: 0,
+            ascent,
+            descent,
+            gap: 0.0,
+            ch: 'x',
+            break_after: false,
+        }
+    }
+
+    #[test]
+    fn a_line_multiple_scales_the_text_and_not_a_picture() {
+        let styles = [GlyphStyle {
+            size: 12.0,
+            raise: 0.0,
+            chp: CharProps::default(),
+        }];
+        let mark = VMetrics {
+            ascent: 10.0,
+            descent: 2.0,
+            line_gap: 0.0,
+        };
+        let double = LineSpacing::Multiple(480);
+        // Text alone doubles.
+        let text = [item(Kind::Text, 10.0, 2.0)];
+        assert_eq!(line_height(&text, &styles, mark, double).0, 24.0);
+        // A picture 100 high with text beside it: the picture is not doubled.
+        let both = [item(Kind::Text, 10.0, 2.0), item(Kind::Object, 100.0, 2.0)];
+        assert_eq!(line_height(&both, &styles, mark, double).0, 114.0);
+        // A picture alone keeps its height.
+        let pic = [item(Kind::Object, 100.0, 2.0)];
+        assert_eq!(line_height(&pic, &styles, mark, double).0, 102.0);
+        // An empty line is the paragraph mark's, doubled.
+        assert_eq!(line_height(&[], &styles, mark, double).0, 24.0);
+    }
+
+    #[test]
+    fn tracked_text_keeps_its_look_and_is_shaded_in_its_authors_color() {
+        use quill_core::revision::{Revision, Stamp, author_color, intern};
+        let by = Stamp {
+            author: "Ada".into(),
+            date: String::new(),
+        };
+        let inserted = intern(Revision {
+            inserted: Some(by.clone()),
+            ..Default::default()
+        });
+        let deleted = intern(Revision {
+            deleted: Some(by),
+            ..Default::default()
+        });
+        let chp = CharProps {
+            rev: inserted,
+            ..Default::default()
+        };
+        // Inserted text is not drawn as a link: no new color, no underline.
+        let look = shown(chp, true);
+        assert_eq!((look.color, look.underline), (chp.color, chp.underline));
+        let shade = change_shade(inserted, false).unwrap();
+        assert_ne!(shade, author_color("Ada").0);
+        assert!(
+            (0..3).all(|k| (shade >> (8 * k)) & 0xFF >= 0xD0),
+            "{shade:06X}"
+        );
+        // Deleted text is struck through in the author's color.
+        let gone = shown(
+            CharProps {
+                rev: deleted,
+                ..chp
+            },
+            true,
+        );
+        assert!(gone.strike && gone.color == author_color("Ada"));
+        // With changes hidden nothing is shaded.
+        assert_eq!(shown(chp, false).rev, 0);
+    }
 
     #[test]
     fn a_paragraph_can_have_more_looks_than_a_u16_counts() {

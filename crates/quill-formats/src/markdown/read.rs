@@ -47,6 +47,8 @@ enum Block {
     List {
         ordered: bool,
         start: i32,
+        /// What follows a number: '.' or ')'.
+        delim: char,
         items: Vec<Vec<Block>>,
     },
     Rule,
@@ -480,6 +482,7 @@ fn blocks(lines: &[String], depth: usize) -> Vec<Block> {
             out.push(Block::List {
                 ordered,
                 start,
+                delim: ch,
                 items,
             });
             i = j;
@@ -988,6 +991,9 @@ pub(super) struct Reader {
     trust_outside: bool,
     /// Picture bytes taken so far, against `MAX_PICTURE_DATA_BYTES`.
     picture_bytes: u64,
+    /// The list the outermost list being read became, on a definition of
+    /// its own, and which of its levels the lists inside it have set.
+    list: Option<(u32, u32, [bool; quill_core::numbering::LEVELS])>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1030,6 +1036,7 @@ impl Reader {
             in_link: 0,
             trust_outside: false,
             picture_bytes: 0,
+            list: None,
         }
     }
 
@@ -1076,90 +1083,38 @@ impl Reader {
     }
 
     fn tokens(&mut self, s: &str, depth: usize) -> Vec<Tok> {
-        let mut toks: Vec<Tok> = Vec::new();
-        let mut text = String::new();
+        let mut sc = Scan::default();
         let mut i = 0;
         let last_close_bracket = s.as_bytes().iter().rposition(|&b| b == b']');
         let last_close_paren = s.as_bytes().iter().rposition(|&b| b == b')');
         let mut brackets = Brackets::new(s);
-        macro_rules! flush {
-            () => {
-                if !text.is_empty() {
-                    toks.push(Tok::Seg(Seg::plain(std::mem::take(&mut text))));
-                }
-            };
-        }
         while i < s.len() {
             let c = s[i..].chars().next().unwrap_or(' ');
             let rest = &s[i..];
-            match c {
-                '\\' => match rest[1..].chars().next() {
-                    Some('\n') => {
-                        flush!();
-                        toks.push(Tok::Seg(Seg::plain(chars::LINE_BREAK.to_string())));
-                        i += 2;
-                    }
-                    Some(n) if n.is_ascii_punctuation() => {
-                        text.push(n);
-                        i += 1 + n.len_utf8();
-                    }
-                    _ => {
-                        text.push('\\');
-                        i += 1;
-                    }
-                },
-                '`' => {
-                    let run = rest.bytes().take_while(|&b| b == b'`').count();
-                    match code_end(s, i + run, run) {
-                        Some(end) => {
-                            flush!();
-                            let inner = s[i + run..end - run].replace('\n', " ");
-                            let pad = inner.len() > 2
-                                && inner.starts_with(' ')
-                                && inner.ends_with(' ')
-                                && !inner.trim().is_empty();
-                            let inner = if pad {
-                                &inner[1..inner.len() - 1]
-                            } else {
-                                &inner
-                            };
-                            toks.push(Tok::Seg(Seg {
-                                text: inner.to_string(),
-                                f: Flags {
-                                    code: true,
-                                    ..Flags::default()
-                                },
-                                object: 0,
-                            }));
-                            i = end;
-                        }
-                        None => {
-                            text.push_str(&rest[..run]);
-                            i += run;
-                        }
-                    }
-                }
+            i = match c {
+                '\\' => backslash(s, i, &mut sc),
+                '`' => code_span(s, i, &mut sc),
                 '&' => match entity(rest) {
                     Some((e, len)) => {
-                        text.push(e);
-                        i += len;
+                        sc.text.push(e);
+                        i + len
                     }
                     None => {
-                        text.push('&');
-                        i += 1;
+                        sc.text.push('&');
+                        i + 1
                     }
                 },
                 '\n' => {
-                    let hard = text.ends_with("  ");
-                    let kept = text.trim_end_matches(' ').len();
-                    text.truncate(kept);
-                    flush!();
-                    toks.push(Tok::Seg(Seg::plain(if hard {
+                    let hard = sc.text.ends_with("  ");
+                    let kept = sc.text.trim_end_matches(' ').len();
+                    sc.text.truncate(kept);
+                    sc.flush();
+                    sc.toks.push(Tok::Seg(Seg::plain(if hard {
                         chars::LINE_BREAK.to_string()
                     } else {
                         " ".to_string()
                     })));
-                    i += 1;
+                    i + 1
                 }
                 '!' | '[' => {
                     let image = c == '!';
@@ -1170,134 +1125,107 @@ impl Reader {
                         && let Some((segs, end)) =
                             self.link(s, open, image, depth, last_close_paren, &mut brackets)
                     {
-                        flush!();
-                        toks.extend(segs.into_iter().map(Tok::Seg));
-                        i = end;
+                        sc.flush();
+                        sc.toks.extend(segs.into_iter().map(Tok::Seg));
+                        end
                     } else {
-                        text.push(c);
-                        i += 1;
+                        sc.text.push(c);
+                        i + 1
                     }
                 }
-                '<' => {
-                    // A link or tag in angle brackets holds no line end
-                    // and no second `<`, so the search stops at either.
-                    let close = rest[1..]
-                        .find(['>', '<', '\n'])
-                        .map(|e| e + 1)
-                        .filter(|&e| rest.as_bytes()[e] == b'>');
-                    let inner = close.map(|e| &rest[1..e]);
-                    match (close, inner) {
-                        (Some(end), Some(inner)) => {
-                            let is_url = inner.split_once(':').is_some_and(|(scheme, _)| {
-                                (2..=32).contains(&scheme.len())
-                                    && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                                    && scheme
-                                        .bytes()
-                                        .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-                            }) && !inner.contains([' ', '<']);
-                            let is_mail =
-                                !is_url && inner.contains('@') && !inner.contains([' ', '<', ':']);
-                            if is_url || is_mail {
-                                flush!();
-                                let url = if is_mail {
-                                    format!("mailto:{inner}")
-                                } else {
-                                    inner.to_string()
-                                };
-                                toks.push(Tok::Seg(Seg {
-                                    text: inner.to_string(),
-                                    f: Flags {
-                                        link: link_id(&url),
-                                        ..Flags::default()
-                                    },
-                                    object: 0,
-                                }));
-                                i += end + 1;
-                            } else if let Some((tag, open)) = known_tag(inner) {
-                                flush!();
-                                toks.push(match tag {
-                                    Some(tag) => Tok::Tag {
-                                        tag,
-                                        open,
-                                        raw: rest[..=end].to_string(),
-                                    },
-                                    None => Tok::Seg(Seg::plain(chars::LINE_BREAK.to_string())),
-                                });
-                                i += end + 1;
-                            } else {
-                                if inner.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
-                                {
-                                    self.report.note(notes::MARKDOWN_HTML);
-                                }
-                                text.push('<');
-                                i += 1;
-                            }
-                        }
-                        _ => {
-                            text.push('<');
-                            i += 1;
-                        }
-                    }
-                }
-                '*' | '_' | '~' => {
-                    let run = rest.chars().take_while(|&x| x == c).count();
-                    if c == '~' && run != 2 {
-                        text.push_str(&rest[..run]);
-                        i += run;
-                        continue;
-                    }
-                    let prev = s[..i].chars().next_back().unwrap_or(' ');
-                    let next = s[i + run..].chars().next().unwrap_or(' ');
-                    let left = !next.is_whitespace()
-                        && (!is_punct(next) || prev.is_whitespace() || is_punct(prev));
-                    let right = !prev.is_whitespace()
-                        && (!is_punct(prev) || next.is_whitespace() || is_punct(next));
-                    let (open, close) = if c == '_' {
-                        (
-                            left && (!right || is_punct(prev)),
-                            right && (!left || is_punct(next)),
-                        )
-                    } else {
-                        (left, right)
-                    };
-                    flush!();
-                    toks.push(Tok::Delim {
-                        ch: c,
-                        n: run,
-                        open,
-                        close,
-                    });
-                    i += run;
-                }
-                c => {
-                    // A bare web address is a link, as on GitHub.
-                    if (c == 'h' || c == 'H' || c == 'w' || c == 'W')
-                        && self.in_link == 0
-                        && s[..i]
-                            .chars()
-                            .next_back()
-                            .is_none_or(|p| !p.is_alphanumeric() && p != '/' && p != '.')
-                        && let Some((taken, shown, url)) = bare_address(rest)
-                    {
-                        flush!();
-                        i += taken;
-                        toks.push(Tok::Seg(Seg {
-                            text: shown,
-                            f: Flags {
-                                link: link_id(&url),
-                                ..Flags::default()
-                            },
-                            object: 0,
-                        }));
-                        continue;
-                    }
-                    text.push(c);
-                    i += c.len_utf8();
-                }
-            }
+                '<' => self.angle_brackets(rest, i, &mut sc),
+                '*' | '_' | '~' => delimiter(s, i, c, &mut sc),
+                c => self.plain_char(s, i, c, &mut sc),
+            };
         }
-        flush!();
-        toks
+        sc.flush();
+        sc.toks
+    }
+
+    /// Text starting with `<` at `i`: a link or mail address in angle
+    /// brackets, an HTML tag Quill knows, or just a `<`. Returns where
+    /// scanning goes on.
+    fn angle_brackets(&mut self, rest: &str, i: usize, sc: &mut Scan) -> usize {
+        // A link or tag in angle brackets holds no line end
+        // and no second `<`, so the search stops at either.
+        let close = rest[1..]
+            .find(['>', '<', '\n'])
+            .map(|e| e + 1)
+            .filter(|&e| rest.as_bytes()[e] == b'>');
+        let inner = close.map(|e| &rest[1..e]);
+        let (Some(end), Some(inner)) = (close, inner) else {
+            sc.text.push('<');
+            return i + 1;
+        };
+        let is_url = inner.split_once(':').is_some_and(|(scheme, _)| {
+            (2..=32).contains(&scheme.len())
+                && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+        }) && !inner.contains([' ', '<']);
+        let is_mail = !is_url && inner.contains('@') && !inner.contains([' ', '<', ':']);
+        if is_url || is_mail {
+            sc.flush();
+            let url = if is_mail {
+                format!("mailto:{inner}")
+            } else {
+                inner.to_string()
+            };
+            sc.toks.push(Tok::Seg(Seg {
+                text: inner.to_string(),
+                f: Flags {
+                    link: link_id(&url),
+                    ..Flags::default()
+                },
+                object: 0,
+            }));
+            i + end + 1
+        } else if let Some((tag, open)) = known_tag(inner) {
+            sc.flush();
+            sc.toks.push(match tag {
+                Some(tag) => Tok::Tag {
+                    tag,
+                    open,
+                    raw: rest[..=end].to_string(),
+                },
+                None => Tok::Seg(Seg::plain(chars::LINE_BREAK.to_string())),
+            });
+            i + end + 1
+        } else {
+            if inner.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
+                self.report.note(notes::MARKDOWN_HTML);
+            }
+            sc.text.push('<');
+            i + 1
+        }
+    }
+
+    /// Any other character at `i`: a bare web address is a link, as on
+    /// GitHub, and anything else is text. Returns where scanning goes on.
+    fn plain_char(&self, s: &str, i: usize, c: char, sc: &mut Scan) -> usize {
+        let rest = &s[i..];
+        if (c == 'h' || c == 'H' || c == 'w' || c == 'W')
+            && self.in_link == 0
+            && s[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|p| !p.is_alphanumeric() && p != '/' && p != '.')
+            && let Some((taken, shown, url)) = bare_address(rest)
+        {
+            sc.flush();
+            sc.toks.push(Tok::Seg(Seg {
+                text: shown,
+                f: Flags {
+                    link: link_id(&url),
+                    ..Flags::default()
+                },
+                object: 0,
+            }));
+            return i + taken;
+        }
+        sc.text.push(c);
+        i + c.len_utf8()
     }
 
     /// A link or picture whose `[` is at `open`: its segments and the byte
@@ -1578,11 +1506,14 @@ impl Reader {
                 Block::List {
                     ordered,
                     start,
+                    delim,
                     items,
                 } => {
+                    let depth = cx.list as usize;
+                    self.list_level(depth, *ordered, *start, *delim);
                     for (n, item) in items.iter().enumerate() {
                         let label = if *ordered {
-                            format!("{}.", start.saturating_add(n as i32))
+                            format!("{}{delim}", start.saturating_add(n as i32))
                         } else {
                             ['\u{2022}', '\u{25E6}', '\u{25AA}'][cx.list as usize % 3].to_string()
                         };
@@ -1590,8 +1521,17 @@ impl Reader {
                             list: cx.list.saturating_add(1),
                             ..cx
                         };
+                        let r = self
+                            .list
+                            .map(|(list, _, _)| quill_core::numbering::ListRef {
+                                list,
+                                level: depth.min(quill_core::numbering::LEVELS - 1) as u8,
+                            });
                         // The bullet paragraph hangs from the outer level.
-                        self.emit_item(item, cx, inner, label, out);
+                        self.emit_item(item, cx, inner, label, r, out);
+                    }
+                    if depth == 0 {
+                        self.list = None;
                     }
                 }
                 Block::Rule => {
@@ -1615,26 +1555,96 @@ impl Reader {
         }
     }
 
-    /// A list item: its first paragraph starts with `label` and hangs from
-    /// `outer`; everything else in it sits at `inner`.
+    /// Set level `depth` of the list being read, numbered from `start`
+    /// with `delim` after the number or bulleted, the first time a list
+    /// that deep comes; a later one that starts elsewhere starts the
+    /// level again. An outermost one starts a list of its own.
+    fn list_level(&mut self, depth: usize, ordered: bool, start: i32, delim: char) {
+        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
+        use quill_core::numbering::{LEVELS, ListDefinition, ListLevel};
+        let numbering = &mut self.doc.styles.numbering;
+        if depth == 0 {
+            self.list = None;
+            if numbering.definitions.len() < MAX_LIST_DEFINITIONS
+                && numbering.lists.len() < MAX_LISTS
+            {
+                let mut def = ListDefinition::standard(!ordered);
+                // Markdown's lists step in by its own indent.
+                for (k, l) in def.levels.iter_mut().enumerate() {
+                    l.left = LIST_INDENT * (k as i32 + 1);
+                    l.hanging = LIST_INDENT;
+                }
+                numbering.definitions.push(def);
+                let def = numbering.definitions.len() as u32 - 1;
+                self.list = Some((numbering.add_list(def), def, [false; LEVELS]));
+            }
+        }
+        let Some((list, def, set)) = &mut self.list else {
+            return;
+        };
+        if depth >= LEVELS {
+            return;
+        }
+        if !set[depth] {
+            set[depth] = true;
+            let level = &mut numbering.definitions[*def as usize].levels[depth];
+            let (left, hanging) = (level.left, level.hanging);
+            *level = if ordered {
+                ListLevel {
+                    format: "decimal".into(),
+                    text: format!("%{}{delim}", depth + 1),
+                    start: start.max(0),
+                    align: quill_core::numbering::LevelAlign::Start,
+                    ..ListLevel::numbered(depth)
+                }
+            } else {
+                ListLevel::bulleted(depth)
+            };
+            (level.left, level.hanging) = (left, hanging);
+        } else if ordered
+            && numbering
+                .levels(*list)
+                .is_some_and(|l| l[depth].start != start)
+            && numbering.lists.len() < MAX_LISTS
+        {
+            *list = numbering
+                .restart(*list, depth as u8, start.max(0))
+                .unwrap_or(*list);
+        }
+    }
+
+    /// A list item: its first paragraph is in list `r` (or, past Quill's
+    /// limits, starts with `label`) and hangs from `outer`; everything else
+    /// in it sits at `inner`.
     fn emit_item(
         &mut self,
         item: &[Block],
         outer: Ctx,
         inner: Ctx,
         label: String,
+        r: Option<quill_core::numbering::ListRef>,
         out: &mut Vec<Paragraph>,
     ) {
         let normal = self.doc.styles.get(0).chp;
+        let mut pap = self.pap(outer, true);
+        let label = match r {
+            Some(r) => {
+                pap.list = Some(r);
+                if let Some(id) = self.doc.styles.find("List Paragraph") {
+                    pap.style = id;
+                }
+                None
+            }
+            None => Some(label),
+        };
         match item.first() {
             Some(Block::Para(text)) => {
-                let pap = self.pap(outer, true);
-                out.push(self.text_paragraph(text, pap, normal, Some(label)));
+                out.push(self.text_paragraph(text, pap, normal, label));
                 self.emit(&item[1..], inner, out);
             }
             _ => {
-                let pap = self.pap(outer, true);
-                out.push(Paragraph::with_text(&format!("{label}\t"), normal, pap));
+                let text = label.map(|l| format!("{l}\t")).unwrap_or_default();
+                out.push(Paragraph::with_text(&text, normal, pap));
                 self.emit(item, inner, out);
             }
         }
@@ -1880,6 +1890,109 @@ pub fn read_trusting(
     r.doc.main.paras = paras;
     r.doc.forget_history();
     (r.doc, r.report)
+}
+
+/// What `tokens` has found so far: the tokens, and the plain text since the
+/// last one.
+#[derive(Default)]
+struct Scan {
+    toks: Vec<Tok>,
+    text: String,
+}
+
+impl Scan {
+    /// Ends the plain text so far as a token.
+    fn flush(&mut self) {
+        if !self.text.is_empty() {
+            self.toks
+                .push(Tok::Seg(Seg::plain(std::mem::take(&mut self.text))));
+        }
+    }
+}
+
+/// A backslash at `i`: a line break before a line end, an escaped
+/// punctuation mark, or a backslash. Returns where scanning goes on.
+fn backslash(s: &str, i: usize, sc: &mut Scan) -> usize {
+    match s[i + 1..].chars().next() {
+        Some('\n') => {
+            sc.flush();
+            sc.toks
+                .push(Tok::Seg(Seg::plain(chars::LINE_BREAK.to_string())));
+            i + 2
+        }
+        Some(n) if n.is_ascii_punctuation() => {
+            sc.text.push(n);
+            i + 1 + n.len_utf8()
+        }
+        _ => {
+            sc.text.push('\\');
+            i + 1
+        }
+    }
+}
+
+/// A run of backticks at `i`: a code span if one closes it, else the
+/// backticks as text. Returns where scanning goes on.
+fn code_span(s: &str, i: usize, sc: &mut Scan) -> usize {
+    let rest = &s[i..];
+    let run = rest.bytes().take_while(|&b| b == b'`').count();
+    let Some(end) = code_end(s, i + run, run) else {
+        sc.text.push_str(&rest[..run]);
+        return i + run;
+    };
+    sc.flush();
+    let inner = s[i + run..end - run].replace('\n', " ");
+    let pad = inner.len() > 2
+        && inner.starts_with(' ')
+        && inner.ends_with(' ')
+        && !inner.trim().is_empty();
+    let inner = if pad {
+        &inner[1..inner.len() - 1]
+    } else {
+        &inner
+    };
+    sc.toks.push(Tok::Seg(Seg {
+        text: inner.to_string(),
+        f: Flags {
+            code: true,
+            ..Flags::default()
+        },
+        object: 0,
+    }));
+    end
+}
+
+/// A run of `*`, `_` or `~` at `i`: an emphasis delimiter, with whether it
+/// can open and close, unless it is a `~` run that is not strikethrough.
+/// Returns where scanning goes on.
+fn delimiter(s: &str, i: usize, c: char, sc: &mut Scan) -> usize {
+    let rest = &s[i..];
+    let run = rest.chars().take_while(|&x| x == c).count();
+    if c == '~' && run != 2 {
+        sc.text.push_str(&rest[..run]);
+        return i + run;
+    }
+    let prev = s[..i].chars().next_back().unwrap_or(' ');
+    let next = s[i + run..].chars().next().unwrap_or(' ');
+    let left = !next.is_whitespace() && (!is_punct(next) || prev.is_whitespace() || is_punct(prev));
+    let right =
+        !prev.is_whitespace() && (!is_punct(prev) || next.is_whitespace() || is_punct(next));
+    let (open, close) = if c == '_' {
+        (
+            left && (!right || is_punct(prev)),
+            right && (!left || is_punct(next)),
+        )
+    } else {
+        (left, right)
+    };
+    sc.flush();
+    sc.toks.push(Tok::Delim {
+        ch: c,
+        n: run,
+        open,
+        close,
+    });
+    i + run
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 const MIME: &str = "application/vnd.oasis.opendocument.text";
-const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:quill="urn:quill:character-styles:1" office:version="1.3""#;
+const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" xmlns:quill="urn:quill:character-styles:1" office:version="1.3" xmlns:qref="urn:quill:citations:1""#;
 
 /// Whether `bytes` are an OpenDocument Text package (or its template).
 pub fn is_odt(bytes: &[u8]) -> bool {
@@ -200,9 +200,106 @@ struct Writer<'a> {
     serial: usize,
     labels: HashMap<u32, String>,
     notes: HashMap<u32, std::ops::Range<usize>>,
+    /// Each annotation's paragraphs in the annotations story.
+    comments: HashMap<u32, std::ops::Range<usize>>,
+    /// The annotations whose office:annotation has been written at the
+    /// start of the text they are about; their mark ends that text.
+    opened: BTreeSet<u32>,
+    /// Lists: each list's style name, the xml:id of the last text:list
+    /// written on each style (a later one continues it, as Quill's lists
+    /// on one definition count on from each other), and the levels each
+    /// list starts again where it is first used.
+    list_styles: HashMap<u32, String>,
+    last_list: HashMap<String, String>,
+    pending_starts: HashMap<u32, Vec<(u8, i32)>>,
+    /// What each citation shows, by id.
+    citations: HashMap<u32, String>,
+}
+
+/// The text:list elements open around the paragraphs being written: the
+/// list, how many levels deep, and whether the innermost has an open
+/// text:list-item.
+struct OpenList {
+    list: u32,
+    depth: usize,
+    item: bool,
 }
 
 impl Writer<'_> {
+    /// Close every open text:list-item and text:list.
+    fn close_list(open: &mut Option<OpenList>, out: &mut String) {
+        if let Some(o) = open.take() {
+            for d in 0..o.depth {
+                if o.item || d > 0 {
+                    out.push_str("</text:list-item>");
+                }
+                out.push_str("</text:list>");
+            }
+        }
+    }
+
+    /// Open (or close) text:list and text:list-item elements so the next
+    /// paragraph is an item of list `r.list` at level `r.level`.
+    fn enter_list(
+        &mut self,
+        r: quill_core::numbering::ListRef,
+        open: &mut Option<OpenList>,
+        out: &mut String,
+    ) {
+        if open.as_ref().is_some_and(|o| o.list != r.list) {
+            Self::close_list(open, out);
+        }
+        let o = match open {
+            Some(o) => o,
+            None => {
+                let style = self.list_styles[&r.list].clone();
+                let id = self.id("list");
+                let _ = write!(out, r#"<text:list xml:id="{id}" text:style-name="{style}""#);
+                if let Some(before) = self.last_list.insert(style, id) {
+                    let _ = write!(out, r#" text:continue-list="{before}""#);
+                }
+                out.push('>');
+                open.insert(OpenList {
+                    list: r.list,
+                    depth: 1,
+                    item: false,
+                })
+            }
+        };
+        let target = r.level as usize + 1;
+        while o.depth > target {
+            if o.item {
+                out.push_str("</text:list-item>");
+            }
+            out.push_str("</text:list>");
+            o.depth -= 1;
+            o.item = true;
+        }
+        while o.depth < target {
+            if !o.item {
+                out.push_str("<text:list-item>");
+            }
+            out.push_str("<text:list>");
+            o.depth += 1;
+            o.item = false;
+        }
+        if o.item {
+            out.push_str("</text:list-item>");
+        }
+        // A level the list starts again, the first time it is used.
+        let start = self.pending_starts.get_mut(&r.list).and_then(|starts| {
+            let i = starts.iter().position(|s| s.0 == r.level)?;
+            Some(starts.remove(i).1)
+        });
+        match start {
+            Some(n) => {
+                let _ = write!(out, r#"<text:list-item text:start-value="{n}">"#);
+            }
+            None => out.push_str("<text:list-item>"),
+        }
+        o.item = true;
+    }
+
     fn id(&mut self, prefix: &str) -> String {
         self.serial += 1;
         format!("{prefix}{}", self.serial)
@@ -323,6 +420,13 @@ impl Writer<'_> {
                 ),
                 None => (String::new(), ""),
             };
+            // The text an annotation is about starts here: ODF puts the
+            // annotation itself at the start, and its end where Quill's
+            // mark is.
+            let comment = run.chp.comment;
+            if comment != 0 && !in_note && self.opened.insert(comment) {
+                self.annotation(comment, out);
+            }
             let _ = write!(out, r#"<text:span text:style-name="{t}">{a_open}"#);
             let end = start + run.len;
             for c in p.text[start..end].chars() {
@@ -394,14 +498,20 @@ impl Writer<'_> {
                     }
                     chars::FOOTNOTE => {}
                     chars::ANNOTATION => {
-                        if !in_note {
+                        let id = run.chp.object;
+                        if in_note {
+                            // Quill keeps annotations in the main text only.
+                        } else if self.opened.contains(&id) {
                             let _ = write!(
                                 out,
-                                "<office:annotation><text:p>{}</text:p></office:annotation>",
-                                escape(&self.doc.annotation_text(run.chp.object))
+                                r#"<office:annotation-end office:name="{}"/>"#,
+                                annotation_name(id)
                             );
+                        } else {
+                            self.annotation(id, out);
                         }
                     }
+                    chars::CITATION => self.citation(run.chp.object, out),
                     chars::FIELD_PAGE => out.push_str("<text:page-number>1</text:page-number>"),
                     chars::FIELD_DATE => out.push_str("<text:date>[Date]</text:date>"),
                     chars::FIELD_TIME => out.push_str("<text:time>[Time]</text:time>"),
@@ -415,16 +525,165 @@ impl Writer<'_> {
         out.push_str("</text:p>\n");
     }
 
+    /// Annotation `id` as office:annotation (ODF 1.3 Part 3, 14.1): who
+    /// and when, the initials and its paragraphs, named so that its end
+    /// (office:annotation-end) and replies to it can refer to it. A reply and the
+    /// resolved state are LibreOffice's extensions, loext:parent-name and
+    /// loext:resolved, as LibreOffice writes them.
+    fn annotation(&mut self, id: u32, out: &mut String) {
+        let info = self
+            .doc
+            .annotation_info
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            r#"<office:annotation office:name="{}""#,
+            annotation_name(id)
+        );
+        if let Some(parent) = info.parent {
+            let _ = write!(out, r#" loext:parent-name="{}""#, annotation_name(parent));
+        }
+        if info.done {
+            out.push_str(r#" loext:resolved="true""#);
+        }
+        out.push('>');
+        if !info.author.is_empty() {
+            let _ = write!(out, "<dc:creator>{}</dc:creator>", escape(&info.author));
+        }
+        // dc:date is an xsd:dateTime; a bare day, from an older file, goes
+        // in meta:date-string instead.
+        if info.date.contains('T') {
+            let _ = write!(out, "<dc:date>{}</dc:date>", escape(&info.date));
+        } else if !info.date.is_empty() {
+            let _ = write!(
+                out,
+                "<meta:date-string>{}</meta:date-string>",
+                escape(&info.date)
+            );
+        }
+        if !info.initials.is_empty() {
+            let _ = write!(
+                out,
+                "<meta:creator-initials>{}</meta:creator-initials>",
+                escape(&info.initials)
+            );
+        }
+        let range = self.comments.get(&id).cloned().unwrap_or(0..0);
+        let paras = crate::export::annotation_paras(&self.doc.annotations.paras[range]);
+        if paras.is_empty() {
+            out.push_str("<text:p/>");
+        }
+        // The annotation's own mark starts its first paragraph; written
+        // as part of an aside, it is left out.
+        for para in &paras {
+            self.paragraph(para, out, true);
+        }
+        out.push_str("</office:annotation>");
+    }
+
+    /// A citation: a bibliography mark with its source's fields, showing the
+    /// text the citation has. A source nobody can find is only its text.
+    fn citation(&mut self, id: u32, out: &mut String) {
+        let shown = escape(self.citations.get(&id).map_or("(?)", String::as_str));
+        let doc = self.doc;
+        let mut marks = Vec::new();
+        if let Some(c) = doc.citation(id) {
+            for (k, e) in c.entries.iter().enumerate() {
+                let Some(s) = doc.source(&e.tag) else {
+                    continue;
+                };
+                let mut attrs = crate::odt_sources::mark_attributes(s);
+                if k == 0 {
+                    attrs.push_str(&crate::odt_sources::citation_attributes(
+                        e,
+                        doc.props.citation_style,
+                    ));
+                } else {
+                    // Another source of the same citation.
+                    attrs.push_str(r#" qref:cite-part="1""#);
+                }
+                marks.push((k, attrs));
+            }
+        }
+        if marks.first().is_none_or(|m| m.0 != 0) {
+            out.push_str(&shown);
+            return;
+        }
+        for (k, attrs) in marks {
+            let text = if k == 0 { shown.as_str() } else { "" };
+            let _ = write!(
+                out,
+                "<text:bibliography-mark{attrs}>{text}</text:bibliography-mark>"
+            );
+        }
+    }
+
+    /// The main text, with the bibliography as one.
+    fn main_story(&mut self, out: &mut String) {
+        let doc = self.doc;
+        let paras = &doc.main.paras;
+        let bibliography = doc
+            .props
+            .bibliography
+            .as_ref()
+            .and_then(|o| doc.existing_bibliography().map(|r| (o, r)))
+            .filter(|(_, r)| paras[r.clone()].iter().all(|p| !p.pap.in_table));
+        let Some((options, range)) = bibliography else {
+            return self.story(paras, out);
+        };
+        self.story(&paras[..range.start], out);
+        let entry = doc.styles.find("bibliography");
+        let heading = paras[range.start].pap.style != entry.unwrap_or(u16::MAX);
+        let title = escape(&options.title);
+        let _ = write!(
+            out,
+            r#"<text:bibliography text:name="Bibliography1" qref:cited-only="{}"><text:bibliography-source>"#,
+            options.cited_only
+        );
+        if !options.title.is_empty() {
+            let _ = write!(
+                out,
+                "<text:index-title-template>{title}</text:index-title-template>"
+            );
+        }
+        out.push_str("</text:bibliography-source><text:index-body>");
+        for (k, p) in paras[range.clone()].iter().enumerate() {
+            if heading && k == 0 {
+                out.push_str(r#"<text:index-title text:name="Bibliography1_Head">"#);
+                self.paragraph(p, out, false);
+                out.push_str("</text:index-title>");
+            } else {
+                self.paragraph(p, out, false);
+            }
+        }
+        out.push_str("</text:index-body></text:bibliography>");
+        self.story(&paras[range.end..], out);
+    }
+
     fn story(&mut self, paras: &[Paragraph], out: &mut String) {
         self.story_at(paras, 0, out);
     }
 
     /// The paragraphs of a story, or of a cell `level` tables deep.
     fn story_at(&mut self, paras: &[Paragraph], level: u8, out: &mut String) {
+        let mut open = None;
         for block in blocks_at(paras, level) {
             match block {
-                Block::Paragraph(p) => self.paragraph(p, out, false),
+                Block::Paragraph(p) => {
+                    match p
+                        .pap
+                        .list
+                        .filter(|r| self.list_styles.contains_key(&r.list))
+                    {
+                        Some(r) => self.enter_list(r, &mut open, out),
+                        None => Self::close_list(&mut open, out),
+                    }
+                    self.paragraph(p, out, false)
+                }
                 Block::Table(rows) => {
+                    Self::close_list(&mut open, out);
                     let name = self.id("Table");
                     let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(1);
                     let _ = write!(
@@ -471,7 +730,175 @@ impl Writer<'_> {
                 }
             }
         }
+        Self::close_list(&mut open, out);
     }
+
+    /// A text:list-style for each list definition, and one of its own for
+    /// a list that replaces whole levels of its definition. Returns the
+    /// styles to put among the automatic styles.
+    fn list_styles(&mut self) -> String {
+        let numbering = &self.doc.styles.numbering;
+        let mut styles = String::new();
+        let mut written: HashMap<u32, String> = HashMap::new();
+        for (i, list) in numbering.lists.iter().enumerate() {
+            let id = i as u32 + 1;
+            let Some(levels) = numbering.levels(id) else {
+                continue;
+            };
+            let own = list.overrides.iter().any(|o| o.definition.is_some());
+            let name = if own {
+                let name = format!("LI{id}");
+                list_style(&mut styles, &name, &levels, self.doc);
+                name
+            } else {
+                written
+                    .entry(list.definition)
+                    .or_insert_with(|| {
+                        let name = format!("L{}", list.definition + 1);
+                        list_style(&mut styles, &name, &levels, self.doc);
+                        name
+                    })
+                    .clone()
+            };
+            self.list_styles.insert(id, name);
+            let starts: Vec<(u8, i32)> = list
+                .overrides
+                .iter()
+                .filter_map(|o| Some((o.level, o.start?)))
+                .collect();
+            if !starts.is_empty() {
+                self.pending_starts.insert(id, starts);
+            }
+        }
+        styles
+    }
+}
+
+/// A list style's levels as ODF writes them: the number's format, the
+/// numbers of `display-levels` levels joined by dots between a prefix and
+/// a suffix, or a bullet; where it starts; and the indents. A level text
+/// ODF cannot say that way keeps its own level's number between the text
+/// around it.
+fn list_style(
+    out: &mut String,
+    name: &str,
+    levels: &[quill_core::numbering::ListLevel],
+    doc: &Document,
+) {
+    use quill_core::numbering::{LevelAlign, LevelSuffix};
+    let _ = write!(out, r#"<text:list-style style:name="{name}">"#);
+    for (i, l) in levels
+        .iter()
+        .enumerate()
+        .take(quill_core::numbering::LEVELS)
+    {
+        let level = i + 1;
+        let props = format!(
+            r#"<style:list-level-properties text:list-level-position-and-space-mode="label-alignment" fo:text-align="{}"><style:list-level-label-alignment text:label-followed-by="{}"{} fo:text-indent="{}pt" fo:margin-left="{}pt"/></style:list-level-properties>"#,
+            match l.align {
+                LevelAlign::Start => "start",
+                LevelAlign::Center => "center",
+                LevelAlign::End => "end",
+            },
+            match l.suffix {
+                LevelSuffix::Tab => "listtab",
+                LevelSuffix::Space => "space",
+                LevelSuffix::Nothing => "nothing",
+            },
+            match (l.suffix, l.tab) {
+                (LevelSuffix::Tab, Some(t)) =>
+                    format!(r#" text:list-tab-stop-position="{}pt""#, points(t)),
+                (LevelSuffix::Tab, None) =>
+                    format!(r#" text:list-tab-stop-position="{}pt""#, points(l.left)),
+                _ => String::new(),
+            },
+            points(-l.hanging),
+            points(l.left)
+        );
+        let font = if l.chp.mask & 1 != 0 {
+            format!(
+                r#"<style:text-properties fo:font-family="{}"/>"#,
+                escape(doc.font_name(l.chp.props.font))
+            )
+        } else {
+            String::new()
+        };
+        if l.is_bullet() {
+            let bullet = quill_core::numbering::bullet_text(&l.text);
+            let c = bullet.chars().next().unwrap_or('\u{2022}');
+            // A Symbol or Wingdings bullet is written as the Unicode one
+            // it shows as, without the font that drew the old code.
+            let font = if bullet == l.text {
+                font
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                out,
+                r#"<text:list-level-style-bullet text:level="{level}" text:bullet-char="{}">{props}{font}</text:list-level-style-bullet>"#,
+                escape(&c.to_string())
+            );
+            continue;
+        }
+        let (prefix, suffix, shown) = odf_number_text(&l.text, level);
+        let format = match l.format.as_str() {
+            "lowerLetter" => "a",
+            "upperLetter" => "A",
+            "lowerRoman" => "i",
+            "upperRoman" => "I",
+            "none" => "",
+            _ => "1",
+        };
+        let _ = write!(
+            out,
+            r#"<text:list-level-style-number text:level="{level}" style:num-prefix="{}" style:num-suffix="{}" style:num-format="{format}" text:display-levels="{shown}" text:start-value="{}">{props}{font}</text:list-level-style-number>"#,
+            escape(&prefix),
+            escape(&suffix),
+            l.start.max(0)
+        );
+    }
+    out.push_str("</text:list-style>");
+}
+
+/// A level text (`%1.%2.`) as ODF's prefix, suffix and number of levels
+/// shown: the numbers must be the levels down to this one, joined by
+/// dots. Otherwise this level's number alone, with the text around it.
+fn odf_number_text(text: &str, level: usize) -> (String, String, usize) {
+    let mut marks = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'%' && (b'1'..=b'9').contains(&bytes[i + 1]) {
+            marks.push((i, (bytes[i + 1] - b'0') as usize));
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let strip = |s: &str| {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '%' && chars.peek().is_some_and(|d| ('1'..='9').contains(d)) {
+                chars.next();
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let Some(&(last, n)) = marks.last() else {
+        return (text.to_string(), String::new(), 1);
+    };
+    let k = marks.len();
+    let dotted = n == level
+        && marks
+            .iter()
+            .enumerate()
+            .all(|(j, &(_, m))| m + k == level + j + 1)
+        && marks.windows(2).all(|w| &text[w[0].0 + 2..w[1].0] == ".");
+    let (first, shown) = if dotted { (marks[0].0, k) } else { (last, 1) };
+    (strip(&text[..first]), strip(&text[last + 2..]), shown)
 }
 
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
@@ -483,9 +910,21 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
         serial: 0,
         labels: doc.note_labels(None),
         notes: doc.note_ranges(),
+        comments: doc.annotation_ranges(),
+        opened: BTreeSet::new(),
+        list_styles: HashMap::new(),
+        last_list: HashMap::new(),
+        pending_starts: HashMap::new(),
+        citations: if doc.citations.is_empty() {
+            HashMap::new()
+        } else {
+            doc.citation_labels()
+        },
     };
+    let list_styles = writer.list_styles();
+    writer.automatic.push_str(&list_styles);
     let mut body = String::new();
-    writer.story(&doc.main.paras, &mut body);
+    writer.main_story(&mut body);
     let mut fonts = String::new();
     for (id, name) in doc.fonts.iter().enumerate() {
         // CSS-style font-family strings need quoting inside this XML attribute.
@@ -570,6 +1009,11 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     manifest.push_str("</manifest:manifest>");
     zip.add("META-INF/manifest.xml", manifest.as_bytes());
     zip.finish()
+}
+
+/// The office:name an annotation is written under.
+fn annotation_name(id: u32) -> String {
+    format!("__Annotation__{id}")
 }
 
 #[cfg(test)]

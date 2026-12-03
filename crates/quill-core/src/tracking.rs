@@ -32,9 +32,12 @@ pub fn any_changes(paras: &[Paragraph]) -> bool {
 }
 
 impl Document {
-    /// The stamp new changes get, or None when Track Changes is off.
-    pub(crate) fn tracking(&self) -> Option<Stamp> {
-        self.props.track_changes.then(|| {
+    /// The stamp new changes to `story` get, or None when Track Changes is
+    /// off. Annotations are never tracked: they are remarks about the
+    /// text, and Word does not support tracked changes in comments
+    /// ([MS-OI29500], note on ISO/IEC 29500-1 17.13.4.2).
+    pub(crate) fn tracking(&self, story: StoryId) -> Option<Stamp> {
+        (self.props.track_changes && story != StoryId::Annotations).then(|| {
             let mut name = self.author.trim().to_string();
             if name.is_empty() {
                 name = revision::default_author().trim().to_string();
@@ -46,10 +49,10 @@ impl Document {
         })
     }
 
-    /// The revision new text gets: an insertion while tracking, else none.
-    /// Text typed next to a change never inherits it.
-    pub(crate) fn new_text_rev(&self) -> u32 {
-        self.tracking().map_or(0, |by| {
+    /// The revision new text in `story` gets: an insertion while
+    /// tracking, else none. Text typed next to a change never inherits it.
+    pub(crate) fn new_text_rev(&self, story: StoryId) -> u32 {
+        self.tracking(story).map_or(0, |by| {
             revision::intern(Revision {
                 inserted: Some(by),
                 ..Revision::default()

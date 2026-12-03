@@ -1,8 +1,14 @@
 //! The Style Sheets palette in a window: where it sits, its clicks and its
 //! buttons. The list and drawing are in `styles_palette`.
 
-use super::*;
+use super::{Env, WinState};
+use crate::app_menus::Action;
+use crate::canvas::{Canvas, Label, Rect};
+use crate::chrome::BAR;
+use crate::docview::{Clipboard, Effect};
+use crate::format_dialogs::Which;
 use crate::styles_palette::{self as sp, Button, Entry, Hit, Tab};
+use std::time::{Duration, Instant};
 
 impl WinState {
     /// Whether the palette is showing in this window (View > Stylesheets
@@ -386,6 +392,7 @@ impl WinState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docview::DocView;
     use quill_core::character_styles::CharacterFormat;
 
     fn state() -> WinState {

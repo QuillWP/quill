@@ -4,9 +4,15 @@
 //! the page (or column), beneath the text, or gathered at the end of each
 //! section or of the document, under a separator line.
 
-use super::*;
+use super::DocView;
+use super::drawing::{Painter, draw_border_box, paint_paragraph};
+use crate::canvas::{Rect, Surface, color};
 use quill_core::document::FootnotePosition;
 use quill_core::notes::note_ids;
+use quill_core::para::chars;
+use quill_core::props::CharProps;
+use quill_core::{Position, Selection};
+use quill_layout::{Fonts, Joins, LayoutOptions, layout_paragraph_joined, paginate};
 use std::sync::Arc;
 
 /// Space for the separator line above the notes, in points.
@@ -66,9 +72,14 @@ impl DocView {
     /// Work out what each reference shows. Returns true if that changed,
     /// after marking the paragraphs that show them for laying out again.
     pub(super) fn update_note_labels(&mut self) -> bool {
-        let pages = self.bands.clone();
-        let tops: Vec<f32> = self.tops.iter().map(|&t| self.unpad(t)).collect();
-        let layouts = &self.layouts;
+        let pages = self.pagination.bands.clone();
+        let tops: Vec<f32> = self
+            .layout_cache
+            .tops
+            .iter()
+            .map(|&t| self.unpad(t))
+            .collect();
+        let layouts = &self.layout_cache.layouts;
         let refs = self.note_refs();
         let page_of = |id: u32| -> usize {
             let Some(&(_, para, off)) = refs.iter().find(|r| r.0 == id) else {
@@ -109,51 +120,66 @@ impl DocView {
                     }
                 })
                 .collect();
-        if *self.annotation_labels != initials {
-            self.annotation_labels = Arc::new(initials);
+        if *self.story_layout.annotation_labels != initials {
+            self.story_layout.annotation_labels = Arc::new(initials);
             for (i, p) in self.doc.main.paras.iter().enumerate() {
                 if p.text.contains(chars::ANNOTATION)
-                    && let Some(slot) = self.layouts.get_mut(i)
+                    && let Some(slot) = self.layout_cache.layouts.get_mut(i)
                 {
                     *slot = None;
                 }
             }
         }
-        if *self.note_labels == labels {
+        // Citations show text worked out from the sources and the style, so
+        // an edit to either, or to the order of citations, changes them.
+        let cited = self.doc.citation_labels();
+        if *self.citation_labels != cited {
+            self.citation_labels = Arc::new(cited);
+            for (i, p) in self.doc.main.paras.iter().enumerate() {
+                if p.text.contains(chars::CITATION)
+                    && let Some(slot) = self.layout_cache.layouts.get_mut(i)
+                {
+                    *slot = None;
+                }
+            }
+        }
+        if *self.story_layout.note_labels == labels {
             return false;
         }
-        self.note_labels = Arc::new(labels);
+        self.story_layout.note_labels = Arc::new(labels);
         for (i, p) in self.doc.main.paras.iter().enumerate() {
             if p.text.contains(chars::FOOTNOTE)
-                && let Some(slot) = self.layouts.get_mut(i)
+                && let Some(slot) = self.layout_cache.layouts.get_mut(i)
             {
                 *slot = None;
             }
         }
-        self.notes_dirty = true;
+        self.story_layout.notes_dirty = true;
         true
     }
 
     /// Lay out the notes story, each note as wide as the column its
     /// reference is in.
     pub(super) fn layout_notes(&mut self, fonts: &mut Fonts, opts: &LayoutOptions) {
-        if !self.notes_dirty && self.note_layouts.len() == self.doc.notes.paras.len() {
+        if !self.story_layout.notes_dirty
+            && self.story_layout.note_layouts.len() == self.doc.notes.paras.len()
+        {
             return;
         }
-        self.notes_dirty = false;
+        self.story_layout.notes_dirty = false;
         let fonts_table = self.doc.fonts.clone();
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
-        self.note_ranges = self.doc.note_ranges();
+        self.story_layout.note_ranges = self.doc.note_ranges();
         let refs = self.note_refs();
         let full = self.doc.props.text_width();
         let mut widths = vec![full; self.doc.notes.paras.len()];
-        for (id, r) in &self.note_ranges {
+        for (id, r) in &self.story_layout.note_ranges {
             if let Some(&(_, para, _)) = refs.iter().find(|x| x.0 == *id) {
                 widths[r.clone()].fill(self.column_twips(para));
             }
         }
-        self.note_widths = widths.iter().map(|&w| w as f32 / 20.0).collect();
-        self.note_layouts = self
+        self.story_layout.note_widths = widths.iter().map(|&w| w as f32 / 20.0).collect();
+        self.story_layout.note_layouts = self
             .doc
             .notes
             .paras
@@ -171,9 +197,9 @@ impl DocView {
 
     /// The height of note `id`'s text.
     pub(super) fn note_height(&self, id: u32) -> f32 {
-        self.note_ranges.get(&id).map_or(0.0, |r| {
+        self.story_layout.note_ranges.get(&id).map_or(0.0, |r| {
             r.clone()
-                .filter_map(|i| self.note_layouts.get(i))
+                .filter_map(|i| self.story_layout.note_layouts.get(i))
                 .map(|l| l.height)
                 .sum()
         })
@@ -188,10 +214,10 @@ impl DocView {
         let mut out = Vec::new();
         let mut pending = Vec::new();
         let n = self.doc.main.paras.len();
-        for (k, (first, _)) in self.secs.iter().enumerate() {
-            let last = self.secs.get(k + 1).map_or(n, |x| x.0) - 1;
+        for (k, (first, _)) in self.pagination.secs.iter().enumerate() {
+            let last = self.pagination.secs.get(k + 1).map_or(n, |x| x.0) - 1;
             pending.extend(note_ids(&self.doc.main.paras[*first..=last]));
-            let flush = k + 1 == self.secs.len();
+            let flush = k + 1 == self.pagination.secs.len();
             if flush && !pending.is_empty() {
                 out.push((last, std::mem::take(&mut pending)));
             }
@@ -206,7 +232,7 @@ impl DocView {
             return;
         }
         for (id, para, off) in self.note_refs() {
-            let Some(Some(l)) = self.layouts.get(para) else {
+            let Some(Some(l)) = self.layout_cache.layouts.get(para) else {
                 continue;
             };
             let line = l.line_of(off, false);
@@ -238,10 +264,10 @@ impl DocView {
             let ids: Vec<u32> = refs
                 .iter()
                 .filter(|(_, para, off)| {
-                    let Some(Some(l)) = self.layouts.get(*para) else {
+                    let Some(Some(l)) = self.layout_cache.layouts.get(*para) else {
                         return false;
                     };
-                    let y = self.tops[*para] + l.lines[l.line_of(*off, false)].top;
+                    let y = self.layout_cache.tops[*para] + l.lines[l.line_of(*off, false)].top;
                     y >= b.y && y < b.end.max(b.y + 0.01)
                 })
                 .map(|r| r.0)
@@ -276,41 +302,21 @@ impl DocView {
 
     /// Draw note `id`'s paragraphs with their top left corner at (`x`,
     /// `y`).
-    #[allow(clippy::too_many_arguments)]
-    fn draw_note(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        id: u32,
-        x: f32,
-        mut y: f32,
-    ) {
-        let Some(r) = self.note_ranges.get(&id) else {
+    fn draw_note(&self, paint: &mut Painter, id: u32, x: f32, mut y: f32) {
+        let Some(r) = self.story_layout.note_ranges.get(&id) else {
             return;
         };
         for i in r.clone() {
-            let (Some(p), Some(l)) = (self.doc.notes.paras.get(i), self.note_layouts.get(i)) else {
+            let (Some(p), Some(l)) = (
+                self.doc.notes.paras.get(i),
+                self.story_layout.note_layouts.get(i),
+            ) else {
                 continue;
             };
             if let Some(b) = &l.border {
-                draw_border_box(c, b, x, y);
+                draw_border_box(paint.c, b, x, y);
             }
-            let w = self.note_widths.get(i).copied().unwrap_or(0.0);
-            paint_paragraph(
-                c,
-                fonts,
-                cache,
-                p,
-                l,
-                x,
-                y,
-                false,
-                w,
-                &self.doc.objects,
-                &self.caption_look,
-                self.ligatures(),
-            );
+            paint_paragraph(paint, p, l, x, y, &self.para_look(false));
             y += l.height;
         }
     }
@@ -326,54 +332,43 @@ impl DocView {
 
     /// Draw page `k`'s footnotes, with the page's text area at (`ox`,
     /// `oy`).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_page_notes(
-        &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        k: usize,
-        ox: f32,
-        oy: f32,
-    ) {
+    pub(super) fn draw_page_notes(&self, paint: &mut Painter, k: usize, ox: f32, oy: f32) {
         let places = self.page_notes(k);
         let mut last_x = None;
         for n in &places {
             if last_x != Some(n.x) {
                 let w = self
+                    .story_layout
                     .note_ranges
                     .get(&n.id)
-                    .and_then(|r| self.note_widths.get(r.start).copied())
+                    .and_then(|r| self.story_layout.note_widths.get(r.start).copied())
                     .unwrap_or(SEP_WIDTH);
-                Self::draw_separator(c, ox + n.x, oy + n.y, w);
+                Self::draw_separator(paint.c, ox + n.x, oy + n.y, w);
                 last_x = Some(n.x);
             }
-            self.draw_note(c, fonts, cache, n.id, ox + n.x, oy + n.y);
+            self.draw_note(paint, n.id, ox + n.x, oy + n.y);
         }
     }
 
     /// Draw the notes gathered at the end of sections that fall between
     /// document y `top` and `bottom`, with document (0, 0) at (`ox`,
     /// `oy`).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_end_notes(
         &self,
-        c: &mut dyn Surface,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
+        paint: &mut Painter,
         ox: f32,
         oy: f32,
         top: f32,
         bottom: f32,
     ) {
-        for e in &self.endnotes {
+        for e in &self.story_layout.endnotes {
             if e.y + e.height < top || e.y > bottom {
                 continue;
             }
             let mut y = e.y + NOTE_SEP;
-            Self::draw_separator(c, ox, oy + y, self.laid_out_width);
+            Self::draw_separator(paint.c, ox, oy + y, self.layout_cache.laid_out_width);
             for &id in &e.ids {
-                self.draw_note(c, fonts, cache, id, ox, oy + y);
+                self.draw_note(paint, id, ox, oy + y);
                 y += self.note_height(id);
             }
         }
@@ -405,6 +400,7 @@ impl DocView {
         self.doc.begin("Annotation", self.sel);
         let (s, e) = self.sel.range();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[e.para].chp_at(e.offset));
         let id = if s == e {
@@ -414,7 +410,7 @@ impl DocView {
         };
         let end = Position::new(e.para, e.offset + chars::ANNOTATION.len_utf8());
         self.finish_edit(Selection::caret(end));
-        self.typing_chp = Some(CharProps { comment: 0, ..chp });
+        self.editing.typing_chp = Some(CharProps { comment: 0, ..chp });
         id
     }
 
@@ -514,19 +510,20 @@ impl DocView {
         self.doc.begin("Footnote", self.sel);
         let at = self.delete_selection();
         let chp = self
+            .editing
             .typing_chp
             .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let id = self.doc.insert_note(at, chp, mark);
         let end = Position::new(at.para, at.offset + chars::FOOTNOTE.len_utf8());
         self.finish_edit(Selection::caret(end));
         // Typing goes on in the text's own format, not the reference's.
-        self.typing_chp = Some(chp);
+        self.editing.typing_chp = Some(chp);
         id
     }
 
     /// The note under a window point in Page Layout view, if any.
     pub fn note_at(&self, wx: f32, wy: f32) -> Option<u32> {
-        if !self.page_view || self.pages.is_empty() {
+        if !self.page_view || self.pagination.pages.is_empty() {
             return None;
         }
         let k = self.page_at_window(wx, wy)?;
@@ -540,7 +537,7 @@ impl DocView {
             }
         }
         let (_, y) = self.doc_at(wx, wy);
-        for e in &self.endnotes {
+        for e in &self.story_layout.endnotes {
             let mut ny = e.y + NOTE_SEP;
             for &id in &e.ids {
                 let h = self.note_height(id);
@@ -556,7 +553,7 @@ impl DocView {
     /// Pagination units for the notes gathered at section ends.
     pub(super) fn end_note_units(&self) -> Vec<paginate::Unit> {
         let mut out = Vec::new();
-        for e in &self.endnotes {
+        for e in &self.story_layout.endnotes {
             let mut y = self.unpad(e.y);
             let mut line = 1_000_000;
             let mut push = |top: f32, bottom: f32| {
@@ -575,10 +572,13 @@ impl DocView {
             push(y, y + NOTE_SEP);
             y += NOTE_SEP;
             for &id in &e.ids {
-                let Some(r) = self.note_ranges.get(&id) else {
+                let Some(r) = self.story_layout.note_ranges.get(&id) else {
                     continue;
                 };
-                for l in r.clone().filter_map(|i| self.note_layouts.get(i)) {
+                for l in r
+                    .clone()
+                    .filter_map(|i| self.story_layout.note_layouts.get(i))
+                {
                     for ln in &l.lines {
                         push(y + ln.top, y + ln.top + ln.height);
                     }
@@ -593,6 +593,7 @@ impl DocView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quill_core::StoryId;
 
     #[test]
     fn a_comment_has_the_same_number_in_the_text_and_in_the_comments_pane() {
@@ -611,8 +612,8 @@ mod tests {
         let mut main = DocView::new(doc.clone(), "Text".into());
         main.update_layout(&mut fonts);
         // Numbers count from the top of the text, not in the order made.
-        assert_eq!(main.annotation_labels[&early], "RV1");
-        assert_eq!(main.annotation_labels[&late], "RV2");
+        assert_eq!(main.story_layout.annotation_labels[&early], "RV1");
+        assert_eq!(main.story_layout.annotation_labels[&late], "RV2");
         let mut pane = DocView::new(
             doc.copy_story_for_edit(StoryId::Annotations),
             "Comments".into(),
@@ -620,8 +621,43 @@ mod tests {
         pane.captions = true;
         pane.area = Rect::new(0.0, 0.0, 300.0, 700.0);
         pane.update_layout(&mut fonts);
-        assert!(pane.annotation_labels[&early].starts_with("\tRV1  Early"));
-        assert!(pane.annotation_labels[&late].starts_with("\tRV2  Late"));
+        assert!(pane.story_layout.annotation_labels[&early].starts_with("\tRV1  Early"));
+        assert!(pane.story_layout.annotation_labels[&late].starts_with("\tRV2  Late"));
+    }
+
+    #[test]
+    fn a_citation_follows_edits_to_its_source() {
+        use quill_core::sources::{Citation, CitationEntry, Name, Source, SourceKind};
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let mut doc = quill_core::text::from_plain_text("As shown ");
+        let mut src = Source::new("smith", SourceKind::Book);
+        src.authors = vec![Name::person("Smith", "Jane")];
+        src.year = "2020".into();
+        doc.add_source(src.clone()).unwrap();
+        let id = doc
+            .insert_citation(
+                Position::new(0, 9),
+                Default::default(),
+                Citation {
+                    entries: vec![CitationEntry::new("smith")],
+                },
+            )
+            .unwrap();
+        let mut v = DocView::new(doc, "Text".into());
+        v.update_layout(&mut fonts);
+        assert_eq!(v.citation_labels[&id], "(Smith, 2020)");
+        let before = v.layout_cache.layouts[0].as_ref().unwrap().lines[0].end_x;
+        src.year = "2020, revised".into();
+        v.doc.replace_source("smith", src).unwrap();
+        v.update_layout(&mut fonts);
+        assert_eq!(v.citation_labels[&id], "(Smith, 2020, revised)");
+        let after = v.layout_cache.layouts[0].as_ref().unwrap().lines[0].end_x;
+        assert!(
+            after > before,
+            "the line is laid out again with the new text"
+        );
     }
 
     #[test]
@@ -655,6 +691,7 @@ mod tests {
         v.area = Rect::new(0.0, 0.0, 300.0, 700.0);
         v.update_layout(&mut fonts);
         let layout = v
+            .layout_cache
             .layouts
             .iter()
             .flatten()
@@ -669,6 +706,7 @@ mod tests {
         v.area.w = 160.0;
         v.update_layout(&mut fonts);
         let layout = v
+            .layout_cache
             .layouts
             .iter()
             .flatten()
@@ -693,7 +731,13 @@ mod tests {
         v.area = Rect::new(0.0, 0.0, 700.0, 800.0);
         v.update_layout(&mut fonts);
         let places = v.page_notes(0);
-        assert_eq!(places.len(), 1, "{:?} {:?}", v.note_ranges, v.bands);
+        assert_eq!(
+            places.len(),
+            1,
+            "{:?} {:?}",
+            v.story_layout.note_ranges,
+            v.pagination.bands
+        );
         let text_h = 648.0;
         assert!(places[0].y > text_h - 40.0 && places[0].y < text_h);
     }

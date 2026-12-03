@@ -1,7 +1,7 @@
 //! A scrolling list in a dialog: rows in the platform's dialog face, the
 //! chosen row highlighted, and a scroll bar down the right.
 
-use crate::canvas::{Canvas, Label, Rect, color, round_rect};
+use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
 
 pub const ROW: f32 = 16.0;
 /// The height of a row in a tall list: a name and a detail line.
@@ -116,9 +116,7 @@ impl ListBox {
                 }
                 label.draw(
                     c,
-                    font,
-                    size,
-                    selected,
+                    LabelFont::new(font, size, selected),
                     area.x + 10.0,
                     y + 17.0,
                     row.text,
@@ -144,21 +142,49 @@ impl ListBox {
                 } else {
                     area.x + 8.0
                 };
-                label.draw(c, font, size, bold, x, y + 14.0, name, color::BLACK);
-                label.draw(c, font, 10.5, false, x, y + 28.0, detail, 0x707070);
+                label.draw(
+                    c,
+                    LabelFont::new(font, size, bold),
+                    x,
+                    y + 14.0,
+                    name,
+                    color::BLACK,
+                );
+                label.draw(
+                    c,
+                    LabelFont::new(font, 10.5, false),
+                    x,
+                    y + 28.0,
+                    detail,
+                    0x707070,
+                );
                 continue;
             }
             let base = y + 12.5;
             let mut x = area.x + 6.0;
             if !row.mark.is_empty() {
-                label.draw(c, font, size, bold, x, base, row.mark, color::BLACK);
+                label.draw(
+                    c,
+                    LabelFont::new(font, size, bold),
+                    x,
+                    base,
+                    row.mark,
+                    color::BLACK,
+                );
                 x += label.width(font, size, bold, row.mark);
             }
             // Bold rows are drawn indented, like the original's "New".
             if row.bold {
                 x = area.x + 20.0;
             }
-            label.draw(c, font, size, bold, x, base, row.text, color::BLACK);
+            label.draw(
+                c,
+                LabelFont::new(font, size, bold),
+                x,
+                base,
+                row.text,
+                color::BLACK,
+            );
             if row.underline {
                 let w = label.width(font, size, bold, row.text);
                 c.fill(Rect::new(x, base + 1.5, w, 1.0), color::BLACK);

@@ -182,12 +182,8 @@ def main() -> int:
             ]
         )
     # The language data in data/ is not Cargo-sourced; its license texts live
-    # in data/licenses and are repeated here so every package carries them.
-    for title, name in DATA_NOTICES:
-        # The Mac hyphenates with the system's patterns, so its package leaves
-        # Quill's copy out (see copy_common in package.py).
-        if args.target and "apple" in args.target and "hyph" in name:
-            continue
+    # in data/licenses and are repeated here for packages that ship the data.
+    for title, name in DATA_NOTICES if not (args.target and "apple" in args.target) else ():
         text = (ROOT / "data" / "licenses" / name).read_text(encoding="utf-8")
         lines.extend(
             ["", title, "-" * len(title), f"Source: data/licenses/{name}", "", text.strip()]

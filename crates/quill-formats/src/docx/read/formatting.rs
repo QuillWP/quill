@@ -1,0 +1,438 @@
+//! Character and paragraph properties: w:rPr and w:pPr, their colors,
+//! borders and shading, and the tracked changes made to them.
+
+use super::Reader;
+use super::drawings::read_frame;
+use crate::report as notes;
+use crate::report::ImportReport;
+use crate::xml::Element;
+use quill_core::props::{
+    Align, BorderLine, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, Rgb, TabAlign,
+    TabLeader, TabStop, Underline,
+};
+
+pub(super) fn parse_color(v: &str) -> Option<Rgb> {
+    if v == "auto" {
+        return Some(Rgb::BLACK);
+    }
+    // Exactly six digits, as the format defines; a longer number would set
+    // bits no color has.
+    Rgb::from_hex(v)
+}
+
+pub(super) fn read_border(e: &Element) -> (BorderLine, bool) {
+    let sz = e.int("sz").unwrap_or(4);
+    let style = match e.attr("val").unwrap_or("single") {
+        "nil" | "none" => BorderStyle::None,
+        "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => BorderStyle::Double,
+        "dotted" | "dashed" | "dotDash" | "dotDotDash" | "dashSmallGap" => BorderStyle::Dotted,
+        "thick" => BorderStyle::Thick,
+        _ if sz <= 2 => BorderStyle::Hairline,
+        _ if sz >= 12 => BorderStyle::Thick,
+        _ => BorderStyle::Single,
+    };
+    let shadow = e
+        .attr("shadow")
+        .is_some_and(|v| v == "1" || v == "true" || v == "on");
+    (
+        BorderLine {
+            style,
+            space: e.int("space").unwrap_or(0) * 20,
+            color: e.attr("color").and_then(parse_color).unwrap_or(Rgb::BLACK),
+        },
+        shadow,
+    )
+}
+
+pub(super) fn read_borders(e: &Element, was: &Borders) -> Borders {
+    let side = |names: &[&str], was: &BorderLine| {
+        names
+            .iter()
+            .find_map(|n| e.child(n))
+            .map(read_border)
+            .unwrap_or((*was, false))
+    };
+    let (top, _) = side(&["top"], &was.top);
+    let (left, _) = side(&["left", "start"], &was.left);
+    let (bottom, s1) = side(&["bottom"], &was.bottom);
+    let (right, s2) = side(&["right", "end"], &was.right);
+    let (between, _) = side(&["between"], &was.between);
+    // The shadow is on the bottom and right sides.
+    let named = ["bottom", "right", "end"]
+        .iter()
+        .any(|n| e.child(n).is_some());
+    Borders {
+        top,
+        bottom,
+        left,
+        right,
+        between,
+        shadow: if named { s1 || s2 } else { was.shadow },
+    }
+}
+
+pub(super) fn character_mask(e: &Element) -> u16 {
+    e.elements().fold(0, |mask, p| {
+        mask | match p.name.as_str() {
+            "rFonts"
+                if ["ascii", "hAnsi", "asciiTheme", "hAnsiTheme"]
+                    .iter()
+                    .any(|a| p.attr(a).is_some()) =>
+            {
+                1
+            }
+            "sz" => 1 << 1,
+            "b" => 1 << 2,
+            "i" => 1 << 3,
+            "u" => 1 << 4,
+            "strike" | "dstrike" => 1 << 5,
+            "outline" => 1 << 6,
+            "shadow" => 1 << 7,
+            "smallCaps" => 1 << 8,
+            "caps" => 1 << 9,
+            "vanish" => 1 << 10,
+            "color" => 1 << 11,
+            "position" => 1 << 12,
+            "spacing" => 1 << 13,
+            "vertAlign" => 1 << 14,
+            _ => 0,
+        }
+    })
+}
+
+/// Solid backgrounds stay RGB. A pattern becomes the flat color it looks
+/// like: black dots over the fill, or a gray of the fill's brightness.
+pub(super) fn read_shading(e: &Element, report: &mut ImportReport) -> Option<Rgb> {
+    use quill_core::props::shading_fill;
+    let val = e.attr("val").unwrap_or("clear");
+    if val == "nil" {
+        return None;
+    }
+    let fill = e
+        .attr("fill")
+        .filter(|v| *v != "auto")
+        .and_then(parse_color);
+    let foreground = e
+        .attr("color")
+        .filter(|v| *v != "auto")
+        .and_then(parse_color);
+    if val == "clear" {
+        if fill.is_none() && e.attr("themeFill").is_some() {
+            report.note(notes::SHADING_COLORS);
+        }
+        return fill;
+    }
+    if val == "solid" {
+        if foreground.is_none() && e.attr("themeColor").is_some() {
+            report.note(notes::SHADING_COLORS);
+        }
+        // A solid pattern in a color is that color as the background.
+        return Some(foreground.unwrap_or(Rgb::BLACK));
+    }
+    // A pattern in a color of its own still needs a pattern renderer. Keep
+    // the black approximation and report that conversion rather than invent
+    // a fill. A percentage over a fill color is kept as it is.
+    let tinted: &[Option<Rgb>] = if val.starts_with("pct") {
+        &[foreground]
+    } else {
+        &[fill, foreground]
+    };
+    if tinted
+        .iter()
+        .flatten()
+        .any(|c| c.r() != c.g() || c.g() != c.b())
+    {
+        report.note(notes::SHADING_COLORS);
+    }
+    if let Some(pct) = val.strip_prefix("pct") {
+        let n: u16 = pct.parse().unwrap_or(0);
+        // Black dots over the fill color.
+        let tenths = match n {
+            12 => 125,
+            37 => 375,
+            62 => 625,
+            87 => 875,
+            n => n.min(100) * 10,
+        };
+        return shading_fill(tenths, fill);
+    }
+    if let Some(c) = fill {
+        let lum = (c.r() as u32 * 30 + c.g() as u32 * 59 + c.b() as u32 * 11) / 100;
+        let pct = ((255 - lum) * 1000 / 255) as u16;
+        return shading_fill(pct, None);
+    }
+    None
+}
+
+impl Reader<'_, '_> {
+    fn font(&mut self, rfonts: &Element) -> Option<u16> {
+        let theme = |v: &str| -> Option<String> {
+            if v.starts_with("major") {
+                self.theme.major.clone()
+            } else {
+                self.theme.minor.clone()
+            }
+        };
+        // Only the Latin fonts count. An rFonts naming just the East Asian
+        // or complex-script font leaves Latin text in the font it inherits,
+        // as in Word.
+        let name = rfonts
+            .attr("ascii")
+            .or_else(|| rfonts.attr("hAnsi"))
+            .map(str::to_string)
+            .or_else(|| rfonts.attr("asciiTheme").and_then(theme))
+            .or_else(|| rfonts.attr("hAnsiTheme").and_then(theme))?;
+        Some(self.doc.font_id(&name))
+    }
+
+    /// Who made the tracked change `e` (a w:ins, w:del or w:rPrChange)
+    /// and when. After a few thousand different ones the rest share one
+    /// unnamed stamp, so a hostile file can't fill the revision table.
+    fn stamp(&mut self, e: &Element) -> quill_core::revision::Stamp {
+        const MAX_STAMPS: usize = 10_000;
+        let by = quill_core::revision::Stamp::new(
+            e.attr("author").unwrap_or("Unknown"),
+            e.attr("date").unwrap_or_default(),
+        );
+        if self.stamps.contains(&by) {
+            return by;
+        }
+        if self.stamps.len() >= MAX_STAMPS {
+            return quill_core::revision::Stamp::new("Unknown", "");
+        }
+        self.stamps.insert(by.clone());
+        by
+    }
+
+    /// `base` marked inserted (w:ins, w:moveTo) or deleted (w:del,
+    /// w:moveFrom) by the change `e`. Text inserted by one person and
+    /// deleted by another is both.
+    pub(super) fn revised(&mut self, e: &Element, base: CharProps) -> CharProps {
+        let by = self.stamp(e);
+        let deleted = matches!(e.name.as_str(), "del" | "moveFrom");
+        CharProps {
+            rev: quill_core::revision::update(base.rev, |r| {
+                if deleted {
+                    r.deleted = Some(by);
+                } else {
+                    r.inserted = Some(by);
+                }
+            }),
+            ..base
+        }
+    }
+
+    /// A tracked format change in `rpr` (w:rPrChange): the format the
+    /// text had before, built on `base` as the current one is.
+    pub(super) fn read_format_change(
+        &mut self,
+        rpr: &Element,
+        base: CharProps,
+        chp: &mut CharProps,
+    ) {
+        let Some(change) = rpr.child("rPrChange") else {
+            return;
+        };
+        let mut old = CharProps { rev: 0, ..base };
+        if let Some(old_rpr) = change.child("rPr") {
+            let old_rpr = old_rpr.clone();
+            self.apply_rpr(&old_rpr, &mut old);
+        }
+        old.rev = 0;
+        // A user can format text and then restore its original appearance.
+        // The revision still records who edited it, even when old == current.
+        let by = self.stamp(change);
+        chp.rev = quill_core::revision::update(chp.rev, |r| r.formatted = Some((by, old)));
+    }
+
+    pub(super) fn apply_rpr(&mut self, e: &Element, c: &mut CharProps) {
+        if self.rpr_depth >= 20 {
+            self.report.note(notes::CHARACTER_STYLES);
+            return;
+        }
+        self.rpr_depth += 1;
+        if let Some(st) = e.child("rStyle").and_then(|s| s.attr("val"))
+            && let Some(layers) = self.char_styles.get(st).cloned()
+        {
+            // Bold, italic, caps and the like toggle in Word: a character
+            // style that turns one on over a paragraph style that has it on
+            // turns it off.
+            let under = *c;
+            let mut styled = CharProps {
+                bold: false,
+                italic: false,
+                all_caps: false,
+                small_caps: false,
+                strike: false,
+                outline: false,
+                shadow: false,
+                hidden: false,
+                ..under
+            };
+            for layer in &layers {
+                self.apply_rpr(layer, &mut styled);
+            }
+            styled.bold ^= under.bold;
+            styled.italic ^= under.italic;
+            styled.all_caps ^= under.all_caps;
+            styled.small_caps ^= under.small_caps;
+            styled.strike ^= under.strike;
+            styled.outline ^= under.outline;
+            styled.shadow ^= under.shadow;
+            styled.hidden ^= under.hidden;
+            *c = styled;
+            c.character_style = self.character_ids.get(st).copied().unwrap_or(0);
+            c.direct_format = 0;
+        }
+        if c.character_style != 0 {
+            c.direct_format |= character_mask(e);
+        }
+        let mut superscript = None;
+        for p in e.elements() {
+            match p.name.as_str() {
+                "rFonts" => {
+                    if let Some(f) = self.font(p) {
+                        c.font = f;
+                    }
+                }
+                "b" => c.bold = p.on(),
+                "i" => c.italic = p.on(),
+                "caps" => c.all_caps = p.on(),
+                "smallCaps" => c.small_caps = p.on(),
+                "strike" | "dstrike" => c.strike = p.on(),
+                "outline" => c.outline = p.on(),
+                "shadow" => c.shadow = p.on(),
+                "vanish" => c.hidden = p.on(),
+                "color" => {
+                    if let Some(v) = p.attr("val") {
+                        c.color = parse_color(v).unwrap_or(Rgb::BLACK);
+                    }
+                }
+                "spacing" => c.spacing = p.int("val").unwrap_or(0),
+                "position" => c.position = p.int("val").unwrap_or(0) * 10,
+                "sz" => {
+                    if let Some(v) = p.int("val") {
+                        c.size = v.clamp(2, 3200) as u16;
+                    }
+                }
+                "u" => {
+                    c.underline = match p.attr("val").unwrap_or("single") {
+                        "none" => Underline::None,
+                        "words" => Underline::Word,
+                        "double" | "wavyDouble" => Underline::Double,
+                        "dotted" | "dottedHeavy" | "dash" | "dashedHeavy" | "dotDash"
+                        | "dotDotDash" => Underline::Dotted,
+                        _ => Underline::Single,
+                    }
+                }
+                "vertAlign" => superscript = p.attr("val").map(str::to_string),
+                _ => {}
+            }
+        }
+        match superscript.as_deref() {
+            Some("superscript") => c.script = quill_core::Script::Super,
+            Some("subscript") => c.script = quill_core::Script::Sub,
+            Some("baseline") => c.script = quill_core::Script::None,
+            _ => {}
+        }
+        self.rpr_depth -= 1;
+    }
+
+    /// Apply a pPr element on top of `p` (pStyle is handled by the caller).
+    pub(super) fn apply_ppr(&mut self, e: &Element, p: &mut ParaProps) {
+        for x in e.elements() {
+            match x.name.as_str() {
+                "framePr" => p.frame = Some(read_frame(x)),
+                "jc" => {
+                    p.align = match x.attr("val").unwrap_or("left") {
+                        "center" => Align::Center,
+                        "right" | "end" => Align::Right,
+                        "both" | "distribute" | "lowKashida" | "mediumKashida" | "highKashida" => {
+                            Align::Justify
+                        }
+                        _ => Align::Left,
+                    }
+                }
+                "ind" => {
+                    if let Some(v) = x.int("left").or_else(|| x.int("start")) {
+                        p.left = v;
+                    }
+                    if let Some(v) = x.int("right").or_else(|| x.int("end")) {
+                        p.right = v;
+                    }
+                    if let Some(v) = x.int("firstLine") {
+                        p.first = v;
+                    }
+                    if let Some(v) = x.int("hanging") {
+                        p.first = -v;
+                    }
+                }
+                "spacing" => {
+                    if let Some(v) = x.int("before") {
+                        p.before = v;
+                    }
+                    if let Some(v) = x.int("after") {
+                        p.after = v;
+                    }
+                    // Automatic spacing, set here or by the style, wins over
+                    // the stored value, which Word ignores while it is on.
+                    let on = |name| x.attr(name).map(|v| !matches!(v, "0" | "false" | "off"));
+                    if let Some(on) = on("beforeAutospacing") {
+                        p.before_is_auto = on;
+                    }
+                    if let Some(on) = on("afterAutospacing") {
+                        p.after_is_auto = on;
+                    }
+                    if p.before_is_auto {
+                        p.set_auto_before(true);
+                    }
+                    if p.after_is_auto {
+                        p.set_auto_after(true);
+                    }
+                    if let Some(v) = x.int("line") {
+                        p.line = match x.attr("lineRule").unwrap_or("auto") {
+                            "atLeast" => LineSpacing::AtLeast(v),
+                            "exact" | "exactly" => LineSpacing::Exactly(v.abs()),
+                            _ if v == 240 => LineSpacing::Auto,
+                            _ => LineSpacing::Multiple(v.clamp(1, 2400) as u16),
+                        };
+                    }
+                }
+                "tabs" => {
+                    for t in x.children_named("tab") {
+                        let pos = t.int("pos").unwrap_or(0);
+                        let val = t.attr("val").unwrap_or("left");
+                        if val == "clear" {
+                            p.clear_tab(pos);
+                            continue;
+                        }
+                        let align = match val {
+                            "center" => TabAlign::Center,
+                            "right" | "end" => TabAlign::Right,
+                            "decimal" => TabAlign::Decimal,
+                            "bar" => TabAlign::Bar,
+                            _ => TabAlign::Left,
+                        };
+                        let leader = match t.attr("leader").unwrap_or("none") {
+                            "dot" | "middleDot" => TabLeader::Dots,
+                            "hyphen" => TabLeader::Dashes,
+                            "underscore" | "heavy" => TabLeader::Underline,
+                            _ => TabLeader::None,
+                        };
+                        if pos >= 0 {
+                            p.set_tab(TabStop { pos, align, leader });
+                        }
+                    }
+                }
+                "keepNext" => p.keep_with_next = x.on(),
+                "keepLines" => p.keep_together = x.on(),
+                "widowControl" => p.widow_control = x.on(),
+                "pageBreakBefore" => p.page_break_before = x.on(),
+                "suppressLineNumbers" => p.suppress_line_numbers = x.on(),
+                "pBdr" => p.borders = read_borders(x, &p.borders),
+                "shd" => p.shading_color = read_shading(x, &mut self.report),
+                _ => {}
+            }
+        }
+    }
+}

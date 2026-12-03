@@ -3,10 +3,13 @@
 //! a box marks it, so it can be edited or deleted; OK (or Return, or a
 //! double-click on the box) colors the selection and puts the palette away.
 
+use super::WinState;
 use super::dialogs::Deleted;
-use super::*;
+use crate::canvas::{Canvas, Label, Rect};
 use crate::dialog::Popout;
+use crate::docview::Effect;
 use crate::palette::{self, PaletteState, Target};
+use std::time::{Duration, Instant};
 
 pub(super) struct ToolPalette {
     /// Where the panel is, in interface units.
@@ -26,18 +29,18 @@ pub(super) struct ToolPalette {
 impl WinState {
     /// Open the palette below `anchor` (the toolbar button), marking the selection's color.
     pub(super) fn open_tool_palette(&mut self, anchor: Rect) {
-        self.tool_anchor = anchor;
+        self.toolbar.color_anchor = anchor;
         let start = Some(self.view.current_chp().color);
         let st = PaletteState::new(start, &self.view.doc);
         let pop = palette::tool_popout(&st, "");
         let (w, h) = pop.size;
         let x = anchor.x.min(self.width - w - 8.0).max(8.0);
-        self.tool_pal = Some(ToolPalette {
+        self.toolbar.color_palette = Some(ToolPalette {
             panel: Rect::new(x, anchor.bottom() + 2.0, w, h),
             pop,
             st,
             hover: None,
-            native: cfg!(target_os = "macos") && self.on_screen,
+            native: cfg!(target_os = "macos") && self.native.on_screen,
             picked: false,
             last: None,
         });
@@ -45,7 +48,7 @@ impl WinState {
 
     /// The clickable item of the palette at a point, if it is open.
     pub(super) fn tool_palette_item_at(&self, x: f32, y: f32) -> Option<&'static str> {
-        let t = self.tool_pal.as_ref()?;
+        let t = self.toolbar.color_palette.as_ref()?;
         let (lx, ly) = (x - t.panel.x, y - t.panel.y);
         t.pop
             .items
@@ -56,7 +59,7 @@ impl WinState {
 
     /// What the pointer shows over the item it rests on.
     pub(super) fn tool_palette_tip(&self) -> Option<String> {
-        let t = self.tool_pal.as_ref()?;
+        let t = self.toolbar.color_palette.as_ref()?;
         let id = t.hover?;
         t.pop.items.iter().find(|it| it.id == id)?.tip.clone()
     }
@@ -64,18 +67,18 @@ impl WinState {
     /// A box or button of the palette was pressed. `double` says whether a
     /// box press was a double-click, when the system knows.
     pub(super) fn tool_palette_press(&mut self, id: &'static str, double: Option<bool>) {
-        let Some(t) = self.tool_pal.as_mut() else {
+        let Some(t) = self.toolbar.color_palette.as_mut() else {
             return;
         };
         match id {
             "ok" => self.tool_palette_ok(),
-            "cancel" => self.tool_pal = None,
+            "cancel" => self.toolbar.color_palette = None,
             "delete_color" => {
                 if let Some(c) = palette::deletable(&t.st) {
                     match self.delete_palette_color(c, "") {
-                        Deleted::Asked => self.tool_pal = None,
+                        Deleted::Asked => self.toolbar.color_palette = None,
                         Deleted::Gone => {
-                            if let Some(t) = &mut self.tool_pal {
+                            if let Some(t) = &mut self.toolbar.color_palette {
                                 palette::forget(&mut t.st, c, &self.view.doc);
                                 t.pop = palette::tool_popout(&t.st, "");
                             }
@@ -86,15 +89,15 @@ impl WinState {
             // New: a color for the palette, made in the color editor.
             "new_color" => {
                 let start = t.st.current;
-                self.tool_pal = None;
-                self.tool_return = true;
+                self.toolbar.color_palette = None;
+                self.toolbar.return_to_color = true;
                 self.edit_color(start, Target::Text);
             }
             // Edit: a custom color changes wherever it is used.
             "edit_color" => {
                 let (start, target) = palette::edit_of(&t.st, None);
-                self.tool_pal = None;
-                self.tool_return = true;
+                self.toolbar.color_palette = None;
+                self.toolbar.return_to_color = true;
                 self.edit_color(start, target);
             }
             _ => {
@@ -118,8 +121,8 @@ impl WinState {
 
     /// The palette comes back after the color editor, with `color` marked.
     pub(super) fn reopen_tool_palette(&mut self, color: Option<quill_core::props::Rgb>) {
-        self.open_tool_palette(self.tool_anchor);
-        if let (Some(color), Some(t)) = (color, &mut self.tool_pal) {
+        self.open_tool_palette(self.toolbar.color_anchor);
+        if let (Some(color), Some(t)) = (color, &mut self.toolbar.color_palette) {
             palette::select(&mut t.st, color);
             t.picked = true;
             t.pop = palette::tool_popout(&t.st, "");
@@ -128,7 +131,7 @@ impl WinState {
 
     /// OK: the marked color goes on the selected text, if one was chosen.
     pub(super) fn tool_palette_ok(&mut self) {
-        if let Some(t) = self.tool_pal.take()
+        if let Some(t) = self.toolbar.color_palette.take()
             && t.picked
         {
             self.view.set_color(t.st.current);
@@ -136,7 +139,7 @@ impl WinState {
     }
 
     pub(super) fn draw_tool_palette(&self, c: &mut Canvas, label: &mut Label) {
-        if let Some(t) = &self.tool_pal
+        if let Some(t) = &self.toolbar.color_palette
             && !t.native
         {
             crate::dialog::draw_popout_panel(c, label, t.panel, &t.pop);
@@ -147,9 +150,9 @@ impl WinState {
     /// Color… opens the editor, and a press anywhere else puts it away.
     /// None when the palette is not open.
     pub(super) fn tool_palette_down(&mut self, x: f32, y: f32) -> Option<Effect> {
-        let t = self.tool_pal.as_mut()?;
+        let t = self.toolbar.color_palette.as_mut()?;
         if t.native || !t.panel.contains(x, y) {
-            self.tool_pal = None;
+            self.toolbar.color_palette = None;
             return Some(Effect::None);
         }
         let (lx, ly) = (x - t.panel.x, y - t.panel.y);

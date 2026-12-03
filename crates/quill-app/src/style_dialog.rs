@@ -6,6 +6,7 @@
 //! the selected paragraphs. Deleting a style that is in use asks what its
 //! paragraphs become.
 
+use crate::canvas::Rect;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::props::{
@@ -81,7 +82,13 @@ pub fn list(view: &DocView) -> (Dialog, ListState) {
         ids: document_styles(view),
     };
     let rows = list_names(view, &st.ids);
-    d.list("list", rows, 0, 12.0, 36.0, 256.0, 176.0, Some("edit"));
+    d.list(
+        "list",
+        rows,
+        0,
+        Rect::new(12.0, 36.0, 256.0, 176.0),
+        Some("edit"),
+    );
     d.button("new", "+", 12.0, 218.0, 30.0, false);
     d.button("delete", "\u{2212}", 46.0, 218.0, 30.0, false);
     d.button("edit", "Edit\u{2026}", 84.0, 218.0, 84.0, false);

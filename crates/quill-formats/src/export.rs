@@ -95,3 +95,19 @@ pub fn base64(data: &[u8]) -> String {
     }
     out
 }
+
+/// An annotation's paragraphs as another program keeps them: without the
+/// space Quill keeps between the annotation's mark and its text, which
+/// Word and LibreOffice would show as part of the text. The mark itself
+/// stays for each writer to write in its own way.
+pub fn annotation_paras(paras: &[Paragraph]) -> Vec<Paragraph> {
+    let mut out = paras.to_vec();
+    if let Some(first) = out.first_mut() {
+        let mark = quill_core::para::chars::ANNOTATION;
+        if first.text.starts_with(mark) && first.text[mark.len_utf8()..].starts_with(' ') {
+            let at = mark.len_utf8();
+            first.remove(at, at + 1);
+        }
+    }
+    out
+}

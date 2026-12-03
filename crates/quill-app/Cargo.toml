@@ -8,6 +8,9 @@ homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "quill"
 path = "src/main.rs"
@@ -28,20 +31,25 @@ softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "
 arboard = { version = "3.7", default-features = false }
 ab_glyph_rasterizer = "0.1.10"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # Edit > Advanced > Grep, Regex Search and Sed. Trimmed: no speed tables, and
 # only the Unicode data that \w, \d, \b and (?i) need. That adds about 430 KB
 # to the release binary (the full default feature set adds about 1 MB). Do not
 # turn features back on without re-measuring; see docs/regex-size.md.
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+
 # Native Open and Save dialogs. Linux uses GTK, which desktops already
 # have, rather than the portal backend's async runtime.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 rfd = { version = "0.17", default-features = false }
 
-# The real menu bar at the top of the screen on the Mac.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Decode JPEGs with the system Image I/O framework and draw them into RGBA.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColorSpace", "CGContext", "CGImage"] }
+# The real menu bar at the top of the screen on the Mac.
 muda = { version = "0.21", default-features = false }
 # Opening documents from the Finder (already used by winit).
 objc2 = "0.5"

@@ -1,0 +1,357 @@
+//! The dialogs that read their values and apply them through
+//! `format_dialogs`: Format, Page Setup, Section, tables, Print, Paste
+//! Special, Replace Missing Fonts and Settings. Each handles its own
+//! buttons and passes the rest to `form_outcome`.
+
+use crate::app::WinState;
+use crate::dialog::Outcome;
+use crate::docview::{Clipboard, DialogId, Effect};
+use crate::format_dialogs;
+use crate::format_dialogs::Which;
+
+impl WinState {
+    /// OK, Apply, Cancel and changed values in a dialog that applies what
+    /// it shows, and Use As Default.
+    pub(super) fn form_outcome(&mut self, o: &Outcome) {
+        let Some((which, d)) = self.dialogs.last_mut() else {
+            return;
+        };
+        match *o {
+            Outcome::Ok => {
+                let next = match which {
+                    Which::ReplaceFonts(st) => st.next_page(),
+                    _ => None,
+                };
+                if format_dialogs::apply(which, d, &mut self.view) {
+                    // The list under the style editor goes to the style saved.
+                    let saved = match which {
+                        Which::Style(st) => crate::style_dialog::editing(st),
+                        _ => None,
+                    };
+                    self.dialogs.pop();
+                    if let Some((d, st)) = next {
+                        self.dialogs.push((Which::ReplaceFonts(st), d));
+                    }
+                    self.refresh_style_list(saved);
+                } else if let Which::TableCells(refusal) = which
+                    && let Some(m) = refusal.take()
+                {
+                    self.alert(&m, format_dialogs::Alert::Info);
+                } else if matches!(which, Which::Document) {
+                    // Say why OK did nothing, as the original does.
+                    self.alert(
+                        "Quill can't use these settings. Check that each measurement is a \
+                         number, and that the margins leave at least half an inch for text.",
+                        format_dialogs::Alert::Info,
+                    );
+                }
+            }
+            Outcome::Apply => {
+                if format_dialogs::apply(which, d, &mut self.view) {
+                    // Later changes compare against what is now applied.
+                    match which {
+                        Which::Character(base) => *base = self.view.current_chp(),
+                        Which::Paragraph(base) => *base = self.view.current_pap().clone(),
+                        _ => {}
+                    }
+                } else if let Which::TableCells(refusal) = which
+                    && let Some(m) = refusal.take()
+                {
+                    self.alert(&m, format_dialogs::Alert::Info);
+                }
+            }
+            Outcome::Cancel => {
+                crate::palette::drop_edits();
+                self.dialogs.pop();
+                // The editor's Apply may have saved a style before Cancel.
+                self.refresh_style_list(None);
+            }
+            Outcome::Changed(id) => format_dialogs::changed(which, d, &self.view, id),
+            Outcome::Button("usedefault") => {
+                if format_dialogs::use_as_default(which, d, &mut self.view) {
+                    self.dialogs.pop();
+                }
+            }
+            Outcome::Button(_) | Outcome::Clicked(..) | Outcome::Swatch { .. } | Outcome::None => {}
+        }
+    }
+
+    /// Format > Character, with its color box.
+    pub(super) fn character_outcome(&mut self, o: &Outcome) {
+        if self.color_popout_outcome(o) {
+            return;
+        }
+        match *o {
+            Outcome::Button("color") => self.toggle_color_popout("color"),
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Format > Paragraph, which opens Tabs, Drop Cap, Frame and Border.
+    pub(super) fn paragraph_outcome(&mut self, o: &Outcome) {
+        let next = match *o {
+            Outcome::Button("tabs") => {
+                let (d, which) = format_dialogs::tabs(&self.view, None);
+                (which, d)
+            }
+            Outcome::Button("dropcap") => (
+                Which::DropCap,
+                crate::frame_dialog::drop_cap(&self.view, &self.font_names),
+            ),
+            Outcome::Button("frame") => (Which::Frame, crate::frame_dialog::frame(&self.view)),
+            Outcome::Button("border") => {
+                let (d, st) = crate::border_dialog::border(&self.view);
+                (Which::Border(st), d)
+            }
+            _ => return self.form_outcome(o),
+        };
+        self.dialogs.push(next);
+    }
+
+    /// Format > Border, for paragraphs or table cells, with color boxes
+    /// for its lines and shading.
+    pub(super) fn border_outcome(&mut self, o: &Outcome) {
+        if self.color_popout_outcome(o) {
+            return;
+        }
+        match *o {
+            Outcome::Button(id @ ("line_color" | "shading_color")) => self.toggle_color_popout(id),
+            Outcome::Button("shading_clear") => {
+                if let Some((Which::Border(st), d)) = self.dialogs.last_mut() {
+                    crate::border_dialog::set_color(st, d, "shading_color", None);
+                    d.popout = None;
+                }
+                self.color_pop = None;
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    pub(super) fn tabs_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button(id) => {
+                if let Some((which, d)) = self.dialogs.last_mut() {
+                    format_dialogs::tabs_button(which, d, id);
+                }
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    pub(super) fn page_setup_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button("document") => {
+                let d = crate::page_dialogs::document(&self.view);
+                self.dialogs.push((Which::Document, d));
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Format > Document.
+    pub(super) fn document_outcome(&mut self, o: &Outcome) {
+        match *o {
+            // Manage Custom Sizes…: the system's Page Setup panel is where
+            // those are kept. Leave this dialog and open it; its Document
+            // Setup… button comes back here.
+            Outcome::Changed("paper")
+                if self
+                    .dialogs
+                    .last()
+                    .is_some_and(|(_, d)| crate::page_dialogs::manage_picked(d)) =>
+            {
+                self.dialogs.pop();
+                self.pending_dialog_effect = Some(Effect::Dialog(DialogId::PageSetup));
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    pub(super) fn section_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button("linenumbers") => {
+                let d = crate::contents_dialogs::line_numbers(&self.view);
+                self.dialogs.push((Which::LineNumbers, d));
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    pub(super) fn insert_table_outcome(&mut self, o: &Outcome) {
+        match *o {
+            // Format…: insert the table, then go on to Table Cells.
+            Outcome::Button("format") => {
+                let Some((which, d)) = self.dialogs.last_mut() else {
+                    return;
+                };
+                if format_dialogs::apply(which, d, &mut self.view) {
+                    self.dialogs.pop();
+                    if let Some(d) = crate::table_dialogs::table_cells(&self.view) {
+                        self.dialogs.push((Which::TableCells(None), d));
+                    }
+                }
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    pub(super) fn table_cells_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button("border") => {
+                let (d, st) = crate::border_dialog::border_at(&self.view, 1);
+                self.dialogs.push((Which::Border(st), d));
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Table Layout's buttons each do their change and close it.
+    pub(super) fn table_layout_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button(id) => {
+                if let Some((_, d)) = self.dialogs.last_mut() {
+                    crate::table_dialogs::table_layout_button(d, &mut self.view, id);
+                }
+                self.dialogs.pop();
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// A page of Replace Missing Fonts.
+    pub(super) fn replace_fonts_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Button(id) if crate::replace_fonts::is_link(id) => {
+                if let Some((Which::ReplaceFonts(st), _)) = self.dialogs.last_mut() {
+                    crate::replace_fonts::follow_link(st, id);
+                }
+            }
+            Outcome::Button("locate") => {
+                self.dialogs.pop();
+                self.pending_dialog_effect = Some(Effect::LocateFont);
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// File > Print, and Save as PDF.
+    pub(super) fn print_outcome(&mut self, o: &Outcome) {
+        match *o {
+            Outcome::Ok | Outcome::Button("savepdf") => {
+                let pdf = *o == Outcome::Button("savepdf");
+                let job = self
+                    .dialogs
+                    .last()
+                    .and_then(|(_, d)| crate::page_dialogs::print_job(d, pdf));
+                if let Some(job) = job {
+                    self.pending_print = Some(job);
+                    self.dialogs.pop();
+                }
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Paste Special: paste the Clipboard in the form chosen.
+    pub(super) fn paste_special_outcome(&mut self, o: &Outcome, clip: &mut Clipboard) {
+        match *o {
+            Outcome::Ok => {
+                if let Some((Which::PasteSpecial(forms), d)) = self.dialogs.last()
+                    && let Some(form) = crate::paste_special::chosen(d, forms)
+                {
+                    self.dialogs.pop();
+                    let effect = self.view.paste_as(form, clip);
+                    self.pending_dialog_effect = (effect != Effect::None).then_some(effect);
+                }
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Settings. Its changes stay in a draft until Save or OK.
+    pub(super) fn preferences_outcome(&mut self, o: &Outcome) {
+        let Some((
+            Which::Preferences {
+                panel,
+                original,
+                draft,
+                families,
+            },
+            d,
+        )) = self.dialogs.last_mut()
+        else {
+            return;
+        };
+        match *o {
+            Outcome::Ok | Outcome::Button("save") => {
+                crate::prefs_dialog::changed_in(*panel, d, "save", draft);
+                // The face in the Style pop-up, which only the family list
+                // can turn into a font name.
+                if *panel == crate::prefs_dialog::DEFAULT_FONT_PANEL {
+                    crate::prefs_dialog::style_changed(families, d, draft);
+                }
+                crate::prefs_dialog::save(original, draft);
+                if *o == Outcome::Ok {
+                    self.dialogs.pop();
+                }
+            }
+            Outcome::Button(id) if crate::prefs_dialog::is_source_item(id) => {
+                crate::prefs_dialog::changed_in(*panel, d, id, draft);
+                crate::prefs_dialog::font_sources_event(id, d, draft);
+            }
+            Outcome::Button("saved_color_add") => {
+                if draft.named_colors.len() < crate::settings::MAX_NAMED_COLORS {
+                    let editor = crate::prefs_dialog::saved_color_editor(None);
+                    self.dialogs.push((Which::SavedColor(None), editor));
+                }
+            }
+            Outcome::Button("saved_color_edit") => {
+                if let Some(row) = d.list_selected("saved_colors")
+                    && let Some(color) = draft.named_colors.get(row)
+                {
+                    let editor = crate::prefs_dialog::saved_color_editor(Some(color));
+                    self.dialogs.push((Which::SavedColor(Some(row)), editor));
+                }
+            }
+            Outcome::Button("saved_color_remove") => {
+                if let Some(row) = d.list_selected("saved_colors")
+                    && row < draft.named_colors.len()
+                {
+                    draft.named_colors.remove(row);
+                    crate::prefs_dialog::sync_colors(d, draft, row);
+                }
+            }
+            Outcome::Button("reset") => crate::language::reset_ignored(),
+            Outcome::Button("reset_warnings") => crate::prefs_dialog::reset_warnings(d, draft),
+            Outcome::Button("restore_toolbar") => {
+                // Settings opened before a window began customizing the
+                // toolbar: Reset waits, as Done there would undo it.
+                if crate::editable_toolbar::editing() {
+                    d.enable("restore_toolbar", false);
+                    d.set_label("toolbar_state", crate::prefs_dialog::TOOLBAR_BEING_EDITED);
+                } else {
+                    // In the draft, like every other setting here, so
+                    // Cancel keeps the customized toolbar.
+                    crate::prefs_dialog::restore_toolbar(d, draft);
+                }
+            }
+            Outcome::Button(id @ ("dictionary_new" | "dictionary_choose")) => {
+                crate::prefs_dialog::changed_in(*panel, d, id, draft);
+                match crate::local_dictionary::choose_file(id == "dictionary_new") {
+                    Ok(Some(path)) => {
+                        draft.custom_dictionary = Some(path);
+                        draft.words_to_system = false;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        crate::app::alert("Quill could not select the custom dictionary.", &error)
+                    }
+                }
+                let origin = d.origin;
+                *d = crate::prefs_dialog::preferences_with(*panel, families, draft);
+                d.origin = origin;
+            }
+            _ => self.form_outcome(o),
+        }
+    }
+}

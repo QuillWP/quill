@@ -393,7 +393,7 @@ impl Document {
         if start == end {
             return;
         }
-        let by = self.tracking();
+        let by = self.tracking(story);
         for i in start.para..=end.para {
             let mut p = self.story(story).paras[i].clone();
             let base = self.styles.get(p.pap.style).chp;

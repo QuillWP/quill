@@ -1,5 +1,7 @@
 //! Windows/Linux preview through the desktop's PDF viewer.
-use super::*;
+use super::{App, UserEvent, alert};
+use crate::docview::DocView;
+use quill_layout::{Fonts, GlyphCache};
 
 impl App {
     pub(super) fn preview_in_system_viewer(&mut self, i: usize) {
@@ -23,7 +25,7 @@ impl App {
                 let mut view = DocView::new(doc, title).into_print();
                 view.print_ligatures = ligatures;
                 view.update_layout(&mut fonts);
-                let pages = view.pages.len();
+                let pages = view.page_count();
                 let bytes = crate::pdf::write_with_progress(
                     &mut view,
                     &mut fonts,

@@ -170,11 +170,10 @@ def build(check: bool, debug: bool, target: str | None = None) -> Path:
 
 
 def copy_common(destination: Path, mac: bool = False) -> None:
-    # The Mac hyphenates with the system's own patterns, so its build
-    # leaves Quill's copy (and its license) out.
-    skip = [".DS_Store"] + (["hyph_en_US.pat", "README_hyph_en_US.txt"] if mac else [])
-    shutil.copytree(ROOT / "data", destination / "data",
-                    ignore=shutil.ignore_patterns(*skip))
+    # macOS supplies hyphenation and thesaurus lookup.
+    if not mac:
+        shutil.copytree(ROOT / "data", destination / "data",
+                        ignore=shutil.ignore_patterns(".DS_Store"))
     # The Mac app leaves the README out (its pictures would not travel with
     # it); the disk image carries a plain README beside the app instead.
     for name in ("LICENSE-MIT", "LICENSE-APACHE") + (() if mac else ("README.md",)):
@@ -207,6 +206,8 @@ def portable_package(executable: Path, output: Path, version: str,
             if debug and asset == "quill-mime.xml":
                 continue
             source = ROOT / ("tools" if asset.endswith(".xml") else "assets") / asset
+            if debug and system == "windows" and asset == "quill.ico":
+                source = source.with_name("quill-debug.ico")
             if source.is_file():
                 shutil.copy2(source, stage / asset)
         if system == "linux" and not debug:

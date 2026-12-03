@@ -194,6 +194,42 @@ pub fn renumber() -> Dialog {
     d
 }
 
+/// Set Numbering Value: start a new list at a value, or continue the list
+/// above, for the item at the caret. Opens on the item's own number.
+pub fn numbering_value(view: &crate::docview::DocView) -> Dialog {
+    let now = view.list_number_here().unwrap_or(1);
+    let mut d = Dialog::new("Set Numbering Value", 300.0, 104.0);
+    d.radio("new", "Start New List", 14.0, 8.0, 1, true);
+    d.radio(
+        "continue",
+        "Continue from Previous List",
+        14.0,
+        28.0,
+        1,
+        false,
+    );
+    d.text("Set Value To:", 14.0, 56.0);
+    d.field("value", &now.to_string(), 110.0, 53.0, 70.0);
+    d.action_buttons(&[("cancel", "Cancel", 60.0, false), ("ok", "OK", 60.0, true)]);
+    d.focus("value");
+    d
+}
+
+/// What Set Numbering Value asks: Some(value) to start a new list there,
+/// None to continue the list above. Err when the value is not a number.
+pub fn read_numbering_value(d: &Dialog) -> Result<Option<i32>, ()> {
+    if d.radio_on(1) == "continue" {
+        return Ok(None);
+    }
+    d.field_text("value")
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|v| (0..=99_999).contains(v))
+        .map(Some)
+        .ok_or(())
+}
+
 /// The dialog's settings, or None if Start At is not a number.
 pub fn read_renumber(d: &Dialog) -> Option<Renumber> {
     let start: u32 = d

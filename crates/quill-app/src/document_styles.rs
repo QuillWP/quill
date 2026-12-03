@@ -67,7 +67,7 @@ pub fn paragraph_styles(doc: &Document, keep: Option<StyleId>) -> Vec<StyleId> {
                     // Shown once a paragraph uses them, or a picture has a
                     // caption.
                     "Caption" => captions,
-                    "List Item" => false,
+                    "List Paragraph" => false,
                     _ if doc.styles.toc_level(id).is_some() || style.name.starts_with("index ") => {
                         false
                     }

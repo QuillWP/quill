@@ -2,10 +2,14 @@
 //! Change Case, Sort, Calculate, Renumber, Bullet, Go Back, and the
 //! selection and counting that Find and Word Count need.
 
-use super::*;
+use super::clipboard::Clipboard;
+use super::{DocView, MAIN};
+use quill_core::document::Fragment;
 use quill_core::find::{Pattern, Replacement};
+use quill_core::para::Mark;
 use quill_core::text::WordCount;
 use quill_core::tools::{self, Case, Renumber};
+use quill_core::{Document, Position, Selection, table};
 
 /// How many edit locations Go Back remembers, as in the original.
 const BACK: usize = 3;
@@ -252,10 +256,11 @@ impl DocView {
 
     /// Go To: put the insertion point at the top of page `page` (from 0).
     pub fn go_to_page(&mut self, page: usize) {
-        let Some(ps) = self.pages.get(page).copied() else {
+        let Some(ps) = self.pagination.pages.get(page).copied() else {
             return;
         };
         let offset = self
+            .layout_cache
             .layouts
             .get(ps.para)
             .and_then(|l| l.as_ref())
@@ -268,33 +273,34 @@ impl DocView {
 
     /// Remember where an edit happened, for Go Back.
     pub(super) fn note_edit(&mut self, at: Position) {
-        if let Some(last) = self.back.last_mut()
+        if let Some(last) = self.editing.back.last_mut()
             && last.para == at.para
         {
             *last = at;
             return;
         }
-        self.back.push(at);
-        if self.back.len() > BACK {
-            self.back.remove(0);
+        self.editing.back.push(at);
+        if self.editing.back.len() > BACK {
+            self.editing.back.remove(0);
         }
     }
 
     /// Go Back (⌘⌥Z): to the last place an edit was made, then the one
     /// before, round the last three.
     pub fn go_back(&mut self) {
-        if self.back.is_empty() {
+        if self.editing.back.is_empty() {
             return;
         }
         // The newest place that is not where we already are.
         let here = self.sel.focus;
         let k = self
+            .editing
             .back
             .iter()
             .rposition(|p| *p != here)
-            .unwrap_or(self.back.len() - 1);
-        let to = self.back.remove(k);
-        self.back.insert(0, to);
+            .unwrap_or(self.editing.back.len() - 1);
+        let to = self.editing.back.remove(k);
+        self.editing.back.insert(0, to);
         self.set_selection(Selection::caret(to));
         self.scroll_to_caret();
     }
@@ -436,14 +442,22 @@ impl DocView {
 
     /// Insert > Bullet and the Toolbar's Bullet button.
     pub fn bullet(&mut self) {
-        self.edit_paragraph_starts("Bullet", |doc, a, b| tools::bullet(doc, MAIN, a, b));
+        self.toggle_list("Bullet", true);
     }
 
     /// Insert > Numbered List.
     pub fn numbered_list(&mut self) {
-        self.edit_paragraph_starts("Numbered List", |doc, a, b| {
-            tools::numbered(doc, MAIN, a, b)
-        });
+        self.toggle_list("Numbered List", false);
+    }
+
+    /// Put the selected paragraphs in a list as Word's list buttons do, or
+    /// take them out when they are all in one of that kind already.
+    fn toggle_list(&mut self, label: &'static str, bullets: bool) {
+        let (first, last) = self.selected_paras();
+        self.doc.begin(label, self.sel);
+        self.doc.toggle_list(MAIN, first, last, bullets);
+        self.editing.typing_chp = None;
+        self.finish_edit(self.sel);
     }
 
     /// Tools > Renumber. Without a selection it numbers the whole
@@ -476,6 +490,7 @@ impl DocView {
         };
         // The paragraph's line height, from its layout.
         let line = self
+            .layout_cache
             .layouts
             .get(at.para)
             .and_then(|l| l.as_ref())
@@ -488,11 +503,13 @@ impl DocView {
             MAIN,
             at.para,
             len,
-            dc.lines,
-            (line * 20.0).round() as i32,
-            font,
-            dc.in_margin,
-            dc.small_caps,
+            tools::DropCapLook {
+                lines: dc.lines,
+                line_height: (line * 20.0).round() as i32,
+                font,
+                in_margin: dc.in_margin,
+                small_caps: dc.small_caps,
+            },
         );
         if !ok {
             let sel = self.sel;
@@ -549,14 +566,14 @@ impl DocView {
         counted.main.paras.clear();
         let mut lines = 0;
         for id in ids {
-            if let Some(r) = self.note_ranges.get(&id) {
+            if let Some(r) = self.story_layout.note_ranges.get(&id) {
                 counted
                     .main
                     .paras
                     .extend(self.doc.notes.paras[r.clone()].iter().cloned());
                 lines += r
                     .clone()
-                    .filter_map(|i| self.note_layouts.get(i))
+                    .filter_map(|i| self.story_layout.note_layouts.get(i))
                     .map(|l| l.lines.len())
                     .sum::<usize>();
             }
@@ -573,7 +590,8 @@ impl DocView {
         (first..=last)
             .filter(|&i| self.doc.main.paras[i].mark != Mark::RowEnd)
             .map(|i| {
-                self.layouts
+                self.layout_cache
+                    .layouts
                     .get(i)
                     .and_then(|l| l.as_ref())
                     .map_or(1, |l| l.lines.len().max(1))

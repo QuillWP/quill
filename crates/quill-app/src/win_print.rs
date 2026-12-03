@@ -120,9 +120,9 @@ impl Job {
         let width = (pw * scale).ceil().max(1.0) as u32;
         let height = (ph * scale).ceil().max(1.0) as u32;
         let mut pixels = vec![0xFFFFFFu32; width as usize * height as usize];
-        let (first, last) = self.pages.unwrap_or((1, view.pages.len()));
-        let first = first.saturating_sub(1).min(view.pages.len());
-        let last = last.min(view.pages.len());
+        let (first, last) = self.pages.unwrap_or((1, view.page_count()));
+        let first = first.saturating_sub(1).min(view.page_count());
+        let last = last.min(view.page_count());
         let total = last.saturating_sub(first) * self.copies;
         let mut done = 0;
         for _ in 0..self.copies {
@@ -131,7 +131,17 @@ impl Job {
                 view.prepare_pages(fonts, &[page]);
                 let mut canvas = Canvas::new(&mut pixels, width, height, scale);
                 canvas.printing = true;
-                view.draw_page(&mut canvas, fonts, cache, false, page, 0.0, 0.0);
+                view.draw_page(
+                    &mut crate::docview::Painter {
+                        c: &mut canvas,
+                        fonts,
+                        cache,
+                    },
+                    false,
+                    page,
+                    0.0,
+                    0.0,
+                );
                 unsafe {
                     if StartPage(dc) <= 0 {
                         return Err("Windows could not start a printed page.".into());
