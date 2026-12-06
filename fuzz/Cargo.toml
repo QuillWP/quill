@@ -19,6 +19,7 @@ libfuzzer-sys = "0.4"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 quill-core = { path = "../crates/quill-core" }
 quill-formats = { path = "../crates/quill-formats" }
+quill-layout = { path = "../crates/quill-layout" }
 quill-app = { path = "../crates/quill-app", features = ["fuzzing"] }
 
 # The same patched winit as the main workspace (see ../vendor/README.md).
@@ -126,6 +127,41 @@ bench = false
 [[bin]]
 name = "sections"
 path = "fuzz_targets/sections.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sources"
+path = "fuzz_targets/sources.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numbering"
+path = "fuzz_targets/numbering.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "list_editing"
+path = "fuzz_targets/list_editing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pagination"
+path = "fuzz_targets/pagination.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "print_merge"
+path = "fuzz_targets/print_merge.rs"
 test = false
 doc = false
 bench = false

@@ -76,7 +76,7 @@ fn character(doc: &Document, c: &CharProps, base: Option<&CharProps>) -> String 
     if c.script != quill_core::Script::None
         && base.is_none_or(|b| c.script != b.script || c.size != b.size)
     {
-        let shown = doc.props.scripts.shown(*c);
+        let shown = quill_core::ScriptSizes::shown(*c);
         let _ = write!(
             out,
             "vertical-align:{};font-size:{}pt;--quill-size:{}pt;",
@@ -93,16 +93,6 @@ fn character(doc: &Document, c: &CharProps, base: Option<&CharProps>) -> String 
     {
         out.push_str("vertical-align:baseline;");
     }
-    prop!(
-        shadow,
-        "text-shadow",
-        if c.shadow { "1px 1px 1px #888" } else { "none" }
-    );
-    prop!(
-        outline,
-        "-webkit-text-stroke-width",
-        if c.outline { "0.5px" } else { "0" }
-    );
     if base.is_none_or(|b| c.underline != b.underline || c.strike != b.strike) {
         let mut lines = Vec::new();
         if c.underline != Underline::None {
@@ -340,6 +330,7 @@ impl Writer<'_> {
                 match c {
                     chars::LINE_BREAK | '\n' => out.push_str("<br>"),
                     chars::PAGE_BREAK => out.push_str("<br class=\"page-break\">"),
+                    chars::COLUMN_BREAK => out.push_str("<br class=\"column-break\">"),
                     chars::OBJECT => {
                         if let Some(pic) = self.doc.picture(run.chp.object) {
                             // The picture's own link, unless its run is
@@ -392,6 +383,7 @@ impl Writer<'_> {
                     }
                     chars::ANNOTATION | chars::FOOTNOTE => {}
                     chars::FIELD_PAGE => out.push_str("[Page]"),
+                    chars::FIELD_PAGES => out.push_str("[Pages]"),
                     chars::FIELD_DATE => out.push_str("[Date]"),
                     chars::FIELD_TIME => out.push_str("[Time]"),
                     // Codes 80-9F come from symbol fonts (Wingdings' 95).
@@ -627,8 +619,8 @@ impl OpenLists {
 /// An ol's type attribute for a number format, where it has one.
 fn ol_type(format: &str) -> Option<char> {
     Some(match format {
-        "lowerLetter" => 'a',
-        "upperLetter" => 'A',
+        "lowerLetter" | "lowerAlphabetic" => 'a',
+        "upperLetter" | "upperAlphabetic" => 'A',
         "lowerRoman" => 'i',
         "upperRoman" => 'I',
         _ => return None,
@@ -647,8 +639,8 @@ fn marker_css(lvl: &ListLevel) -> String {
         };
     }
     match lvl.format.as_str() {
-        "lowerLetter" => "lower-alpha",
-        "upperLetter" => "upper-alpha",
+        "lowerLetter" | "lowerAlphabetic" => "lower-alpha",
+        "upperLetter" | "upperAlphabetic" => "upper-alpha",
         "lowerRoman" => "lower-roman",
         "upperRoman" => "upper-roman",
         "decimalZero" => "decimal-leading-zero",

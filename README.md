@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.33.0.** Beta testers wanted.
+**Status: beta · version 0.34.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -39,24 +39,16 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="A two-column index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.33.0
+## New in 0.34.0
 
-- Lists that number themselves. Numbers and bullets are worked out and drawn, with nine
-  levels, restarts, legal and outline numbering, and a Bullets and Numbering
-  gallery. They open and save as real lists in DOCX, RTF, ODT, HTML and
-  Markdown.
-- Cite sources and make a bibliography in APA 7, MLA 9, Chicago author-date
-  or IEEE, with sources imported from BibTeX and RIS files. DOCX and ODT keep
-  citations as citations.
-- Review annotations and tracked changes in one compact Review pane. Changes
-  are shaded in their author's color, and annotations round-trip through
-  DOCX, RTF and ODT.
-- On the Mac, look words up in the system thesaurus, check grammar and decode
-  JPEGs with the system's own services.
-- Windows builds use native menus and toolbars (Windows is still not a
-  supported build).
-- The longest functions in the code are split, with no change to how Quill
-  behaves.
+- A ribbon on document windows, with Home, Insert, Layout, Review, Citations
+  and View tabs. The classic toolbars are one setting away.
+- A paragraph style editor with character formatting and a sample, and a
+  Stylesheets list that covers character styles.
+- Superscripts and subscripts drawn the way Word draws them, from each font's
+  own metrics. The Outline and Shadow effects are gone.
+- Column breaks, a page count field, per-section margins and many DOCX layout
+  fixes.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 

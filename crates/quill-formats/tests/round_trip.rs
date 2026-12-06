@@ -64,20 +64,6 @@ fn kitchen_sink() -> Document {
             },
         ),
         (
-            "outline ",
-            CharProps {
-                outline: true,
-                ..base
-            },
-        ),
-        (
-            "shadow ",
-            CharProps {
-                shadow: true,
-                ..base
-            },
-        ),
-        (
             "small caps ",
             CharProps {
                 small_caps: true,
@@ -224,16 +210,18 @@ fn kitchen_sink() -> Document {
         &mut doc,
         3,
         &format!(
-            "Tab\there, line{}break, no{}break, opt{}ional, non{}breaking, page {} date {} time {}, \
-             page{}break",
+            "Tab\there, line{}break, no{}break, opt{}ional, non{}breaking, page {} of {} date {} time {}, \
+             page{}break, column{}break",
             chars::LINE_BREAK,
             chars::NONBREAKING_SPACE,
             chars::OPTIONAL_HYPHEN,
             chars::NONBREAKING_HYPHEN,
             chars::FIELD_PAGE,
+            chars::FIELD_PAGES,
             chars::FIELD_DATE,
             chars::FIELD_TIME,
             chars::PAGE_BREAK,
+            chars::COLUMN_BREAK,
         ),
         base,
     );
@@ -249,6 +237,8 @@ fn kitchen_sink() -> Document {
             from_text: 180,
             drop_lines: 0,
             in_margin: false,
+            overlay: false,
+            avoid_body: false,
         });
     });
     doc.format_paras(StoryId::Main, 5, 5, |p| {

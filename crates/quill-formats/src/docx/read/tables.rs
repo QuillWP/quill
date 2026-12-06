@@ -371,6 +371,12 @@ impl Reader<'_, '_> {
         let mut row_chp = self.doc.styles.get(0).chp;
         let mut cells = Vec::new();
         let trpr = tr.child("trPr");
+        let repeat_header = trpr
+            .and_then(|p| p.child("tblHeader"))
+            .is_some_and(Element::on);
+        if trpr.and_then(|p| p.child("cnfStyle")).is_some() {
+            self.report.note(notes::TABLE_CONDITIONS);
+        }
         let (left, right, pad_top, pad_bottom) = cell_gap(tr.child("tblPrEx"), t.margins);
         let gap = (i64::from(left) + i64::from(right)).clamp(0, i32::MAX as i64) as i32;
         // A row can start further in than the table, skipping columns.
@@ -442,6 +448,7 @@ impl Reader<'_, '_> {
         }
         row_end.mark = Mark::RowEnd;
         row_end.row = Some(Box::new(RowProps {
+            repeat_header,
             cells,
             gap,
             // tblInd is the cell edge; the original measures to the text.
@@ -488,6 +495,9 @@ impl Reader<'_, '_> {
         let mark_chp = last.mark_chp;
         // The cell's width: its grid columns, else its own width.
         let tcpr = tc.child("tcPr");
+        if tcpr.and_then(|p| p.child("cnfStyle")).is_some() {
+            self.report.note(notes::TABLE_CONDITIONS);
+        }
         let span = tcpr
             .and_then(|p| p.child("gridSpan"))
             .and_then(|g| g.int("val"))
@@ -511,6 +521,8 @@ impl Reader<'_, '_> {
         // Borders and shading: the table's edges, then its style's
         // for this cell, then the cell's own.
         let mut borders = t.edges.for_cell(at);
+        let mut diagonal_down = BorderLine::default();
+        let mut diagonal_up = BorderLine::default();
         let mut shading_color = None;
         let mut valign = quill_core::props::VAlign::Top;
         // Word's vertical merge: "restart" starts one, and a
@@ -532,8 +544,16 @@ impl Reader<'_, '_> {
                     _ => quill_core::props::VAlign::Top,
                 };
             }
+            if pr.child("fitText").is_some_and(Element::on) {
+                self.report.note(notes::CELL_FIT_TEXT);
+            }
             if let Some(b) = pr.child("tcBorders") {
                 borders = cell_borders(b, &borders, at);
+                for (name, line) in [("tl2br", &mut diagonal_down), ("tr2bl", &mut diagonal_up)] {
+                    if let Some(edge) = b.child(name) {
+                        *line = read_border(edge).0;
+                    }
+                }
             }
             if let Some(shd) = pr.child("shd") {
                 shading_color = read_shading(shd, &mut self.report);
@@ -556,6 +576,8 @@ impl Reader<'_, '_> {
             pad,
             width,
             borders,
+            diagonal_down,
+            diagonal_up,
             shading_color,
             valign,
             vmerge,

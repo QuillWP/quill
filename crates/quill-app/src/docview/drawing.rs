@@ -4,7 +4,7 @@ use super::{BLINK, Block, DocView, RowGeom, SECTION_PAD, TEXT_TOP};
 use crate::canvas::{Canvas, PlacedGlyph, Rect, Surface, color};
 use quill_core::Position;
 use quill_core::para::{Mark, Paragraph, chars};
-use quill_core::props::{BorderStyle, CharProps, Underline};
+use quill_core::props::{BorderLine, BorderStyle, CharProps};
 use quill_layout::layout::{Kind, Line, RuleKind};
 use quill_layout::{BorderBox, Fonts, GlyphCache, Joins, ParaLayout, border_width};
 use std::time::{Duration, Instant};
@@ -231,6 +231,17 @@ pub fn paint_paragraph(
         // Text an annotation is about is shaded on screen, as the original does.
         let (strong_rev, strong_comment) = EMPHASIS.with(|e| e.get());
         if paint.c.screen() {
+            if p.bibliography_entry {
+                paint.c.fill(
+                    Rect::new(
+                        ox + line.left,
+                        py + line.top,
+                        (line.end_x - line.left).max(1.0),
+                        line.height,
+                    ),
+                    0xE9E9E9,
+                );
+            }
             shade_comments(paint, l, line, ox, py, strong_comment);
         }
         shade_changes(paint, l, line, ox, base, strong_rev);
@@ -354,7 +365,7 @@ fn paint_label(paint: &mut Painter, l: &ParaLayout, ox: f32, base: f32) {
     };
     let st = &l.styles[label.style as usize];
     for fg in &label.glyphs {
-        draw_styled_glyph(
+        draw_placed(
             paint,
             PlacedGlyph {
                 face: fg.face,
@@ -363,7 +374,6 @@ fn paint_label(paint: &mut Painter, l: &ParaLayout, ox: f32, base: f32) {
                 x: ox + label.x + fg.x,
                 baseline: base - st.raise,
             },
-            &st.chp,
             st.chp.color.0,
         );
     }
@@ -408,7 +418,7 @@ fn paint_glyphs(
                     ligature_end = i + count;
                     let start = g.offset as usize;
                     paint.c.begin_actual_text(&p.text[start..start + count]);
-                    draw_styled_glyph(
+                    draw_placed(
                         paint,
                         PlacedGlyph {
                             face: g.face,
@@ -417,12 +427,11 @@ fn paint_glyphs(
                             x: ox + g.x,
                             baseline: y,
                         },
-                        chp,
                         col,
                     );
                     paint.c.end_actual_text();
                 } else {
-                    draw_styled_glyph(
+                    draw_placed(
                         paint,
                         PlacedGlyph {
                             face: g.face,
@@ -431,7 +440,6 @@ fn paint_glyphs(
                             x: ox + g.x,
                             baseline: y,
                         },
-                        chp,
                         col,
                     );
                 }
@@ -451,16 +459,11 @@ fn paint_glyphs(
                 } else {
                     (st.size, y)
                 };
-                let plain = CharProps {
-                    underline: Underline::None,
-                    ..*chp
-                };
-                let chp = if balloon { &plain } else { chp };
                 for fg in l.field_glyphs(g.offset) {
                     // The pane's line saying who wrote a comment is gray;
                     // the initials and number in a balloon are not.
                     let caption = card;
-                    draw_styled_glyph(
+                    draw_placed(
                         paint,
                         PlacedGlyph {
                             face: fg.face,
@@ -469,7 +472,6 @@ fn paint_glyphs(
                             x: ox + g.x + fg.x,
                             baseline: fy,
                         },
-                        chp,
                         if caption { color::GRAY_DARK } else { col },
                     );
                 }
@@ -661,21 +663,29 @@ impl Gridlines {
     }
 }
 
+struct RowPaintBounds {
+    origin: (f32, f32),
+    visible: (f32, f32),
+    full: (f32, f32),
+}
+
 /// A table row's furniture: cell shading, the on-screen gridlines (when
 /// Preferences shows them) and cell borders. The row's top left is at
 /// (`ox`, `top`), `ox` being the left margin. The `selected` cells, if
 /// any, are filled with `highlight` in place of their shading, under the
-/// lines.
-pub(super) fn draw_row(
+/// lines. The unclipped row bounds keep the diagonals aligned if a row
+/// extends across pages.
+fn draw_row(
     c: &mut dyn Surface,
     row: &RowGeom,
-    (ox, top): (f32, f32),
-    height: f32,
+    bounds: RowPaintBounds,
     grid: Option<Gridlines>,
     selected: Option<std::ops::RangeInclusive<usize>>,
     highlight: u32,
 ) {
-    let bottom = top + height;
+    let (ox, oy) = bounds.origin;
+    let (top, bottom) = (oy + bounds.visible.0, oy + bounds.visible.1);
+    let height = bottom - top;
     for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
         let cell = &row.props.cells[k];
         let area = Rect::new(ox + x0, top, x1 - x0, height);
@@ -724,7 +734,25 @@ pub(super) fn draw_row(
         }
     }
     for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
-        let b = &row.props.cells[k].borders;
+        let cell = &row.props.cells[k];
+        let (full_top, full_bottom, down, up) =
+            match row.merged_diagonals.iter().find(|line| line.cell == k) {
+                Some(line) => (line.top, line.bottom, line.down, line.up),
+                None => (
+                    bounds.full.0,
+                    bounds.full.1,
+                    cell.diagonal_down,
+                    cell.diagonal_up,
+                ),
+            };
+        if !down.is_none() || !up.is_none() {
+            let (left, right) = (ox + x0, ox + x1);
+            c.push_clip(Rect::new(left, top, right - left, height));
+            border_segment(c, (left, oy + full_top), (right, oy + full_bottom), down);
+            border_segment(c, (right, oy + full_top), (left, oy + full_bottom), up);
+            c.pop_clip();
+        }
+        let b = &cell.borders;
         // The right line is drawn from x1 outward, so the top and bottom
         // lines run on under it to meet it at the corner.
         let end = ox + x1 + border_width(b.right.style);
@@ -736,6 +764,30 @@ pub(super) fn draw_row(
         }
         vline_styled(c, b.left.style, ox + x0, top, bottom, b.left.color.0);
         vline_styled(c, b.right.style, ox + x1, top, bottom, b.right.color.0);
+    }
+}
+
+fn border_segment(c: &mut dyn Surface, from: (f32, f32), to: (f32, f32), line: BorderLine) {
+    match line.style {
+        BorderStyle::None => {}
+        BorderStyle::Double => {
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                let (nx, ny) = (-dy / length, dx / length);
+                for side in [-1.0, 1.0] {
+                    let offset = |(x, y)| (x + side * nx, y + side * ny);
+                    c.stroke(offset(from), offset(to), 1.0, line.color.0, None);
+                }
+            }
+        }
+        style => c.stroke(
+            from,
+            to,
+            border_width(style).max(c.hair()),
+            line.color.0,
+            (style == BorderStyle::Dotted).then_some((1.0, 1.0)),
+        ),
     }
 }
 
@@ -856,65 +908,9 @@ pub(super) fn draw_char(
     );
 }
 
-/// Draw a glyph with QuickDraw's outline and shadow styles when asked.
-pub(super) fn draw_styled_glyph(
-    paint: &mut Painter,
-    PlacedGlyph {
-        face,
-        id,
-        size,
-        x,
-        baseline: y,
-    }: PlacedGlyph,
-    chp: &CharProps,
-    col: u32,
-) {
-    if chp.outline || chp.shadow {
-        let d = (size / 18.0).max(0.6);
-        let mut offsets = vec![(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d)];
-        if chp.shadow {
-            offsets.extend([(2.0 * d, 2.0 * d), (2.0 * d, d), (d, 2.0 * d)]);
-        }
-        for (dx, dy) in offsets {
-            paint.c.glyph_art(
-                paint.fonts,
-                paint.cache,
-                PlacedGlyph {
-                    face,
-                    id,
-                    size,
-                    x: x + dx,
-                    baseline: y + dy,
-                },
-                col,
-            );
-        }
-        paint.c.glyph(
-            paint.fonts,
-            paint.cache,
-            PlacedGlyph {
-                face,
-                id,
-                size,
-                x,
-                baseline: y,
-            },
-            color::WHITE,
-        );
-    } else {
-        paint.c.glyph(
-            paint.fonts,
-            paint.cache,
-            PlacedGlyph {
-                face,
-                id,
-                size,
-                x,
-                baseline: y,
-            },
-            col,
-        );
-    }
+/// Draw one placed glyph in `col`.
+fn draw_placed(paint: &mut Painter, glyph: PlacedGlyph, col: u32) {
+    paint.c.glyph(paint.fonts, paint.cache, glyph, col);
 }
 
 impl DocView {
@@ -1042,7 +1038,7 @@ impl DocView {
     /// of the text. Works at any canvas zoom, for Print Preview.
     pub fn draw_page(&self, paint: &mut Painter, focused: bool, k: usize, left: f32, top: f32) {
         let (pw, ph) = self.page_size();
-        let (margin_left, margin_right) = self.doc.props.page_margins(k);
+        let (margin_left, margin_right) = self.page_horizontal_margins(k);
         let mt = self.page_body_top(k);
         let ox = left + margin_left as f32 / 20.0;
         let n = self.layout_cache.layouts.len();
@@ -1055,6 +1051,7 @@ impl DocView {
                 crate::settings::with(|s| s.page_layout_color_page_border),
             );
         }
+        self.draw_page_border(paint.c, k, page, true);
         if paint.c.screen() && crate::settings::with(|s| s.text_boundaries) {
             // Preferences > Text Boundaries: the margins, dotted.
             let tr = left + pw - margin_right as f32 / 20.0;
@@ -1082,9 +1079,12 @@ impl DocView {
             let (number, format) = self.page_number(k);
             let n = format.text(number);
             let chp = self.doc.styles.get(0).chp;
-            let face = paint
-                .fonts
-                .find_resolved(self.doc.font_name(chp.font), false, false);
+            let name = self
+                .layout_cache
+                .display_fonts
+                .get(chp.font as usize)
+                .map_or_else(|| self.doc.font_name(chp.font), String::as_str);
+            let face = paint.fonts.find_resolved(name, false, false);
             let size = chp.size as f32 / 2.0;
             let mut x = left + pw - sec.page_number_from_right as f32 / 20.0;
             let y = top + sec.page_number_from_top as f32 / 20.0 + size;
@@ -1108,6 +1108,18 @@ impl DocView {
         // This page's lines: each column's share of the text, shifted onto
         // the page and clipped to its band.
         for b in self.page_bands(k) {
+            if let Some(header) = b.header {
+                let y = top + mt + b.column_top();
+                paint.c.push_clip(Rect::new(left, y, pw, header.height()));
+                self.draw_text(
+                    paint,
+                    focused,
+                    (ox + b.x, y - header.from),
+                    (header.from, header.to),
+                    true,
+                );
+                paint.c.pop_clip();
+            }
             let (from, to) = (b.y, b.end);
             let band = Rect::new(left, top + mt + b.top, pw, (to - from).max(0.0) + 0.5);
             paint.c.push_clip(band);
@@ -1124,6 +1136,7 @@ impl DocView {
         self.draw_page_frames(paint, focused, k, ox, top + mt);
         self.draw_page_notes(paint, k, ox, top + mt);
         self.draw_line_numbers(paint, k, ox, top + mt);
+        self.draw_page_border(paint.c, k, page, false);
     }
 
     /// Draw the paragraphs between document y `top` and `bottom`, with
@@ -1192,16 +1205,30 @@ impl DocView {
                     let r = block.rows.iter().find(|r| r.first == b.first)?;
                     Some(block.columns(r))
                 });
-                let h = (y1 - y0).max(0.0);
-                draw_row(paint.c, row, (ox, oy + y0), h, gridlines, selected, hl);
+                draw_row(
+                    paint.c,
+                    row,
+                    RowPaintBounds {
+                        origin: (ox, oy),
+                        visible: (y0, y1.max(y0)),
+                        full: (b.top, b.top + b.height),
+                    },
+                    gridlines,
+                    selected,
+                    hl,
+                );
                 // Tables in its cells, outer ones first so inner shading
                 // and lines go over them.
                 for n in &row.nested {
+                    let span = (n.top, n.top + n.height);
                     draw_row(
                         paint.c,
                         &n.geom,
-                        (ox, oy + n.top),
-                        n.height,
+                        RowPaintBounds {
+                            origin: (ox, oy),
+                            visible: span,
+                            full: span,
+                        },
                         gridlines,
                         None,
                         hl,
@@ -1316,8 +1343,59 @@ impl DocView {
         }
         if !on_page {
             self.draw_frames(paint, focused, ox, oy, top, bottom);
+            self.draw_frame_outlines(paint, (ox, oy), (top, bottom));
         }
         self.draw_end_notes(paint, ox, oy, top, bottom);
+    }
+
+    /// In Normal view a framed paragraph is laid out in the text, so it is
+    /// outlined with a dotted box to show it is a frame, as table
+    /// gridlines show a table with no borders. Paragraphs framed together
+    /// share one box. Only on screen: it is not part of the page.
+    fn draw_frame_outlines(
+        &self,
+        paint: &mut Painter,
+        (ox, oy): (f32, f32),
+        (top, bottom): (f32, f32),
+    ) {
+        if !paint.c.screen() || self.page_view {
+            return;
+        }
+        let paras = &self.doc.main.paras;
+        let tops = &self.layout_cache.tops[..self.layout_cache.tops.len().min(paras.len())];
+        let framed = |p: usize| paras[p].pap.frame.is_some();
+        let mut p = self
+            .layout_cache
+            .blocks
+            .get(self.block_at(top))
+            .map_or(0, |b| b.first);
+        while p < tops.len() && tops[p] <= bottom {
+            if !framed(p) {
+                p += 1;
+                continue;
+            }
+            let first = p;
+            while p + 1 < tops.len() && framed(p + 1) {
+                p += 1;
+            }
+            let last = p;
+            p += 1;
+            let (x0, x1) = (
+                ox + self.layout_cache.xs[first] - 2.0,
+                ox + self.layout_cache.xs[first] + self.layout_cache.widths[first] + 2.0,
+            );
+            let y0 = oy + tops[first] - 1.0;
+            let y1 = oy + tops[last] + self.layout(last).height + 1.0;
+            let edge = color::GRAY_DARK;
+            paint.c.dotted_hline(x0, x1, y0, edge);
+            paint.c.dotted_hline(x0, x1, y1, edge);
+            let mut y = y0;
+            while y < y1 {
+                paint.c.fill(Rect::new(x0, y, 1.0, 1.0), edge);
+                paint.c.fill(Rect::new(x1, y, 1.0, 1.0), edge);
+                y += 2.0;
+            }
+        }
     }
 
     /// Paragraph `para`'s box as a page holding document y `top` to
@@ -1576,6 +1654,9 @@ mod break_tests {
         fn screen(&self) -> bool {
             false
         }
+        fn stroke(&mut self, _: (f32, f32), _: (f32, f32), _: f32, _: u32, _: Option<(f32, f32)>) {
+            panic!("unexpected diagonal stroke");
+        }
         fn hair(&self) -> f32 {
             1.0
         }
@@ -1643,6 +1724,9 @@ mod page_cut_tests {
     impl Surface for Shown {
         fn screen(&self) -> bool {
             false
+        }
+        fn stroke(&mut self, _: (f32, f32), _: (f32, f32), _: f32, _: u32, _: Option<(f32, f32)>) {
+            panic!("unexpected diagonal stroke");
         }
         fn hair(&self) -> f32 {
             0.5
@@ -1716,6 +1800,73 @@ mod page_cut_tests {
             0.0,
         );
         s
+    }
+
+    #[test]
+    fn print_draws_text_after_a_page_break_in_a_section_with_its_own_margins() {
+        let mut fonts = crate::pdf::tests::test_fonts().expect("print test needs a system font");
+        let mut doc = quill_core::text::from_plain_text(&format!(
+            "First{}\nSecond\nThird{}\nFourth",
+            chars::PAGE_BREAK,
+            chars::PAGE_BREAK,
+        ));
+        doc.main.paras[1].mark = Mark::SectionBreak;
+        doc.main.paras[1].section = Some(Box::new(doc.section.clone()));
+        doc.section.start = quill_core::SectionStart::NewPage;
+        doc.section.margins = Some(quill_core::SectionMargins {
+            left: 3240,
+            right: 2400,
+            top: 3500,
+            ..doc.props.margins()
+        });
+
+        let mut view = DocView::new(doc, "Section margins".into()).into_print();
+        view.update_layout(&mut fonts);
+        assert_eq!(view.page_count(), 4);
+        for k in 0..4 {
+            view.prepare_pages(&mut fonts, &[k]);
+            assert!(!page(&view, &fonts, k).glyphs.is_empty(), "page {}", k + 1);
+        }
+    }
+
+    #[test]
+    fn leading_table_headers_draw_on_continuation_pages_and_reserve_space() {
+        use quill_core::{Position, StoryId};
+
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let mut doc = quill_core::Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), 12, 1, 4000);
+        let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+        let chp = doc.styles.get(0).chp;
+        for (i, row) in rows.iter().enumerate() {
+            let text = if i < 2 { "Repeated header" } else { "Body row" };
+            doc.main.paras[row.first].insert(0, text, chp);
+            doc.main.paras[row.end].row.as_mut().unwrap().repeat_header = i < 2;
+        }
+        doc.props.page_height = doc.props.margin_top + doc.props.margin_bottom + 1500;
+        let mut view = DocView::new(doc, "Repeated headers".into());
+        view.page_view = true;
+        view.update_layout(&mut fonts);
+        assert!(view.page_count() > 2);
+        assert!(view.page_bands(0).all(|b| b.header.is_none()));
+        let band = *view.page_bands(1).next().unwrap();
+        let header = band.header.unwrap();
+        assert_eq!(header.first_para, rows[0].first);
+        assert_eq!(header.end_para, rows[1].end + 1);
+        assert_eq!(band.top, header.height());
+        assert!(band.top + band.end - band.y <= view.page_body_height(1) + 0.5);
+        let y0 = view.page_body_top(1);
+        let shown = page(&view, &fonts, 1);
+        assert!(
+            shown
+                .glyphs
+                .iter()
+                .any(|&(_, y)| y >= y0 && y < y0 + header.height())
+        );
+        assert!(shown.glyphs.iter().any(|&(_, y)| y > y0 + header.height()));
+        assert_eq!(view.doc_at_page(1, 6.0, 2.0).1, header.from + 2.0);
     }
 
     #[test]

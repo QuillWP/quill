@@ -79,8 +79,6 @@ pub struct CharProps {
     pub italic: bool,
     pub underline: Underline,
     pub strike: bool,
-    pub outline: bool,
-    pub shadow: bool,
     pub small_caps: bool,
     pub all_caps: bool,
     pub hidden: bool,
@@ -120,8 +118,6 @@ impl Default for CharProps {
             italic: false,
             underline: Underline::None,
             strike: false,
-            outline: false,
-            shadow: false,
             small_caps: false,
             all_caps: false,
             hidden: false,
@@ -150,8 +146,6 @@ impl CharProps {
         self.italic = false;
         self.underline = Underline::None;
         self.strike = false;
-        self.outline = false;
-        self.shadow = false;
         self.small_caps = false;
         self.all_caps = false;
         self.hidden = false;
@@ -170,59 +164,48 @@ pub enum Script {
     Sub,
 }
 
-/// How a document draws superscripts and subscripts, in percent of the
-/// text's size: how far each moves and how big it is drawn. Kept in the
-/// document, so it looks the same on every Mac; Preferences gives new
-/// documents theirs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// How a superscript or subscript is drawn, as fractions of the text's
+/// size: how far each moves and how big it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScriptSizes {
-    pub raise: u16,
-    pub super_size: u16,
-    pub drop: u16,
-    pub sub_size: u16,
-}
-
-impl Default for ScriptSizes {
-    /// A third of the size up, a sixth down, both two thirds as big:
-    /// close to how Word draws them.
-    fn default() -> Self {
-        ScriptSizes {
-            raise: 33,
-            super_size: 67,
-            drop: 17,
-            sub_size: 67,
-        }
-    }
+    pub raise: f32,
+    pub super_size: f32,
+    pub drop: f32,
+    pub sub_size: f32,
 }
 
 impl ScriptSizes {
-    pub const OFFSETS: std::ops::RangeInclusive<u16> = 1..=100;
-    pub const SIZES: std::ops::RangeInclusive<u16> = 10..=100;
+    /// What Word for Mac draws for most fonts, measured from a PDF it made
+    /// of 100 pt text in Arial, Times New Roman, Verdana, Georgia and
+    /// Aptos: 65% of the size, a superscript raised 35% and a subscript
+    /// lowered 7.5%. Word has no setting for them; a shift set by hand is
+    /// the Position field. Word reads the rest from each font (see
+    /// `quill_layout`'s script metrics), and files that say only
+    /// "superscript" or "subscript" leave the amounts to the program.
+    pub const WORD: ScriptSizes = ScriptSizes {
+        raise: 0.35,
+        super_size: 0.65,
+        drop: 0.075,
+        sub_size: 0.65,
+    };
 
-    /// Within the ranges the settings allow.
-    pub fn clamped(self) -> ScriptSizes {
-        let o = |v: u16| v.clamp(*Self::OFFSETS.start(), *Self::OFFSETS.end());
-        let z = |v: u16| v.clamp(*Self::SIZES.start(), *Self::SIZES.end());
-        ScriptSizes {
-            raise: o(self.raise),
-            super_size: z(self.super_size),
-            drop: o(self.drop),
-            sub_size: z(self.sub_size),
-        }
+    /// `c` as it is drawn with Word's usual amounts.
+    pub fn shown(c: CharProps) -> CharProps {
+        Self::WORD.shown_by(c)
     }
 
     /// `c` as it is drawn: a superscript or subscript moved and made
     /// smaller by these amounts, on top of any shift set by hand. In whole
     /// half-points, as Word and RTF measure them.
-    pub fn shown(self, mut c: CharProps) -> CharProps {
-        let (offset, pct, sign) = match c.script {
+    pub fn shown_by(self, mut c: CharProps) -> CharProps {
+        let (offset, fraction, sign) = match c.script {
             Script::None => return c,
             Script::Super => (self.raise, self.super_size, 1),
             Script::Sub => (self.drop, self.sub_size, -1),
         };
-        let size = c.size as i32;
-        c.position += sign * ((size * offset as i32 + 50) / 100) * 10;
-        c.size = ((size * pct as i32 + 50) / 100).max(2) as u16;
+        let size = c.size as f32;
+        c.position += sign * (size * offset).round() as i32 * 10;
+        c.size = ((size * fraction).round() as u16).max(2);
         c
     }
 }
@@ -331,6 +314,9 @@ impl Borders {
 /// One cell of a table row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CellProps {
+    /// Lines across the cell from top left and top right, respectively.
+    pub diagonal_down: BorderLine,
+    pub diagonal_up: BorderLine,
     /// From the cell's left boundary to the next one's, the gap between
     /// columns included.
     pub width: Twips,
@@ -422,6 +408,8 @@ pub enum RowHeight {
 /// A table row's layout. Like Word, Quill keeps it on the row's end mark.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RowProps {
+    /// Whether this row is designated to repeat at the top of each page.
+    pub repeat_header: bool,
     pub cells: Vec<CellProps>,
     /// Space between columns: half of it pads each side of a cell's text.
     pub gap: Twips,
@@ -447,6 +435,7 @@ impl RowProps {
     /// `cols` cells of `width` each, Word's defaults otherwise.
     pub fn even(cols: usize, width: Twips) -> RowProps {
         RowProps {
+            repeat_header: false,
             cells: vec![
                 CellProps {
                     width,
@@ -541,6 +530,8 @@ pub struct ParaProps {
     /// anything else ends it. See `auto_before` and `auto_after`.
     pub before_is_auto: bool,
     pub after_is_auto: bool,
+    /// Suppress this paragraph's spacing against neighbors of the same style.
+    pub contextual_spacing: bool,
     pub line: LineSpacing,
     /// Sorted by position.
     pub tabs: Vec<TabStop>,
@@ -625,6 +616,10 @@ pub struct Frame {
     pub drop_lines: u8,
     /// A drop cap in the margin rather than dropped into the text.
     pub in_margin: bool,
+    /// Draw over the page without displacing the text.
+    pub overlay: bool,
+    /// A wrapping header drawing reserves its visible depth above the body.
+    pub avoid_body: bool,
 }
 
 impl Default for Frame {
@@ -638,6 +633,8 @@ impl Default for Frame {
             from_text: 0,
             drop_lines: 0,
             in_margin: false,
+            overlay: false,
+            avoid_body: false,
         }
     }
 }
@@ -654,6 +651,7 @@ impl Default for ParaProps {
             after: 0,
             before_is_auto: false,
             after_is_auto: false,
+            contextual_spacing: false,
             line: LineSpacing::Auto,
             tabs: Vec::new(),
             page_break_before: false,

@@ -156,6 +156,8 @@ impl Builder {
                     from_text: 180,
                     drop_lines: 0,
                     in_margin: false,
+                    overlay: false,
+                    avoid_body: false,
                 });
                 p.borders.top.style = BorderStyle::Single;
                 p.borders.bottom.style = BorderStyle::Single;

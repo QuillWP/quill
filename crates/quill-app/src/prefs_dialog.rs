@@ -1,6 +1,7 @@
 //! Preferences keeps one draft across all panels until Save or Save and Close.
 //! Cancel and the close box discard changes since the last save.
 
+use crate::build_info::app_text;
 use crate::canvas::Rect;
 use crate::dialog::{Dialog, Heading};
 use crate::settings::{self, Unit};
@@ -113,12 +114,6 @@ impl<'a> Rows<'a> {
         self.d
             .heading(label, Heading::Section, LEFT, self.y, RIGHT - LEFT);
         self.y += 22.0;
-    }
-
-    /// A line of help under a section's heading.
-    fn note(&mut self, text: &str) {
-        self.d.note("", text, LEFT, self.y, RIGHT - LEFT);
-        self.y += HELP_LINE + 2.0;
     }
 
     /// Start a row: `label` and lines of `help` (id and text),
@@ -274,6 +269,16 @@ fn general_panel(p: &mut Rows, s: &settings::Settings) {
         s.formatted_clipboard,
     );
     p.toggle(
+        "autocaps",
+        "Capitalize First Letter of Sentences",
+        &[(
+            "",
+            "Typing the first letter of a paragraph or of a sentence after a period, \
+             exclamation mark or question mark capitalizes it. English only.",
+        )],
+        s.auto_capitalize,
+    );
+    p.toggle(
         "autolists",
         "Start Lists from Typed Markers",
         &[(
@@ -417,7 +422,7 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
         .as_ref()
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Quill Dictionary".into());
+        .unwrap_or_else(|| app_text!("", " Dictionary").into());
     let y = p.row(
         "Custom Dictionary",
         &[("dictionary_path", &format!("Current: {name}"))],
@@ -430,7 +435,10 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
         "Add New Words To",
         &[(
             "dictionary_help",
-            "Custom words stay in Quill. System words are shared with other apps.",
+            app_text!(
+                "Custom words stay in ",
+                ". System words are shared with other apps."
+            ),
         )],
         vec!["Custom Dictionary".into(), "System Dictionary".into()],
         usize::from(s.words_to_system),
@@ -441,6 +449,9 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
 /// Settings > Toolbar: which toolbars show, and resetting a customized one.
 fn toolbar_panel(p: &mut Rows, s: &settings::Settings) {
     p.section("Visibility");
+    if cfg!(not(windows)) {
+        p.toggle("ribbon", "Use the Ribbon", &[], s.ribbon);
+    }
     p.toggle("viewtb", "View Toolbar", &[], s.view_toolbar);
     p.toggle(
         "tabbuttons",
@@ -538,12 +549,10 @@ fn advanced_panel(p: &mut Rows, s: &settings::Settings) {
     p.d.enable("reset_warnings", has_warnings_to_reset(s));
 }
 
-/// Settings > Fonts: the default font for new documents, superscript and
-/// subscript, and font options.
+/// Settings > Fonts: the default font for new documents and font options.
 fn fonts_panel(p: &mut Rows, s: &settings::Settings, families: &[quill_layout::FontFamilyInfo]) {
     p.section("New Documents");
     default_font_row(p, s, families);
-    script_rows(p, s);
     p.section("Options");
     p.toggle(
         "private_fonts",
@@ -597,39 +606,6 @@ fn default_font_row(
         .position(|z| crate::bars::format_size(s.size) == *z)
         .unwrap_or(2);
     p.d.popup("sizes", &SIZES, at, RIGHT - 18.0, y, 18.0);
-}
-
-/// How far superscript and subscript move text, and how big they make it.
-fn script_rows(p: &mut Rows, s: &settings::Settings) {
-    let sc = s.document.scripts;
-    p.section("Superscript and Subscript");
-    p.note("For new documents. Format > Document changes the current one.");
-    let rows = [
-        (
-            "Superscript",
-            "raised",
-            "raise",
-            sc.raise,
-            "supsize",
-            sc.super_size,
-        ),
-        (
-            "Subscript",
-            "lowered",
-            "drop",
-            sc.drop,
-            "subsize",
-            sc.sub_size,
-        ),
-    ];
-    for (label, verb, offset_id, offset, size_id, size) in rows {
-        let y = p.row(label, &[], 280.0);
-        p.d.text_in(verb, RIGHT - 280.0, y + 3.0, 52.0);
-        p.d.field(offset_id, &offset.to_string(), RIGHT - 226.0, y, 40.0);
-        p.d.text_in("% of the size,", RIGHT - 182.0, y + 3.0, 90.0);
-        p.d.field(size_id, &size.to_string(), RIGHT - 96.0, y, 40.0);
-        p.d.text_in("% as big", RIGHT - 52.0, y + 3.0, 52.0);
-    }
 }
 
 /// Fonts for Markdown: the plain text of Source view, and the formatted
@@ -691,7 +667,7 @@ const SOURCE_ITEMS: [&str; 5] = [
 /// name over where it is, with Add, Change and Remove for the chosen row.
 fn font_sources_panel(p: &mut Rows, s: &settings::Settings) {
     p.d.text_in(
-        "Fonts here are available in Quill without installing them.",
+        app_text!("Fonts here are available in ", " without installing them."),
         LEFT,
         p.y,
         RIGHT - LEFT,
@@ -723,7 +699,11 @@ fn font_sources_panel(p: &mut Rows, s: &settings::Settings) {
             "Up to {} sources: a folder, an app or a single font file.",
             settings::MAX_FONT_FOLDERS
         ),
-        "Their fonts are available only in Quill, while the source is in use.".to_string(),
+        app_text!(
+            "Their fonts are available only in ",
+            ", while the source is in use."
+        )
+        .to_string(),
         "Moving or removing a source can change how documents look.".to_string(),
     ];
     if SOURCES_CUT_SHORT.get() {
@@ -894,7 +874,7 @@ pub fn choose_font_source(current: Option<&std::path::Path>) -> Option<std::path
     let path = pick_font_source(start)?;
     if let Some(why) = quill_layout::fonts::source_refusal(&path) {
         crate::app::warn(
-            "Quill cannot use this as a font source.",
+            app_text!("", " cannot use this as a font source."),
             &format!("{why} Choose a folder that holds fonts, an application, or a font file."),
         );
         return None;
@@ -999,6 +979,7 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 s.auto_links = on("autolinks");
                 s.formatted_clipboard = on("fmtclip");
                 s.auto_lists = on("autolists");
+                s.auto_capitalize = on("autocaps");
             }
         }
         1 => {
@@ -1040,6 +1021,9 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 .unwrap_or_default();
         }
         TOOLBAR_PANEL => {
+            if cfg!(not(windows)) {
+                s.ribbon = on("ribbon");
+            }
             s.view_toolbar = on("viewtb");
             s.paragraph_toolbar_tabs = on("tabbuttons");
         }
@@ -1118,20 +1102,6 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                         *size = (z * 2.0).round() as u16;
                     }
                 }
-                // A field left as it was, or not a number, keeps its value.
-                let pct = |id: &str, old: u16, range: std::ops::RangeInclusive<u16>| {
-                    d.field_text(id)
-                        .trim()
-                        .trim_end_matches('%')
-                        .parse::<u16>()
-                        .map_or(old, |n| n.clamp(*range.start(), *range.end()))
-                };
-                let sc = &mut s.document.scripts;
-                use quill_core::ScriptSizes as Sizes;
-                sc.raise = pct("raise", sc.raise, Sizes::OFFSETS);
-                sc.super_size = pct("supsize", sc.super_size, Sizes::SIZES);
-                sc.drop = pct("drop", sc.drop, Sizes::OFFSETS);
-                sc.sub_size = pct("subsize", sc.sub_size, Sizes::SIZES);
             }
         }
         // Colors has no switches or fields to read back here.
@@ -1265,6 +1235,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             auto_links,
             formatted_clipboard,
             auto_lists,
+            auto_capitalize,
             show_hidden,
             text_boundaries,
             table_gridlines,
@@ -1279,6 +1250,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             foreign_as_quill,
             reopen,
             view_toolbar,
+            ribbon,
             paragraph_toolbar_tabs,
             use_standard_toolbar,
             always_suggest,
@@ -1314,9 +1286,6 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
         }
         if draft.document.page_height != original.document.page_height {
             current.document.page_height = draft.document.page_height;
-        }
-        if draft.document.scripts != original.document.scripts {
-            current.document.scripts = draft.document.scripts;
         }
     });
     *original = draft.clone();
@@ -1415,7 +1384,6 @@ mod tests {
         changed_in(DEFAULT_FONT_PANEL, &mut d, "font", &mut draft);
         let mut d = preferences_with(DEFAULT_FONT_PANEL, &families, &draft);
         d.set_selected("style", 1);
-        d.set_field("raise", "40");
         // As the window's Save does.
         changed_in(DEFAULT_FONT_PANEL, &mut d, "save", &mut draft);
         style_changed(&families, &d, &mut draft);
@@ -1425,7 +1393,6 @@ mod tests {
             (s.font.as_str(), s.font_bold, s.font_italic),
             ("Arial", true, false)
         );
-        assert_eq!(s.document.scripts.raise, 40);
 
         let reopened_settings = settings::Settings::from_text(&s.to_text());
         let new = reopened_settings.new_document();
@@ -1764,26 +1731,6 @@ mod tests {
         d.set_on("recent", false);
         changed(1, &mut d, "recent");
         assert!(!settings::get().recent_files);
-        settings::update(|s| *s = settings::Settings::default());
-    }
-    #[test]
-    fn superscript_and_subscript_amounts_are_set_in_default_font() {
-        settings::update(|s| *s = settings::Settings::default());
-        let mut d = preferences(DEFAULT_FONT_PANEL, &[family("Georgia")]);
-        assert_eq!(d.field_text("raise"), "33");
-        d.set_field("raise", "25");
-        d.set_field("supsize", "100%");
-        d.set_field("subsize", "nonsense");
-        changed(DEFAULT_FONT_PANEL, &mut d, "raise");
-        let sc = settings::get().document.scripts;
-        assert_eq!(
-            (sc.raise, sc.super_size, sc.drop, sc.sub_size),
-            (25, 100, 17, 67)
-        );
-        let back = settings::Settings::from_text(&settings::get().to_text());
-        assert_eq!(back.document.scripts, sc);
-        // New documents take them.
-        assert_eq!(settings::get().new_document().props.scripts, sc);
         settings::update(|s| *s = settings::Settings::default());
     }
 

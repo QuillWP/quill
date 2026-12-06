@@ -74,10 +74,20 @@ fn story_owned_bytes(story: &Story) -> usize {
 }
 
 fn section_owned_bytes(section: &SectionProps) -> usize {
-    section.headers.as_ref().map_or(0, |headers| {
-        headers.capacity() * std::mem::size_of::<Story>()
-            + headers.iter().map(story_owned_bytes).sum::<usize>()
-    })
+    let borders = section.page_borders.as_ref().map_or(0, |borders| {
+        std::mem::size_of::<crate::document::PageBorders>()
+            + borders
+                .sides
+                .iter()
+                .flatten()
+                .map(|side| side.style.capacity())
+                .sum::<usize>()
+    });
+    borders
+        + section.headers.as_ref().map_or(0, |headers| {
+            headers.capacity() * std::mem::size_of::<Story>()
+                + headers.iter().map(story_owned_bytes).sum::<usize>()
+        })
 }
 
 fn paragraph_owned_bytes(p: &Paragraph) -> usize {
@@ -392,6 +402,11 @@ impl Document {
     /// because the insertion point moved.
     pub fn break_typing(&mut self) {
         self.history.can_coalesce = false;
+    }
+
+    /// How many steps Undo can take back.
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo.len()
     }
 
     pub fn undo_label(&self) -> Option<&'static str> {

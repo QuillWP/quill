@@ -908,7 +908,10 @@ fn aliases(name: &str) -> &'static [&'static str] {
         "quill ui" | ".applesystemuifont" | ".sfns-regular" | ".sf ns" | ".sf compact" => {
             #[cfg(target_os = "macos")]
             {
+                // The system font's file is named "System Font" (San
+                // Francisco); ".SF NS" is not a family on current macOS.
                 &[
+                    "System Font",
                     ".SF NS",
                     ".SF Compact",
                     "Helvetica Neue",
@@ -1259,6 +1262,8 @@ pub struct LoadedFace {
     standard_ligatures: [Option<GlyphId>; LIGATURE_COUNT],
     /// The face parsed for the tables `font` does not show: GPOS, `morx`.
     parsed: Option<ttf_parser::Face<'static>>,
+    /// How this face draws a superscript or subscript; see `script_sizes_of`.
+    scripts: quill_core::ScriptSizes,
     /// The lookups of the GPOS `kern` feature. When there are any they
     /// replace the old `kern` table.
     gpos_kern: Vec<u16>,
@@ -1716,8 +1721,12 @@ impl Fonts {
         };
         let parsed = ttf_parser::Face::parse(data, src.index).ok();
         let gpos_kern = parsed.as_ref().map(gpos_kern_lookups).unwrap_or_default();
+        let scripts = parsed
+            .as_ref()
+            .map_or(quill_core::ScriptSizes::WORD, script_sizes_of);
         let face = LoadedFace {
             parsed,
+            scripts,
             gpos_kern,
             gpos_pairs: Default::default(),
             data,
@@ -1907,6 +1916,13 @@ impl Fonts {
         units * size / face.units_per_em
     }
 
+    /// How a superscript or subscript in this face is drawn.
+    pub fn script_sizes(&self, key: FaceKey) -> quill_core::ScriptSizes {
+        self.faces
+            .get(key.face as usize)
+            .map_or(quill_core::ScriptSizes::WORD, |f| f.scripts)
+    }
+
     pub fn vmetrics(&self, key: FaceKey, size: f32) -> VMetrics {
         let face = &self.faces[key.face as usize];
         let s = size / face.units_per_em;
@@ -1915,6 +1931,35 @@ impl Fonts {
             descent: face.descent * s,
             line_gap: face.line_gap * s,
         }
+    }
+}
+
+/// A face's superscript and subscript amounts. Word draws them from the
+/// font's OS/2 table: the size it gives, and offsets that the usual
+/// amounts cap (35% up, 7.5% down). Measured from Word for Mac's PDFs, this
+/// matches Arial, Times New Roman, Verdana, Georgia and Aptos exactly and
+/// Calibri and Courier New within a few percent; fonts that say nothing
+/// get the usual amounts.
+fn script_sizes_of(face: &ttf_parser::Face) -> quill_core::ScriptSizes {
+    let usual = quill_core::ScriptSizes::WORD;
+    let upem = face.units_per_em() as f32;
+    let (Some(sup), Some(sub)) = (face.superscript_metrics(), face.subscript_metrics()) else {
+        return usual;
+    };
+    let fraction = |v: i16| v as f32 / upem;
+    let size = |v: i16, usual: f32| {
+        let f = fraction(v);
+        if (0.5..=0.8).contains(&f) { f } else { usual }
+    };
+    let offset = |v: i16, cap: f32| {
+        let f = fraction(v);
+        if f > 0.0 { f.min(cap) } else { cap }
+    };
+    quill_core::ScriptSizes {
+        raise: offset(sup.y_offset, usual.raise),
+        super_size: size(sup.y_size, usual.super_size),
+        drop: offset(sub.y_offset, usual.drop),
+        sub_size: size(sub.y_size, usual.sub_size),
     }
 }
 

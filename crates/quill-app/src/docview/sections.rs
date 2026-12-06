@@ -47,16 +47,26 @@ impl DocView {
         let Some((_, s)) = self.pagination.secs.get(self.section_index(para)) else {
             return width;
         };
-        s.column_width(width)
+        s.column_width(self.section_text_width(s))
+    }
+
+    pub(super) fn section_text_width(&self, section: &SectionProps) -> i32 {
+        section
+            .effective_margins(&self.doc.props)
+            .text_width(self.doc.props.page_width)
+    }
+
+    pub(super) fn page_horizontal_margins(&self, page: usize) -> (i32, i32) {
+        self.page_section(page)
+            .effective_margins(&self.doc.props)
+            .page_margins(self.doc.props.mirror_margins, page)
     }
 
     /// The section page `k` starts in.
     pub(super) fn page_section_index(&self, k: usize) -> usize {
-        self.pagination
-            .bands
-            .iter()
-            .find(|b| b.page >= k)
-            .map_or(0, |b| b.section)
+        let bands = &self.pagination.bands;
+        let at = bands.partition_point(|b| b.page < k);
+        bands.get(at).map_or(0, |b| b.section)
     }
 
     /// The settings that apply to page `k`: its header and footer, page
@@ -69,7 +79,7 @@ impl DocView {
     }
 
     /// Whether page `k` is the first page of its section.
-    fn starts_section(&self, k: usize) -> bool {
+    pub(super) fn starts_section(&self, k: usize) -> bool {
         let s = self.page_section_index(k);
         k == 0
             || self
@@ -88,12 +98,13 @@ impl DocView {
     /// The number printed on page `k` and how it is written. Numbering
     /// starts again at 1 in a section set to restart.
     pub fn page_number(&self, k: usize) -> (u32, PageNumberFormat) {
-        let mut n = 0;
+        let mut n = 0u32;
         for page in 0..=k {
-            n = if self.page_section(page).restart_page_numbers && self.starts_section(page) {
-                1
+            let section = self.page_section(page);
+            n = if section.restart_page_numbers && self.starts_section(page) {
+                section.page_number_start
             } else {
-                n + 1
+                n.saturating_add(1)
             };
         }
         (n, self.page_section(k).page_number_format)
@@ -124,7 +135,7 @@ impl DocView {
             number: Vec::with_capacity(pages),
         };
         let mut band = 0;
-        let mut n = 0;
+        let mut n = 0u32;
         for k in 0..pages {
             while band < self.pagination.bands.len() && self.pagination.bands[band].page < k {
                 band += 1;
@@ -140,9 +151,9 @@ impl DocView {
                     .get(s)
                     .is_some_and(|&p| p != usize::MAX && p >= k);
             n = if props.restart_page_numbers && starts {
-                1
+                props.page_number_start
             } else {
-                n + 1
+                n.saturating_add(1)
             };
             out.section.push(s);
             out.first_page.push(props.different_first_page && starts);
@@ -210,10 +221,9 @@ impl DocView {
     /// its first column.
     pub(super) fn doc_y_on_page(&self, k: usize, local: f32) -> f32 {
         let on = self.pagination.bands.iter().filter(|b| b.page == k);
-        let b = on
-            .clone()
-            .rev()
-            .find(|b| b.x == 0.0 && b.top <= local)
+        let row = on.clone().rev().find(|b| b.column_top() <= local);
+        let b = row
+            .and_then(|row| on.clone().find(|b| b.column_top() == row.column_top()))
             .or_else(|| on.clone().next())
             .or_else(|| self.pagination.bands.iter().find(|b| b.page > k));
         match b {
@@ -245,17 +255,24 @@ impl DocView {
         // The row of columns the point is in, then the column across.
         let row_top = on
             .iter()
-            .map(|b| b.top)
+            .map(|b| b.column_top())
             .filter(|&t| t <= local)
-            .fold(first.top, f32::max);
-        let row: Vec<&Band> = on.into_iter().filter(|b| b.top == row_top).collect();
+            .fold(first.column_top(), f32::max);
+        let row: Vec<&Band> = on
+            .into_iter()
+            .filter(|b| b.column_top() == row_top)
+            .collect();
         let b = row
             .iter()
             .rev()
             .find(|b| x >= b.x - 6.0)
             .copied()
             .unwrap_or(row[0]);
-        let y = (b.y + local - b.top).clamp(b.y, (b.end - 0.01).max(b.y));
+        let y = if let Some(header) = b.header.filter(|_| local < b.top) {
+            (header.from + local - b.column_top()).max(header.from)
+        } else {
+            (b.y + local - b.top).clamp(b.y, (b.end - 0.01).max(b.y))
+        };
         (x - b.x, y)
     }
 

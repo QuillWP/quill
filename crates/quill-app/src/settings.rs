@@ -6,6 +6,7 @@
 //! show, smart quotes while typing), and are saved as plain "key = value"
 //! lines in the platform's usual place for settings.
 
+use crate::build_info::{APP_NAME, app_text};
 use quill_core::{Document, DocumentProps, SectionProps};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -276,6 +277,9 @@ pub struct Settings {
     pub auto_links: bool,
     /// Typing "* " or "- " at the start of a paragraph starts a list.
     pub auto_lists: bool,
+    /// The first letter of a paragraph and of a sentence is capitalized as
+    /// it is typed (English).
+    pub auto_capitalize: bool,
     // Spelling
     pub always_suggest: bool,
     pub spelling_as_you_type: bool,
@@ -356,6 +360,9 @@ pub struct Settings {
     pub ruler_foreground: u32,
     // Toolbar
     pub view_toolbar: bool,
+    /// The ribbon, or the classic toolbars when off. The Mac and Linux
+    /// builds only; Windows keeps the classic toolbars for now.
+    pub ribbon: bool,
     /// The tab-type buttons at the end of the paragraph toolbar.
     pub paragraph_toolbar_tabs: bool,
     /// The Style Sheets palette: shown, docked at the right (not floating),
@@ -419,6 +426,7 @@ impl Default for Settings {
             initials: String::new(),
             unit: Unit::Inch,
             view_toolbar: true,
+            ribbon: true,
             paragraph_toolbar_tabs: false,
             document_zoom: 150.0,
             window_frame: None,
@@ -445,6 +453,7 @@ impl Default for Settings {
             smart_quotes: true,
             auto_links: true,
             auto_lists: true,
+            auto_capitalize: true,
             always_suggest: true,
             spelling_as_you_type: true,
             custom_dictionary: None,
@@ -565,13 +574,7 @@ pub fn profile() -> String {
     std::env::var("QUILL_PROFILE")
         .ok()
         .and_then(|name| safe_profile(&name))
-        .unwrap_or_else(|| {
-            if cfg!(debug_assertions) {
-                "Quill Debug".to_string()
-            } else {
-                "Quill".to_string()
-            }
-        })
+        .unwrap_or_else(|| crate::build_info::APP_NAME.to_owned())
 }
 
 /// A profile is one short file name, never a path.
@@ -740,8 +743,8 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
         && let Err(e) = write_user_file(&p, text.as_bytes())
     {
         crate::app::alert(
-            "Quill could not save your settings.",
-            &format!("{e}\n\nThe change will apply until Quill closes."),
+            app_text!("", " could not save your settings."),
+            &format!("{e}\n\nThe change will apply until {APP_NAME} closes."),
         );
     }
 }
@@ -848,6 +851,7 @@ mod tests {
             smart_quotes: false,
             auto_links: false,
             auto_lists: false,
+            auto_capitalize: false,
             recent_count: 25,
             foreign_as_quill: false,
             custom_dictionary: Some(PathBuf::from("/Custom/100%\nwords.txt")),

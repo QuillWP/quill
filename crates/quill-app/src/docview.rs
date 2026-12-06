@@ -25,6 +25,8 @@ mod frames;
 mod language;
 mod layout_engine;
 mod link;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use link::follow as follow_link;
 mod lists;
 mod live_spelling;
 mod markdown;
@@ -33,6 +35,7 @@ pub use language::HyphenSpot;
 mod borders;
 mod notes;
 mod outline;
+mod page_border;
 mod picture;
 mod sections;
 mod sources;
@@ -85,6 +88,8 @@ pub enum Effect {
     SaveAs,
     Quit,
     About,
+    #[cfg(any(target_os = "macos", windows))]
+    CheckForUpdates,
     /// Help > Licenses…: every license Quill carries.
     Licenses,
     /// Edit > Missing Fonts > Replace Missing Fonts…, which needs the installed fonts.
@@ -107,6 +112,7 @@ pub enum Effect {
     MainView(Cmd),
     /// Search again for what Find last looked for.
     FindAgain,
+    FindPrevious,
     /// Split the window into two panes, or join them.
     Split,
     /// Open another window on the same document.
@@ -117,6 +123,9 @@ pub enum Effect {
     Pane(StoryId),
     /// Open the footnote or annotation pane at a note.
     OpenNote(StoryId, u32),
+    /// Put a field (page number or page count) in the header or footer the
+    /// window has open, or open the footer for it.
+    InsertField(char),
     /// Print Merge Helper with no data document yet: choose one.
     ChooseMergeData,
     /// Reply to the annotation at the insertion point, or resolve it (or
@@ -167,7 +176,6 @@ pub enum DialogId {
     PageSetup,
     Print,
     Character,
-    FontSize,
     Paragraph,
     SummaryInfo,
     Section,
@@ -226,6 +234,17 @@ struct RowGeom {
     /// draw no line between.
     joined_below: Vec<bool>,
     joined_above: Vec<bool>,
+    merged_diagonals: Vec<MergedDiagonals>,
+}
+
+/// The full diagonal of a vertically merged cell, painted one row at a time.
+#[derive(Clone, Copy, Debug)]
+struct MergedDiagonals {
+    cell: usize,
+    top: f32,
+    bottom: f32,
+    down: quill_core::props::BorderLine,
+    up: quill_core::props::BorderLine,
 }
 
 /// A row of a table inside a cell: where it sits, in points from the left
@@ -277,6 +296,8 @@ pub struct DocView {
     pub title: String,
     /// Where the document was opened from or last saved to.
     pub path: Option<std::path::PathBuf>,
+    /// The data file chosen for this view and the instruction that names it.
+    pub(crate) chosen_merge_data: Option<(String, std::path::PathBuf)>,
     /// The file's name and format were chosen in Save As, so Save may
     /// write there directly even if it is not a .qwp file.
     pub path_chosen: bool,
@@ -388,6 +409,7 @@ struct ParagraphCache {
     /// Paragraphs and table rows down the column, for finding and drawing.
     blocks: Vec<Block>,
     laid_out_width: f32,
+    display_fonts: Vec<String>,
     /// Whether hidden text was laid out, so a change re-lays everything.
     laid_out_hidden: bool,
     /// The same for tracked changes.
@@ -444,7 +466,7 @@ struct StoryLayout {
     /// Header and footer layouts for Page Layout view, by story and page
     /// number (0 when the story has no page number field, so one layout
     /// serves every page).
-    hf: std::collections::HashMap<(StoryId, usize, u32), Vec<ParaLayout>>,
+    hf: std::collections::HashMap<(StoryId, usize, u32, i32), Vec<ParaLayout>>,
     hf_dirty: bool,
     /// What the headers in `hf` were laid out with, besides their text:
     /// when it changes they are laid out again.
@@ -452,7 +474,7 @@ struct StoryLayout {
     /// The page number and its format each header in `hf` was laid out
     /// with, for the ones that show it.
     hf_numbers:
-        std::collections::HashMap<(StoryId, usize, u32), (u32, quill_core::PageNumberFormat)>,
+        std::collections::HashMap<(StoryId, usize, u32, i32), (u32, quill_core::PageNumberFormat)>,
 }
 
 /// Transient caret formatting, composition, and editing history for this view.
@@ -506,6 +528,7 @@ impl DocView {
             status_count,
             title,
             path: None,
+            chosen_merge_data: None,
             path_chosen: false,
             disk_stamp: None,
             sel: Selection::default(),
@@ -557,6 +580,7 @@ impl DocView {
                 widths: Vec::new(),
                 blocks: Vec::new(),
                 laid_out_width: 0.0,
+                display_fonts: Vec::new(),
                 laid_out_hidden: false,
                 laid_out_changes: true,
                 placed_page_view: false,
@@ -623,6 +647,8 @@ impl DocView {
     }
 
     pub fn into_print(mut self) -> DocView {
+        // Print uses physical page geometry without Normal view's break markers.
+        self.page_view = true;
         self.printing = true;
         self.headers_wanted = true;
         self
@@ -661,7 +687,6 @@ impl DocView {
     /// Needs the layout.
     pub fn wide_table_pages(&self) -> Vec<usize> {
         let doc = &self.doc;
-        let text_width = doc.props.text_width();
         let mut pages: Vec<usize> = Vec::new();
         if self.pagination.pages.is_empty() || self.layout_cache.layouts.is_empty() {
             return pages;
@@ -671,8 +696,7 @@ impl DocView {
             if s.columns < 2 {
                 continue;
             }
-            let n = i32::from(s.columns);
-            let column = (text_width - s.column_spacing * (n - 1)) / n;
+            let column = s.column_width(self.section_text_width(s));
             for i in range {
                 let p = &doc.main.paras[i];
                 let Some(row) = &p.row else {
@@ -875,10 +899,18 @@ impl DocView {
     /// View x of the text's left margin.
     fn text_x(&self, page: usize) -> f32 {
         if self.page_view {
-            self.page_left(page) + self.doc.props.page_margins(page).0 as f32 / 20.0
+            self.page_left(page) + self.page_horizontal_margins(page).0 as f32 / 20.0
         } else {
             TEXT_LEFT - self.scroll_x
         }
+    }
+
+    /// The window x coordinates of the caret page's paper edges.
+    pub(crate) fn paper_edges_window(&self) -> Option<(f32, f32)> {
+        self.page_view.then(|| {
+            let left = self.area.x + self.page_left(self.caret_page());
+            (left, left + self.page_size().0)
+        })
     }
 
     /// The window x of the caret page's left text margin, for the ruler.

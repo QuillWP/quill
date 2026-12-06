@@ -99,6 +99,7 @@ pub(crate) fn read_classified(data: &[u8]) -> Result<(Document, ImportReport), R
     let file = main_path.rsplit('/').next().unwrap_or("document.xml");
     let main_rels = parts.get(&format!("{dir}_rels/{file}.rels"))?;
     let main_rels = main_rels.as_ref();
+    r.read_font_alternates(&mut parts, main_rels, &dir)?;
     r.images = load_images(main_rels, &dir);
     r.links = load_links(main_rels);
     r.read_body(body)?;
@@ -126,6 +127,20 @@ fn main_part_path(parts: &mut XmlParts) -> Result<String, String> {
         .unwrap_or_else(|| "word/document.xml".to_string()))
 }
 
+fn indent_fields(ind: Option<&Element>) -> (bool, bool) {
+    (
+        ind.is_some_and(|i| i.int("left").or_else(|| i.int("start")).is_some()),
+        ind.is_some_and(|i| i.int("hanging").or_else(|| i.int("firstLine")).is_some()),
+    )
+}
+
+struct StyleNumbering {
+    num_id: String,
+    level: Option<usize>,
+    /// Left and first-line indents explicitly set by the style chain.
+    indents: (bool, bool),
+}
+
 struct Reader<'a, 'data> {
     zip: &'a Archive<'data>,
     doc: Document,
@@ -143,7 +158,7 @@ struct Reader<'a, 'data> {
     list_ids: HashMap<String, u32>,
     /// The list numbering each paragraph style gives its paragraphs, by
     /// the file's style id: the numId, and the level when it says.
-    style_nums: HashMap<String, (String, Option<usize>)>,
+    style_nums: HashMap<String, StyleNumbering>,
     /// The ids in `style_nums`, in the order of styles.xml.
     numbered_styles: Vec<String>,
     /// Numbering styles, by the file's style id, and the numId each uses.
@@ -204,7 +219,8 @@ struct Reader<'a, 'data> {
     section_refs: Vec<Vec<(StoryId, String)>>,
     report: ImportReport,
     /// The page setup of each section before the last.
-    page_sizes: Vec<Vec<Option<i32>>>,
+    page_sizes: Vec<[Option<i32>; 2]>,
+    section_margin_fields: Vec<[Option<i32>; 5]>,
     /// Text box paragraphs, to follow the paragraph being read.
     pending: Vec<Paragraph>,
     /// Floating pictures and text boxes as framed paragraphs, to go before
@@ -249,6 +265,7 @@ impl<'a, 'data> Reader<'a, 'data> {
             section_refs: Vec::new(),
             report: ImportReport::default(),
             page_sizes: Vec::new(),
+            section_margin_fields: Vec::new(),
             pending: Vec::new(),
             floating: Vec::new(),
             in_box: 0,
@@ -269,7 +286,7 @@ impl<'a, 'data> Reader<'a, 'data> {
 }
 
 /// Whether the body holds tracked changes Quill accepts rather than
-/// keeps: to paragraph, table, section or numbering formatting.
+/// keeps: formatting or table structure.
 fn has_unkept_changes(e: &Element) -> bool {
     e.elements().any(|c| {
         matches!(
@@ -282,6 +299,9 @@ fn has_unkept_changes(e: &Element) -> bool {
                 | "trPrChange"
                 | "tcPrChange"
                 | "numberingChange"
+                | "cellIns"
+                | "cellDel"
+                | "cellMerge"
         ) || (c.name == "trPr" && (c.child("ins").is_some() || c.child("del").is_some()))
             || has_unkept_changes(c)
     })
@@ -671,6 +691,147 @@ mod tests {
     }
 
     #[test]
+    fn alternate_font_names_round_trip_without_replacing_the_run_font() {
+        let mut zip = crate::zip::Writer::new(0);
+        zip.add("word/document.xml", br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Missing Example Face"/></w:rPr><w:t>Example</w:t></w:r></w:p></w:body></w:document>"#);
+        zip.add("word/_rels/document.xml.rels", br#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fonts/custom.xml"/></Relationships>"#);
+        zip.add("word/fonts/custom.xml", br#"<w:fonts xmlns:w="w"><w:font w:name="Missing Example Face"><w:altName w:val="Alternate Example Face"/></w:font></w:fonts>"#);
+        let imported = read(&zip.finish()).unwrap();
+        let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
+        let exported = read(&crate::docx::write::write(&qwp, 0)).unwrap();
+        for doc in [&imported, &qwp, &exported] {
+            let run = &doc.main.paras[0].runs[0];
+            assert_eq!(doc.font_name(run.chp.font), "Missing Example Face");
+            assert_eq!(
+                doc.font_alternates["missing example face"],
+                "Alternate Example Face"
+            );
+        }
+    }
+
+    #[test]
+    fn repeat_header_flags_survive_qwp_and_docx_saves() {
+        let row = |flag: &str| {
+            format!(
+                "<w:tr><w:trPr>{flag}</w:trPr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr>"
+            )
+        };
+        let input = docx(&format!(
+            "<w:tbl>{}{}</w:tbl>",
+            row("<w:tblHeader/>"),
+            row(r#"<w:tblHeader w:val="0"/>"#)
+        ));
+        let (doc, report) = read_reported(&input).unwrap();
+        assert!(report.notes().is_empty());
+        let flags = |d: &Document| {
+            d.main
+                .paras
+                .iter()
+                .filter_map(|p| p.row.as_ref().map(|r| r.repeat_header))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags(&doc), [true, false]);
+        let qwp = crate::native::read(&crate::native::write(&doc, 0)).unwrap();
+        assert_eq!(flags(&qwp), [true, false]);
+        let saved = read(&crate::docx::write::write(&qwp, 0)).unwrap();
+        assert_eq!(flags(&saved), [true, false]);
+    }
+
+    #[test]
+    fn diagonal_cell_borders_survive_qwp_and_docx_saves() {
+        let input = docx(concat!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>"#,
+            r#"<w:tr><w:trPr><w:trHeight w:val="1440" w:hRule="exact"/></w:trPr>"#,
+            r#"<w:tc><w:tcPr><w:tcBorders><w:tl2br w:val="single" w:sz="12" w:color="C02020"/></w:tcBorders></w:tcPr><w:p/></w:tc>"#,
+            r#"<w:tc><w:tcPr><w:tcBorders><w:tr2bl w:val="double" w:color="2040C0"/></w:tcBorders></w:tcPr><w:p/></w:tc>"#,
+            r#"</w:tr></w:tbl><w:p/>"#
+        ));
+        let (imported, report) = read_reported(&input).unwrap();
+        assert!(report.notes().is_empty());
+        let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
+        let exported = read(&crate::docx::write::write(&qwp, 0)).unwrap();
+        for doc in [&imported, &qwp, &exported] {
+            let cells = &doc
+                .main
+                .paras
+                .iter()
+                .find_map(|p| p.row.as_ref())
+                .unwrap()
+                .cells;
+            assert_eq!(cells.len(), 2);
+            assert_eq!(cells[0].diagonal_down.style, BorderStyle::Thick);
+            assert_eq!(cells[0].diagonal_down.color, Rgb(0xC02020));
+            assert!(cells[0].diagonal_up.is_none());
+            assert_eq!(cells[1].diagonal_up.style, BorderStyle::Double);
+            assert_eq!(cells[1].diagonal_up.color, Rgb(0x2040C0));
+            assert!(cells[1].diagonal_down.is_none());
+            assert!(cells.iter().all(|c| c.borders.is_none()));
+        }
+    }
+
+    #[test]
+    fn page_borders_are_reported_once_and_left_out_of_both_sections() {
+        let input = docx(concat!(
+            r#"<w:p><w:r><w:t>First page of section one</w:t><w:br w:type="page"/></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:pgBorders w:display="firstPage" w:offsetFrom="page">"#,
+            r#"<w:top w:val="single" w:sz="24" w:space="18" w:color="C02020"/>"#,
+            r#"<w:left w:val="single" w:sz="24" w:space="18" w:color="C02020"/>"#,
+            r#"<w:bottom w:val="single" w:sz="24" w:space="18" w:color="C02020"/>"#,
+            r#"<w:right w:val="single" w:sz="24" w:space="18" w:color="C02020"/>"#,
+            r#"</w:pgBorders></w:sectPr></w:pPr><w:r><w:t>Second page of section one</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>First page of section two</w:t><w:br w:type="page"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>Second page of section two</w:t></w:r></w:p>"#,
+            r#"<w:sectPr><w:pgMar w:left="2000"/><w:pgBorders w:display="notFirstPage" w:zOrder="back">"#,
+            r#"<w:top w:val="double" w:sz="36" w:space="8" w:color="2040C0"/>"#,
+            r#"<w:left w:val="dashed" w:sz="12" w:space="10" w:color="2040C0"/>"#,
+            r#"</w:pgBorders></w:sectPr>"#
+        ));
+        let (imported, report) = read_reported(&input).unwrap();
+        assert_eq!(report.notes(), [crate::report::PAGE_BORDERS]);
+        let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
+        let (exported, report) = read_reported(&crate::docx::write::write(&qwp, 0)).unwrap();
+        assert!(report.notes().is_empty());
+        for doc in [&imported, &qwp, &exported] {
+            assert_eq!(doc.section_props_iter().count(), 2);
+            assert!(
+                doc.section_props_iter()
+                    .all(|section| section.page_borders.is_none())
+            );
+            assert_eq!(doc.nth_section(1).effective_margins(&doc.props).left, 2000);
+        }
+    }
+
+    #[test]
+    fn disabled_page_border_edges_need_no_warning() {
+        let (_, report) = read_reported(&docx(
+            r#"<w:p/><w:sectPr><w:pgBorders><w:top w:val="nil"/><w:left w:val="none"/></w:pgBorders></w:sectPr>"#,
+        ))
+        .unwrap();
+        assert!(report.notes().is_empty());
+    }
+
+    #[test]
+    fn unsupported_table_and_page_formatting_is_reported() {
+        let (_, report) = read_reported(&docx(concat!(
+            r#"<w:tbl><w:tr><w:trPr><w:cnfStyle w:val="100000000000"/></w:trPr>"#,
+            r#"<w:tc><w:tcPr>"#,
+            r#"<w:fitText/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
+            r#"<w:sectPr><w:pgBorders><w:top w:val="apples"/></w:pgBorders>"#,
+            r#"<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#
+        )))
+        .unwrap();
+        assert_eq!(
+            report.notes(),
+            [
+                crate::report::TABLE_CONDITIONS,
+                crate::report::CELL_FIT_TEXT,
+                crate::report::PAGE_GRID,
+                crate::report::PAGE_BORDERS,
+            ]
+        );
+    }
+
+    #[test]
     fn a_break_outside_any_run_is_kept() {
         let doc = read(&docx(
             r#"<w:p><w:r><w:t>First</w:t></w:r><w:br/><w:r><w:t>Second</w:t></w:r><w:br w:type="page"/><w:r><w:t>Third</w:t></w:r></w:p>"#,
@@ -789,6 +950,44 @@ mod tests {
             .map(|p| (p.pap.left, p.pap.first))
             .collect();
         assert_eq!(indents, [(720, -360), (360, 0), (360, -360)]);
+    }
+
+    #[test]
+    fn style_numbering_keeps_explicit_indents_from_its_style_chain() {
+        let body = concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Bullets"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="Bullets"/><w:ind w:left="900"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="Bullets"/><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#
+        );
+        let mut zip = crate::zip::Writer::new(0);
+        let document = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        zip.add("word/document.xml", document.as_bytes());
+        zip.add(
+            "word/styles.xml",
+            br#"<w:styles xmlns:w="w">
+                <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Bullets"><w:basedOn w:val="Base"/>
+                    <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr><w:ind w:hanging="360"/></w:pPr>
+                </w:style>
+            </w:styles>"#,
+        );
+        zip.add(
+            "word/numbering.xml",
+            br#"<w:numbering xmlns:w="w">
+                <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">
+                    <w:numFmt w:val="bullet"/><w:lvlText w:val="*"/><w:pPr><w:ind w:left="1080" w:hanging="720"/></w:pPr>
+                </w:lvl></w:abstractNum>
+                <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+            </w:numbering>"#,
+        );
+        let doc = read(&zip.finish()).unwrap();
+        let indents: Vec<_> = doc
+            .main
+            .paras
+            .iter()
+            .map(|p| (p.pap.left, p.pap.first))
+            .collect();
+        assert_eq!(indents, [(720, -360), (900, -360), (1080, -720)]);
     }
 
     #[test]
@@ -1092,6 +1291,37 @@ mod tests {
     }
 
     #[test]
+    fn blank_positioned_header_boxes_do_not_add_paragraphs() {
+        let mut zip = crate::zip::Writer::new(0);
+        zip.add(
+            "word/document.xml",
+            br#"<w:document xmlns:w="w" xmlns:r="r"><w:body><w:p/><w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr></w:body></w:document>"#,
+        );
+        zip.add(
+            "word/_rels/document.xml.rels",
+            br#"<Relationships><Relationship Id="h" Type="x/header" Target="header1.xml"/></Relationships>"#,
+        );
+        zip.add(
+            "word/header1.xml",
+            br#"<w:hdr xmlns:w="w" xmlns:v="v">
+                <w:p><w:r><w:t>Header</w:t><w:pict>
+                  <v:shape style="position:absolute"><v:textbox><w:txbxContent><w:p/><w:p/></w:txbxContent></v:textbox></v:shape>
+                  <v:shape style="position:absolute"><v:textbox><w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>
+                  <v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape>
+                </w:pict></w:r></w:p>
+                </w:hdr>"#,
+        );
+        let (doc, _) = read_reported(&zip.finish()).unwrap();
+        let text: Vec<_> = doc
+            .story(StoryId::Header)
+            .paras
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(text, ["Header", "Label", ""]);
+    }
+
+    #[test]
     fn ruby_guide_text_follows_its_base_in_brackets() {
         let (doc, report) = read_reported(&docx(
             "<w:p><w:r><w:ruby><w:rubyPr/><w:rt><w:r><w:t>\u{304B}\u{3093}\u{3058}</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>\u{6F22}\u{5B57}</w:t></w:r></w:rubyBase></w:ruby></w:r><w:r><w:ruby><w:rt><w:r><w:t>guide</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>",
@@ -1135,6 +1365,25 @@ mod tests {
         );
         // Not in a table, where the original has no frames.
         assert!(doc.main.paras[3].pap.frame.is_none());
+    }
+
+    #[test]
+    fn no_wrap_drawing_retains_its_paragraph_offset_in_quill() {
+        use quill_core::{FrameRel, FrameV};
+        let doc = read(&docx(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:drawing><wp:anchor>
+              <wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV>
+              <wp:extent cx="1828800" cy="914400"/><wp:wrapNone/>
+              <wps:txbx><w:txbxContent><w:p><w:r><w:t>Overlay</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+            </wp:anchor></w:drawing></w:r></w:p>"#,
+        )).unwrap();
+        let frame = doc.main.paras[0].pap.frame.unwrap();
+        assert!(frame.overlay);
+        assert_eq!((frame.v_rel, frame.v), (FrameRel::Column, FrameV::At(20)));
+        assert_eq!(doc.main.paras[0].text, "Overlay");
+        assert_eq!(doc.main.paras[1].text, "Anchor");
+        let back = read(&super::super::write(&doc, 0)).unwrap();
+        assert_eq!(back.main.paras[0].pap.frame, Some(frame));
     }
 
     #[test]
@@ -1278,6 +1527,17 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(report.notes(), [notes::FORMAT_CHANGES]);
+    }
+
+    #[test]
+    fn tracked_cell_changes_are_reported() {
+        for change in ["cellIns", "cellDel", "cellMerge"] {
+            let body = format!(
+                r#"<w:tbl><w:tr><w:tc><w:tcPr><w:{change} w:id="1" w:author="Ada"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#
+            );
+            let (_, report) = read_reported(&docx(&body)).unwrap();
+            assert_eq!(report.notes(), [notes::FORMAT_CHANGES]);
+        }
     }
 
     #[test]

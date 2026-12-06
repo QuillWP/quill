@@ -3,23 +3,99 @@
 
 use super::{Reader, twips_or};
 use crate::xml::Element;
-use quill_core::document::{FootnotePosition, SavedView};
+use quill_core::document::{
+    FootnotePosition, PageBorderDisplay, PageBorderLine, PageBorders, SavedView,
+};
 use quill_core::{PageNumberFormat, SectionProps, SectionStart, StoryId};
 
-/// A section's page size and margins, to compare one section with another.
-pub(super) fn page_setup(sect: &Element) -> Vec<Option<i32>> {
-    let size = sect.child("pgSz");
-    let margins = sect.child("pgMar");
-    let mut out: Vec<Option<i32>> = ["w", "h"]
-        .iter()
-        .map(|a| size.and_then(|e| e.int(a)))
-        .collect();
-    out.extend(
-        ["top", "bottom", "left", "right"]
+fn report_page_format(sect: &Element, report: &mut crate::report::ImportReport) {
+    if sect.child("docGrid").is_some_and(|g| {
+        matches!(
+            g.attr("type"),
+            Some("lines" | "linesAndChars" | "snapToChars")
+        )
+    }) {
+        report.note(crate::report::PAGE_GRID);
+    }
+}
+
+// Enable with controls to add, edit and remove page borders.
+const IMPORT_PAGE_BORDERS: bool = false;
+
+fn page_borders(e: &Element, report: &mut crate::report::ImportReport) -> Option<Box<PageBorders>> {
+    let e = e.child("pgBorders")?;
+    let edges = ["top", "left", "bottom", "right"];
+    if !IMPORT_PAGE_BORDERS {
+        if edges
             .iter()
-            .map(|a| margins.and_then(|e| e.int(a))),
-    );
-    out
+            .filter_map(|side| e.child(side))
+            .any(|side| !matches!(side.attr("val"), Some("nil" | "none")))
+        {
+            report.note(crate::report::PAGE_BORDERS);
+        }
+        return None;
+    }
+    let sides = edges.map(|name| {
+        let side = e.child(name)?;
+        let style = side.attr("val").unwrap_or("single");
+        if matches!(style, "nil" | "none") {
+            return None;
+        }
+        if !matches!(style, "single" | "thick" | "double" | "dotted" | "dashed") {
+            report.note(crate::report::DECORATIVE_PAGE_BORDERS);
+        }
+        if style.len() > 64 || !style.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let number = |key: &str, default| {
+            side.attr(key)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        Some(PageBorderLine {
+            style: style.to_owned(),
+            size: number("sz", 4),
+            space: number("space", 0),
+            color: side
+                .attr("color")
+                .and_then(quill_core::props::Rgb::from_hex),
+            shadow: side
+                .attr("shadow")
+                .is_some_and(|s| matches!(s, "1" | "true" | "on")),
+        })
+    });
+    Some(Box::new(PageBorders {
+        sides,
+        display: match e.attr("display") {
+            Some("firstPage") => PageBorderDisplay::First,
+            Some("notFirstPage") => PageBorderDisplay::ExceptFirst,
+            _ => PageBorderDisplay::All,
+        },
+        from_page_edge: e.attr("offsetFrom") == Some("page"),
+        behind_text: e.attr("zOrder") == Some("back"),
+    }))
+}
+
+/// Page sizes are still document-wide.
+pub(super) fn page_setup(sect: &Element) -> [Option<i32>; 2] {
+    let size = sect.child("pgSz");
+    ["w", "h"].map(|a| size.and_then(|e| e.int(a)))
+}
+
+pub(super) fn section_margins(
+    e: &Element,
+    defaults: quill_core::SectionMargins,
+) -> quill_core::SectionMargins {
+    let Some(m) = e.child("pgMar") else {
+        return defaults;
+    };
+    quill_core::SectionMargins {
+        left: twips_or(m, "left", defaults.left),
+        right: twips_or(m, "right", defaults.right),
+        top: twips_or(m, "top", defaults.top),
+        bottom: twips_or(m, "bottom", defaults.bottom),
+        gutter: twips_or(m, "gutter", defaults.gutter),
+    }
 }
 
 /// Read note placement and numbering from either a section (the standard
@@ -78,8 +154,15 @@ pub(super) fn header_refs(sect: &Element) -> Vec<(StoryId, String)> {
 
 /// A `w:sectPr`'s section settings (the page size and margins are the
 /// document's and read separately).
-pub(super) fn section_settings(e: &Element) -> SectionProps {
-    let mut s = SectionProps::default();
+pub(super) fn section_settings(
+    e: &Element,
+    report: &mut crate::report::ImportReport,
+) -> SectionProps {
+    report_page_format(e, report);
+    let mut s = SectionProps {
+        page_borders: page_borders(e, report),
+        ..SectionProps::default()
+    };
     let sec = &mut s;
     // With no w:type, a section starts on a new page.
     sec.start = match e.child("type").and_then(|t| t.attr("val")) {
@@ -97,7 +180,10 @@ pub(super) fn section_settings(e: &Element) -> SectionProps {
             Some("lowerLetter") => PageNumberFormat::LowerLetter,
             _ => PageNumberFormat::Arabic,
         };
-        sec.restart_page_numbers = n.attr("start").is_some();
+        if let Some(start) = n.attr("start").and_then(|v| v.parse::<u32>().ok()) {
+            sec.restart_page_numbers = true;
+            sec.page_number_start = start.max(1);
+        }
     }
     if let Some(c) = e.child("cols") {
         sec.columns = c
@@ -162,7 +248,7 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn read_section(&mut self, e: &Element) {
-        self.doc.section = section_settings(e);
+        self.doc.section = section_settings(e, &mut self.report);
         read_note_properties(e, &mut self.doc.props);
         let p = &mut self.doc.props;
         if let Some(sz) = e.child("pgSz") {
@@ -172,16 +258,13 @@ impl Reader<'_, '_> {
                 std::mem::swap(&mut p.page_width, &mut p.page_height);
             }
         }
-        if let Some(m) = e.child("pgMar") {
-            let top = twips_or(m, "top", p.margin_top);
-            let bottom = twips_or(m, "bottom", p.margin_bottom);
-            p.top_exact = top < 0;
-            p.bottom_exact = bottom < 0;
-            p.margin_top = top.abs();
-            p.margin_bottom = bottom.abs();
-            p.margin_left = twips_or(m, "left", p.margin_left);
-            p.margin_right = twips_or(m, "right", p.margin_right);
-            p.gutter = twips_or(m, "gutter", 0);
-        }
+        let m = section_margins(e, p.margins());
+        p.top_exact = m.top < 0;
+        p.bottom_exact = m.bottom < 0;
+        p.margin_top = m.top.saturating_abs();
+        p.margin_bottom = m.bottom.saturating_abs();
+        p.margin_left = m.left;
+        p.margin_right = m.right;
+        p.gutter = m.gutter;
     }
 }

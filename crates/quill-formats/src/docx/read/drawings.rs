@@ -3,15 +3,21 @@
 use super::{Part, Reader, descendant};
 use crate::report as notes;
 use crate::xml::Element;
-use quill_core::para::{Paragraph, chars};
+use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::CharProps;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The text boxes in a drawing, not counting boxes inside boxes.
-fn text_boxes<'e>(e: &'e Element, out: &mut Vec<&'e Element>) {
+fn text_boxes<'e>(e: &'e Element, positioned: bool, out: &mut Vec<(&'e Element, bool)>) {
+    let positioned = positioned
+        || e.name == "anchor"
+        || (e.attr("style").is_some()
+            && vml_style(e)
+                .get("position")
+                .is_some_and(|v| v.eq_ignore_ascii_case("absolute")));
     match e.name.as_str() {
-        "txbxContent" => out.push(e),
+        "txbxContent" => out.push((e, positioned)),
         // Word gives each shape twice: a modern Choice and an old VML
         // Fallback. Read only the first.
         "AlternateContent" => {
@@ -19,12 +25,12 @@ fn text_boxes<'e>(e: &'e Element, out: &mut Vec<&'e Element>) {
                 .elements()
                 .find(|x| x.name == "Choice" || x.name == "Fallback")
             {
-                text_boxes(first, out);
+                text_boxes(first, positioned, out);
             }
         }
         _ => {
             for c in e.elements() {
-                text_boxes(c, out);
+                text_boxes(c, positioned, out);
             }
         }
     }
@@ -126,9 +132,7 @@ pub(super) fn vml_frame(style: &HashMap<String, String>) -> Option<quill_core::F
     })
 }
 
-/// A floating drawing's place (`wp:anchor`) as a frame. The original's frames
-/// cannot sit at an offset from a paragraph, so a drawing placed by its
-/// paragraph goes where the paragraph is.
+/// A drawing's page or text-relative position as a frame.
 fn anchor_frame(a: &Element) -> quill_core::Frame {
     use quill_core::{FrameH, FrameRel, FrameV};
     let emu = |text: String| text.trim().parse::<i64>().ok().map(|e| (e / 635) as i32);
@@ -168,6 +172,7 @@ fn anchor_frame(a: &Element) -> quill_core::Frame {
         ("margin" | "page", Some("bottom"), _) | ("bottomMargin", _, _) => FrameV::Bottom,
         ("margin" | "page" | "topMargin", Some(_), _) => FrameV::Top,
         ("margin" | "page" | "topMargin", None, Some(t)) => FrameV::At(t),
+        ("paragraph" | "line", None, Some(t)) if t != 0 => FrameV::At(t),
         _ => FrameV::InLine,
     };
     let dist = |n: &str| a.attr(n).and_then(|v| emu(v.to_string())).unwrap_or(0);
@@ -175,10 +180,10 @@ fn anchor_frame(a: &Element) -> quill_core::Frame {
         h,
         h_rel,
         v,
-        v_rel: if v == FrameV::InLine {
-            FrameRel::Margin
-        } else {
-            v_rel
+        v_rel: match (from.as_str(), v) {
+            (_, FrameV::InLine) => FrameRel::Margin,
+            ("paragraph" | "line", _) => FrameRel::Column,
+            _ => v_rel,
         },
         width: None,
         from_text: dist("distL").max(dist("distR")).clamp(0, 1440),
@@ -246,6 +251,8 @@ pub(super) fn read_frame(x: &Element) -> quill_core::Frame {
             0
         },
         in_margin: drop == Some("margin"),
+        overlay: x.attr("overlay") == Some("1"),
+        avoid_body: x.attr("avoidBody") == Some("1"),
     }
 }
 
@@ -262,7 +269,7 @@ impl Reader<'_, '_> {
     /// The paragraphs of the text boxes in a drawing.
     fn text_box_paras(&mut self, x: &Element) -> Vec<Paragraph> {
         let mut boxes = Vec::new();
-        text_boxes(x, &mut boxes);
+        text_boxes(x, false, &mut boxes);
         let mut paras = Vec::new();
         if boxes.is_empty() {
             return paras;
@@ -271,8 +278,19 @@ impl Reader<'_, '_> {
         let floating = std::mem::take(&mut self.floating);
         let in_table = self.in_table;
         self.in_box += 1;
-        for b in boxes {
+        for (b, positioned) in boxes {
+            let start = paras.len();
             self.read_block(b, &mut paras, in_table);
+            // A blank floating box in a header or footer does not take
+            // up space in the story's text flow.
+            if positioned
+                && self.part == Part::Header
+                && paras[start..]
+                    .iter()
+                    .all(|p| p.is_empty() && p.mark == Mark::Paragraph)
+            {
+                paras.truncate(start);
+            }
         }
         self.in_box -= 1;
         self.in_table = in_table;
@@ -287,21 +305,58 @@ impl Reader<'_, '_> {
         self.part == Part::Main && !self.in_table && self.in_box == 0
     }
 
+    pub(super) fn can_place_overlay(&self) -> bool {
+        self.part == Part::Header && !self.in_table && self.in_box == 0
+    }
+
+    /// A positioned VML header box can be drawn independently of the flow.
+    pub(super) fn float_header_box(&mut self, x: &Element, chp: CharProps) -> bool {
+        use quill_core::{FrameRel, FrameV};
+        let Some(shape) = vml_shape(x) else {
+            return false;
+        };
+        let mut boxes = Vec::new();
+        text_boxes(x, false, &mut boxes);
+        if !matches!(boxes.as_slice(), [(_, true)]) || descendant(x, "imagedata").is_some() {
+            return false;
+        }
+        let style = vml_style(shape);
+        let Some(mut frame) = vml_frame(&style) else {
+            return false;
+        };
+        let len = |k| style.get(k).and_then(|v| vml_length(v));
+        if frame.v == FrameV::InLine {
+            frame.v = FrameV::At(len("margin-top").unwrap_or(0) + len("top").unwrap_or(0));
+            frame.v_rel = FrameRel::Column;
+        }
+        frame.overlay = true;
+        frame.avoid_body = vml_wraps(x);
+        self.float_parts(x, None, frame, len("width"), chp)
+    }
+
     /// A floating drawing as framed paragraphs before its paragraph: its
     /// picture, then its text boxes' text. False when it has neither.
     pub(super) fn float_drawing(&mut self, x: &Element, anchor: &Element, chp: CharProps) -> bool {
-        // Behind or in front of the text, which does not flow round it: a
-        // frame would push the text aside, so it stays in the text.
-        if anchor.child("wrapNone").is_some() || anchor.attr("behindDoc").is_some_and(|v| v == "1")
+        let mut frame = anchor_frame(anchor);
+        frame.overlay = anchor.child("wrapNone").is_some() || anchor.attr("behindDoc") == Some("1");
+        if (self.part != Part::Main && !frame.overlay)
+            || (self.part == Part::Main && anchor.attr("behindDoc") == Some("1"))
         {
             return false;
         }
+        frame.avoid_body = self.part == Part::Header
+            && anchor.elements().any(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom"
+                )
+            });
         let picture = self.read_drawing(x);
         let width = descendant(anchor, "extent")
             .and_then(|e| e.attr("cx"))
             .and_then(|v| v.trim().parse::<i64>().ok())
             .map(|emu| (emu / 635) as i32);
-        self.float_parts(x, picture, anchor_frame(anchor), width, chp)
+        self.float_parts(x, picture, frame, width, chp)
     }
 
     /// A floating picture and the text boxes in `x` as framed paragraphs

@@ -140,7 +140,7 @@ impl DocView {
             return;
         }
         let opts = self.options();
-        let fonts_table = self.doc.fonts.clone();
+        let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         for i in wanted {
             self.layout_cache.layouts[i] = Some(self.layout_one(i, fonts, &opts, &name));
@@ -190,7 +190,7 @@ impl DocView {
     /// Lay out again what `draw` is about to draw, and drop the glyphs
     /// of paragraphs now far from it. Call after `update_layout`.
     pub fn prepare(&mut self, fonts: &mut Fonts) {
-        let range = if self.page_view {
+        if self.page_view {
             let (_, ph) = self.page_size();
             let (y0, y1) = (self.scroll_y, self.scroll_y + self.area.h);
             let pages: Vec<usize> = (0..self.pagination.pages.len())
@@ -199,18 +199,25 @@ impl DocView {
                     top <= y1 && top + ph >= y0
                 })
                 .collect();
-            self.page_range(&pages)
+            self.prepare_pages(fonts, &pages);
         } else {
             let top = self.scroll_y - TEXT_TOP;
-            self.paras_between(top, top + self.area.h)
-        };
-        self.prepare_range(fonts, range);
+            let range = self.paras_between(top, top + self.area.h);
+            self.prepare_range(fonts, range);
+        }
     }
 
     /// Lay out again what pages `pages` show, for Print Preview.
     pub fn prepare_pages(&mut self, fonts: &mut Fonts, pages: &[usize]) {
         let range = self.page_range(pages);
         self.prepare_range(fonts, range);
+        let headers: Vec<_> = pages
+            .iter()
+            .flat_map(|&k| self.page_bands(k).filter_map(|band| band.header))
+            .collect();
+        for header in headers {
+            self.restore(fonts, header.first_para..header.end_para);
+        }
     }
 
     /// The paragraphs on pages `pages`.

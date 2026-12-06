@@ -37,16 +37,13 @@ what is missing or different today, so you do not have to find it yourself.
   reads them back as the list. Markdown keeps only bullets and 1, 2, 3
   numbering; letters and outline numbers save as their numbers. In RTF and ODT, a list that
   replaces a whole level's format for itself saves with a definition of
-  its own, so it no longer numbers on from other lists of that look. ODT
-  letters past z count as Word's do (aa, bb), not as ODF's (aa, ab), and a
-  level text ODT cannot say (such as "%1-%2") keeps only its own number. Customize has no
-  Font… yet for a number's own font, and lists in headers,
-  footers and footnotes show no numbers yet. Picture bullets show as plain
-  bullets. Copying list items as plain text leaves their numbers out.
+  its own, so it no longer numbers on from other lists of that look. A level
+  text ODT cannot say (such as "%1-%2") keeps only its own number. Lists in
+  headers, footers and footnotes show no numbers yet. Picture bullets show
+  as plain bullets. Copying list items as plain text leaves their numbers out.
 - Citations: the citation dialogs have been tested offscreen and in tests
-  more than in everyday use. Arrow keys do not move through the source list
-  from the Search box. A source nobody cites is not kept in an ODT file, and
-  LibreOffice drops a citation's pages, prefix and suffix when it saves one.
+  more than in everyday use. LibreOffice drops a citation's pages, prefix
+  and suffix when it saves one.
   When Word updates Quill's citation fields it may show them in its own APA
   style rather than the style the file names. Citations in headers and
   footers are not supported.

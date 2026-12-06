@@ -11,6 +11,8 @@ use quill_core::props::{
     RowHeight, RowProps, TABLE_GAP, Underline, VMerge,
 };
 use quill_core::{Document, Object};
+use std::borrow::Cow;
+use std::sync::Arc;
 
 /// A width or height: absolute, or a percentage of what holds it.
 #[derive(Clone, Copy, Debug)]
@@ -256,39 +258,48 @@ fn font(doc: &mut Document, value: &str) -> Option<u16> {
         .map(|name| doc.font_id(name))
 }
 
-fn css(doc: &mut Document, frame: &mut Frame, style: &str) {
-    let mut declarations = Vec::new();
+fn css_declarations(style: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut quote = None;
-    let mut start = 0;
-    for (at, c) in style.char_indices() {
-        if matches!(c, '\'' | '"') {
-            if quote == Some(c) {
-                quote = None;
-            } else if quote.is_none() {
-                quote = Some(c);
+    style
+        .split(move |c| {
+            if matches!(c, '\'' | '"') {
+                if quote == Some(c) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(c);
+                }
             }
+            c == ';' && quote.is_none()
+        })
+        .filter_map(|declaration| {
+            let (name, value) = declaration.split_once(':')?;
+            let value = value.trim();
+            let value = value.strip_suffix("!important").unwrap_or(value).trim();
+            Some((name.trim(), value))
+        })
+}
+
+fn css<'a>(
+    doc: &mut Document,
+    frame: &mut Frame,
+    declarations: impl Iterator<Item = (Cow<'a, str>, &'a str)>,
+    work: &mut CssWork,
+) {
+    for (name, value) in declarations {
+        if !work.spend(1 + name.len() + value.len()) {
+            return;
         }
-        if c == ';' && quote.is_none() {
-            declarations.push(&style[start..at]);
-            start = at + 1;
+        // Interning a new font looks through the document's font table.
+        if name == "font-family" && !work.spend(doc.fonts.len().saturating_mul(value.len().max(1)))
+        {
+            return;
         }
-    }
-    declarations.push(&style[start..]);
-    for declaration in declarations {
-        let Some((name, value)) = declaration.split_once(':') else {
-            continue;
-        };
-        let value = value
-            .trim()
-            .strip_suffix("!important")
-            .unwrap_or(value.trim())
-            .trim();
         let lower = value.to_ascii_lowercase();
         let c = &mut frame.chp;
         let p = &mut frame.pap;
         let twips =
             || length(value, c.size).map(|n| (n * 20.).round().clamp(-288_000., 288_000.) as i32);
-        match name.trim().to_ascii_lowercase().as_str() {
+        match name.as_ref() {
             "font-family" => {
                 if let Some(id) = font(doc, value) {
                     c.font = id;
@@ -438,7 +449,7 @@ fn css(doc: &mut Document, frame: &mut Frame, style: &str) {
                     Some(n) => n.trim().parse::<f64>().ok().map(Size::Percent),
                     None => twips().map(Size::Twips),
                 };
-                if name.trim().eq_ignore_ascii_case("width") {
+                if name == "width" {
                     frame.width = size;
                 } else if let Some(Size::Twips(h)) = size {
                     frame.height = Some(h);
@@ -472,6 +483,7 @@ struct Limits {
     /// Refuse a tag the input ends inside, rather than dropping it as a
     /// browser does at the end of a file.
     strict: bool,
+    css_work: usize,
 }
 
 const CLIPBOARD: Limits = Limits {
@@ -480,6 +492,7 @@ const CLIPBOARD: Limits = Limits {
     tags: 100_000,
     what: "HTML clipboard content",
     strict: true,
+    css_work: MAX_CSS_WORK,
 };
 
 const FILE: Limits = Limits {
@@ -488,6 +501,7 @@ const FILE: Limits = Limits {
     tags: 2_000_000,
     what: "The HTML file",
     strict: false,
+    css_work: MAX_CSS_WORK,
 };
 
 /// Elements with no content and no end tag.
@@ -748,23 +762,30 @@ impl Simple {
         Some(out)
     }
 
-    fn matches(&self, e: &Element) -> bool {
-        if self.tag.as_ref().is_some_and(|t| *t != e.name) {
-            return false;
-        }
-        if self
-            .id
-            .as_ref()
-            .is_some_and(|id| e.attr("id") != Some(id.as_str()))
+    fn matches(&self, e: &Element, work: &mut CssWork) -> bool {
+        if !work.spend(1 + self.tag.as_ref().map_or(0, String::len))
+            || self.tag.as_ref().is_some_and(|t| *t != e.name)
         {
             return false;
         }
-        let classes: Vec<&str> = e
-            .attr("class")
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect();
-        self.classes.iter().all(|c| classes.contains(&c.as_str()))
+        if let Some(id) = &self.id
+            && (!work.spend(e.attrs.len() + id.len()) || e.attr("id") != Some(id.as_str()))
+        {
+            return false;
+        }
+        if self.classes.is_empty() {
+            return true;
+        }
+        if !work.spend(e.attrs.len()) {
+            return false;
+        }
+        let classes = e.attr("class").unwrap_or_default();
+        self.classes.iter().all(|class| {
+            work.spend(classes.len().max(1))
+                && classes
+                    .split_whitespace()
+                    .any(|word| word == class.as_str())
+        })
     }
 
     fn weight(&self) -> u32 {
@@ -779,21 +800,46 @@ struct Rule {
     weight: u32,
     /// Shared by every selector of one block, so a long list of selectors
     /// over a big block holds the text once.
-    declarations: std::sync::Arc<str>,
+    declarations: Arc<[CssDeclaration]>,
 }
 
-/// Style sheet limits. Rules are capped across all of a page's sheets and
-/// inside selector lists; declaration text is charged once per block, as
-/// the rules of a block share it; matching work (rules tried per element)
-/// is capped so a hostile sheet cannot make a big page crawl.
-const MAX_RULES: usize = 10_000;
-const MAX_DECLARATION_BYTES: usize = 4 << 20;
-const MAX_RULE_TESTS: u64 = 20_000_000;
+type CssDeclaration = (Box<str>, Box<str>);
 
-/// The rules of a `<style>` sheet. At-rules (@media, @page and so on)
-/// are skipped; true when it imports another sheet, which is never
-/// fetched.
-fn style_sheet(css: &str, rules: &mut Vec<Rule>, bytes_left: &mut usize) -> bool {
+const MAX_RULES: usize = 10_000;
+const MAX_SELECTOR_BYTES: usize = 4 << 10;
+const MAX_SHEET_BYTES: usize = 8 << 20;
+const MAX_DECLARATION_BYTES: usize = 4 << 20;
+const MAX_CSS_WORK: usize = 64 << 20;
+
+/// Charge repeated work before doing it. Once a page runs out, the rest of
+/// the text still imports, with the formatting that could be read so far.
+struct CssWork {
+    left: usize,
+    exhausted: bool,
+}
+
+impl CssWork {
+    fn spend(&mut self, units: usize) -> bool {
+        if !self.exhausted
+            && let Some(left) = self.left.checked_sub(units)
+        {
+            self.left = left;
+            true
+        } else {
+            self.exhausted = true;
+            false
+        }
+    }
+}
+
+#[derive(Default)]
+struct SheetNotes {
+    imports: bool,
+    limited: bool,
+}
+
+/// Read simple rules and report linked sheets and omitted formatting.
+fn style_sheet(css: &str, rules: &mut Vec<Rule>, bytes_left: &mut usize) -> SheetNotes {
     let mut text = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(at) = rest.find("/*") {
@@ -803,50 +849,60 @@ fn style_sheet(css: &str, rules: &mut Vec<Rule>, bytes_left: &mut usize) -> bool
             .map_or("", |n| &rest[at + 2 + n + 2..]);
     }
     text.push_str(rest);
-    let mut imports = false;
+    let mut notes = SheetNotes::default();
     let mut rest = text.as_str();
-    while rules.len() < MAX_RULES {
+    while !rest.is_empty() {
         rest = rest.trim_start();
         if rest.is_empty() {
             break;
         }
-        if rest.starts_with('@') {
-            imports |= rest[1..].to_ascii_lowercase().starts_with("import");
-            let semi = rest.find(';');
-            let open = rest.find('{');
-            match (semi, open) {
-                (Some(s), Some(o)) if s < o => rest = &rest[s + 1..],
-                (Some(s), None) => rest = &rest[s + 1..],
-                (_, Some(o)) => {
-                    // Skip the block, nested braces and all.
-                    let mut depth = 0;
-                    let mut end = rest.len();
-                    for (k, c) in rest[o..].char_indices() {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    end = o + k + 1;
-                                    break;
-                                }
+        if rules.len() >= MAX_RULES {
+            notes.limited = true;
+            break;
+        }
+        if let Some(at_rule) = rest.strip_prefix('@') {
+            notes.imports |= at_rule
+                .as_bytes()
+                .get(..6)
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"import"));
+            let Some(boundary) = rest.find([';', '{']) else {
+                break;
+            };
+            if rest.as_bytes()[boundary] == b';' {
+                rest = &rest[boundary + 1..];
+            } else {
+                // Skip the block, nested braces and all.
+                let mut depth = 0;
+                let mut end = rest.len();
+                for (offset, c) in rest[boundary..].char_indices() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = boundary + offset + 1;
+                                break;
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
-                    rest = &rest[end..];
                 }
-                (None, None) => break,
+                rest = &rest[end..];
             }
             continue;
         }
         let Some(open) = rest.find('{') else { break };
         let close = rest[open..].find('}').map_or(rest.len(), |n| open + n);
         let declarations = &rest[open + 1..close];
-        let mut shared: Option<std::sync::Arc<str>> = None;
+        let mut shared: Option<Arc<[CssDeclaration]>> = None;
         for selector in rest[..open].split(',') {
             if rules.len() >= MAX_RULES {
+                notes.limited = true;
                 break;
+            }
+            if selector.len() > MAX_SELECTOR_BYTES {
+                notes.limited = true;
+                continue;
             }
             let spaced = selector.replace('>', " > ");
             let parts: Vec<&str> = spaced.split_whitespace().collect();
@@ -864,10 +920,17 @@ fn style_sheet(css: &str, rules: &mut Vec<Rule>, bytes_left: &mut usize) -> bool
             if shared.is_none() {
                 // Past the byte budget, the rest of the sheet is dropped.
                 if declarations.len() > *bytes_left {
-                    return imports;
+                    notes.limited = true;
+                    return notes;
                 }
                 *bytes_left -= declarations.len();
-                shared = Some(declarations.into());
+                shared = Some(Arc::from(
+                    css_declarations(declarations)
+                        .map(|(name, value)| {
+                            (name.to_ascii_lowercase().into_boxed_str(), value.into())
+                        })
+                        .collect::<Vec<_>>(),
+                ));
             }
             let Some(declarations) = shared.clone() else {
                 continue;
@@ -881,7 +944,7 @@ fn style_sheet(css: &str, rules: &mut Vec<Rule>, bytes_left: &mut usize) -> bool
         }
         rest = &rest[(close + 1).min(rest.len())..];
     }
-    imports
+    notes
 }
 
 /// Every element named `name` under `e`.
@@ -915,8 +978,7 @@ struct Reader<'a> {
     doc: Document,
     report: ImportReport,
     rules: Vec<Rule>,
-    /// Rules tried against elements so far, against `MAX_RULE_TESTS`.
-    rule_tests: u64,
+    css_work: CssWork,
     /// The elements being read, outermost first, for style sheet rules.
     path: Vec<&'a Element>,
     /// The paragraph being written, and whether to keep it when empty.
@@ -1034,6 +1096,62 @@ fn list_number(n: i32, kind: char) -> String {
 }
 
 impl<'a> Reader<'a> {
+    fn style_element(&mut self, e: &Element, frame: &mut Frame) {
+        let work = &mut self.css_work;
+        if work.exhausted {
+            return;
+        }
+        let mut matched = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
+            let found = rule.target.matches(e, work)
+                && match &rule.context {
+                    None => true,
+                    Some((true, parent)) => {
+                        self.path.last().is_some_and(|p| parent.matches(p, work))
+                    }
+                    Some((false, ancestor)) => {
+                        let mut found = false;
+                        for element in self.path.iter().rev() {
+                            found = ancestor.matches(element, work);
+                            if found || work.exhausted {
+                                break;
+                            }
+                        }
+                        found
+                    }
+                };
+            if work.exhausted {
+                return;
+            }
+            if found {
+                matched.push((rule.weight, index));
+            }
+        }
+        // The original index preserves source order for equal specificity.
+        let sort_work = matched.len() * matched.len().checked_ilog2().unwrap_or(0) as usize;
+        if !work.spend(sort_work) {
+            return;
+        }
+        matched.sort_unstable();
+        for (_, index) in matched {
+            let declarations = self.rules[index]
+                .declarations
+                .iter()
+                .map(|(name, value)| (Cow::Borrowed(name.as_ref()), value.as_ref()));
+            css(&mut self.doc, frame, declarations, work);
+            if work.exhausted {
+                return;
+            }
+        }
+        if let Some(style) = e.attr("style")
+            && work.spend(style.len())
+        {
+            let declarations = css_declarations(style)
+                .map(|(name, value)| (Cow::Owned(name.to_ascii_lowercase()), value));
+            css(&mut self.doc, frame, declarations, work);
+        }
+    }
+
     /// The format for `e` inside `parent`: what the tag means, then the
     /// style sheet's rules, then its own style attribute.
     fn frame_for(&mut self, e: &Element, parent: &Frame) -> Frame {
@@ -1134,35 +1252,7 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
-        // Each element tries every rule; stop styling from sheets once the
-        // page has used its share of tries.
-        self.rule_tests = self.rule_tests.saturating_add(self.rules.len() as u64);
-        let rules: &[Rule] = if self.rule_tests > MAX_RULE_TESTS {
-            &[]
-        } else {
-            &self.rules
-        };
-        let mut matched: Vec<(u32, usize)> = rules
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                r.target.matches(e)
-                    && match &r.context {
-                        None => true,
-                        Some((true, c)) => self.path.last().is_some_and(|p| c.matches(p)),
-                        Some((false, c)) => self.path.iter().any(|p| c.matches(p)),
-                    }
-            })
-            .map(|(k, r)| (r.weight, k))
-            .collect();
-        matched.sort();
-        for (_, k) in matched {
-            let declarations = self.rules[k].declarations.clone();
-            css(&mut self.doc, &mut f, &declarations);
-        }
-        if let Some(style) = e.attr("style") {
-            css(&mut self.doc, &mut f, style);
-        }
+        self.style_element(e, &mut f);
         if let Some(name) = e.attr("data-quill-character") {
             if let Some(id) = self.doc.styles.find_character(name) {
                 f.chp.character_style = id;
@@ -1416,8 +1506,11 @@ impl<'a> Reader<'a> {
         self.path.push(e);
         match name {
             "br" => {
-                let c = if e.attr("class").is_some_and(|c| c.contains("page-break")) {
+                let class = e.attr("class").unwrap_or_default();
+                let c = if class.contains("page-break") {
                     chars::PAGE_BREAK
+                } else if class.contains("column-break") {
+                    chars::COLUMN_BREAK
                 } else {
                     chars::LINE_BREAK
                 };
@@ -1801,6 +1894,8 @@ impl<'a> Reader<'a> {
                         ..Borders::default()
                     },
                     shading_color: cf.pap.shading_color,
+                    diagonal_down: Default::default(),
+                    diagonal_up: Default::default(),
                     valign: Default::default(),
                     vmerge: if rows_spanned > 1 {
                         VMerge::Restart
@@ -1836,6 +1931,7 @@ impl<'a> Reader<'a> {
             end.pap.set_level(self.tables as u8 + 1);
             end.mark = Mark::RowEnd;
             end.row = Some(Box::new(RowProps {
+                repeat_header: false,
                 cells,
                 gap: TABLE_GAP,
                 indent: 0,
@@ -1926,7 +2022,10 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
         doc: Document::for_import(),
         report: ImportReport::default(),
         rules: Vec::new(),
-        rule_tests: 0,
+        css_work: CssWork {
+            left: limits.css_work,
+            exhausted: false,
+        },
         path: Vec::new(),
         cur: None,
         keep: false,
@@ -1940,9 +2039,22 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
     let mut sheets = Vec::new();
     find_all(&root, "style", &mut sheets);
     let mut bytes_left = MAX_DECLARATION_BYTES;
+    let mut sheet_bytes_left = MAX_SHEET_BYTES;
     for sheet in sheets {
-        if style_sheet(&sheet.text(), &mut r.rules, &mut bytes_left) {
+        let Some(Node::Text(text)) = sheet.children.first() else {
+            continue;
+        };
+        let Some(left) = sheet_bytes_left.checked_sub(text.len()) else {
+            r.report.note(notes::STYLE_LIMIT);
+            break;
+        };
+        sheet_bytes_left = left;
+        let sheet = style_sheet(text, &mut r.rules, &mut bytes_left);
+        if sheet.imports {
             r.report.note(notes::STYLE_SHEETS);
+        }
+        if sheet.limited {
+            r.report.note(notes::STYLE_LIMIT);
         }
     }
     let mut links = Vec::new();
@@ -2013,6 +2125,9 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
     };
     let mut paras = Vec::new();
     r.children(&root, &base, &mut paras);
+    if r.css_work.exhausted {
+        r.report.note(notes::STYLE_LIMIT);
+    }
     r.flush(&mut paras);
     if paras.is_empty() {
         paras.push(Paragraph::new(normal.pap.clone(), normal.chp));
@@ -2188,6 +2303,81 @@ mod tests {
         let page = format!("<style>{}</style>", ".a { color: red }\n".repeat(MAX_RULES)).repeat(3);
         let (doc, _) = read_file(page.as_bytes()).unwrap();
         assert!(doc.main.paras.len() <= 1);
+    }
+
+    #[test]
+    fn embedded_styles_preserve_cascade_and_skip_at_rules() {
+        let page = br#"<style>
+            @charset "UTF-8";
+            @IMPORT "external.css";
+            @media print { div { color: #dddddd } }
+            p.note { color: #aa0000; font-weight: bold }
+            div > p.note { color: #00aa00 }
+            div > p.note { color: #0000aa }
+            section p.note { font-style: italic }
+            p { font-family: 'Sample; Serif', serif }
+        </style>
+        <section><div>
+            <p class="note">First</p>
+            <p class="note" style="COLOR: #112233 !important">Second</p>
+        </div></section>"#;
+        let (doc, report) = read_file(page).unwrap();
+        let (first, second) = (&doc.main.paras[0], &doc.main.paras[1]);
+        assert_eq!(first.text, "First");
+        assert_eq!(second.text, "Second");
+        let first = first.chp_of_char(0);
+        let second = second.chp_of_char(0);
+        assert_eq!(first.color, Rgb(0x0000aa));
+        assert!(first.bold && first.italic);
+        assert_eq!(second.color, Rgb(0x112233));
+        assert_eq!(doc.font_name(first.font), "Sample; Serif");
+        assert!(report.notes().contains(&notes::STYLE_SHEETS));
+        assert!(!report.notes().contains(&notes::STYLE_LIMIT));
+    }
+
+    #[test]
+    fn declaration_work_is_bounded_across_elements() {
+        let limits = Limits {
+            css_work: 140,
+            ..FILE
+        };
+        let page = format!(
+            "<style>.note {{ color: #112233; --label: {} }}</style>\
+             <p class='note'>First</p><p class='note'>Second</p>",
+            "x".repeat(100)
+        );
+        let (doc, report) = build(&page, &limits, true).unwrap();
+        let (first, second) = (&doc.main.paras[0], &doc.main.paras[1]);
+        assert_eq!(first.text, "First");
+        assert_eq!(second.text, "Second");
+        assert_eq!(first.chp_of_char(0).color, Rgb(0x112233));
+        assert_eq!(second.chp_of_char(0).color, Rgb::BLACK);
+        assert!(report.notes().contains(&notes::STYLE_LIMIT));
+    }
+
+    #[test]
+    fn descendant_matching_and_inline_css_spend_from_the_page_budget() {
+        let limits = Limits {
+            css_work: 64,
+            ..CLIPBOARD
+        };
+        let page = format!(
+            "<style>.outer p {{ color: #112233 }}</style>\
+             <div class='{}'><p>First</p></div>\
+             <p style='color: #112233'>Second</p>",
+            "label ".repeat(20)
+        );
+        let (doc, report) = build(&page, &limits, false).unwrap();
+        assert_eq!(doc.main.paras[0].text, "First");
+        assert_eq!(doc.main.paras[1].text, "Second");
+        for para in &doc.main.paras {
+            assert_eq!(para.chp_of_char(0).color, Rgb::BLACK);
+        }
+        assert!(report.notes().contains(&notes::STYLE_LIMIT));
+
+        let inline = format!("<p style='--label: {}'>Text</p>", "x".repeat(80));
+        let (_, report) = build(&inline, &limits, false).unwrap();
+        assert!(report.notes().contains(&notes::STYLE_LIMIT));
     }
 
     #[test]

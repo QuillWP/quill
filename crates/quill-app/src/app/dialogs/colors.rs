@@ -174,7 +174,7 @@ impl WinState {
                 Which::Preferences { .. }
                     | Which::Border(_)
                     | Which::Character(_)
-                    | Which::StyleCharacter(_)
+                    | Which::Style(_)
                     | Which::CharacterStyleEdit(_)
                     | Which::Hyperlink(_),
                 _
@@ -195,10 +195,10 @@ impl WinState {
         let Some((which, d)) = self.dialogs.last_mut() else {
             return;
         };
-        if let Which::Character(base) | Which::StyleCharacter(base) = which
-            && base.color == old
-        {
-            base.color = new;
+        match which {
+            Which::Character(base) if base.color == old => base.color = new,
+            Which::Style(st) if st.chp.color == old => st.chp.color = new,
+            _ => {}
         }
         for anchor in ["color", "hover", "visited"] {
             if d.swatch_rgb(anchor) == Some(old.0) {

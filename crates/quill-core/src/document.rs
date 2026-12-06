@@ -6,7 +6,7 @@
 
 use crate::para::{Mark, Paragraph};
 use crate::picture::Object;
-use crate::props::Twips;
+use crate::props::{Rgb, Twips};
 use crate::story::Story;
 use crate::styles::StyleSheet;
 
@@ -173,6 +173,66 @@ impl PageNumberFormat {
     }
 }
 
+/// Section margin distances in twips. Negative top and bottom values
+/// are exact distances, allowing headers or footers to overlap the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SectionMargins {
+    pub left: Twips,
+    pub right: Twips,
+    pub top: Twips,
+    pub bottom: Twips,
+    pub gutter: Twips,
+}
+
+impl SectionMargins {
+    pub fn page_margins(self, mirror: bool, page: usize) -> (Twips, Twips) {
+        let inside = self.left.saturating_add(self.gutter);
+        if mirror && page % 2 == 1 {
+            (self.right, inside)
+        } else {
+            (inside, self.right)
+        }
+    }
+
+    pub fn text_width(self, page_width: Twips) -> Twips {
+        page_width
+            .saturating_sub(self.left)
+            .saturating_sub(self.right)
+            .saturating_sub(self.gutter)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PageBorderDisplay {
+    #[default]
+    All,
+    First,
+    ExceptFirst,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageBorderLine {
+    /// The DOCX style name. Decorative styles can survive a save even
+    /// when the renderer has no artwork for them.
+    pub style: String,
+    /// None uses the automatic color.
+    pub color: Option<Rgb>,
+    /// Eighths of a point for line styles, whole points for art.
+    pub size: u16,
+    /// Distance from the reference edge, in points.
+    pub space: u16,
+    pub shadow: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PageBorders {
+    /// Top, left, bottom and right sides, in DOCX order.
+    pub sides: [Option<PageBorderLine>; 4],
+    pub display: PageBorderDisplay,
+    pub from_page_edge: bool,
+    pub behind_text: bool,
+}
+
 /// Format > Section settings. Each section break carries the settings of
 /// the section it ends; the last section's are `Document::section`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -180,12 +240,16 @@ pub struct SectionProps {
     pub start: SectionStart,
     pub columns: u16,
     pub column_spacing: Twips,
+    /// None uses the document margins.
+    pub margins: Option<SectionMargins>,
+    pub page_borders: Option<Box<PageBorders>>,
     /// Header distance from the top of the page, footer from the bottom.
     pub header_from_top: Twips,
     pub footer_from_bottom: Twips,
     pub different_first_page: bool,
     pub page_number_format: PageNumberFormat,
     pub restart_page_numbers: bool,
+    pub page_number_start: u32,
     /// Page numbers printed in the margin without a header or footer.
     pub margin_page_numbers: bool,
     pub page_number_from_top: Twips,
@@ -203,6 +267,10 @@ pub struct SectionProps {
 }
 
 impl SectionProps {
+    pub fn effective_margins(&self, doc: &DocumentProps) -> SectionMargins {
+        self.margins.unwrap_or_else(|| doc.margins())
+    }
+
     /// The width of one of this section's columns, in a text area `width`
     /// wide.
     pub fn column_width(&self, width: Twips) -> Twips {
@@ -218,11 +286,14 @@ impl Default for SectionProps {
             start: SectionStart::NoBreak,
             columns: 1,
             column_spacing: 720,
+            margins: None,
+            page_borders: None,
             header_from_top: 720,
             footer_from_bottom: 720,
             different_first_page: false,
             page_number_format: PageNumberFormat::Arabic,
             restart_page_numbers: false,
+            page_number_start: 1,
             margin_page_numbers: false,
             page_number_from_top: 720,
             page_number_from_right: 720,
@@ -270,8 +341,6 @@ pub struct DocumentProps {
     /// The view the document was saved in, to open it in again. None for
     /// a new document, or a file that does not say.
     pub view: Option<SavedView>,
-    /// How superscripts and subscripts are drawn (Format > Document).
-    pub scripts: crate::props::ScriptSizes,
 }
 
 /// A view a document can be saved in.
@@ -283,6 +352,24 @@ pub enum SavedView {
 }
 
 impl DocumentProps {
+    pub fn margins(&self) -> SectionMargins {
+        SectionMargins {
+            left: self.margin_left,
+            right: self.margin_right,
+            top: if self.top_exact {
+                -self.margin_top
+            } else {
+                self.margin_top
+            },
+            bottom: if self.bottom_exact {
+                -self.margin_bottom
+            } else {
+                self.margin_bottom
+            },
+            gutter: self.gutter,
+        }
+    }
+
     /// Take the paper and margins from `from`: for a file whose format has
     /// no page of its own, which opens on the person's default paper.
     pub fn take_paper(&mut self, from: &DocumentProps) {
@@ -324,7 +411,6 @@ impl Default for DocumentProps {
             citation_style: Default::default(),
             bibliography: None,
             view: None,
-            scripts: crate::props::ScriptSizes::default(),
         }
     }
 }
@@ -333,20 +419,12 @@ impl DocumentProps {
     /// Physical left and right margins including the binding gutter, for a
     /// zero-based page index. The first sheet is a right-hand page.
     pub fn page_margins(&self, page: usize) -> (Twips, Twips) {
-        let inside = self.margin_left.saturating_add(self.gutter);
-        if self.mirror_margins && page % 2 == 1 {
-            (self.margin_right, inside)
-        } else {
-            (inside, self.margin_right)
-        }
+        self.margins().page_margins(self.mirror_margins, page)
     }
 
     /// Width available for text between the margins.
     pub fn text_width(&self) -> Twips {
-        self.page_width
-            .saturating_sub(self.margin_left)
-            .saturating_sub(self.margin_right)
-            .saturating_sub(self.gutter)
+        self.margins().text_width(self.page_width)
     }
 
     /// Turn facing pages on or off. Turning it off makes the two margins
@@ -445,6 +523,9 @@ pub struct Document {
     pub main: Story,
     /// Font names; `CharProps::font` indexes this.
     pub fonts: Vec<String>,
+    /// Display-only alternatives from a Word font table, keyed by the
+    /// original font name in lowercase. Character runs still use fonts.
+    pub font_alternates: std::collections::BTreeMap<String, String>,
     pub styles: StyleSheet,
     pub props: DocumentProps,
     pub section: SectionProps,
@@ -550,6 +631,7 @@ impl Document {
         Document {
             main: Story::new(first),
             fonts,
+            font_alternates: Default::default(),
             styles,
             props: DocumentProps::default(),
             section: SectionProps::default(),

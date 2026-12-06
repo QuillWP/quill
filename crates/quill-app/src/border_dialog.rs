@@ -1,17 +1,31 @@
-//! Format > Border: the sides to draw, a line style and color, presets,
+//! Format > Borders and Shading: the sides to draw, a line style and color, presets,
 //! distance from text and a background color, for a paragraph, cells or a whole table.
 
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::props::{BorderLine, BorderStyle, Borders, Rgb};
+use quill_core::table;
+use std::collections::BTreeSet;
 
-/// Sides of the box, as bits of `BorderState::sel`.
+/// Lines selected in the dialog, as bits of `BorderState::sel`.
 const TOP: u8 = 1;
 const BOTTOM: u8 = 2;
 const LEFT: u8 = 4;
 const RIGHT: u8 = 8;
 const BETWEEN: u8 = 16;
+const DOWN: u8 = 32;
+const UP: u8 = 64;
 const BOX: u8 = TOP | BOTTOM | LEFT | RIGHT;
+const EDGES: [u8; 5] = [TOP, BOTTOM, LEFT, RIGHT, BETWEEN];
+const LINES_IDS: [(&str, u8); 7] = [
+    ("top", TOP),
+    ("bottom", BOTTOM),
+    ("left", LEFT),
+    ("right", RIGHT),
+    ("between", BETWEEN),
+    ("diagonal_down", DOWN),
+    ("diagonal_up", UP),
+];
 
 /// The line list, top to bottom.
 const LINES: [(&str, BorderStyle); 6] = [
@@ -28,7 +42,10 @@ pub struct BorderState {
     base: (Borders, Option<Rgb>),
     pub borders: Borders,
     pub shading_color: Option<Rgb>,
-    /// Sides ticked in the dialog.
+    diagonals: [BorderLine; 2],
+    diagonal_edits: u8,
+    target: usize,
+    /// Lines selected for styling or removal.
     pub sel: u8,
     /// The line style chosen in the list.
     pub line: BorderStyle,
@@ -43,6 +60,67 @@ fn side(b: &mut Borders, bit: u8) -> &mut BorderLine {
         LEFT => &mut b.left,
         RIGHT => &mut b.right,
         _ => &mut b.between,
+    }
+}
+
+impl BorderState {
+    fn line_at(&mut self, bit: u8) -> &mut BorderLine {
+        match bit {
+            DOWN => &mut self.diagonals[0],
+            UP => &mut self.diagonals[1],
+            _ => side(&mut self.borders, bit),
+        }
+    }
+
+    fn drawn(&self, bit: u8) -> bool {
+        let line = match bit {
+            DOWN => self.diagonals[0],
+            UP => self.diagonals[1],
+            TOP => self.borders.top,
+            BOTTOM => self.borders.bottom,
+            LEFT => self.borders.left,
+            RIGHT => self.borders.right,
+            _ => self.borders.between,
+        };
+        !line.is_none()
+    }
+
+    /// Whether the dialog offers line `bit` for the current target.
+    fn offered(&self, bit: u8) -> bool {
+        match bit {
+            BETWEEN => self.target == 0,
+            DOWN | UP => self.target == 1,
+            _ => true,
+        }
+    }
+
+    /// Give the lines a new style or color: the line last turned on or off,
+    /// or every line shown when none has been.
+    fn style_lines(&mut self, style: Option<BorderStyle>) {
+        let sel = if self.sel != 0 {
+            self.sel
+        } else {
+            LINES_IDS
+                .iter()
+                .filter(|&&(_, bit)| self.offered(bit) && self.drawn(bit))
+                .fold(0, |all, &(_, bit)| all | bit)
+        };
+        for (_, bit) in LINES_IDS {
+            if sel & bit == 0 {
+                continue;
+            }
+            let color = self.color;
+            let line = self.line_at(bit);
+            if let Some(style) = style {
+                line.style = style;
+            }
+            if line.is_none() {
+                *line = BorderLine::default();
+            } else {
+                line.color = color;
+            }
+            self.diagonal_edits |= bit & (DOWN | UP);
+        }
     }
 }
 
@@ -68,16 +146,12 @@ pub fn color_start(st: &BorderState, anchor: &str) -> Option<Rgb> {
 pub fn set_color(st: &mut BorderState, d: &mut Dialog, anchor: &str, color: Option<Rgb>) {
     if anchor == "line_color" {
         st.color = color.unwrap_or(Rgb::BLACK);
-        for bit in [TOP, BOTTOM, LEFT, RIGHT, BETWEEN] {
-            if st.sel & bit != 0 {
-                side(&mut st.borders, bit).color = st.color;
-            }
-        }
+        st.style_lines(None);
     } else {
         st.shading_color = color;
     }
     show_colors(st, d);
-    update_preview(st, d);
+    refresh_lines(st, d);
 }
 
 /// Refresh controls after choosing a different target for the formatting.
@@ -94,15 +168,6 @@ fn sync_controls(st: &BorderState, d: &mut Dialog) {
     .max()
     .unwrap_or(0);
     d.set_field("space", &units::points(space));
-    for (id, bit) in [
-        ("top", TOP),
-        ("bottom", BOTTOM),
-        ("left", LEFT),
-        ("right", RIGHT),
-        ("between", BETWEEN),
-    ] {
-        d.set_on(id, !side(&mut st.borders.clone(), bit).is_none());
-    }
     d.set_selected(
         "lines",
         LINES
@@ -110,20 +175,33 @@ fn sync_controls(st: &BorderState, d: &mut Dialog) {
             .position(|(_, style)| *style == st.line)
             .unwrap_or(3),
     );
-    update_preview(st, d);
+    refresh_lines(st, d);
 }
 
 /// Apply To: Paragraph (0), Cells (1) or Table (2) was chosen. What the
 /// person already changed in the dialog goes with them to the new target;
 /// otherwise the new target shows its own borders and shading.
 pub fn target_changed(st: &mut BorderState, d: &mut Dialog, view: &DocView) {
-    let loaded = load_target(st.clone(), view, d.selected("applyto"));
-    let edited = (st.borders, st.shading_color) != st.base;
-    if edited {
-        st.base = loaded.base;
-    } else {
-        *st = loaded;
+    let target = d.selected("applyto");
+    let mut loaded = load_target(st.clone(), view, target);
+    apply_border_changes(&mut loaded.borders, st.borders, st.base.0);
+    if st.shading_color != st.base.1 {
+        loaded.shading_color = st.shading_color;
     }
+    if st.diagonal_edits != 0 {
+        for (i, bit) in [DOWN, UP].into_iter().enumerate() {
+            if st.diagonal_edits & bit != 0 {
+                loaded.diagonals[i] = st.diagonals[i];
+            }
+        }
+        loaded.diagonal_edits = st.diagonal_edits;
+    }
+    if (st.borders, st.shading_color) != st.base || st.diagonal_edits != 0 {
+        loaded.color = st.color;
+        loaded.line = st.line;
+        loaded.sel = st.sel & if target == 1 { u8::MAX } else { BOX | BETWEEN };
+    }
+    *st = loaded;
     sync_controls(st, d);
 }
 
@@ -141,17 +219,10 @@ pub fn border_at(view: &DocView, target: usize) -> (Dialog, BorderState) {
 pub fn border(view: &DocView) -> (Dialog, BorderState) {
     let p = view.current_pap();
     let b = p.borders;
-    let mut sel = 0;
-    let mut line = BorderStyle::Single;
-    for bit in [TOP, BOTTOM, LEFT, RIGHT, BETWEEN] {
-        let l = *side(&mut b.clone(), bit);
-        if !l.is_none() {
-            if sel == 0 {
-                line = l.style;
-            }
-            sel |= bit;
-        }
-    }
+    let line = [b.top, b.bottom, b.left, b.right, b.between]
+        .into_iter()
+        .find(|line| !line.is_none())
+        .map_or(BorderStyle::Single, |line| line.style);
     let space = [b.top, b.left, b.bottom, b.right]
         .iter()
         .map(|l| l.space)
@@ -169,49 +240,54 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
         .flat_map(|b| [b.top, b.bottom, b.left, b.right, b.between])
         .find(|l| !l.is_none())
         .map_or(Rgb::BLACK, |l| l.color);
-    let mut d = Dialog::new("Border", 368.0, 284.0);
-    d.group("Border", 12.0, 6.0, 149.0, 161.0);
-    d.check("top", "Top", 18.0, 24.0, sel & TOP != 0);
-    d.check("bottom", "Bottom", 18.0, 46.0, sel & BOTTOM != 0);
-    d.check("left", "Left", 18.0, 68.0, sel & LEFT != 0);
-    d.check("right", "Right", 18.0, 90.0, sel & RIGHT != 0);
-    d.check("between", "Between", 18.0, 112.0, sel & BETWEEN != 0);
-    d.text("From Text:", 16.0, 144.0);
-    d.field("space", &units::points(space), 89.0, 142.0, 68.0);
-    d.group("Preset Borders", 12.0, 170.0, 149.0, 68.0);
-    d.radio("p_none", "None", 18.0, 187.0, 2, b.is_none());
-    d.radio("p_box", "Box", 18.0, 207.0, 2, !b.is_none() && !b.shadow);
-    d.radio("p_shadow", "Shadow", 78.0, 207.0, 2, b.shadow);
-    d.group("Line", 169.0, 6.0, 114.0, 130.0);
+    let mut d = Dialog::new("Borders and Shading", 386.0, 244.0);
+    d.group("Lines", 12.0, 6.0, 179.0, 100.0);
+    for (id, text, x, y) in [
+        ("top", "Top", 21.0, 26.0),
+        ("bottom", "Bottom", 21.0, 50.0),
+        ("left", "Left", 21.0, 74.0),
+        ("right", "Right", 105.0, 26.0),
+        ("between", "Between", 105.0, 50.0),
+        ("diagonal_down", "Down-right", 105.0, 50.0),
+        ("diagonal_up", "Down-left", 105.0, 74.0),
+    ] {
+        d.check(id, text, x, y, false);
+    }
+    d.group("Presets", 12.0, 112.0, 179.0, 53.0);
+    d.radio("p_none", "None", 19.0, 133.0, 2, b.is_none());
+    d.radio("p_box", "Box", 74.0, 133.0, 2, !b.is_none() && !b.shadow);
+    d.radio("p_shadow", "Shadow", 119.0, 133.0, 2, b.shadow);
+    d.text_as("applyto_label", "Apply To", 12.0, 178.0);
+    d.popup(
+        "applyto",
+        &["Paragraph", "Cells", "Table"],
+        0,
+        12.0,
+        196.0,
+        179.0,
+    );
+    d.group("Line", 204.0, 6.0, 170.0, 138.0);
     let line_names: Vec<&str> = LINES.iter().map(|(name, _)| *name).collect();
     let line_at = LINES
         .iter()
         .position(|(_, style)| *style == line)
         .unwrap_or(3);
-    d.popup("lines", &line_names, line_at, 174.0, 25.0, 104.0);
-    d.text_as("line_preview", "", 176.0, 58.0);
-    d.text("Color:", 176.0, 80.0);
-    d.swatch_button("line_color", 174.0, 97.0, 44.0, 22.0, color.0);
-    d.text_as("line_color_hex", &crate::palette::hex(color), 224.0, 100.0);
-    d.text("Background:", 169.0, 160.0);
+    d.popup("lines", &line_names, line_at, 214.0, 25.0, 147.0);
+    d.text("Color", 214.0, 59.0);
+    d.swatch_button("line_color", 214.0, 76.0, 44.0, 22.0, color.0);
+    d.text_as("line_color_hex", &crate::palette::hex(color), 264.0, 79.0);
+    d.text("From Text", 214.0, 113.0);
+    d.field("space", &units::points(space), 290.0, 110.0, 71.0);
+    d.text("Background", 204.0, 155.0);
     d.swatch_button(
         "shading_color",
-        169.0,
-        177.0,
+        204.0,
+        173.0,
         40.0,
         22.0,
         p.shading_color.map_or(0xFFFFFF, |c| c.0),
     );
-    d.button("shading_clear", "No Color", 215.0, 178.0, 58.0, false);
-    d.text_as("applyto_label", "Apply To:", 169.0, 203.0);
-    d.popup(
-        "applyto",
-        &["Paragraph", "Cells", "Table"],
-        0,
-        169.0,
-        217.0,
-        186.0,
-    );
+    d.button("shading_clear", "No Color", 254.0, 173.0, 76.0, false);
     // Apply To: Cells and Table only mean something in a table.
     if crate::table_dialogs::table_selection(view).is_none() {
         d.disable("applyto_label");
@@ -223,11 +299,14 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
         base: (b, p.shading_color),
         borders: b,
         shading_color: p.shading_color,
-        sel,
+        diagonals: [BorderLine::default(); 2],
+        diagonal_edits: 0,
+        target: 0,
+        sel: 0,
         line,
         color,
     };
-    update_preview(&st, &mut d);
+    refresh_lines(&st, &mut d);
     (d, st)
 }
 
@@ -258,15 +337,24 @@ fn load_target(mut st: BorderState, view: &DocView, target: usize) -> BorderStat
         st.borders = cell.borders;
         st.shading_color = cell.shading_color;
         st.base = (cell.borders, cell.shading_color);
+        let rows = table::rows_around(paras, &ts.rows[0]);
+        let first = rows.iter().position(|row| row.end == ts.rows[0].end);
+        let col = ts.from.min(p.cells.len() - 1);
+        st.diagonals = first
+            .and_then(|r| table::merge_top(paras, &rows, r, col, view.doc.props.text_width()))
+            .map_or([cell.diagonal_down, cell.diagonal_up], |(r, k)| {
+                let row = table::row_props(paras, &rows[r], view.doc.props.text_width());
+                [row.cells[k].diagonal_down, row.cells[k].diagonal_up]
+            });
+        st.diagonal_edits = 0;
+        st.target = target;
         st.sel = 0;
-        for bit in [TOP, BOTTOM, LEFT, RIGHT, BETWEEN] {
-            let line = *side(&mut st.borders.clone(), bit);
-            if !line.is_none() {
-                if st.sel == 0 {
-                    st.line = line.style;
-                    st.color = line.color;
-                }
-                st.sel |= bit;
+        for (_, bit) in LINES_IDS {
+            let line = *st.line_at(bit);
+            if !line.is_none() && (bit < DOWN || target == 1) {
+                st.line = line.style;
+                st.color = line.color;
+                break;
             }
         }
     }
@@ -280,39 +368,90 @@ pub fn for_cells(st: BorderState, view: &DocView, d: &mut Dialog) -> BorderState
     st
 }
 
+fn apply_border_changes(to: &mut Borders, mut next: Borders, mut base: Borders) {
+    for bit in EDGES {
+        let line = *side(&mut next, bit);
+        if line != *side(&mut base, bit) {
+            *side(to, bit) = line;
+        }
+    }
+    if next.shadow != base.shadow {
+        to.shadow = next.shadow;
+    }
+}
+
 /// Put borders and shading on the selected cells.
-fn apply_to_cells(
-    b: Borders,
-    base: Borders,
-    shading_color: Option<Rgb>,
-    borders_changed: bool,
-    shading_changed: bool,
-    target: usize,
-    view: &mut DocView,
-) {
-    let Some(ts) = target_cells(view, target) else {
+fn apply_to_cells(b: Borders, st: &BorderState, view: &mut DocView) {
+    let Some(ts) = target_cells(view, st.target) else {
         return;
     };
     let tw = view.doc.props.text_width();
-    view.doc.begin("Border", view.sel);
+    view.doc.begin("Borders and Shading", view.sel);
     for row in &ts.rows {
         let mut p = quill_core::table::row_props(&view.doc.main.paras, row, tw);
         let n = p.cells.len();
         for cell in &mut p.cells[ts.from.min(n - 1)..=ts.to.min(n - 1)] {
-            if borders_changed {
-                cell.borders = b;
-            }
-            if shading_changed {
-                cell.shading_color = shading_color;
+            apply_border_changes(&mut cell.borders, b, st.base.0);
+            if st.shading_color != st.base.1 {
+                cell.shading_color = st.shading_color;
             }
         }
         view.doc.set_row(quill_core::StoryId::Main, row.end, p);
     }
-    if borders_changed {
-        match_neighbors(view, &ts, &b, &base);
+    if st.target == 1 && st.diagonal_edits != 0 {
+        apply_diagonals(view, &ts, st);
+    }
+    if b != st.base.0 {
+        match_neighbors(view, &ts, &b, &st.base.0);
     }
     let sel = view.sel;
     view.doc.commit(sel);
+}
+
+/// A vertical merge draws its diagonals from the top cell. Clear the
+/// edited directions on continuation cells so removed lines cannot reappear.
+fn apply_diagonals(
+    view: &mut DocView,
+    selection: &crate::table_dialogs::TableSel,
+    st: &BorderState,
+) {
+    let tw = view.doc.props.text_width();
+    let paras = &view.doc.main.paras;
+    let rows = table::rows_around(paras, &selection.rows[0]);
+    let mut cells = BTreeSet::new();
+    for row in &selection.rows {
+        let Some(r) = rows.iter().position(|candidate| candidate.end == row.end) else {
+            continue;
+        };
+        let n = row.cells.len();
+        for k in selection.from.min(n - 1)..=selection.to.min(n - 1) {
+            cells.insert(table::merge_top(paras, &rows, r, k, tw).unwrap_or((r, k)));
+        }
+    }
+    for (r, k) in cells {
+        let mut previous = Some(k);
+        for (i, row) in rows.iter().enumerate().skip(r) {
+            let Some(k) = previous else { break };
+            let paras = &view.doc.main.paras;
+            previous = table::merged_below(paras, &rows, i, k, tw);
+            let mut props = table::row_props(paras, row, tw);
+            let cell = &mut props.cells[k];
+            let line = |direction| {
+                if i == r {
+                    st.diagonals[direction]
+                } else {
+                    BorderLine::default()
+                }
+            };
+            if st.diagonal_edits & DOWN != 0 {
+                cell.diagonal_down = line(0);
+            }
+            if st.diagonal_edits & UP != 0 {
+                cell.diagonal_up = line(1);
+            }
+            view.doc.set_row(quill_core::StoryId::Main, row.end, props);
+        }
+    }
 }
 
 /// Two cells that touch both draw their own line on the shared edge, and the
@@ -405,96 +544,86 @@ fn match_neighbors(
     }
 }
 
-/// Keep the standard controls and the live native preview in step.
+/// Keep the line controls and preview in step.
 pub fn changed(st: &mut BorderState, d: &mut Dialog, id: &str) {
     match id {
         "lines" => {
             st.line = LINES[d.selected("lines").min(LINES.len() - 1)].1;
-            if st.sel == 0 {
-                st.sel = BOX;
-                for (control, _) in [
-                    ("top", TOP),
-                    ("bottom", BOTTOM),
-                    ("left", LEFT),
-                    ("right", RIGHT),
-                ] {
-                    d.set_on(control, true);
-                }
-            }
-            for bit in [TOP, BOTTOM, LEFT, RIGHT, BETWEEN] {
-                if st.sel & bit != 0 {
-                    let line = side(&mut st.borders, bit);
-                    line.style = st.line;
-                    line.color = st.color;
-                }
-            }
-            if st.borders.is_none() {
-                st.borders.shadow = false;
-            }
+            st.style_lines(Some(st.line));
         }
-        "top" | "bottom" | "left" | "right" | "between" => {
-            st.sel = 0;
-            for (control, bit) in [
-                ("top", TOP),
-                ("bottom", BOTTOM),
-                ("left", LEFT),
-                ("right", RIGHT),
-                ("between", BETWEEN),
-            ] {
-                let line = side(&mut st.borders, bit);
-                if d.is_on(control) {
-                    st.sel |= bit;
-                    line.style = if st.line == BorderStyle::None {
-                        BorderStyle::Single
-                    } else {
-                        st.line
-                    };
-                    line.color = st.color;
-                } else {
-                    line.style = BorderStyle::None;
-                }
-            }
-            st.borders.shadow &= st.sel & BOX == BOX;
-        }
-        "p_none" => set_preset(st, d, false, false),
-        "p_box" => set_preset(st, d, true, false),
-        "p_shadow" => set_preset(st, d, true, true),
+        "p_none" => set_preset(st, false, false),
+        "p_box" => set_preset(st, true, false),
+        "p_shadow" => set_preset(st, true, true),
         _ => {}
     }
-    update_preview(st, d);
+    refresh_lines(st, d);
 }
 
-fn set_preset(st: &mut BorderState, d: &mut Dialog, boxed: bool, shadow: bool) {
-    if st.line == BorderStyle::None {
-        st.line = BorderStyle::Single;
-        d.set_selected("lines", 3);
+/// Whether `id` is one of the line checkboxes.
+pub fn is_line(id: &str) -> bool {
+    LINES_IDS.iter().any(|&(name, _)| name == id)
+}
+
+/// A line's checkbox was clicked: turn that line on in the chosen style
+/// and color, or take it away.
+pub fn line_toggled(st: &mut BorderState, d: &mut Dialog, id: &str) {
+    let Some(&(_, bit)) = LINES_IDS.iter().find(|&&(name, _)| name == id) else {
+        return;
+    };
+    if d.is_on(id) {
+        select_line(st, d, bit);
+    } else {
+        st.sel = bit;
+        st.style_lines(Some(BorderStyle::None));
+        refresh_lines(st, d);
     }
+}
+
+fn select_line(st: &mut BorderState, d: &mut Dialog, bit: u8) {
+    st.sel = bit;
+    let line = *st.line_at(bit);
+    if line.is_none() {
+        let style = if st.line == BorderStyle::None {
+            BorderStyle::Single
+        } else {
+            st.line
+        };
+        st.line = style;
+        st.style_lines(Some(style));
+    } else {
+        st.line = line.style;
+        st.color = line.color;
+    }
+    show_colors(st, d);
+    d.set_selected(
+        "lines",
+        LINES
+            .iter()
+            .position(|(_, style)| *style == st.line)
+            .unwrap_or(3),
+    );
+    refresh_lines(st, d);
+}
+
+fn set_preset(st: &mut BorderState, boxed: bool, shadow: bool) {
     st.borders = Borders::default();
-    st.sel = if boxed { BOX } else { 0 };
-    for (control, bit) in [
-        ("top", TOP),
-        ("bottom", BOTTOM),
-        ("left", LEFT),
-        ("right", RIGHT),
-        ("between", BETWEEN),
-    ] {
-        let on = boxed && bit != BETWEEN;
-        d.set_on(control, on);
-        if on {
-            let line = side(&mut st.borders, bit);
-            line.style = st.line;
-            line.color = st.color;
+    if boxed {
+        if st.line == BorderStyle::None {
+            st.line = BorderStyle::Single;
         }
+        st.sel = BOX;
+        st.style_lines(Some(st.line));
+    } else if st.target == 1 {
+        st.sel = DOWN | UP;
+        st.style_lines(Some(BorderStyle::None));
+        st.sel = 0;
+    } else {
+        st.sel = 0;
     }
     st.borders.shadow = shadow;
 }
 
-fn update_preview(st: &BorderState, d: &mut Dialog) {
-    let line_name = LINES
-        .iter()
-        .find(|(_, style)| *style == st.line)
-        .map_or("None", |(name, _)| *name);
-    d.set_label("line_preview", &format!("{line_name} border"));
+fn refresh_lines(st: &BorderState, d: &mut Dialog) {
     let boxed = [
         st.borders.top,
         st.borders.bottom,
@@ -503,9 +632,16 @@ fn update_preview(st: &BorderState, d: &mut Dialog) {
     ]
     .iter()
     .all(|line| !line.is_none());
-    d.set_on("p_none", st.borders.is_none());
-    d.set_on("p_box", boxed && !st.borders.shadow);
-    d.set_on("p_shadow", boxed && st.borders.shadow);
+    let has_diagonals = st.target == 1 && st.diagonals.iter().any(|line| !line.is_none());
+    d.set_on("p_none", st.borders.is_none() && !has_diagonals);
+    d.set_on("p_box", boxed && !st.borders.shadow && !has_diagonals);
+    d.set_on("p_shadow", boxed && st.borders.shadow && !has_diagonals);
+    d.set_hidden("between", st.target != 0);
+    d.set_hidden("diagonal_down", st.target != 1);
+    d.set_hidden("diagonal_up", st.target != 1);
+    for (id, bit) in LINES_IDS {
+        d.set_on(id, st.drawn(bit));
+    }
 }
 
 /// OK: put the borders and shading on the selected paragraphs. False if
@@ -536,23 +672,15 @@ pub fn apply(st: &BorderState, d: &Dialog, view: &mut DocView) -> bool {
     let borders_changed = b != st.base.0;
     let shading_changed = shading_color != st.base.1;
     if d.selected("applyto") > 0 && d.is_enabled("applyto") {
-        if borders_changed || shading_changed {
-            apply_to_cells(
-                b,
-                st.base.0,
-                shading_color,
-                borders_changed,
-                shading_changed,
-                d.selected("applyto"),
-                view,
-            );
+        if borders_changed || shading_changed || (st.target == 1 && st.diagonal_edits != 0) {
+            apply_to_cells(b, st, view);
         }
         return true;
     }
     if borders_changed || shading_changed {
-        view.format_paras("Border", move |p| {
+        view.format_paras("Borders and Shading", move |p| {
             if borders_changed {
-                p.borders = b;
+                apply_border_changes(&mut p.borders, b, st.base.0);
             }
             if shading_changed {
                 p.shading_color = shading_color;
@@ -572,47 +700,80 @@ mod tests {
         border(&view)
     }
 
+    /// Click a line's checkbox, leaving it `on`.
+    fn click(st: &mut BorderState, d: &mut Dialog, id: &str, on: bool) {
+        d.set_on(id, on);
+        line_toggled(st, d, id);
+    }
+
     #[test]
-    fn a_line_with_no_side_picked_makes_a_box() {
+    fn line_choice_applies_when_a_blank_side_is_selected() {
         let (mut d, mut st) = dialog_state();
         d.set_selected("lines", 4);
         changed(&mut st, &mut d, "lines");
-        assert_eq!(st.line, BorderStyle::Thick);
+        assert!(st.borders.is_none());
+        click(&mut st, &mut d, "top", true);
+        assert_eq!(st.sel, TOP);
         assert_eq!(st.borders.top.style, BorderStyle::Thick);
-        assert_eq!(st.borders.left.style, BorderStyle::Thick);
-        assert!(st.borders.between.is_none());
-        assert!(d.is_on("top"));
+        assert!(st.borders.left.is_none());
     }
 
     #[test]
-    fn turning_off_a_side_keeps_the_other_sides() {
+    fn removing_a_side_keeps_the_other_sides() {
         let (mut d, mut st) = dialog_state();
         changed(&mut st, &mut d, "p_box");
-        d.set_on("left", false);
-        changed(&mut st, &mut d, "left");
+        click(&mut st, &mut d, "left", false);
         assert!(st.borders.left.is_none());
         assert_eq!(st.borders.top.style, BorderStyle::Single);
-        assert_eq!(st.sel, TOP | BOTTOM | RIGHT);
     }
 
     #[test]
-    fn side_checks_combine() {
-        let (mut d, mut st) = dialog_state();
-        d.set_on("top", true);
-        changed(&mut st, &mut d, "top");
-        d.set_on("bottom", true);
-        changed(&mut st, &mut d, "bottom");
-        assert_eq!(st.sel, TOP | BOTTOM);
-    }
+    fn cell_diagonals_can_be_added_restyled_and_removed_independently() {
+        use quill_core::{Position, Selection, StoryId};
+        let mut doc = Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 2, 3000);
+        let row = doc
+            .main
+            .paras
+            .iter_mut()
+            .find_map(|p| p.row.as_mut())
+            .unwrap();
+        row.cells[0].diagonal_up.style = BorderStyle::Double;
+        row.cells[1].diagonal_up.style = BorderStyle::Dotted;
+        row.cells[1].borders.left.style = BorderStyle::Thick;
+        let original = row.cells.clone();
 
-    #[test]
-    fn border_uses_only_standard_controls() {
-        let (d, _) = dialog_state();
-        assert!(
-            !d.items
+        let mut view = DocView::new(doc, "Test".into());
+        view.set_selection(Selection::new(Position::new(0, 0), Position::new(1, 0)));
+        let (mut d, mut st) = border_at(&view, 1);
+        click(&mut st, &mut d, "diagonal_down", true);
+        assert_eq!(st.sel, DOWN);
+        d.set_selected("lines", 4);
+        changed(&mut st, &mut d, "lines");
+        set_color(&mut st, &mut d, "line_color", Some(Rgb(0xC02020)));
+        assert!(apply(&st, &d, &mut view));
+        let cells = |view: &DocView| {
+            view.doc
+                .main
+                .paras
                 .iter()
-                .any(|item| matches!(item.kind, crate::dialog::Kind::Custom))
-        );
+                .find_map(|p| p.row.as_ref())
+                .unwrap()
+                .cells
+                .clone()
+        };
+        for (cell, original) in cells(&view).iter().zip(&original) {
+            assert_eq!(cell.diagonal_down.style, BorderStyle::Thick);
+            assert_eq!(cell.diagonal_down.color, Rgb(0xC02020));
+            assert_eq!(cell.diagonal_up, original.diagonal_up);
+            assert_eq!(cell.borders, original.borders);
+        }
+        let (mut d, mut st) = border_at(&view, 1);
+        click(&mut st, &mut d, "diagonal_down", false);
+        assert!(apply(&st, &d, &mut view));
+        assert!(cells(&view).iter().all(|cell| cell.diagonal_down.is_none()));
+        view.doc.undo();
+        assert_eq!(cells(&view)[1].diagonal_down.style, BorderStyle::Thick);
     }
 
     #[test]

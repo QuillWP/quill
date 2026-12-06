@@ -3,6 +3,8 @@ use quill_core::{CharProps, Document, Position, Selection, StoryId};
 
 #[path = "character_styles.rs"]
 pub mod character_styles;
+#[path = "list_editing.rs"]
+pub mod list_editing;
 #[path = "round_trip.rs"]
 pub(crate) mod round_trip;
 #[path = "sections.rs"]

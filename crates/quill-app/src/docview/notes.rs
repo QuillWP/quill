@@ -167,7 +167,7 @@ impl DocView {
             return;
         }
         self.story_layout.notes_dirty = false;
-        let fonts_table = self.doc.fonts.clone();
+        let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         self.story_layout.note_ranges = self.doc.note_ranges();
         let refs = self.note_refs();
@@ -565,6 +565,7 @@ impl DocView {
                     first: false,
                     last: false,
                     hard_break: false,
+                    column_break: false,
                     notes: 0.0,
                 });
                 line += 1;

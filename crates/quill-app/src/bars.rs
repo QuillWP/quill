@@ -208,7 +208,8 @@ fn paragraph_toolbar_items() -> Vec<(Hit, Rect)> {
     v.push((Hit::SpaceBefore(false), 17.0, 8.0));
     v.push((Hit::SpaceBefore(true), 17.0, 0.0));
     v.push((Hit::Tool("Bullet"), 18.0, 12.0));
-    v.push((Hit::Tool("Unnest Paragraph"), 18.0, 0.0));
+    v.push((Hit::Tool("Numbered List"), 18.0, 0.0));
+    v.push((Hit::Tool("Unnest Paragraph"), 18.0, 12.0));
     v.push((Hit::Tool("Nest Paragraph"), 18.0, 0.0));
     for k in 1..=3u8 {
         v.push((Hit::Columns(k), 18.0, if k == 1 { 12.0 } else { 0.0 }));
@@ -709,6 +710,8 @@ pub struct RulerState<'a> {
     pub text_left: f32,
     /// Width of the text column in points.
     pub text_width: f32,
+    /// The paper edges in Page Layout, in ruler coordinates.
+    pub paper_edges: Option<(f32, f32)>,
     /// Length of an inch on the ruler, in the units the ruler is drawn in.
     pub inch: f32,
     /// Tabs to show instead of the paragraph's (the Tabs dialog's working
@@ -829,25 +832,35 @@ pub(crate) fn paragraph_button(
 pub fn draw_ruler(c: &mut Canvas, label: &mut Label, top: f32, width: f32, s: &RulerState) {
     let r = Rect::new(0.0, top, width, SCALE_HEIGHT);
     let (paper, ink) = crate::settings::with(|s| (s.ruler_background, s.ruler_foreground));
-    c.fill(r, paper);
-    let x0 = s.text_left;
-    // Outside the text, beyond the left and right margins, the ruler is
-    // gray, as in other word processors.
-    let margin = toward(paper, ink, 0.1);
-    let text_right = x0 + s.text_width / 72.0 * s.inch;
-    c.fill(Rect::new(0.0, top, x0, SCALE_HEIGHT), margin);
-    c.fill(
-        Rect::new(text_right, top, width - text_right, SCALE_HEIGHT),
-        margin,
-    );
+    let (left, right) = s.paper_edges.unwrap_or((0.0, width));
+    let left = left.clamp(0.0, width);
+    let right = right.clamp(left, width);
+    if s.paper_edges.is_some() {
+        c.fill(r, background());
+    }
     c.hline(0.0, width, r.bottom() - c.hair(), line_color());
+    if left == right {
+        return;
+    }
+    let clip = c.set_clip(Rect::new(left, top, right - left, SCALE_HEIGHT));
+    let x0 = s.text_left;
+    let text_right = x0 + s.text_width / 72.0 * s.inch;
+    let margin = toward(paper, ink, 0.1);
+    c.fill(Rect::new(left, top, right - left, SCALE_HEIGHT), margin);
+    let text_left = x0.clamp(left, right);
+    let text_end = text_right.clamp(text_left, right);
+    c.fill(
+        Rect::new(text_left, top, text_end - text_left, SCALE_HEIGHT),
+        paper,
+    );
+    c.hline(left, right, r.bottom() - c.hair(), line_color());
     let middle = top + RULER_MIDDLE;
     // Across the middle: a number at each inch, a long tick at each half
     // and a short one at each quarter.
     let mut i = 0;
     loop {
         let x = x0 + i as f32 * s.inch / 4.0;
-        if x > width {
+        if x > right {
             break;
         }
         if i % 4 != 0 {
@@ -901,6 +914,7 @@ pub fn draw_ruler(c: &mut Canvas, label: &mut Label, top: f32, width: f32, s: &R
             tab_glyph(c, x, foot, t.align, ink);
         }
     }
+    c.restore_clip(clip);
 }
 
 /// An indent marker centered on `x` with its top at `top`: a point on a
@@ -1311,6 +1325,7 @@ mod tests {
             pap: &pap,
             text_left: 20.0,
             text_width: 500.0,
+            paper_edges: None,
             inch: 72.0,
             tabs: None,
             chosen: None,

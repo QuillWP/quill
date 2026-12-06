@@ -20,8 +20,15 @@ mod tools;
 impl WinState {
     /// The paragraph style editor on style `id`, or on a new style.
     pub(super) fn open_style_editor(&mut self, id: Option<quill_core::props::StyleId>) {
-        let (d, st) = crate::style_dialog::editor(&self.view, id);
+        let (d, st) = crate::style_dialog::editor(&self.view, &self.font_families, id);
         self.dialogs.push((Which::Style(st), d));
+    }
+
+    /// The character style editor, from the Stylesheets list: on style `id`,
+    /// or a new style.
+    pub(super) fn open_character_editor(&mut self, id: Option<u16>) {
+        let editor = crate::character_style_dialog::editor(&self.view, &self.font_families, id);
+        self.dialogs.push((Which::CharacterStyleEdit(id), editor));
     }
 
     /// Delete paragraph style `id`. When paragraphs use it, ask first what
@@ -36,7 +43,7 @@ impl WinState {
 
     /// Bring the Paragraph Styles list up to date when it is in front,
     /// after a style was made, changed or deleted above it.
-    pub(super) fn refresh_style_list(&mut self, keep: Option<quill_core::props::StyleId>) {
+    pub(super) fn refresh_style_list(&mut self, keep: Option<crate::styles_palette::Entry>) {
         let view = &self.view;
         if let Some((Which::ParagraphStyles(st), d)) = self.dialogs.last_mut() {
             crate::style_dialog::refresh_list(st, d, view, keep);
@@ -127,7 +134,6 @@ impl WinState {
                 Which::RegexSearch(false),
             ),
             DialogId::Sed => (crate::advanced_dialog::sed(&self.view), Which::Sed),
-            DialogId::FontSize => crate::format_dialogs::font_size(&self.view),
             DialogId::WordCount => {
                 let (d, counts) = crate::tool_dialogs::word_count(&self.view);
                 let checks = crate::tool_dialogs::count_checks(&d);
@@ -209,7 +215,9 @@ impl WinState {
             DialogId::Paragraph => format_dialogs::paragraph(&self.view),
             DialogId::SummaryInfo => format_dialogs::summary_info(&self.view),
             DialogId::Border => {
-                let (d, st) = crate::border_dialog::border(&self.view);
+                let target =
+                    usize::from(crate::table_dialogs::table_selection(&self.view).is_some());
+                let (d, st) = crate::border_dialog::border_at(&self.view, target);
                 (d, Which::Border(st))
             }
             DialogId::BorderCells | DialogId::BorderTable => {
@@ -390,9 +398,15 @@ impl WinState {
         }
     }
 
-    /// Find Again (⌘⌥A): search for what Find last looked for.
-    pub fn find_again(&mut self) {
-        let s = crate::find_dialog::last();
+    /// Search for what Find last looked for, using the shortcut's direction.
+    pub fn find_again(&mut self, previous: bool) {
+        use crate::find_dialog::{DOWN, UP};
+        let mut s = crate::find_dialog::last();
+        if previous {
+            s.dir = UP;
+        } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+            s.dir = DOWN;
+        }
         let r = crate::find_dialog::find_next(&mut self.view, &s);
         self.after_search(r, &s);
     }
@@ -429,8 +443,7 @@ impl WinState {
             Which::Print => self.print_outcome(o),
             Which::PasteSpecial(_) => self.paste_special_outcome(o, clip),
             Which::Preferences { .. } => self.preferences_outcome(o),
-            Which::FontSize(_)
-            | Which::SummaryInfo
+            Which::SummaryInfo
             | Which::DeleteStyle { .. }
             | Which::Reapply(_)
             | Which::Toc
@@ -438,7 +451,7 @@ impl WinState {
             | Which::LineNumbers => self.form_outcome(o),
             // styles.rs
             Which::Style(_) => self.style_outcome(o),
-            Which::StyleCharacter(_) => self.style_character_outcome(o),
+            Which::StyleNumbering(_) => self.style_numbering_outcome(o),
             Which::StyleParagraph(_) => self.style_paragraph_outcome(o),
             Which::CharacterStyleEdit(_) => self.character_style_edit_outcome(o),
             Which::ParagraphStyles(_) => self.paragraph_styles_outcome(o),
@@ -466,6 +479,7 @@ impl WinState {
             Which::ChangeCase => self.change_case_outcome(o),
             Which::Lists(_) => self.lists_outcome(o),
             Which::CustomizeList(_) => self.customize_list_outcome(o),
+            Which::ListLabelFont(_) => self.list_label_font_outcome(o),
             Which::SetNumberingValue => self.set_numbering_value_outcome(o),
             Which::Renumber => self.renumber_outcome(o),
             Which::Clipboard(_) => self.clipboard_outcome(o),

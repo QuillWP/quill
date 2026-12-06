@@ -2,6 +2,7 @@
 
 use super::clipboard::Clipboard;
 use super::{DocView, Effect, MAIN, Repeatable, SIZE_STEPS};
+use crate::build_info::APP_NAME;
 use crate::commands::Cmd;
 use quill_core::para::{Mark, chars};
 use quill_core::props::{Align, CharProps, LineSpacing, ParaProps, Underline};
@@ -21,6 +22,7 @@ fn service_text(text: &str) -> String {
                     c,
                     chars::OBJECT
                         | chars::FIELD_PAGE
+                        | chars::FIELD_PAGES
                         | chars::FIELD_DATE
                         | chars::FIELD_TIME
                         | chars::FOOTNOTE
@@ -63,9 +65,23 @@ impl DocView {
         } else {
             text
         };
+        // A letter that starts a sentence is typed as typed and then made a
+        // capital as a step of its own, so Undo brings back the lowercase.
+        let capital = if crate::settings::with(|s| s.auto_capitalize) && !self.in_markdown_source()
+        {
+            capitalized(&text, &self.doc.main.paras[at.para].text[..at.offset])
+        } else {
+            text.clone()
+        };
         let end = self.doc.insert_text(MAIN, at, &text, chp);
         self.editing.caret_formats.clear();
         self.finish_edit(Selection::caret(end));
+        if capital != text {
+            self.doc.begin("Capitalization", self.sel);
+            self.doc.delete(MAIN, at, end);
+            let end = self.doc.insert_text(MAIN, at, &capital, chp);
+            self.finish_edit(Selection::caret(end));
+        }
         if text == " " {
             self.auto_link(at);
             self.auto_list(at);
@@ -142,7 +158,7 @@ impl DocView {
         match after.too_large() {
             Some(why) => {
                 self.status = Some(format!(
-                    "Quill didn't {what}: the document would be too large ({why})."
+                    "{APP_NAME} didn't {what}: the document would be too large ({why})."
                 ));
                 false
             }
@@ -173,7 +189,7 @@ impl DocView {
         {
             self.sel = sel;
             self.status = Some(format!(
-                "Quill didn't {what}: the document would be too large ({why})."
+                "{APP_NAME} didn't {what}: the document would be too large ({why})."
             ));
         }
     }
@@ -700,8 +716,6 @@ impl DocView {
             DoubleUnderline => toggle_underline(self, cur, quill_core::Underline::Double),
             DottedUnderline => toggle_underline(self, cur, quill_core::Underline::Dotted),
             Strikethru => self.format_chars(F, move |c| c.strike = !cur.strike),
-            Outline => self.format_chars(F, move |c| c.outline = !cur.outline),
-            Shadow => self.format_chars(F, move |c| c.shadow = !cur.shadow),
             SmallCaps => self.format_chars(F, move |c| c.small_caps = !cur.small_caps),
             AllCaps => self.format_chars(F, move |c| c.all_caps = !cur.all_caps),
             Hidden => self.format_chars(F, move |c| c.hidden = !cur.hidden),
@@ -1076,6 +1090,61 @@ fn is_mail_address(text: &str) -> bool {
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && !domain.contains("..")
+}
+
+/// Words that end in a period without ending a sentence.
+const ABBREVIATIONS: [&str; 14] = [
+    "e.g", "i.e", "etc", "vs", "mr", "mrs", "ms", "dr", "prof", "st", "no", "inc", "jr", "sr",
+];
+
+/// Whether a letter typed after `before` (the paragraph's text up to the
+/// caret) starts a sentence: it is the first thing in the paragraph, or it
+/// follows a space after a period, exclamation mark or question mark. A period after a single letter, an abbreviation
+/// or another period ("J. Smith", "e.g. this", "wait...") does not end one.
+fn starts_sentence(before: &str) -> bool {
+    let words = before.trim_end_matches([' ', chars::NONBREAKING_SPACE]);
+    if words.is_empty() {
+        return true;
+    }
+    // A sentence's first letter needs a space after the mark, so a letter
+    // typed straight after one ("a.b") is not a start.
+    if words.len() == before.len() {
+        return false;
+    }
+    let closers: &[char] = &['"', '\'', ')', ']', '\u{201D}', '\u{2019}'];
+    let words = words.trim_end_matches(closers);
+    let Some(mark) = words.chars().next_back() else {
+        return false;
+    };
+    if !matches!(mark, '.' | '!' | '?') {
+        return false;
+    }
+    if mark != '.' {
+        return true;
+    }
+    let stem = &words[..words.len() - 1];
+    if stem.ends_with('.') {
+        return false;
+    }
+    let word = stem
+        .rsplit(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches(['(', '"', '\'']);
+    let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+    letters > 1 && !ABBREVIATIONS.contains(&word.to_lowercase().as_str())
+}
+
+/// A single lowercase letter typed at the start of a paragraph or sentence,
+/// as a capital. Anything else comes back as it was.
+pub(super) fn capitalized(text: &str, before: &str) -> String {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_lowercase() && c.is_alphabetic() && starts_sentence(before) => {
+            c.to_uppercase().collect()
+        }
+        _ => text.to_string(),
+    }
 }
 
 pub(super) fn smart_quotes(text: &str, mut before: Option<char>) -> String {

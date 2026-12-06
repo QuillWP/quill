@@ -14,6 +14,7 @@
 //! operators. Before each page is drawn its paragraphs are given their
 //! glyphs back, and the ones before are let go (see `docview::memory`).
 
+use crate::build_info::APP_NAME;
 use crate::canvas::{PlacedGlyph, Rect, Surface};
 use crate::docview::DocView;
 use crate::pdf_font::{self, Subset};
@@ -395,6 +396,31 @@ impl Surface for Page<'_> {
         );
     }
 
+    fn stroke(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: u32,
+        dash: Option<(f32, f32)>,
+    ) {
+        self.end_text();
+        let dash = dash.map_or_else(
+            || "[]".to_owned(),
+            |(mark, gap)| format!("[{} {}]", n(mark), n(gap)),
+        );
+        let _ = writeln!(
+            self.out,
+            "q {} RG {} w 0 J {dash} 0 d {} {} m {} {} l S Q",
+            rgb(color),
+            n(width),
+            n(from.0),
+            n(self.height - from.1),
+            n(to.0),
+            n(self.height - to.1),
+        );
+    }
+
     fn hair(&self) -> f32 {
         0.6
     }
@@ -495,32 +521,6 @@ impl Surface for Page<'_> {
     fn end_actual_text(&mut self) {
         self.end_text();
         self.out.push_str("EMC\n");
-    }
-
-    fn glyph_art(
-        &mut self,
-        fonts: &Fonts,
-        _cache: &mut GlyphCache,
-        PlacedGlyph {
-            face,
-            id,
-            size,
-            x,
-            baseline,
-        }: PlacedGlyph,
-        color: u32,
-    ) {
-        self.outline_glyph(
-            fonts,
-            PlacedGlyph {
-                face,
-                id,
-                size,
-                x,
-                baseline,
-            },
-            color,
-        );
     }
 
     fn push_clip(&mut self, r: Rect) {
@@ -744,7 +744,7 @@ pub fn write_sheets_with_progress(
     }
     let _ = write!(
         table,
-        "trailer\n<< /Size {} /Root {catalog} 0 R /Info << /Producer (Quill) >> >>\nstartxref\n{xref}\n%%EOF\n",
+        "trailer\n<< /Size {} /Root {catalog} 0 R /Info << /Producer ({APP_NAME}) >> >>\nstartxref\n{xref}\n%%EOF\n",
         count + 1
     );
     file.bytes.extend_from_slice(table.as_bytes());
@@ -993,6 +993,83 @@ pub mod tests {
             let off: usize = line[..10].parse().unwrap();
             let head = format!("{} 0 obj", i + 1);
             assert!(pdf[off..].starts_with(head.as_bytes()), "object {}", i + 1);
+        }
+    }
+
+    #[test]
+    fn generated_pdf_page_ranges_preserve_selected_pages_and_text() {
+        use std::io::{ErrorKind, Write as _};
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        let face = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/Applications/LibreOffice.app/Contents/Resources/fonts/truetype/DejaVuSerif.ttf",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).is_file());
+        let Some(mut fonts) = face
+            .map(|path| {
+                Fonts::new(quill_layout::Catalog::from_files(&[(
+                    "DejaVu Serif",
+                    path.into(),
+                    0,
+                    400,
+                    false,
+                )]))
+            })
+            .or_else(test_fonts)
+        else {
+            return;
+        };
+        let content = ["Cover", "Detail", "Summary"];
+        let mut doc = quill_core::text::from_plain_text(&content.join("\n"));
+        for para in doc.main.paras.iter_mut().skip(1) {
+            para.pap.page_break_before = true;
+        }
+        let mut view = DocView::new(doc, "Page ranges".into()).into_print();
+        view.update_layout(&mut fonts);
+        assert_eq!(view.page_count(), content.len());
+
+        let mut cache = GlyphCache::default();
+        for range in [0..3, 1..3, 2..3] {
+            let expected = &content[range.clone()];
+            let pdf = write(&mut view, &mut fonts, &mut cache, range);
+            let count = format!("/Count {} >>", expected.len());
+            assert!(
+                pdf.windows(count.len())
+                    .any(|part| part == count.as_bytes())
+            );
+            assert!(pdf.ends_with(b"%%EOF\n"));
+
+            // Text extraction needs a font that permits embedding and an
+            // independent PDF reader. The page checks above always run.
+            if face.is_none() {
+                continue;
+            }
+            let mut reader = match Command::new("pdftotext")
+                .args(["-", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+            {
+                Ok(reader) => reader,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => panic!("starting pdftotext: {error}"),
+            };
+            reader.stdin.take().unwrap().write_all(&pdf).unwrap();
+            let output = reader.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "pdftotext rejected {APP_NAME}'s PDF"
+            );
+            let text = String::from_utf8(output.stdout).unwrap();
+            let pages: Vec<_> = text
+                .split('\x0c')
+                .map(str::trim)
+                .filter(|page| !page.is_empty())
+                .collect();
+            assert_eq!(pages.as_slice(), expected);
         }
     }
 

@@ -322,6 +322,8 @@ struct NoteRead {
     para: Paragraph,
     paras: Vec<Paragraph>,
     pap: ParaProps,
+    /// The `\\listtext` range of the paragraph the group interrupted.
+    list_text: Option<(usize, usize)>,
 }
 
 struct HeaderRead {
@@ -330,6 +332,8 @@ struct HeaderRead {
     para: Paragraph,
     paras: Vec<Paragraph>,
     pap: ParaProps,
+    /// The `\\listtext` range of the paragraph the group interrupted.
+    list_text: Option<(usize, usize)>,
 }
 
 pub fn read(data: &[u8]) -> Result<Document, String> {
@@ -1018,6 +1022,7 @@ impl Reader {
         let mut paras = std::mem::replace(&mut self.paras, n.paras);
         self.para = n.para;
         self.pap = n.pap;
+        self.lists.text_end = n.list_text;
         if n.annotation {
             // Word starts the annotation's text with its \\chatn again;
             // LibreOffice does not, so the mark goes there here.
@@ -1093,6 +1098,7 @@ impl Reader {
         };
         self.para = h.para;
         self.pap = h.pap;
+        self.lists.text_end = h.list_text;
         let headers = self
             .sec
             .headers
@@ -1975,6 +1981,7 @@ impl StdRow {
         }
         let gap = done.widest_padding.map_or(done.gap, |inset| inset * 2);
         Some(RowProps {
+            repeat_header: false,
             cells: done.cells,
             gap,
             indent: done.left + gap / 2,
@@ -2100,6 +2107,8 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         cells.push(CellProps {
             pad: Default::default(),
             width: v[0],
+            diagonal_down: Default::default(),
+            diagonal_up: Default::default(),
             shading_color,
             borders,
             valign: match v.get(12) {
@@ -2118,6 +2127,7 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         return None;
     }
     Some(RowProps {
+        repeat_header: false,
         cells,
         gap: head[0].max(0),
         indent: head[1],
@@ -2488,6 +2498,21 @@ mod tests {
         );
         let doc = read(rtf.as_bytes()).unwrap();
         assert_eq!(numbered_paragraphs(&doc), ["1.|One"]);
+    }
+
+    #[test]
+    fn a_note_inside_a_list_paragraph_does_not_take_its_number() {
+        // The note's own paragraphs end before the list paragraph does.
+        let rtf = format!(
+            r"{{\rtf1{LIST_TABLE}{{\listtext\pard\plain 1.\tab}}\pard\ls1 One\chftn{{\footnote\pard\plain\chftn Note.\par}} more\par}}"
+        );
+        let doc = read(rtf.as_bytes()).unwrap();
+        assert_eq!(
+            numbered_paragraphs(&doc),
+            ["1.|One\u{e003} more"],
+            "{:?}",
+            doc.main.paras[0].text
+        );
     }
 
     #[test]

@@ -21,6 +21,8 @@
 //! arc T cx cy r a0 a1           part of a circle, angles in degrees
 //!                               clockwise from the right
 //! curve T x0 y0 cx cy x1 y1     quadratic curve
+//! path T d...                   SVG path data, one word per command or
+//!                               number, from the grid's edge (see `icon_path`)
 //! rect T x0 y0 x1 y1            solid block of whole pixels, inclusive
 //! box T x0 y0 x1 y1             frame around whole pixels, drawn inward
 //! bar T x0 x1 y                 a line of "text" across pixels x0..=x1
@@ -340,6 +342,20 @@ fn draw_line<'a>(p: &mut Painter, texts: &mut Vec<Text<'a>>, line: &'a str, face
                     })
                     .collect();
                 p.stroke(&pts, false, tw, c);
+            }
+        }
+        "path" => {
+            if let Some(c) = c {
+                for run in crate::icon_path::flatten(&args[1..]) {
+                    // SVG measures from the edge of the grid, `dev` from
+                    // the center of its first square.
+                    let pts: Vec<Pt> = run
+                        .points
+                        .iter()
+                        .map(|&(x, y)| (p.dev(x - 0.5), p.dev(y - 0.5)))
+                        .collect();
+                    p.stroke(&pts, run.closed, tw, c);
+                }
             }
         }
         "rect" => {

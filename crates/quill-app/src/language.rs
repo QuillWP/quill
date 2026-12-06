@@ -1,6 +1,7 @@
 //! Hyphenation and thesaurus data loaded from the `data` folder, plus the
 //! session's Ignore All list. Spelling itself comes from the host system.
 
+use crate::build_info::app_text;
 #[cfg(not(target_os = "macos"))]
 use quill_core::hyphen::Hyphenator;
 #[cfg(not(target_os = "macos"))]
@@ -128,8 +129,8 @@ pub fn word_ok(word: &str) -> bool {
 
 /// Add in the Spelling window defaults to Quill's own persistent dictionary.
 pub fn add_word(word: &str) -> Result<(), String> {
-    let path =
-        crate::local_dictionary::path().ok_or("The Quill dictionary folder is unavailable.")?;
+    let path = crate::local_dictionary::path()
+        .ok_or(app_text!("The ", " dictionary folder is unavailable."))?;
     let result = with_local(|dict| match dict {
         Ok(dict) => dict.add(&path, word),
         Err(error) => Err(error.clone()),

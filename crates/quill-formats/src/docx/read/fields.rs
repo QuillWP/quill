@@ -239,6 +239,7 @@ pub(super) fn field_kind(instr: &str) -> Option<char> {
         .as_str()
     {
         "PAGE" => Some(chars::FIELD_PAGE),
+        "NUMPAGES" => Some(chars::FIELD_PAGES),
         "DATE" => Some(chars::FIELD_DATE),
         "TIME" => Some(chars::FIELD_TIME),
         _ => None,
@@ -259,7 +260,7 @@ pub(crate) fn known_field(instr: &str) -> Option<char> {
         }
     });
     let shown_as_quill = match (c, picture) {
-        (_, None) | (chars::FIELD_PAGE, _) => true,
+        (_, None) | (chars::FIELD_PAGE | chars::FIELD_PAGES, _) => true,
         (chars::FIELD_DATE, Some(p)) => p == "M/d/yy",
         (_, Some(p)) => p.eq_ignore_ascii_case("h:mm am/pm"),
     };
@@ -316,11 +317,13 @@ impl Reader<'_, '_> {
     /// only the cited ones.
     pub(super) fn read_bibliography_options(&mut self) {
         let doc = &mut self.doc;
-        let Some(entry) = doc.styles.find("bibliography") else {
-            return;
-        };
         let paras = &doc.main.paras;
-        let Some(first) = paras.iter().position(|p| p.pap.style == entry) else {
+        let entry = doc.styles.find("bibliography");
+        let Some(first) = paras
+            .iter()
+            .position(|p| p.bibliography_entry)
+            .or_else(|| paras.iter().position(|p| Some(p.pap.style) == entry))
+        else {
             return;
         };
         let title = first

@@ -37,8 +37,6 @@ fn add_styles(doc: &mut Document) -> Vec<u16> {
                 italic: true,
                 underline: Underline::Single,
                 strike: true,
-                outline: true,
-                shadow: true,
                 small_caps: true,
                 all_caps: true,
                 color: Rgb(0x1F5FAA),

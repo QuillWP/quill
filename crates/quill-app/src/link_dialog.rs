@@ -27,7 +27,7 @@ pub fn dialog(view: &DocView) -> (Dialog, LinkState) {
         .map(|l| (*l).clone())
         .unwrap_or_else(|| Link::new(""));
     let title = if target.link == 0 {
-        "Create Hyperlink"
+        "Hyperlink"
     } else {
         "Edit Hyperlink"
     };
@@ -135,7 +135,7 @@ mod tests {
         view.type_text("Visit the site today");
         view.sel = Selection::new(Position::new(0, 10), Position::new(0, 14));
         let (mut d, st) = dialog(&view);
-        assert_eq!(d.title, "Create Hyperlink");
+        assert_eq!(d.title, "Hyperlink");
         assert_eq!(d.field_text("text"), "site");
         assert_eq!(d.field_text("url"), "");
         assert!(read(&d, &st).is_none(), "no address yet");

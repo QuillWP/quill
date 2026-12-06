@@ -455,7 +455,12 @@ fn main() {}
 
     #[test]
     fn a_picture_that_is_not_found_leaves_its_description() {
-        let (doc, report) = read("![a cat](missing.png) and ![](https://x.org/a.png)", None);
+        let dir = picture_tree("missing-description");
+        let (doc, report) = read(
+            "![a cat](missing.png) and ![](https://x.org/a.png)",
+            Some(&dir.join("doc")),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(doc.main.paras[0].text, "a cat and [image]");
         assert!(report.notes().contains(&crate::report::MARKDOWN_PICTURES));
         assert!(
@@ -644,7 +649,7 @@ fn main() {}
         // No folder to be inside of: nothing local is read unasked.
         let (none, report) = read(&format!("![x]({})", absolute.display()), None);
         assert_eq!(none.objects.len(), 0);
-        assert_eq!(report.outside_pictures.len(), 1);
+        assert!(report.outside_pictures.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -658,17 +663,32 @@ fn main() {}
     }
 
     #[test]
-    fn opening_a_file_lists_outside_pictures_and_trusting_loads_them() {
-        let dir = picture_tree("open");
-        let file = dir.join("doc/Notes.md");
-        std::fs::write(&file, "![c](../private/photo.png)\n").unwrap();
-        let (doc, report) = crate::load_reported(&file, true).unwrap();
-        assert_eq!(doc.objects.len(), 0);
-        assert_eq!(report.outside_pictures.len(), 1);
-        let (doc, report) = crate::load_reported_trusting(&file, true, true).unwrap();
-        assert_eq!(doc.objects.len(), 1);
-        assert!(report.outside_pictures.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn markdown_and_its_backups_are_refused_before_opening() {
+        for extension in ["md", "MARKDOWN", "md-backup", "markdown-backup"] {
+            let path = std::path::Path::new("quill-missing-markdown").with_extension(extension);
+            assert!(matches!(
+                crate::load_reported(&path, true),
+                Err(crate::LoadError::Unsupported(message)) if message.contains("Markdown import")
+            ));
+            assert!(!crate::READABLE.contains(&extension.to_ascii_lowercase().as_str()));
+        }
+    }
+
+    #[test]
+    fn existing_markdown_is_paused_and_plain_text_still_opens() {
+        let dir = picture_tree("paused");
+        let plain = dir.join("doc/Notes.txt");
+        let markdown = dir.join("doc/Notes.md");
+        let text = "# Release notes";
+        std::fs::write(&plain, text).unwrap();
+        std::fs::write(&markdown, text).unwrap();
+
+        assert!(matches!(
+            crate::load(&markdown),
+            Err(crate::LoadError::Unsupported(message)) if message.contains("Markdown import")
+        ));
+        assert_eq!(crate::load(&plain).unwrap().main.paras[0].text, text);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -791,38 +811,22 @@ fn main() {}
     }
 
     #[test]
-    fn saves_and_opens_files_by_extension() {
+    fn internal_writer_round_trips_markdown_text() {
         let dir = std::env::temp_dir().join(format!("quill-md-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.md", "b.markdown"] {
             let path = dir.join(name);
-            std::fs::write(&path, SAMPLE).unwrap();
-            let doc = crate::load(&path).unwrap();
+            let doc = read(SAMPLE, None).0;
             assert_eq!(doc.main.paras[0].text, "Title");
-            let out = dir.join(format!("out-{name}"));
-            crate::save(&doc, &out, crate::Format::Markdown).unwrap();
-            let text = std::fs::read_to_string(&out).unwrap();
+            crate::save(&doc, &path, crate::Format::Markdown).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(text, write(&doc));
-            assert_eq!(
-                crate::load(&out).unwrap().main.paras.len(),
-                doc.main.paras.len()
-            );
+            assert_eq!(read(&text, None).0.main.paras.len(), doc.main.paras.len());
         }
         assert_eq!(
             crate::Format::from_path(std::path::Path::new("x.MD")),
             Some(crate::Format::Markdown)
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_file_too_big_for_quill_is_refused_before_it_is_built() {
-        let dir = std::env::temp_dir().join(format!("quill-md-big-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("big.md");
-        std::fs::write(&path, "x\n".repeat(quill_core::limits::MAX_PARAGRAPHS + 1)).unwrap();
-        let error = crate::load(&path).unwrap_err();
-        assert!(matches!(error, crate::LoadError::TooLarge(_)), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

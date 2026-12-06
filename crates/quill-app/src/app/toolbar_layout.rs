@@ -72,6 +72,9 @@ impl WinState {
     }
 
     pub(super) fn toolbar_popup_rect(&self, hit: Hit) -> Rect {
+        if self.ribbon_height() > 0.0 {
+            return self.toolbar.ribbon.item_rect(hit).unwrap_or_default();
+        }
         if self.toolbar.rows.is_some() {
             return self
                 .editable_item_rect(Item::Control(hit))
@@ -145,10 +148,14 @@ impl WinState {
         Some(effect)
     }
 
-    pub(super) fn draw_editable_toolbar(&self, c: &mut Canvas, label: &mut Label) {
-        let Some(rows) = self.editable_rows() else {
-            return;
-        };
+    /// What the formatting and paragraph controls show for the selection,
+    /// with the font and size fields as they are being typed in.
+    pub(super) fn bar_states(
+        &self,
+    ) -> (
+        bars::FormattingToolbarState<'_>,
+        bars::ParagraphToolbarState<'_>,
+    ) {
         let view = &self.view;
         let chp = view.current_chp();
         let font = view.doc.font_name(chp.font);
@@ -165,13 +172,20 @@ impl WinState {
                 anchor: edit.anchor,
                 caret: edit.caret,
             });
-        let formatting = bars::FormattingToolbarState { font, chp, edit };
         let paragraph = bars::ParagraphToolbarState {
             style: view.style_name().into(),
             pap: view.current_pap(),
             tab_type: self.toolbar.tab_type,
             columns: view.current_section().columns,
         };
+        (bars::FormattingToolbarState { font, chp, edit }, paragraph)
+    }
+
+    pub(super) fn draw_editable_toolbar(&self, c: &mut Canvas, label: &mut Label) {
+        let Some(rows) = self.editable_rows() else {
+            return;
+        };
+        let (formatting, paragraph) = self.bar_states();
         let tool_state = self.tool_state();
         let (x, y) = self.pointer;
         for (index, row) in rows.iter().enumerate() {

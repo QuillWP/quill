@@ -5,19 +5,25 @@
 //! beside the program, or in the source tree when run from a build), so it
 //! works offline.
 
+use crate::build_info::{APP_NAME, app_text};
 use std::path::PathBuf;
 
 /// The one-sentence summary the About box shows above its link.
-pub const SUMMARY: &str = "Quill is available under either the MIT license or the Apache License 2.0. \
-Certain parts of Quill use code and data licensed under other terms, including WordNet \
-(Princeton University) and many open-source libraries.";
+pub const SUMMARY: &str = app_text!(
+    "",
+    " is available under either the MIT license or the Apache License 2.0. \
+Certain parts of ",
+    " use code and data licensed under other terms, including WordNet \
+(Princeton University) and many open-source libraries."
+);
 
 /// What the About box's link says.
 #[cfg(target_os = "macos")]
 pub const LINK_TEXT: &str = "For a full review of licenses, click here.";
 
 /// The line in the Licenses window that leads to the notices file.
-pub const NOTICES_LINK: &str = "Licenses for the libraries and data in this copy of Quill";
+pub const NOTICES_LINK: &str =
+    app_text!("Licenses for the libraries and data in this copy of ", "");
 
 /// The notices file, listing what this platform's build is made from.
 pub fn notices_path() -> Option<PathBuf> {
@@ -65,7 +71,7 @@ fn heading(out: &mut String, title: &str) {
 /// The text of the Licenses window.
 pub fn text() -> String {
     let mut out = String::new();
-    heading(&mut out, "Quill");
+    heading(&mut out, APP_NAME);
     out.push_str(SUMMARY);
     out.push('\n');
     if let Some(path) = notices_path() {
@@ -80,8 +86,8 @@ pub fn text() -> String {
         out.push('\n');
     }
     for (title, name) in [
-        ("Quill: the MIT license", "LICENSE-MIT"),
-        ("Quill: the Apache License 2.0", "LICENSE-APACHE"),
+        (app_text!("", ": the MIT license"), "LICENSE-MIT"),
+        (app_text!("", ": the Apache License 2.0"), "LICENSE-APACHE"),
     ] {
         if let Some(body) = read(name) {
             heading(&mut out, title);
@@ -90,10 +96,11 @@ pub fn text() -> String {
         }
     }
     if out.lines().count() < 12 {
-        out.push_str(
-            "\nThe license files that come with Quill (LICENSE-MIT, LICENSE-APACHE and \
-THIRD-PARTY-NOTICES.txt) were not found next to the program.\n",
-        );
+        out.push_str(app_text!(
+            "\nThe license files that come with ",
+            " (LICENSE-MIT, LICENSE-APACHE and \
+THIRD-PARTY-NOTICES.txt) were not found next to the program.\n"
+        ));
     }
     out
 }
@@ -176,7 +183,7 @@ mod tests {
     fn the_text_holds_quills_licenses_and_points_to_the_rest() {
         let t = text();
         // Run from the source tree, the files are all there.
-        assert!(t.starts_with("Quill\n===="));
+        assert!(t.starts_with(app_text!("", "\n====")));
         assert!(t.contains("MIT License"));
         assert!(t.contains("Apache License"));
         assert!(!t.contains("were not found"));
@@ -186,6 +193,6 @@ mod tests {
         let notices = std::fs::read_to_string(notices_path().unwrap()).unwrap();
         assert!(notices.contains("WordNet 2.1 Copyright 2005"));
         // Each heading is underlined to its own width.
-        assert!(t.contains("Quill: the MIT license\n======================\n"));
+        assert!(t.contains(app_text!("", ": the MIT license\n")));
     }
 }

@@ -59,7 +59,7 @@ RUNS = ROOT / "tests/overnight/runs"
 CORPUS = Path(os.environ.get("QUILL_TEST_DOCUMENTS", ROOT.parent / "test-documents"))
 # Opened every night, all of them.
 EXTENSIONS = {"docx", "docm", "dotx", "dotm", "rtf", "odt", "ott", "odm", "fodt",
-              "html", "htm", "md", "markdown", "qwp"}
+              "html", "htm", "qwp"}
 # Thousands of .txt files: every 20th only, unless --all. (.doc is not a
 # format Quill opens, so those are left out.)
 SAMPLED = {"txt", "text"}

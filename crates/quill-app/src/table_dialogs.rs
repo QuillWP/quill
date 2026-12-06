@@ -1,6 +1,8 @@
 //! Insert > Table, Format > Table Cells and Format > Table Layout. Layouts
 //! measured from the original.
 
+#[cfg(not(test))]
+use crate::build_info::app_text;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::para::Mark;
@@ -200,7 +202,7 @@ pub fn insert_table(view: &DocView) -> (Dialog, InsertState) {
         }
     }
     let width = available_width(view) / cols as Twips;
-    let mut d = Dialog::new("Insert Table", 318.0, 186.0);
+    let mut d = Dialog::new("Table", 318.0, 186.0);
     d.text("Number of Columns:", 13.0, 16.0);
     d.field("cols", &cols.to_string(), 151.0, 14.0, 67.0);
     d.text("Number of Rows:", 13.0, 40.0);
@@ -301,7 +303,7 @@ pub fn insert_apply(st: &InsertState, d: &Dialog, view: &mut DocView) -> bool {
         Ok(values) => values,
         Err(why) => {
             #[cfg(not(test))]
-            crate::app::alert("Quill cannot insert this table.", why);
+            crate::app::alert(app_text!("", " cannot insert this table."), why);
             let _ = why;
             return false;
         }
@@ -711,7 +713,7 @@ pub fn table_cells(view: &DocView) -> Option<Dialog> {
     d.field("space_before", &units::length(before), 62.0, 358.0, 64.0);
     d.text("Below:", 136.0, 361.0);
     d.field("space_after", &units::length(after), 188.0, 358.0, 64.0);
-    d.button("border", "Border…", 271.0, 88.0, 69.0, false);
+    d.button("border", "Borders…", 271.0, 88.0, 69.0, false);
     d.action_buttons(&[
         ("cancel", "Cancel", 69.0, false),
         ("apply", "Apply", 69.0, false),

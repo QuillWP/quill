@@ -977,6 +977,8 @@ fn a_font_chosen_at_the_insertion_point_carries_on_after_return() {
 
 /// "Before", a 2 by 2 table holding a, b, c, d, then "After".
 fn with_table(clip: &mut Clipboard) -> DocView {
+    // The cells are typed in lowercase to tell them apart.
+    crate::settings::update(|s| s.auto_capitalize = false);
     let mut v = DocView::new(Document::new(), "t".into());
     v.type_text("Before");
     v.exec(Cmd::NewParagraph, false, clip);
@@ -1179,10 +1181,45 @@ fn headers_are_laid_out_again_when_the_page_or_its_numbering_changes() {
     v.update_layout(&mut fonts);
     let glyph = |v: &DocView| v.story_layout.hf.values().next().unwrap()[0].fields[0].1[0].id;
     let arabic = glyph(&v);
+    v.doc.section.restart_page_numbers = true;
+    v.doc.section.page_number_start = 3;
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    assert_eq!(v.page_number(0).0, 3);
+    assert_eq!(v.page_sections().number[0].0, 3);
+    assert_ne!(glyph(&v), arabic);
+
     v.doc.section.page_number_format = quill_core::PageNumberFormat::UpperRoman;
     v.invalidate_layout();
     v.update_layout(&mut fonts);
     assert_ne!(glyph(&v), arabic);
+}
+
+#[test]
+fn the_page_count_field_shows_the_pages_in_the_document() {
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut v = DocView::new(Document::new(), "t".into());
+    v.type_text("Body");
+    let at = StoryId::Header.header_index();
+    v.doc.headers[at] = quill_core::Story {
+        paras: vec![Paragraph::with_text(
+            &chars::FIELD_PAGES.to_string(),
+            CharProps::default(),
+            ParaProps::default(),
+        )],
+    };
+    v.update_layout(&mut fonts);
+    let glyph = |v: &DocView| v.story_layout.hf.values().next().unwrap()[0].fields[0].1[0].id;
+    let one = glyph(&v);
+    // A second page changes what every page's header shows.
+    v.exec(Cmd::PageBreak, false, &mut Clipboard::new());
+    v.type_text("More");
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    assert_eq!(v.pagination.pages.len(), 2);
+    assert_ne!(glyph(&v), one);
 }
 
 #[test]
@@ -1888,4 +1925,137 @@ fn command_click_follows_a_pictures_own_link_and_leaves_its_handles_alone() {
     v.mouse_down(rect.right(), rect.bottom(), false, true);
     assert!(v.pic_drag.as_ref().is_some_and(|d| d.stretch));
     assert!(!v.status.as_deref().is_some_and(|s| s.contains("ftp")));
+}
+
+#[test]
+fn page_layout_uses_each_sections_body_size() {
+    use quill_core::{SectionMargins, SectionProps, SectionStart};
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut doc = quill_core::text::from_plain_text("First\nSecond");
+    doc.main.paras[0].mark = quill_core::para::Mark::SectionBreak;
+    doc.main.paras[0].section = Some(Box::new(SectionProps {
+        margins: Some(SectionMargins {
+            left: 600,
+            right: 800,
+            top: -1000,
+            bottom: -1600,
+            gutter: 0,
+        }),
+        ..SectionProps::default()
+    }));
+    doc.section.start = SectionStart::NewPage;
+    let default = doc.props.margins();
+    let mut v = DocView::new(doc, "Section margins".into());
+    v.page_view = true;
+    v.update_layout(&mut fonts);
+    assert_eq!(v.page_horizontal_margins(0), (600, 800));
+    assert_eq!(
+        v.page_horizontal_margins(1),
+        (default.left + default.gutter, default.right)
+    );
+    assert_eq!(v.page_body_top(0), 50.0);
+    assert_eq!(v.page_body_bottom_margin(0), 80.0);
+    assert!(v.column_twips(0) > v.column_twips(1));
+}
+
+#[test]
+fn insert_frame_keeps_the_view_it_was_in() {
+    let mut view = DocView::new(Document::new(), "Frame".into());
+    view.type_text("Framed");
+    assert!(!view.page_view);
+    view.exec(Cmd::InsertFrame, false, &mut Clipboard::new());
+    assert!(!view.page_view);
+    assert!(view.doc.main.paras[0].pap.frame.is_some());
+}
+
+#[test]
+fn a_second_comment_click_in_the_annotations_pane_adds_nothing() {
+    let mut view = DocView::new(Document::new(), "Notes".into());
+    view.type_text("Text");
+    view.exec(Cmd::InsertAnnotation, false, &mut Clipboard::new());
+    let before = view.doc.annotations.paras.len();
+    view.captions = true;
+    view.exec(Cmd::InsertAnnotation, false, &mut Clipboard::new());
+    assert_eq!(view.doc.annotations.paras.len(), before);
+}
+
+#[test]
+fn return_in_an_empty_frame_leaves_the_frame() {
+    let mut view = DocView::new(Document::new(), "Frame".into());
+    view.type_text("Framed");
+    view.exec(Cmd::InsertFrame, false, &mut Clipboard::new());
+    view.exec(Cmd::NewParagraph, false, &mut Clipboard::new());
+    // Return in a frame continues the frame.
+    assert_eq!(view.doc.main.paras.len(), 2);
+    assert!(view.doc.main.paras[1].pap.frame.is_some());
+    // Return again, on the empty framed paragraph, leaves it.
+    view.exec(Cmd::NewParagraph, false, &mut Clipboard::new());
+    assert_eq!(view.doc.main.paras.len(), 2);
+    assert!(view.doc.main.paras[0].pap.frame.is_some());
+    assert!(view.doc.main.paras[1].pap.frame.is_none());
+}
+
+#[test]
+fn a_first_letter_is_capitalized_at_the_start_of_a_paragraph_or_sentence() {
+    use super::editing::capitalized;
+    // The start of a paragraph, but not after a line break.
+    assert_eq!(capitalized("h", ""), "H");
+    assert_eq!(capitalized("h", "Line\u{b}"), "h");
+    // After a period, exclamation mark or question mark and a space.
+    assert_eq!(capitalized("t", "It ended. "), "T");
+    assert_eq!(capitalized("t", "Really? "), "T");
+    assert_eq!(capitalized("t", "Stop! "), "T");
+    assert_eq!(capitalized("t", "He said \"go.\" "), "T");
+    // Not in the middle of a sentence, or straight after the mark.
+    assert_eq!(capitalized("t", "It ended, "), "t");
+    assert_eq!(capitalized("t", "It ended."), "t");
+    assert_eq!(capitalized("t", "It "), "t");
+    // Not after an initial, an abbreviation or an ellipsis.
+    assert_eq!(capitalized("s", "J. "), "s");
+    assert_eq!(capitalized("t", "Use e.g. "), "t");
+    assert_eq!(capitalized("s", "Mr. "), "s");
+    assert_eq!(capitalized("t", "Wait... "), "t");
+    // Only a single lowercase letter typed, not pasted text or other keys.
+    assert_eq!(capitalized("hello", ""), "hello");
+    assert_eq!(capitalized("1", ""), "1");
+    assert_eq!(capitalized(" ", ""), " ");
+    assert_eq!(capitalized("H", ""), "H");
+}
+
+#[test]
+fn typing_capitalizes_sentences_and_the_setting_turns_it_off() {
+    let mut view = DocView::new(Document::new(), "Caps".into());
+    for c in "hello there. how are you? fine! ok".chars() {
+        view.type_text(&c.to_string());
+    }
+    assert_eq!(
+        view.doc.main.paras[0].text,
+        "Hello there. How are you? Fine! Ok"
+    );
+    view.exec(Cmd::NewParagraph, false, &mut Clipboard::new());
+    view.type_text("n");
+    assert_eq!(view.doc.main.paras[1].text, "N");
+    crate::settings::update(|s| s.auto_capitalize = false);
+    view.type_text("o");
+    crate::settings::update(|s| s.auto_capitalize = true);
+    assert_eq!(view.doc.main.paras[1].text, "No");
+}
+
+#[test]
+fn undo_brings_back_the_lowercase_letter_the_capital_replaced() {
+    let mut clip = Clipboard::new();
+    let mut view = DocView::new(Document::new(), "Caps".into());
+    for c in "one. t".chars() {
+        view.type_text(&c.to_string());
+    }
+    assert_eq!(view.doc.main.paras[0].text, "One. T");
+    // Undo the capital: the t is lowercase again, and the text before it
+    // is untouched.
+    view.exec(Cmd::Undo, false, &mut clip);
+    assert_eq!(view.doc.main.paras[0].text, "One. t");
+    // Typing on, in lowercase, is not capitalized again.
+    view.type_text("o");
+    assert_eq!(view.doc.main.paras[0].text, "One. to");
 }

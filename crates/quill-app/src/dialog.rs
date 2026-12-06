@@ -163,6 +163,24 @@ pub struct Item {
     /// A field that wraps long text onto further lines, as tall as its
     /// rectangle. Return still presses the default button.
     pub wrapped: bool,
+    /// A pop-up drawn as a row of segments on the Mac, one chosen, as a
+    /// pop-up elsewhere.
+    pub segmented: bool,
+    /// Static text shown in this character formatting: a sample of a style.
+    pub sample: Option<Sample>,
+}
+
+/// How a sample of text looks: a font by name, a size in points, the
+/// effects the Character dialog sets, and a color (0xRRGGBB).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    pub font: String,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: quill_core::props::Underline,
+    pub strike: bool,
+    pub color: u32,
 }
 
 /// The two heading sizes for static text: a page's title and the title of
@@ -185,6 +203,8 @@ impl Item {
             struck: false,
             heading: None,
             wrapped: false,
+            segmented: false,
+            sample: None,
         }
     }
 
@@ -288,6 +308,24 @@ pub fn draw_popout_panel(c: &mut Canvas, label: &mut Label, panel: Rect, p: &Pop
             c.frame(r.inset(-3.0), 0x0A84FF);
         }
     }
+}
+
+/// A sample item's text, at its size (within the dialog's room) and color.
+fn draw_sample(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect) {
+    let Some(sample) = &it.sample else {
+        return;
+    };
+    let clip = c.set_clip(r);
+    let size = sample.size.clamp(8.0, 24.0);
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, size, sample.bold),
+        r.x,
+        r.y + size + 2.0,
+        &it.label,
+        sample.color,
+    );
+    c.restore_clip(clip);
 }
 
 pub struct Dialog {
@@ -631,6 +669,24 @@ impl Dialog {
         ));
     }
 
+    /// A pop-up shown as a segmented control on the Mac: a few short choices
+    /// side by side, such as the kind of style a list shows.
+    pub fn segmented(
+        &mut self,
+        id: &'static str,
+        options: Vec<String>,
+        selected: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+    ) {
+        self.popup_owned(id, options, selected, x, y, w);
+        if let Some(item) = self.items.last_mut() {
+            item.segmented = true;
+            item.rect.h = 24.0;
+        }
+    }
+
     /// A font-family pop-up whose visible rows preview the installed face
     /// and whose submenus contain only variants actually present on disk.
     pub fn font_popup(
@@ -677,6 +733,29 @@ impl Dialog {
             Rect::new(x, y, 200.0, 16.0),
             Kind::Text,
         ));
+    }
+
+    /// Static text `w` by `h` shown in a character formatting; see
+    /// `set_sample`.
+    pub fn sample(&mut self, id: &'static str, label: &str, x: f32, y: f32, w: f32, h: f32) {
+        let mut item = Item::new(id, label, Rect::new(x, y, w, h), Kind::Text);
+        item.sample = Some(Sample {
+            font: String::new(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            underline: quill_core::props::Underline::None,
+            strike: false,
+            color: 0,
+        });
+        self.items.push(item);
+    }
+
+    /// Show a sample item's text in `sample`.
+    pub fn set_sample(&mut self, id: &str, sample: Sample) {
+        if let Some(i) = self.item_mut(id) {
+            i.sample = Some(sample);
+        }
     }
 
     /// A heading `w` wide: a page's title, or the title of a section.
@@ -1443,6 +1522,7 @@ impl Dialog {
                     fg,
                 );
             }
+            Kind::Text if it.sample.is_some() => draw_sample(c, label, it, r),
             Kind::Text => {
                 label.draw(
                     c,

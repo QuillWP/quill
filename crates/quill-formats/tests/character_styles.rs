@@ -273,8 +273,6 @@ fn every_property() -> Document {
                     italic: true,
                     underline: quill_core::Underline::Single,
                     strike: true,
-                    outline: true,
-                    shadow: true,
                     small_caps: true,
                     all_caps: true,
                     hidden: true,

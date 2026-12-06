@@ -5,11 +5,24 @@ use crate::app::WinState;
 use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use crate::styles_palette::{Entry, Tab};
 
 impl WinState {
     /// The paragraph style editor, from Paragraph Styles or the Style Sheets
     /// palette.
     pub(super) fn style_outcome(&mut self, o: &Outcome) {
+        // The manual formatting's color box pops out the palette, as in
+        // Format > Character.
+        if matches!(o, Outcome::Button("color")) {
+            self.toggle_color_popout("color");
+            return;
+        }
+        if self.color_popout_outcome(o) {
+            if let Some((Which::Style(st), d)) = self.dialogs.last_mut() {
+                crate::style_dialog::manual_edited(st, d, &self.view);
+            }
+            return;
+        }
         let Some((Which::Style(st), d)) = self.dialogs.last_mut() else {
             return;
         };
@@ -19,22 +32,18 @@ impl WinState {
             }
             // The last Character Style choice makes a new one.
             Outcome::Changed("character_style")
-                if d.selected("character_style") == self.view.doc.styles.characters.len() =>
+                if d.selected("character_style") == st.style_ids.len() =>
             {
-                d.set_selected("character_style", st.character.saturating_sub(1) as usize);
+                let at = st.style_ids.iter().position(|&id| id == st.character);
+                d.set_selected("character_style", at.unwrap_or(0));
                 let editor =
                     crate::character_style_dialog::editor(&self.view, &self.font_families, None);
                 self.dialogs.push((Which::CharacterStyleEdit(None), editor));
             }
-            Outcome::Button("character") => {
-                let pending = crate::style_dialog::character_view(st);
-                // The same Character dialog as Format > Character, so its
-                // color uses the palette.
-                let (mut editor, _) = format_dialogs::character(&pending, &self.font_families);
-                editor.title = format!("Character: {}", d.field_text("name"));
-                editor.items.retain(|item| item.id != "apply");
-                let base = st.chp;
-                self.dialogs.push((Which::StyleCharacter(base), editor));
+            Outcome::Button("numbering") => {
+                let (dialog, choices) =
+                    crate::list_dialog::style_picker(&self.view, st.pap.list, st.numbering);
+                self.dialogs.push((Which::StyleNumbering(choices), dialog));
             }
             Outcome::Button("paragraph") => {
                 let base = st.pap.clone();
@@ -49,38 +58,23 @@ impl WinState {
         }
     }
 
-    /// The Character dialog over the style editor: the style's manual
-    /// character formatting. Its color box works as in Format > Character.
-    pub(super) fn style_character_outcome(&mut self, o: &Outcome) {
-        if self.color_popout_outcome(o) {
-            return;
-        }
-        let Some((Which::StyleCharacter(base), d)) = self.dialogs.last_mut() else {
+    pub(super) fn style_numbering_outcome(&mut self, o: &Outcome) {
+        let Some((Which::StyleNumbering(choices), d)) = self.dialogs.last_mut() else {
             return;
         };
         match *o {
-            Outcome::Button("color") => self.toggle_color_popout("color"),
             Outcome::Ok => {
-                let base = *base;
-                let Some((Which::Style(st), _)) = self.dialog_below() else {
-                    return;
-                };
-                let mut pending = crate::style_dialog::character_view(st);
-                let Some((_, d)) = self.dialogs.last() else {
-                    return;
-                };
-                let Some(chp) = format_dialogs::read_character(d, &base, &mut pending) else {
-                    return;
-                };
-                self.close_color_dialog();
+                let choice = crate::list_dialog::read_style_picker(d, choices);
+                self.dialogs.pop();
                 if let Some((Which::Style(st), parent)) = self.dialogs.last_mut() {
-                    st.chp = chp;
-                    st.fonts = pending.doc.fonts;
+                    st.numbering = choice;
                     crate::style_dialog::update_description(st, parent, &self.view);
                 }
             }
-            Outcome::Changed(id) => format_dialogs::character_changed(d, id),
-            Outcome::Cancel => self.close_color_dialog(),
+            Outcome::Changed(id) => crate::list_dialog::style_picker_changed(d, choices, id),
+            Outcome::Cancel => {
+                self.dialogs.pop();
+            }
             _ => {}
         }
     }
@@ -146,6 +140,7 @@ impl WinState {
                 ) {
                     Ok(saved) => {
                         self.close_color_dialog();
+                        self.refresh_style_list(Some(Entry::Character(saved)));
                         // Back in the Style dialog, which now lists the new
                         // style and links the style to it.
                         if let Some((Which::Style(st), style)) = self.dialogs.last_mut() {
@@ -171,21 +166,32 @@ impl WinState {
                 crate::style_dialog::list_button(st, d, &mut self.view, "apply");
             }
             Outcome::Button(id @ ("new" | "edit")) => {
-                let style = crate::style_dialog::list_selected(st, d);
-                if id == "edit" && style.is_none() {
+                let chosen = crate::style_dialog::list_selected(st, d);
+                let new_kind = st.tab;
+                if id == "edit" && !crate::styles_palette::can_edit(chosen) {
                     return;
                 }
-                let style = if id == "edit" { style } else { None };
-                self.open_style_editor(style);
+                match (id, chosen) {
+                    ("edit", Some(Entry::Character(style))) => {
+                        self.open_character_editor(Some(style))
+                    }
+                    ("edit", Some(Entry::Paragraph(style))) => self.open_style_editor(Some(style)),
+                    ("new", _) if new_kind == Tab::Character => self.open_character_editor(None),
+                    _ => self.open_style_editor(None),
+                }
             }
             Outcome::Button(id @ ("apply" | "remove" | "update" | "duplicate" | "clear")) => {
                 crate::style_dialog::list_button(st, d, &mut self.view, id);
             }
-            Outcome::Button("delete") => {
-                if let Some(style) = crate::style_dialog::list_selected(st, d) {
-                    self.delete_style_asking(style);
+            Outcome::Button("delete") => match crate::style_dialog::list_selected(st, d) {
+                Some(Entry::Paragraph(style)) => self.delete_style_asking(style),
+                Some(Entry::Character(style))
+                    if crate::character_style_dialog::delete(&mut self.view, style) =>
+                {
+                    self.refresh_style_list(None);
                 }
-            }
+                _ => {}
+            },
             _ => self.form_outcome(o),
         }
     }
@@ -203,9 +209,7 @@ impl WinState {
                 if id == "edit" && edit.is_none() {
                     return;
                 }
-                let editor =
-                    crate::character_style_dialog::editor(&self.view, &self.font_families, edit);
-                self.dialogs.push((Which::CharacterStyleEdit(edit), editor));
+                self.open_character_editor(edit);
             }
             Outcome::Button(id) => crate::character_style_dialog::button(d, &mut self.view, id),
             _ => self.form_outcome(o),

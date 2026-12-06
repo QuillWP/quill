@@ -54,6 +54,26 @@ fn generated_character_style_programs_preserve_documents_and_history() {
 }
 
 #[test]
+fn generated_list_editing_programs_keep_labels_styles_and_history() {
+    for seed in 1..=128u64 {
+        let mut state = seed;
+        let program: Vec<u8> = (0..3 * 48)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        let result = std::panic::catch_unwind(|| editing::list_editing::exercise(&program));
+        assert!(
+            result.is_ok(),
+            "list editing seed {seed}, program {program:?}"
+        );
+    }
+}
+
+#[test]
 #[should_panic(expected = "changed")]
 fn semantic_oracle_detects_silent_text_loss() {
     let doc = quill_core::text::from_plain_text("Keep this text");

@@ -3,6 +3,7 @@
 //! original's shape and fill in milestone by milestone.
 
 use crate::bars::Hit as BarHit;
+use crate::build_info::{APP_NAME, app_text};
 use crate::commands::{Cmd, shortcut_label};
 use crate::docview::DocView;
 use crate::menu::{Item, ItemStyle, Menu};
@@ -49,6 +50,8 @@ pub enum Action {
     ToggleHidden,
     ToggleFullScreen,
     About,
+    #[cfg(any(target_os = "macos", windows))]
+    CheckForUpdates,
     Licenses,
     #[cfg(target_os = "macos")]
     ReadAloud,
@@ -314,18 +317,20 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
 fn app_menu(b: &mut Builder, mac: bool) -> Menu {
     let sep = Item::separator;
     let mut app_items = vec![
-        b.item("About Quill…", Action::About),
+        b.item(app_text!("About ", "…"), Action::About),
         // (The Mac's menu bar leaves out an item titled just "Licenses…".)
-        b.item("Quill Licenses…", Action::Licenses),
+        b.item(app_text!("", " Licenses…"), Action::Licenses),
     ];
+    #[cfg(any(target_os = "macos", windows))]
+    app_items.push(b.item("Check for Updates…", Action::CheckForUpdates));
     if mac {
         // Mac apps keep their settings here too, under ⌘,.
         app_items.push(sep());
         app_items.push(b.cmd("Settings…", Cmd::Preferences).key("⌘,"));
-        app_items.push(b.cmd("Quit Quill", Cmd::Quit));
+        app_items.push(b.cmd(app_text!("Quit ", ""), Cmd::Quit));
     }
     Menu {
-        title: if mac { "Quill" } else { "Help" }.into(),
+        title: if mac { APP_NAME } else { "Help" }.into(),
         items: app_items,
     }
 }
@@ -434,11 +439,13 @@ fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Copy", Cmd::Copy).enabled(has_sel),
             b.cmd("Paste", Cmd::Paste),
             b.cmd("Paste as Text", Cmd::PasteText),
-            b.cmd("Paste Special…", Cmd::PasteSpecial),
             b.cmd("Clear", Cmd::Clear).enabled(has_sel),
             b.cmd("Select All", Cmd::SelectAll),
             sep(),
             b.cmd("Find…", Cmd::Find),
+            b.cmd("Find Again", Cmd::FindAgain),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            b.cmd("Find Previous", Cmd::FindPrevious),
             b.cmd("Replace…", Cmd::Replace),
             b.item("Missing Fonts", Action::None).submenu(Menu {
                 title: "Missing Fonts".into(),
@@ -530,7 +537,13 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             b.item("Stylesheets", Action::ToggleStylesPalette)
                 .checked(crate::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
-                .key("⌘R")
+                .key(if cfg!(target_os = "macos") {
+                    "⌃⌘R"
+                } else if cfg!(target_os = "windows") {
+                    ""
+                } else {
+                    "⌘R"
+                })
                 .checked(cx.show_ruler),
             b.cmd("Print Merge Helper…", Cmd::PrintMergeHelper),
             sep(),
@@ -570,6 +583,7 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
                 title: "Break".into(),
                 items: vec![
                     b.cmd("Page Break", Cmd::PageBreak).key("⇧⌅"),
+                    b.cmd("Column Break", Cmd::ColumnBreak).key("⌘⇧↩"),
                     sep(),
                     b.cmd("Section Break (Next Page)", Cmd::SectionBreakNextPage),
                     b.cmd("Section Break (Continuous)", Cmd::SectionBreakContinuous),
@@ -578,13 +592,19 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
                 ],
             }),
             b.cmd("Table…", Cmd::InsertTable),
-            b.cmd("Footnote…", Cmd::InsertFootnote).key("⌘E"),
+            b.cmd("Footnote…", Cmd::InsertFootnote),
             b.cmd("Annotation…", Cmd::InsertAnnotation),
             b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation),
             b.cmd("Resolve Annotation", Cmd::ResolveAnnotation),
             b.cmd("Delete Annotation", Cmd::DeleteAnnotation),
             sep(),
             b.cmd("Date", Cmd::InsertDate),
+            b.cmd("Page Number", Cmd::InsertPageNumber),
+            b.cmd("Page Count", Cmd::InsertPageCount),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            b.cmd("Nonbreaking Space", Cmd::NonbreakingSpace),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            b.cmd("Nonbreaking Hyphen", Cmd::NonbreakingHyphen),
             b.cmd("Bullet", Cmd::Bullet),
             b.cmd("Numbered List", Cmd::NumberedList),
             sep(),
@@ -616,50 +636,15 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
     let in_table = v.current_pap().in_table;
     let mut plain = chp;
     plain.clear_styles();
-    let style = |bold, italic, underline| ItemStyle {
-        bold,
-        italic,
-        underline,
-        outline: false,
-    };
     Menu {
         title: "Format".into(),
         items: vec![
             b.cmd("Character…", Cmd::CharacterDialog),
-            b.item("Font Size", Action::None).submenu(Menu {
-                title: "Font Size".into(),
-                items: vec![
-                    b.cmd("Increase", Cmd::LargerFontSize),
-                    b.cmd("Decrease", Cmd::SmallerFontSize),
-                    b.cmd("Other…", Cmd::FontSizeDialog),
-                ],
-            }),
-            b.item("Font Style", Action::None).submenu(Menu {
-                title: "Font Style".into(),
-                items: vec![
-                    b.cmd("Plain Text", Cmd::PlainText).checked(chp == plain),
-                    b.cmd("Bold", Cmd::Bold)
-                        .checked(chp.bold)
-                        .style(style(true, false, false)),
-                    b.cmd("Italic", Cmd::Italic)
-                        .checked(chp.italic)
-                        .style(style(false, true, false)),
-                    b.cmd("Underline", Cmd::Underline)
-                        .checked(chp.underline == Underline::Single)
-                        .style(style(false, false, true)),
-                    sep(),
-                    b.cmd("All Caps", Cmd::AllCaps).checked(chp.all_caps),
-                    b.cmd("Small Caps", Cmd::SmallCaps).checked(chp.small_caps),
-                    b.cmd("Title Case", Cmd::TitleCase).enabled(has_sel),
-                    b.cmd("Lower Case", Cmd::Lowercase).enabled(has_sel),
-                ],
-            }),
             b.cmd("Paragraph…", Cmd::ParagraphDialog),
             b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
             b.cmd("Stylesheets…", Cmd::StyleDialog),
             b.cmd("Section…", Cmd::SectionDialog),
-            b.cmd("Document Setup…", Cmd::DocumentDialog),
-            b.cmd("Border…", Cmd::BorderDialog),
+            b.cmd("Borders and Shading…", Cmd::BorderDialog),
             sep(),
             b.cmd("Table Cells…", Cmd::TableCells).enabled(in_table),
             b.cmd("Table Layout…", Cmd::TableLayout).enabled(in_table),
@@ -688,15 +673,15 @@ fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
     Menu {
         title: "Tools".into(),
         items: vec![
-            b.cmd("Spelling…", Cmd::Spelling).key("⌘L"),
+            b.cmd("Spelling…", Cmd::Spelling),
             #[cfg(target_os = "macos")]
-            b.cmd("Check Grammar…", Cmd::Grammar).key("⌘⇧G"),
+            b.cmd("Check Grammar…", Cmd::Grammar),
             #[cfg(not(target_os = "macos"))]
-            b.item("Grammar…", Action::None).key("⌘⇧G").enabled(false),
+            b.item("Grammar…", Action::None).enabled(false),
             #[cfg(not(target_os = "macos"))]
             b.cmd("Thesaurus…", Cmd::Thesaurus),
             #[cfg(target_os = "macos")]
-            b.cmd("Thesaurus (Look Up)", Cmd::Thesaurus).key("⌃⌘D"),
+            b.cmd("Thesaurus (Look Up)", Cmd::Thesaurus),
             b.cmd("Hyphenation…", Cmd::Hyphenation),
             b.cmd("Word Count…", Cmd::WordCount),
             #[cfg(target_os = "macos")]
@@ -729,6 +714,7 @@ fn window_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
         b.item("Size To…", Action::SizeWindow),
         #[cfg(target_os = "macos")]
         b.item("Move To…", Action::MoveWindow),
+        b.cmd("Split Window", Cmd::SplitWindow),
         b.cmd("New Window", Cmd::NewWindow),
         sep(),
     ];
@@ -793,6 +779,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
             b.cmd("Picture\u{2026}", Cmd::InsertPicture),
             Item::separator(),
             b.cmd("Page Break", Cmd::PageBreak),
+            b.cmd("Column Break", Cmd::ColumnBreak),
             Item::separator(),
             b.cmd("Section Break (Next Page)", Cmd::SectionBreakNextPage),
             b.cmd("Section Break (Continuous)", Cmd::SectionBreakContinuous),
@@ -826,25 +813,6 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         toc_items.push(b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation));
         toc_items.push(b.cmd("Resolve Annotation", Cmd::ResolveAnnotation));
         toc_items.push(b.cmd("Delete Annotation", Cmd::DeleteAnnotation));
-        toc_items.push(Item::separator());
-    }
-    // In a numbered list: start it again, go on from the one above, or
-    // give the item a number, as in Word.
-    if view.in_numbered_list() {
-        toc_items.push(b.cmd("Restart Numbering", Cmd::RestartNumbering));
-        toc_items.push(b.cmd("Continue Numbering", Cmd::ContinueNumbering));
-        toc_items.push(b.cmd("Set Numbering Value…", Cmd::SetNumberingValue));
-    }
-    if view.in_list() {
-        toc_items.push(b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering));
-    }
-    // In a list: turn it into the other kind.
-    if view.in_list() {
-        if view.list_is_numbered() {
-            toc_items.push(b.cmd("Change to Bulleted List", Cmd::ListToBulleted));
-        } else {
-            toc_items.push(b.cmd("Change to Numbered List", Cmd::ListToNumbered));
-        }
         toc_items.push(Item::separator());
     }
     // On a picture: its size and crop.
@@ -929,6 +897,25 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
             .collect();
         items.push(Item::separator());
         toc_items.splice(0..0, items);
+    }
+    if view.in_list() {
+        let mut list = vec![
+            b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
+            Item::separator(),
+        ];
+        if view.in_numbered_list() {
+            list.push(b.cmd("Restart Numbering", Cmd::RestartNumbering));
+            list.push(b.cmd("Continue Numbering", Cmd::ContinueNumbering));
+            list.push(b.cmd("Set Numbering Value…", Cmd::SetNumberingValue));
+        }
+        let (label, command) = if view.list_is_numbered() {
+            ("Change to Bulleted List", Cmd::ListToBulleted)
+        } else {
+            ("Change to Numbered List", Cmd::ListToNumbered)
+        };
+        list.push(b.cmd(label, command));
+        list.push(Item::separator());
+        toc_items.splice(0..0, list);
     }
     let mut menu = Menu {
         title: String::new(),
@@ -1161,6 +1148,7 @@ pub fn bar_overflow(
                 &crate::toolbar::ToolState {
                     has_selection: !cx.view.sel.is_empty(),
                     can_undo: cx.view.can_undo(),
+                    can_redo: cx.view.can_redo(),
                     show_marks: cx.view.show_marks,
                 },
             );
@@ -1197,15 +1185,8 @@ pub fn style_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
     };
     let doc = &cx.view.doc;
     let current = cx.view.current_pap().style;
-    let mut used: Vec<u16> = doc.main.paras.iter().map(|p| p.pap.style).collect();
-    used.extend(
-        doc.styles
-            .styles
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.builtin || s.name.starts_with("heading "))
-            .map(|(i, _)| i as u16),
-    );
+    // The same styles the Stylesheets palette lists for this document.
+    let mut used = crate::document_styles::paragraph_styles(doc, Some(current));
     // No Style first, Normal next, then the rest by name.
     used.retain(|&id| id != 0);
     used.sort_by_key(|&id| doc.styles.get(id).display_name().to_lowercase());
@@ -1309,6 +1290,37 @@ mod tests {
     }
 
     #[test]
+    fn list_context_menus_start_with_bullets_and_numbering() {
+        let mut view = DocView::new(
+            quill_core::text::from_plain_text("List item"),
+            String::new(),
+        );
+        let mut clip = crate::docview::Clipboard::without_system();
+        view.exec(Cmd::NumberedList, false, &mut clip);
+        let (menu, actions) = context_menu(&view, false, false);
+        assert_eq!(
+            actions[menu.items[0].id as usize],
+            Action::Cmd(Cmd::BulletsAndNumbering)
+        );
+        assert!(menu.items[1].separator);
+        assert_eq!(menu.items[2].label, "Restart Numbering");
+        assert_eq!(menu.items[3].label, "Continue Numbering");
+        assert_eq!(menu.items[4].label, "Set Numbering Value…");
+        view.exec(Cmd::ListToBulleted, false, &mut clip);
+        let (menu, actions) = context_menu(&view, false, false);
+        assert_eq!(
+            actions[menu.items[0].id as usize],
+            Action::Cmd(Cmd::BulletsAndNumbering)
+        );
+        assert!(menu.items[1].separator);
+        assert_eq!(menu.items[2].label, "Change to Numbered List");
+        view.exec(Cmd::ListToNumbered, false, &mut clip);
+        let (menu, _) = context_menu(&view, false, false);
+        assert_eq!(menu.items[0].label, "Bullets and Numbering…");
+        assert_eq!(menu.items[2].label, "Restart Numbering");
+    }
+
+    #[test]
     fn context_actions_follow_selection_and_clipboard_formats() {
         let mut view = DocView::new(quill_core::Document::new(), String::new());
         view.type_text("selected text");
@@ -1336,8 +1348,8 @@ mod tests {
             .submenu
             .as_ref()
             .unwrap();
-        // Picture first, then a divider, Page Break, a divider and the section
-        // breaks.
+        // Picture first, then a divider, Page Break, Column Break, a divider and
+        // the section breaks.
         let labels: Vec<&str> = insert.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels[0], "Picture\u{2026}");
         assert!(insert.items[1].separator);
@@ -1349,9 +1361,13 @@ mod tests {
             actions[insert.items[2].id as usize],
             Action::Cmd(Cmd::PageBreak)
         );
-        assert!(insert.items[3].separator);
         assert_eq!(
-            actions[insert.items[4].id as usize],
+            actions[insert.items[3].id as usize],
+            Action::Cmd(Cmd::ColumnBreak)
+        );
+        assert!(insert.items[4].separator);
+        assert_eq!(
+            actions[insert.items[5].id as usize],
             Action::Cmd(Cmd::SectionBreakNextPage)
         );
         assert!(
@@ -1409,6 +1425,25 @@ mod tests {
     }
 
     #[test]
+    fn the_style_popup_hides_unused_built_in_styles_like_the_palette() {
+        let view = DocView::new(quill_core::Document::new(), String::new());
+        let cx = MenuContext {
+            view: &view,
+            main: &view,
+            font_families: &[],
+            show_formatting_toolbar: true,
+            show_paragraph_toolbar: true,
+            show_ruler: true,
+            full_screen: false,
+            recent: &[],
+            windows: &[],
+        };
+        let (menu, _) = style_popup(&cx);
+        let labels: Vec<&str> = menu.items.iter().map(|i| i.label.as_str()).collect();
+        assert!(!labels.contains(&"Footer") && !labels.contains(&"Heading 8"));
+    }
+
+    #[test]
     fn settings_and_application_menus_follow_the_host_platform() {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
@@ -1433,12 +1468,12 @@ mod tests {
             })
             .collect();
         if cfg!(target_os = "macos") {
-            assert_eq!(menus[0].title, "Quill");
-            assert_eq!(settings, ["Quill"]);
+            assert_eq!(menus[0].title, APP_NAME);
+            assert_eq!(settings, [APP_NAME]);
         } else {
             assert_eq!(menus[0].title, "File");
             assert_eq!(menus.last().unwrap().title, "Help");
-            assert!(menus.iter().all(|m| m.title != "Quill"));
+            assert!(menus.iter().all(|m| m.title != APP_NAME));
             assert_eq!(settings, ["File"]);
         }
     }
@@ -1646,14 +1681,9 @@ mod tests {
             }
             item.unwrap().enabled
         }
-        assert!(enabled(&view, "Format", "Font Style > Bold"));
-        assert!(enabled(&view, "Format", "Font Size > Increase"));
-        assert!(enabled(&view, "Format", "Font Size > Other…"));
+        assert!(enabled(&view, "Format", "Character…"));
         view.show_markdown_source();
-        assert!(!enabled(&view, "Format", "Font Style > Bold"));
         assert!(!enabled(&view, "Format", "Character…"));
-        assert!(!enabled(&view, "Format", "Font Size > Increase"));
-        assert!(!enabled(&view, "Format", "Font Size > Other…"));
         // Editing and the switch back are still there.
         assert!(enabled(&view, "Edit", "Select All"));
     }
@@ -1719,42 +1749,11 @@ mod tests {
         let font = menus.iter().find(|menu| menu.title == "Font").unwrap();
         let format = menus.iter().find(|menu| menu.title == "Format").unwrap();
         assert_eq!(format.items[0].label, "Character…");
-        assert_eq!(format.items[1].label, "Font Size");
-        assert_eq!(format.items[2].label, "Font Style");
         assert!(font.items.is_empty());
-        let sizes = format.items[1].submenu.as_ref().unwrap();
-        let styles = format.items[2].submenu.as_ref().unwrap();
-        let style_commands: Vec<_> = styles
-            .items
-            .iter()
-            .filter_map(|item| match actions[item.id as usize] {
-                Action::Cmd(cmd) => Some(cmd),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            style_commands,
-            [
-                Cmd::PlainText,
-                Cmd::Bold,
-                Cmd::Italic,
-                Cmd::Underline,
-                Cmd::AllCaps,
-                Cmd::SmallCaps,
-                Cmd::TitleCase,
-                Cmd::Lowercase,
-            ]
-        );
-        assert_eq!(sizes.items.len(), 3);
-        for (item, (label, cmd, key)) in sizes.items.iter().zip([
-            ("Increase", Cmd::LargerFontSize, "⌘⇧>"),
-            ("Decrease", Cmd::SmallerFontSize, "⌘⇧<"),
-            ("Other…", Cmd::FontSizeDialog, "⌘⌥F"),
-        ]) {
-            assert_eq!(item.label, label);
-            assert_eq!(actions[item.id as usize], Action::Cmd(cmd));
-            assert_eq!(item.key, key);
+        for gone in ["Font Size", "Font Style", "Document Setup…"] {
+            assert!(!format.items.iter().any(|item| item.label == gone));
         }
+        assert!(actions.len() > 1);
 
         let window = menus.iter().find(|menu| menu.title == "Window").unwrap();
         assert!(!window.items.iter().any(|item| item.label == "Help…"));
@@ -1820,6 +1819,13 @@ mod tests {
         );
         assert_eq!(action("Window", "Style Sheets"), None);
         assert_eq!(action("Window", "Stylesheets"), None);
+        let split = menu("Window")
+            .items
+            .iter()
+            .find(|i| i.label == "Split Window")
+            .unwrap();
+        assert_eq!(actions[split.id as usize], Action::Cmd(Cmd::SplitWindow));
+        assert_eq!(split.key, "⌘⌥S");
         #[cfg(target_os = "macos")]
         {
             assert_eq!(action("Window", "Size To…"), Some(Action::SizeWindow));

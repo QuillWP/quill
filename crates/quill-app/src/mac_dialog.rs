@@ -193,6 +193,51 @@ fn activate_dialog_key(panel: *mut AnyObject, action: DialogKeyAction) -> bool {
     true
 }
 
+/// Move through the citation results while leaving the search field active.
+fn move_citation_selection(panel: *mut AnyObject, delta: isize) -> bool {
+    let Ok(targets) = actions().lock() else {
+        return false;
+    };
+    let control = |id| {
+        targets
+            .iter()
+            .find(|target| target.panel == panel as usize && target.id == id)
+            .map(|target| target.control as *mut AnyObject)
+    };
+    let (Some(search), Some(list)) = (control("search"), control("list")) else {
+        return false;
+    };
+    drop(targets);
+    // Both controls belong to the panel handling this event. Other dialogs
+    // can use the same IDs, so check the control types before messaging them.
+    unsafe {
+        let is_field: bool = msg_send![search, isKindOfClass: class!(NSTextField)];
+        let is_table: bool = msg_send![list, isKindOfClass: class!(NSTableView)];
+        if !is_field || !is_table {
+            return false;
+        }
+        let editor: *mut AnyObject = msg_send![search, currentEditor];
+        let responder: *mut AnyObject = msg_send![panel, firstResponder];
+        if editor.is_null() || editor != responder {
+            return false;
+        }
+        let composing: bool = msg_send![editor, hasMarkedText];
+        if composing {
+            return false;
+        }
+        let count: isize = msg_send![list, numberOfRows];
+        if count > 0 {
+            let selected: isize = msg_send![list, selectedRow];
+            let row = (selected + delta).clamp(0, count - 1);
+            let indexes: *mut AnyObject =
+                msg_send![class!(NSIndexSet), indexSetWithIndex: row as usize];
+            let _: () = msg_send![list, selectRowIndexes: indexes byExtendingSelection: false];
+            let _: () = msg_send![list, scrollRowToVisible: row];
+        }
+    }
+    true
+}
+
 extern "C" fn dialog_send_event(this: *mut AnyObject, _cmd: Sel, event: *mut AnyObject) {
     let event_type: usize = unsafe { msg_send![event, type] };
     if event_type == 10 {
@@ -200,10 +245,22 @@ extern "C" fn dialog_send_event(this: *mut AnyObject, _cmd: Sel, event: *mut Any
         // consume Return or Escape as text-navigation keys.
         let chars: *mut AnyObject = unsafe { msg_send![event, charactersIgnoringModifiers] };
         let flags: usize = unsafe { msg_send![event, modifierFlags] };
-        if let Some(action) = dialog_key_action(&unsafe { rust_string(chars) }, flags)
+        let chars = unsafe { rust_string(chars) };
+        if let Some(action) = dialog_key_action(&chars, flags)
             && activate_dialog_key(this, action)
         {
             return;
+        }
+        const EDITING_MODIFIERS: usize = 0x1e0000; // Shift, Control, Option, Command.
+        if flags & EDITING_MODIFIERS == 0 {
+            let delta = match chars.as_str() {
+                "\u{f700}" => -1,
+                "\u{f701}" => 1,
+                _ => 0,
+            };
+            if delta != 0 && move_citation_selection(this, delta) {
+                return;
+            }
         }
     }
     unsafe {
@@ -637,6 +694,8 @@ enum ControlKind {
     Radio(u8),
     Field,
     Popup(bool),
+    /// A segmented control: a pop-up's choices side by side.
+    Segmented,
     Static,
     Group,
     Table,
@@ -869,6 +928,9 @@ impl NativeDialog {
         let delegate: *mut AnyObject = unsafe { msg_send![app, delegate] };
         unsafe {
             let _: () = msg_send![panel_ptr, setTitle: &*title];
+            let background: *mut AnyObject = msg_send![class!(NSColor), windowBackgroundColor];
+            let _: () = msg_send![panel_ptr, setOpaque: true];
+            let _: () = msg_send![panel_ptr, setBackgroundColor: background];
             let _: () = msg_send![panel_ptr, setReleasedWhenClosed: false];
             let _: () = msg_send![panel_ptr, setDelegate: delegate];
             let _: () = msg_send![panel_ptr, setHidesOnDeactivate: false];
@@ -1121,6 +1183,10 @@ impl NativeDialog {
                         };
                         dialog.set_selected(control.id, selected.max(0) as usize);
                     }
+                    ControlKind::Segmented => {
+                        let selected: isize = msg_send![ptr, selectedSegment];
+                        dialog.set_selected(control.id, selected.max(0) as usize);
+                    }
                     ControlKind::Check => {
                         let state: isize = msg_send![ptr, state];
                         dialog.set_on(control.id, state == 1);
@@ -1219,6 +1285,11 @@ impl NativeDialog {
                         let value = NSString::from_str(&item.label);
                         let _: () = msg_send![ptr, setTitle: &*value];
                     }
+                    Kind::Popup { selected, .. }
+                        if matches!(control.kind, ControlKind::Segmented) =>
+                    {
+                        let _: () = msg_send![ptr, setSelectedSegment: *selected as isize];
+                    }
                     Kind::Popup { selected, .. } => {
                         if *selected != usize::MAX
                             && !matches!(control.kind, ControlKind::Popup(true))
@@ -1227,7 +1298,7 @@ impl NativeDialog {
                         }
                     }
                     Kind::Text | Kind::Note => {
-                        set_static_label(ptr, &item.label, item.struck);
+                        set_item_label(ptr, item);
                     }
                     Kind::Button { .. } => {
                         let value = NSString::from_str(&item.label);
@@ -1431,11 +1502,21 @@ impl Control {
             (ControlKind::Swatch, Kind::Swatch { button: true, .. }) => true,
             (ControlKind::Radio(a), Kind::Radio { group: b, .. }) => a == b,
             (
-                ControlKind::Popup(menu_button),
+                ControlKind::Segmented,
                 Kind::Popup {
                     options, selected, ..
                 },
             ) => {
+                item.segmented
+                    && *selected != usize::MAX
+                    && self.options.as_ref().is_some_and(|old| old == options)
+            }
+            (
+                ControlKind::Popup(menu_button),
+                Kind::Popup {
+                    options, selected, ..
+                },
+            ) if !item.segmented => {
                 // A menu button keeps its kind whatever the model holds: it
                 // records the last item chosen, which must not rebuild the
                 // window (and reselect the text being typed) on the next edit.
@@ -1551,6 +1632,72 @@ fn native_rect(r: crate::canvas::Rect, content_height: f64) -> NSRect {
 }
 
 // Keep overridden formatting legible rather than hiding its saved values.
+/// A static item's words: plain, struck, or in the character formatting of
+/// a sample.
+unsafe fn set_item_label(field: *mut AnyObject, item: &crate::dialog::Item) {
+    let Some(sample) = &item.sample else {
+        unsafe { set_static_label(field, &item.label, item.struck) };
+        return;
+    };
+    unsafe {
+        let string = NSString::from_str(&item.label);
+        let value: *mut AnyObject = msg_send![class!(NSMutableAttributedString), alloc];
+        let value: *mut AnyObject = msg_send![value, initWithString: &*string];
+        let range = NSRange::new(0, item.label.encode_utf16().count());
+        let size = sample.size.clamp(8.0, 24.0) as f64;
+        let manager: *mut AnyObject = msg_send![class!(NSFontManager), sharedFontManager];
+        let name = NSString::from_str(&sample.font);
+        // The family by name, else the face of that name, else the system
+        // font; then the bold and italic asked for.
+        let mut font: *mut AnyObject = msg_send![class!(NSFont), fontWithName: &*name size: size];
+        if font.is_null() {
+            font = msg_send![
+                manager, fontWithFamily: &*name traits: 0usize weight: 5isize size: size
+            ];
+        }
+        if font.is_null() {
+            font = msg_send![class!(NSFont), systemFontOfSize: size];
+        }
+        // NSBoldFontMask and NSItalicFontMask.
+        for (on, mask) in [(sample.bold, 2usize), (sample.italic, 1usize)] {
+            if on {
+                let converted: *mut AnyObject =
+                    msg_send![manager, convertFont: font toHaveTrait: mask];
+                if !converted.is_null() {
+                    font = converted;
+                }
+            }
+        }
+        let _: () =
+            msg_send![value, addAttribute: &*NSString::from_str("NSFont") value: font range: range];
+        let part = |shift: u32| ((sample.color >> shift) & 0xFF) as f64 / 255.0;
+        let color: *mut AnyObject = msg_send![
+            class!(NSColor), colorWithSRGBRed: part(16) green: part(8) blue: part(0) alpha: 1.0f64
+        ];
+        let _: () = msg_send![value, addAttribute: &*NSString::from_str("NSColor") value: color range: range];
+        let on: *mut AnyObject = msg_send![class!(NSNumber), numberWithInteger: 1isize];
+        // NSUnderlineStyle: single, double, with the dotted pattern, or by
+        // word.
+        let underline = match sample.underline {
+            quill_core::props::Underline::None => 0,
+            quill_core::props::Underline::Single => 0x01,
+            quill_core::props::Underline::Word => 0x8001,
+            quill_core::props::Underline::Double => 0x09,
+            quill_core::props::Underline::Dotted => 0x101,
+        };
+        if underline != 0 {
+            let style: *mut AnyObject =
+                msg_send![class!(NSNumber), numberWithInteger: underline as isize];
+            let _: () = msg_send![value, addAttribute: &*NSString::from_str("NSUnderline") value: style range: range];
+        }
+        if sample.strike {
+            let _: () = msg_send![value, addAttribute: &*NSString::from_str("NSStrikethrough") value: on range: range];
+        }
+        let _: () = msg_send![field, setAttributedStringValue: value];
+        let _: () = msg_send![value, release];
+    }
+}
+
 unsafe fn set_static_label(field: *mut AnyObject, text: &str, struck: bool) {
     unsafe {
         let string = NSString::from_str(text);
@@ -1673,6 +1820,9 @@ unsafe fn make_control(
         Kind::Check { .. } => (class!(NSButton), ControlKind::Check, Some(3)),
         Kind::Radio { group, .. } => (class!(NSButton), ControlKind::Radio(group), Some(4)),
         Kind::Field { .. } => (class!(NSTextField), ControlKind::Field, None),
+        Kind::Popup { .. } if item.segmented => {
+            (class!(NSSegmentedControl), ControlKind::Segmented, None)
+        }
         Kind::Popup { selected, .. } => (
             class!(NSPopUpButton),
             ControlKind::Popup(selected == usize::MAX),
@@ -1686,11 +1836,12 @@ unsafe fn make_control(
         }
     };
     let raw: *mut AnyObject = unsafe { msg_send![class, alloc] };
-    let raw: *mut AnyObject = if let Kind::Popup { selected, .. } = item.kind {
-        unsafe { msg_send![raw, initWithFrame: frame pullsDown: selected == usize::MAX] }
-    } else {
-        unsafe { msg_send![raw, initWithFrame: frame] }
-    };
+    let raw: *mut AnyObject =
+        if let (Kind::Popup { selected, .. }, false) = (&item.kind, item.segmented) {
+            unsafe { msg_send![raw, initWithFrame: frame pullsDown: *selected == usize::MAX] }
+        } else {
+            unsafe { msg_send![raw, initWithFrame: frame] }
+        };
     let object = unsafe { Retained::from_raw(raw) }?;
     let ptr = Retained::as_ptr(&object) as *mut AnyObject;
     let label = NSString::from_str(&item.label);
@@ -1728,6 +1879,20 @@ unsafe fn make_control(
                     // NSLineBreakByWordWrapping.
                     let _: () = msg_send![cell, setLineBreakMode: 0usize];
                 }
+            }
+            Kind::Popup {
+                options, selected, ..
+            } if item.segmented => {
+                let _: () = msg_send![ptr, setSegmentCount: options.len() as isize];
+                for (i, option) in options.iter().enumerate() {
+                    let value = NSString::from_str(option);
+                    let _: () = msg_send![ptr, setLabel: &*value forSegment: i as isize];
+                }
+                // NSSegmentSwitchTrackingSelectOne, the segments sharing the
+                // width equally (NSSegmentDistributionFillEqually).
+                let _: () = msg_send![ptr, setTrackingMode: 0usize];
+                let _: () = msg_send![ptr, setSegmentDistribution: 2usize];
+                let _: () = msg_send![ptr, setSelectedSegment: *selected as isize];
             }
             Kind::Popup {
                 options,
@@ -1774,7 +1939,7 @@ unsafe fn make_control(
                     let gray: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
                     let _: () = msg_send![ptr, setTextColor: gray];
                 }
-                set_static_label(ptr, &item.label, item.struck);
+                set_item_label(ptr, item);
             }
             Kind::Group if item.rect.h <= 1.0 => {
                 // NSBoxSeparator: a thin line between rows.
@@ -2489,6 +2654,42 @@ mod tests {
         let mut swatch = Dialog::new("Colors", 200.0, 100.0);
         swatch.swatch("preview", 10.0, 10.0, 40.0, 40.0, 0);
         assert!(!supported(&swatch));
+    }
+
+    #[test]
+    fn borders_and_shading_is_native_and_titled_like_its_menu_command() {
+        let view = crate::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::border_dialog::border(&view);
+        assert!(supported(&dialog));
+        assert_eq!(dialog.title, "Borders and Shading");
+        assert_eq!(
+            crate::commands::Cmd::BorderDialog
+                .name()
+                .trim_end_matches('…'),
+            dialog.title
+        );
+    }
+
+    #[test]
+    fn stylesheets_is_native_with_a_segmented_kind_selector() {
+        let view = crate::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::style_dialog::list(&view);
+        assert!(supported(&dialog));
+        assert_eq!(dialog.title, "Stylesheets");
+        assert!(dialog.items.iter().any(|i| i.id == "kinds" && i.segmented));
+    }
+
+    #[test]
+    fn the_paragraph_style_editor_is_native_with_a_character_menu_and_sample() {
+        let view = crate::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::style_dialog::editor(&view, &[], Some(0));
+        assert!(supported(&dialog));
+        assert!(dialog.title.starts_with("Paragraph Style"));
+        for id in ["charmode", "character_style", "sample", "font", "size"] {
+            assert!(dialog.items.iter().any(|i| i.id == id), "{id}");
+        }
+        let sample = dialog.items.iter().find(|i| i.id == "sample").unwrap();
+        assert!(sample.sample.is_some());
     }
 
     #[test]

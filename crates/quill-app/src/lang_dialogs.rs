@@ -2,6 +2,7 @@
 //! from the original. Each works on the document while
 //! it stays open.
 
+use crate::build_info::app_text;
 use crate::dialog::Dialog;
 use crate::docview::{DocView, HyphenSpot};
 use quill_core::Position;
@@ -38,7 +39,10 @@ pub struct SpellState {
 /// insertion point, or a message when there is none.
 pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str> {
     if let Err(error) = crate::language::prepare_dictionary() {
-        crate::app::alert("Quill could not load its custom dictionary.", &error);
+        crate::app::alert(
+            app_text!("", " could not load its custom dictionary."),
+            &error,
+        );
     }
     if !crate::spellcheck::available() {
         return Err(NO_DICTIONARY);
@@ -151,9 +155,9 @@ pub fn spelling_button(
             if let Err(error) = result {
                 crate::app::alert(
                     if system {
-                        "Quill could not add that word to the system dictionary."
+                        app_text!("", " could not add that word to the system dictionary.")
                     } else {
-                        "Quill could not add that word to its dictionary."
+                        app_text!("", " could not add that word to its dictionary.")
                     },
                     &error,
                 );
@@ -220,7 +224,10 @@ pub fn hyphenation(view: &mut DocView) -> Result<(Dialog, HyphState), &'static s
         return Err(if cfg!(target_os = "macos") {
             "Hyphenation is not available for the system's language."
         } else {
-            "The hyphenation patterns could not be found. Quill looks for them in the data folder beside the program."
+            app_text!(
+                "The hyphenation patterns could not be found. ",
+                " looks for them in the data folder beside the program."
+            )
         });
     }
     let mut d = Dialog::new("Hyphenation", 460.0, 84.0);
@@ -347,7 +354,7 @@ pub fn grammar(view: &mut DocView) -> Result<(Dialog, GrammarState), &'static st
     if issues.is_empty() && wrap_at.is_none() {
         return Err("macOS found no grammar issues in the text checked.");
     }
-    let mut d = Dialog::new("Grammar", 470.0, 177.0);
+    let mut d = Dialog::new("Check Grammar", 470.0, 177.0);
     d.modeless = true;
     d.close_box = true;
     d.text_as("progress", "", 14.0, 12.0);
@@ -477,9 +484,10 @@ pub struct ThesState {
 #[cfg(not(target_os = "macos"))]
 pub fn thesaurus(view: &mut DocView) -> Result<(Dialog, ThesState), &'static str> {
     if crate::language::thesaurus().is_none() {
-        return Err(
-            "The thesaurus could not be found. Quill looks for it in the data folder beside the program.",
-        );
+        return Err(app_text!(
+            "The thesaurus could not be found. ",
+            " looks for it in the data folder beside the program."
+        ));
     }
     let range = view.word_at_caret();
     let original = range.map_or(String::new(), |(s, e)| {

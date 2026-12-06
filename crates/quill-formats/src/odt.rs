@@ -1,4 +1,4 @@
-//! OpenDocument Text 1.3 export. No private document payload or external tools.
+//! OpenDocument Text 1.3 export. Native ODF content with metadata for uncited sources.
 
 use crate::export::{Block, blocks_at, escape, points};
 use crate::zip;
@@ -7,7 +7,7 @@ use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, Underline, VAlign,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 const MIME: &str = "application/vnd.oasis.opendocument.text";
@@ -25,29 +25,29 @@ pub fn is_odt(bytes: &[u8]) -> bool {
         })
 }
 
-thread_local! {
-    /// The superscript and subscript sizes of the document being written,
-    /// which ODT holds on each style rather than once.
-    static SCRIPTS: std::cell::Cell<quill_core::ScriptSizes> =
-        std::cell::Cell::new(quill_core::ScriptSizes::default());
-}
-
 /// ODT's text-position: how far up (or down, negative) in percent of the
 /// size, and how big. A superscript or subscript says how big it is drawn;
 /// a shift set by hand keeps the full size.
 fn text_position(c: &CharProps) -> String {
     let by_hand = c.position as f64 * 100. / (c.size.max(1) as f64 * 10.);
-    let s = SCRIPTS.with(|s| s.get());
     match c.script {
         quill_core::Script::None => format!("{by_hand}% 100%"),
-        quill_core::Script::Super => format!("{}% {}%", by_hand + s.raise as f64, s.super_size),
-        quill_core::Script::Sub => format!("{}% {}%", by_hand - s.drop as f64, s.sub_size),
+        quill_core::Script::Super => format!(
+            "{}% {}%",
+            by_hand + quill_core::ScriptSizes::WORD.raise as f64 * 100.0,
+            quill_core::ScriptSizes::WORD.super_size * 100.0
+        ),
+        quill_core::Script::Sub => format!(
+            "{}% {}%",
+            by_hand - quill_core::ScriptSizes::WORD.drop as f64 * 100.0,
+            quill_core::ScriptSizes::WORD.sub_size * 100.0
+        ),
     }
 }
 
 fn text_props(c: &CharProps, base: Option<&CharProps>) -> String {
     let full = format!(
-        r##"<style:text-properties style:font-name="f{}" fo:font-size="{}pt" fo:font-weight="{}" fo:font-style="{}" fo:color="#{:06x}" fo:font-variant="{}" fo:text-transform="{}" fo:letter-spacing="{}pt" text:display="{}" style:text-outline="{}" fo:text-shadow="{}" style:text-position="{}" style:text-underline-style="{}" style:text-underline-type="{}" style:text-underline-mode="{}" style:text-line-through-style="{}"/>"##,
+        r##"<style:text-properties style:font-name="f{}" fo:font-size="{}pt" fo:font-weight="{}" fo:font-style="{}" fo:color="#{:06x}" fo:font-variant="{}" fo:text-transform="{}" fo:letter-spacing="{}pt" text:display="{}" style:text-position="{}" style:text-underline-style="{}" style:text-underline-type="{}" style:text-underline-mode="{}" style:text-line-through-style="{}"/>"##,
         c.font,
         points(c.size as i32 * 10),
         if c.bold { "bold" } else { "normal" },
@@ -57,8 +57,6 @@ fn text_props(c: &CharProps, base: Option<&CharProps>) -> String {
         if c.all_caps { "uppercase" } else { "none" },
         points(c.spacing),
         if c.hidden { "none" } else { "true" },
-        c.outline,
-        if c.shadow { "1pt 1pt #808080" } else { "none" },
         text_position(c),
         match c.underline {
             Underline::None => "none",
@@ -94,7 +92,6 @@ fn text_props(c: &CharProps, base: Option<&CharProps>) -> String {
         }
         let prefix = match name.as_str() {
             "font-name"
-            | "text-outline"
             | "text-position"
             | "text-underline-style"
             | "text-underline-type"
@@ -119,8 +116,6 @@ fn text_props_mask(c: &CharProps, mask: u16) -> String {
             "font-style" => 3,
             "text-underline-style" | "text-underline-type" | "text-underline-mode" => 4,
             "text-line-through-style" => 5,
-            "text-outline" => 6,
-            "text-shadow" => 7,
             "font-variant" => 8,
             "text-transform" => 9,
             "display" => 10,
@@ -134,7 +129,6 @@ fn text_props_mask(c: &CharProps, mask: u16) -> String {
         }
         let prefix = match name.as_str() {
             "font-name"
-            | "text-outline"
             | "text-position"
             | "text-underline-style"
             | "text-underline-type"
@@ -214,6 +208,7 @@ struct Writer<'a> {
     pending_starts: HashMap<u32, Vec<(u8, i32)>>,
     /// What each citation shows, by id.
     citations: HashMap<u32, String>,
+    marked_sources: HashSet<&'a str>,
 }
 
 /// The text:list elements open around the paragraphs being written: the
@@ -320,6 +315,27 @@ impl Writer<'_> {
             } else {
                 para_props(p)
             }
+        );
+        name
+    }
+
+    /// A paragraph style that starts the paragraph in a new column: what
+    /// follows a column break, which ODT keeps as a paragraph property.
+    fn column_style(&mut self, p: &ParaProps) -> String {
+        let name = self.id("p");
+        let style = if (p.style as usize) < self.doc.styles.styles.len() {
+            p.style
+        } else {
+            0
+        };
+        let props = para_props(&ParaProps {
+            page_break_before: false,
+            ..p.clone()
+        })
+        .replace(r#"fo:break-before="auto""#, r#"fo:break-before="column""#);
+        let _ = write!(
+            self.automatic,
+            r#"<style:style style:name="{name}" style:family="paragraph" style:parent-style-name="s{style}">{props} </style:style>"#
         );
         name
     }
@@ -443,6 +459,13 @@ impl Writer<'_> {
                             r#"{a_close}</text:span></text:p><text:p text:style-name="{next}"><text:span text:style-name="{t}">{a_open}"#
                         );
                     }
+                    chars::COLUMN_BREAK => {
+                        let next = self.column_style(&p.pap);
+                        let _ = write!(
+                            out,
+                            r#"{a_close}</text:span></text:p><text:p text:style-name="{next}"><text:span text:style-name="{t}">{a_open}"#
+                        );
+                    }
                     chars::OBJECT => {
                         let id = run.chp.object;
                         if let Some(pic) = self.doc.picture(id) {
@@ -511,8 +534,9 @@ impl Writer<'_> {
                             self.annotation(id, out);
                         }
                     }
-                    chars::CITATION => self.citation(run.chp.object, out),
+                    chars::CITATION => self.citation(run.chp.object, out, in_note),
                     chars::FIELD_PAGE => out.push_str("<text:page-number>1</text:page-number>"),
+                    chars::FIELD_PAGES => out.push_str("<text:page-count>1</text:page-count>"),
                     chars::FIELD_DATE => out.push_str("<text:date>[Date]</text:date>"),
                     chars::FIELD_TIME => out.push_str("<text:time>[Time]</text:time>"),
                     c => out.push_str(&escape(&c.to_string())),
@@ -585,7 +609,7 @@ impl Writer<'_> {
 
     /// A citation: a bibliography mark with its source's fields, showing the
     /// text the citation has. A source nobody can find is only its text.
-    fn citation(&mut self, id: u32, out: &mut String) {
+    fn citation(&mut self, id: u32, out: &mut String, aside: bool) {
         let shown = escape(self.citations.get(&id).map_or("(?)", String::as_str));
         let doc = self.doc;
         let mut marks = Vec::new();
@@ -595,23 +619,25 @@ impl Writer<'_> {
                     continue;
                 };
                 let mut attrs = crate::odt_sources::mark_attributes(s);
-                if k == 0 {
-                    attrs.push_str(&crate::odt_sources::citation_attributes(
-                        e,
-                        doc.props.citation_style,
-                    ));
-                } else {
+                attrs.push_str(&crate::odt_sources::citation_attributes(
+                    e,
+                    doc.props.citation_style,
+                ));
+                if k != 0 {
                     // Another source of the same citation.
                     attrs.push_str(r#" qref:cite-part="1""#);
                 }
-                marks.push((k, attrs));
+                marks.push((k, s.tag.as_str(), attrs));
             }
         }
         if marks.first().is_none_or(|m| m.0 != 0) {
             out.push_str(&shown);
             return;
         }
-        for (k, attrs) in marks {
+        for (k, tag, attrs) in marks {
+            if !aside {
+                self.marked_sources.insert(tag);
+            }
             let text = if k == 0 { shown.as_str() } else { "" };
             let _ = write!(
                 out,
@@ -634,29 +660,13 @@ impl Writer<'_> {
             return self.story(paras, out);
         };
         self.story(&paras[..range.start], out);
-        let entry = doc.styles.find("bibliography");
-        let heading = paras[range.start].pap.style != entry.unwrap_or(u16::MAX);
-        let title = escape(&options.title);
         let _ = write!(
             out,
-            r#"<text:bibliography text:name="Bibliography1" qref:cited-only="{}"><text:bibliography-source>"#,
+            r#"<text:bibliography text:name="Bibliography1" qref:cited-only="{}"><text:bibliography-source/><text:index-body>"#,
             options.cited_only
         );
-        if !options.title.is_empty() {
-            let _ = write!(
-                out,
-                "<text:index-title-template>{title}</text:index-title-template>"
-            );
-        }
-        out.push_str("</text:bibliography-source><text:index-body>");
-        for (k, p) in paras[range.clone()].iter().enumerate() {
-            if heading && k == 0 {
-                out.push_str(r#"<text:index-title text:name="Bibliography1_Head">"#);
-                self.paragraph(p, out, false);
-                out.push_str("</text:index-title>");
-            } else {
-                self.paragraph(p, out, false);
-            }
+        for p in &paras[range.clone()] {
+            self.paragraph(p, out, false);
         }
         out.push_str("</text:index-body></text:bibliography>");
         self.story(&paras[range.end..], out);
@@ -842,16 +852,21 @@ fn list_style(
         }
         let (prefix, suffix, shown) = odf_number_text(&l.text, level);
         let format = match l.format.as_str() {
-            "lowerLetter" => "a",
-            "upperLetter" => "A",
+            "lowerLetter" | "lowerAlphabetic" => "a",
+            "upperLetter" | "upperAlphabetic" => "A",
             "lowerRoman" => "i",
             "upperRoman" => "I",
             "none" => "",
             _ => "1",
         };
+        let letter_sync = match l.format.as_str() {
+            "lowerLetter" | "upperLetter" => r#" style:num-letter-sync="true""#,
+            "lowerAlphabetic" | "upperAlphabetic" => r#" style:num-letter-sync="false""#,
+            _ => "",
+        };
         let _ = write!(
             out,
-            r#"<text:list-level-style-number text:level="{level}" style:num-prefix="{}" style:num-suffix="{}" style:num-format="{format}" text:display-levels="{shown}" text:start-value="{}">{props}{font}</text:list-level-style-number>"#,
+            r#"<text:list-level-style-number text:level="{level}" style:num-prefix="{}" style:num-suffix="{}" style:num-format="{format}"{letter_sync} text:display-levels="{shown}" text:start-value="{}">{props}{font}</text:list-level-style-number>"#,
             escape(&prefix),
             escape(&suffix),
             l.start.max(0)
@@ -902,7 +917,6 @@ fn odf_number_text(text: &str, level: usize) -> (String, String, usize) {
 }
 
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
-    SCRIPTS.with(|s| s.set(doc.props.scripts));
     let mut writer = Writer {
         doc,
         automatic: String::new(),
@@ -915,6 +929,7 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
         list_styles: HashMap::new(),
         last_list: HashMap::new(),
         pending_starts: HashMap::new(),
+        marked_sources: HashSet::new(),
         citations: if doc.citations.is_empty() {
             HashMap::new()
         } else {
@@ -989,8 +1004,9 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     zip.add_stored("mimetype", MIME.as_bytes());
     zip.add("content.xml", content.as_bytes());
     zip.add("styles.xml", styles.as_bytes());
+    let uncited = crate::odt_sources::uncited_metadata(doc, &writer.marked_sources);
     let meta = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-meta {NS}><office:meta><dc:title>{}</dc:title><dc:creator>{}</dc:creator><dc:subject>{}</dc:subject></office:meta></office:document-meta>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-meta {NS}><office:meta><dc:title>{}</dc:title><dc:creator>{}</dc:creator><dc:subject>{}</dc:subject>{uncited}</office:meta></office:document-meta>"#,
         escape(&doc.summary.title),
         escape(&doc.summary.author),
         escape(&doc.summary.subject)
@@ -1018,6 +1034,31 @@ fn annotation_name(id: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// ODF shows several levels only when they are the levels down to this
+    /// one joined by dots. Any other level text keeps this level's number
+    /// with the text around it, the compromise in KNOWN-ISSUES.md.
+    #[test]
+    fn odf_number_text_keeps_what_odf_can_show() {
+        let level_text = super::odf_number_text;
+        assert_eq!(level_text("%1.", 1), (String::new(), ".".into(), 1));
+        assert_eq!(level_text("%1.%2.", 2), (String::new(), ".".into(), 2));
+        assert_eq!(level_text("%1.%2.%3.", 3), (String::new(), ".".into(), 3));
+        assert_eq!(
+            level_text("Chapter %1.", 1),
+            ("Chapter ".into(), ".".into(), 1)
+        );
+        // Not joined by dots, so only this level's number is shown.
+        assert_eq!(level_text("%1-%2.", 2), ("-".into(), ".".into(), 1));
+        // A level text naming another level is not this level's number.
+        assert_eq!(level_text("%2.", 1), (String::new(), ".".into(), 1));
+        // A percent that is not a level mark stays as text.
+        assert_eq!(level_text("100% %1.", 1), ("100% ".into(), ".".into(), 1));
+        assert_eq!(
+            level_text("No marks", 1),
+            ("No marks".into(), String::new(), 1)
+        );
+    }
+
     #[test]
     fn text_without_underline_names_no_underline_type() {
         // LibreOffice underlines text whose type is "single", whatever

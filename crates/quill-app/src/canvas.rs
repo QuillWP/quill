@@ -762,6 +762,15 @@ pub struct PlacedGlyph {
 /// page of a PDF. Coordinates are in points.
 pub trait Surface {
     fn fill(&mut self, r: Rect, color: u32);
+    /// A flat-ended stroke with optional dash and gap lengths in points.
+    fn stroke(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: u32,
+        dash: Option<(f32, f32)>,
+    );
     /// The thinnest line worth drawing, in points.
     fn hair(&self) -> f32;
     /// One device pixel, in points: the finest line the surface can show.
@@ -769,35 +778,6 @@ pub trait Surface {
         self.hair()
     }
     fn glyph(&mut self, fonts: &Fonts, cache: &mut GlyphCache, glyph: PlacedGlyph, color: u32);
-    /// A glyph drawn only for its look, like the offset copies that make
-    /// outline and shadow styles: in a PDF it is a shape, not text, so the
-    /// character is not found or copied twice.
-    fn glyph_art(
-        &mut self,
-        fonts: &Fonts,
-        cache: &mut GlyphCache,
-        PlacedGlyph {
-            face,
-            id,
-            size,
-            x,
-            baseline,
-        }: PlacedGlyph,
-        color: u32,
-    ) {
-        self.glyph(
-            fonts,
-            cache,
-            PlacedGlyph {
-                face,
-                id,
-                size,
-                x,
-                baseline,
-            },
-            color,
-        );
-    }
     /// The original characters represented by the following drawn glyph.
     fn begin_actual_text(&mut self, _text: &str) {}
     fn end_actual_text(&mut self) {}
@@ -851,6 +831,70 @@ impl Surface for Canvas<'_> {
 
     fn fill(&mut self, r: Rect, color: u32) {
         Canvas::fill(self, r, color)
+    }
+
+    fn stroke(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: u32,
+        dash: Option<(f32, f32)>,
+    ) {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = dx.hypot(dy);
+        if length <= 0.0 {
+            return;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let half = width / 2.0;
+        // Trim offscreen portions before rasterizing, keeping the dot phase.
+        let mut start: f32 = 0.0;
+        let mut end = length;
+        for (origin, unit, lo, hi) in [
+            (from.0, ux, self.clip.x0, self.clip.x1),
+            (from.1, uy, self.clip.y0, self.clip.y1),
+        ] {
+            let low = lo as f32 / self.scale - half;
+            let high = hi as f32 / self.scale + half;
+            if unit == 0.0 {
+                if origin < low || origin > high {
+                    return;
+                }
+                continue;
+            }
+            let (a, b) = ((low - origin) / unit, (high - origin) / unit);
+            start = start.max(a.min(b));
+            end = end.min(a.max(b));
+        }
+        if end <= start {
+            return;
+        }
+        let mut segment = |a: f32, b: f32| {
+            let (x0, y0) = (from.0 + ux * a, from.1 + uy * a);
+            let (x1, y1) = (from.0 + ux * b, from.1 + uy * b);
+            let (nx, ny) = (-uy * half, ux * half);
+            self.polygon(
+                &[
+                    (x0 + nx, y0 + ny),
+                    (x1 + nx, y1 + ny),
+                    (x1 - nx, y1 - ny),
+                    (x0 - nx, y0 - ny),
+                ],
+                color,
+            );
+        };
+        if let Some((mark, gap)) = dash {
+            let period = mark + gap;
+            for dot in ((start / period).floor() as i32)..((end / period).ceil() as i32) {
+                let a = period * dot as f32;
+                if a + mark > start {
+                    segment(a.max(start), (a + mark).min(end));
+                }
+            }
+        } else {
+            segment(start, end);
+        }
     }
 
     fn hair(&self) -> f32 {

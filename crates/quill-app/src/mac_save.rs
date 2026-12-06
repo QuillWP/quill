@@ -1,6 +1,7 @@
 //! Native Save As with an explicit format selector. rfd's macOS backend
 //! combines extension filters instead of presenting a format popup.
 
+use crate::build_info::APP_NAME;
 use objc2::declare::ClassBuilder;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -446,7 +447,7 @@ pub fn copy_related(document: &Path, related: &Path) -> Result<(), String> {
     *RELATED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     result.into_inner().unwrap_or_else(|| {
         Err(format!(
-            "The system would not let Quill write \u{201c}{}\u{201d}.",
+            "The system would not let {APP_NAME} write \u{201c}{}\u{201d}.",
             related.display()
         ))
     })

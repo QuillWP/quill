@@ -7,6 +7,7 @@
 //! working out the edits a Sed script makes. The dialogs are in
 //! `advanced_dialog.rs` and the document changes in `docview/tools.rs`.
 
+use crate::build_info::APP_NAME;
 use regex::{Regex, RegexBuilder};
 
 /// Longest pattern or script Quill will compile.
@@ -557,13 +558,13 @@ impl Sed {
                     new_paras += out.matches('\n').count();
                     if added.saturating_sub(removed) > room.characters {
                         return Err(format!(
-                            "it would have more than {} characters, Quill's limit",
+                            "it would have more than {} characters, {APP_NAME}'s limit",
                             room.limit_characters
                         ));
                     }
                     if new_paras > room.paragraphs {
                         return Err(format!(
-                            "it would have more than {} paragraphs, Quill's limit",
+                            "it would have more than {} paragraphs, {APP_NAME}'s limit",
                             room.limit_paragraphs
                         ));
                     }

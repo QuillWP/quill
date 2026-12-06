@@ -1338,22 +1338,20 @@ impl Reader {
             return None;
         } else {
             let name = percent_decode(src.strip_prefix("file://").unwrap_or(src));
-            let path = match &self.base {
-                Some(base) => base.join(name),
-                None => PathBuf::from(name),
+            let Some(base) = &self.base else {
+                self.report.note(notes::MARKDOWN_OUTSIDE_PICTURES);
+                return None;
             };
-            // Decide where the name really points: ".." and symlinks are
-            // resolved first, so what is checked is the file that would be
-            // read. A file that is not there is simply missing.
+            let Some(path) = crate::local_document_reference(Some(base), Path::new(&name)) else {
+                self.report.note(notes::MARKDOWN_LINKED_PICTURES);
+                return None;
+            };
+            // Resolve the path before checking whether it is inside the folder.
             let Ok(real) = path.canonicalize() else {
                 self.report.note(notes::MARKDOWN_PICTURES);
                 return None;
             };
-            let inside = self
-                .base
-                .as_ref()
-                .and_then(|b| b.canonicalize().ok())
-                .is_some_and(|b| real.starts_with(b));
+            let inside = base.canonicalize().is_ok_and(|base| real.starts_with(base));
             if !inside && !self.trust_outside {
                 self.report.note(notes::MARKDOWN_OUTSIDE_PICTURES);
                 let listed = &mut self.report.outside_pictures;
@@ -1698,6 +1696,7 @@ impl Reader {
             let mut end = Paragraph::new(pap, normal);
             end.mark = Mark::RowEnd;
             end.row = Some(Box::new(RowProps {
+                repeat_header: false,
                 cells: vec![
                     CellProps {
                         width,

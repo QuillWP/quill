@@ -47,7 +47,24 @@ impl Reader<'_, '_> {
                 "sdt" => {
                     self.note_control(child);
                     if let Some(c) = child.child("sdtContent") {
+                        let start = out.len();
                         self.read_block(c, out, in_table);
+                        if self.citing
+                            && self.part == Part::Main
+                            && !in_table
+                            && child
+                                .child("sdtPr")
+                                .is_some_and(|pr| pr.child("bibliography").is_some())
+                        {
+                            let entries = &mut out[start..];
+                            let end = entries
+                                .iter()
+                                .rposition(|p| !p.is_empty())
+                                .map_or(0, |last| last + 1);
+                            for p in &mut entries[..end] {
+                                p.bibliography_entry = !p.pap.in_table && p.mark == Mark::Paragraph;
+                            }
+                        }
                     }
                 }
                 "customXml" | "ins" | "moveTo" => self.read_block(child, out, in_table),
@@ -61,6 +78,9 @@ impl Reader<'_, '_> {
 
     fn read_paragraph(&mut self, e: &Element, in_table: bool) -> Paragraph {
         let ppr = e.child("pPr");
+        if in_table && ppr.and_then(|p| p.child("cnfStyle")).is_some() {
+            self.report.note(notes::TABLE_CONDITIONS);
+        }
         let style_id = ppr
             .and_then(|p| p.child("pStyle"))
             .and_then(|s| s.attr("val"))
@@ -100,20 +120,26 @@ impl Reader<'_, '_> {
             .and_then(|l| l.int("val"))
             .map(|l| l.clamp(0, 8) as usize);
         let list = match (own_id, self.style_nums.get(&style_id)) {
-            (Some(id), _) => Some((id.to_string(), own_level)),
-            (None, Some((id, level))) => Some((id.clone(), own_level.or(*level))),
+            (Some(id), _) => Some((id.to_string(), own_level, (false, false))),
+            (None, Some(numbering)) => Some((
+                numbering.num_id.clone(),
+                own_level.or(numbering.level),
+                numbering.indents,
+            )),
             (None, None) => None,
         };
-        if let Some((id, level)) = list {
-            // Word takes each indent the paragraph does not set itself
-            // from the level: a paragraph that sets only its left indent
-            // still hangs its number as the level does.
-            let ind = ppr.and_then(|p| p.child("ind"));
-            let own = (
-                ind.is_some_and(|i| i.attr("left").or(i.attr("start")).is_some()),
-                ind.is_some_and(|i| i.attr("hanging").or(i.attr("firstLine")).is_some()),
+        if let Some((id, level, from_style)) = list {
+            // Direct numbering takes its indents from the level unless the
+            // paragraph overrides them. Style numbering also keeps the
+            // indents the style explicitly gives.
+            let (left, first) = super::indent_fields(ppr.and_then(|p| p.child("ind")));
+            self.put_in_list(
+                &id,
+                level,
+                style,
+                &mut pap,
+                (left || from_style.0, first || from_style.1),
             );
-            self.put_in_list(&id, level, style, &mut pap, own);
         }
         pap.style = style;
         pap.in_table = in_table;
@@ -125,8 +151,13 @@ impl Reader<'_, '_> {
         let mut p = Paragraph::new(pap, mark_chp);
         if let Some(sect) = ppr.and_then(|x| x.child("sectPr")) {
             self.page_sizes.push(page_setup(sect));
+            self.section_margin_fields.push(
+                ["left", "right", "top", "bottom", "gutter"]
+                    .map(|key| sect.child("pgMar").and_then(|m| m.int(key))),
+            );
+
             p.mark = Mark::SectionBreak;
-            p.section = Some(Box::new(section_settings(sect)));
+            p.section = Some(Box::new(section_settings(sect, &mut self.report)));
             self.section_refs.push(header_refs(sect));
         }
         let mut field = FieldState::default();
@@ -207,6 +238,10 @@ impl Reader<'_, '_> {
                 },
                 "hyperlink" => {
                     let target = child.attr("id").and_then(|id| self.links.get(id));
+                    if target.is_some() && child.attr("docLocation").is_some_and(|s| !s.is_empty())
+                    {
+                        self.report.note(notes::LINK_LOCATIONS);
+                    }
                     let link = target.map(|url| {
                         let mut url = url.clone();
                         if let Some(anchor) = child.attr("anchor") {
@@ -230,10 +265,10 @@ impl Reader<'_, '_> {
                 // A break written straight into the paragraph, outside a
                 // run. Word shows it, so it is kept, not run together.
                 "br" | "cr" => {
-                    let c = if child.attr("type") == Some("page") {
-                        chars::PAGE_BREAK
-                    } else {
-                        chars::LINE_BREAK
+                    let c = match child.attr("type") {
+                        Some("page") => chars::PAGE_BREAK,
+                        Some("column") => chars::COLUMN_BREAK,
+                        _ => chars::LINE_BREAK,
                     };
                     let at = p.len();
                     p.insert(at, &c.to_string(), base);
@@ -377,21 +412,22 @@ impl Reader<'_, '_> {
                     self.note_reference(x, p, chp, text);
                 }
                 "tab" | "ptab" => text.push(chars::TAB),
-                "br" => text.push(if x.attr("type") == Some("page") {
-                    chars::PAGE_BREAK
-                } else {
-                    chars::LINE_BREAK
+                "br" => text.push(match x.attr("type") {
+                    Some("page") => chars::PAGE_BREAK,
+                    Some("column") => chars::COLUMN_BREAK,
+                    _ => chars::LINE_BREAK,
                 }),
                 "cr" => text.push(chars::LINE_BREAK),
                 // Word's modern shape, with an old VML copy beside it.
                 "AlternateContent"
-                    if self.can_float()
+                    if (self.can_float() || self.can_place_overlay())
                         && let Some(d) = x
                             .elements()
                             .find(|c| c.name == "Choice" || c.name == "Fallback")
                             .and_then(|c| c.child("drawing"))
                         && let Some(anchor) = d.child("anchor")
                         && self.float_drawing(d, anchor, chp) => {}
+                "pict" if self.can_place_overlay() && self.float_header_box(x, chp) => {}
                 "pict" | "object" => self.vml_in_run(x, p, chp, text),
                 "AlternateContent" => {
                     if self.read_text_boxes(x) {
@@ -401,7 +437,7 @@ impl Reader<'_, '_> {
                     }
                 }
                 "drawing"
-                    if self.can_float()
+                    if (self.can_float() || self.can_place_overlay())
                         && let Some(anchor) = x.child("anchor")
                         && self.float_drawing(x, anchor, chp) => {}
                 "drawing" => self.drawing_in_run(x, p, chp, text),

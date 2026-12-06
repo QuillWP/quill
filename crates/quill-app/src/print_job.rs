@@ -1,5 +1,8 @@
 //! Saving generated PDFs, and handing them to `lp` for Linux printing.
 
+use crate::build_info::APP_NAME;
+#[cfg(not(target_os = "macos"))]
+use crate::build_info::app_text;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,7 +15,7 @@ pub fn finish(target: Target, bytes: &[u8]) -> Result<(), String> {
     match target {
         Target::Save(path) => quill_formats::write_atomic(&path, bytes).map_err(|e| {
             format!(
-                "Quill could not save \u{201c}{}\u{201d}.\n\n{e}",
+                "{APP_NAME} could not save \u{201c}{}\u{201d}.\n\n{e}",
                 file_name(&path)
             )
         }),
@@ -41,7 +44,7 @@ pub fn preview_pdf(bytes: &[u8]) -> Result<(), String> {
     };
     builder
         .create(&directory)
-        .map_err(|e| format!("Quill could not prepare system preview.\n\n{e}"))?;
+        .map_err(|e| format!("{APP_NAME} could not prepare system preview.\n\n{e}"))?;
     let path = directory.join("Preview.pdf");
     let result = quill_formats::write_atomic(&path, bytes).and_then(|_| {
         #[cfg(windows)]
@@ -53,11 +56,12 @@ pub fn preview_pdf(bytes: &[u8]) -> Result<(), String> {
         let status = std::process::Command::new("xdg-open").arg(&path).status();
         match status {
             Ok(s) if s.success() => Ok(()),
-            Ok(_) => Err(
-                "Quill could not open a PDF viewer. Set a default PDF application and try again."
-                    .into(),
-            ),
-            Err(e) => Err(format!("Quill could not open system preview.\n\n{e}")),
+            Ok(_) => Err(app_text!(
+                "",
+                " could not open a PDF viewer. Set a default PDF application and try again."
+            )
+            .into()),
+            Err(e) => Err(format!("{APP_NAME} could not open system preview.\n\n{e}")),
         }
     });
     if result.is_err() {
@@ -114,7 +118,8 @@ fn write_and_submit(
     submit: impl FnOnce(&Path, u32) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::io::Write;
-    let prepare = |e: std::io::Error| format!("Quill could not prepare the print file.\n\n{e}");
+    let prepare =
+        |e: std::io::Error| format!("{APP_NAME} could not prepare the print file.\n\n{e}");
     let directory = private_directory().map_err(prepare)?;
     let path = directory.join("Print.pdf");
     let written = create_private_file(&path).and_then(|mut f| f.write_all(bytes));
@@ -122,7 +127,7 @@ fn write_and_submit(
         let _ = std::fs::remove_dir_all(&directory);
         return Err(prepare(e));
     }
-    let result = submit(&path, copies).map_err(|e| format!("Quill could not print.\n\n{e}"));
+    let result = submit(&path, copies).map_err(|e| format!("{APP_NAME} could not print.\n\n{e}"));
     if result.is_ok()
         && let Err(e) = std::fs::remove_dir_all(&directory)
     {

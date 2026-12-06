@@ -216,6 +216,11 @@ pub fn describe(doc: &Document) -> BTreeMap<String, String> {
         );
     }
     for (id, m) in &doc.note_marks {
+        // As with annotations below, a deleted or undone note keeps its mark
+        // so that Redo can bring it back; it is not saved content.
+        if !notes.contains(id) {
+            continue;
+        }
         out.insert(format!("mark of {}", note(*id)), m.clone());
     }
     for (id, info) in &doc.annotation_info {

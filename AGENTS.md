@@ -44,6 +44,12 @@ without asking. macOS is the primary target; Windows and Linux come second.
 - `vendor/winit` is a patched copy. Read `vendor/README.md` before touching
   it or upgrading winit.
 - Match the code around you. Comments say what the code does and why, plainly.
+- Use `quill_core::APP_NAME` for the running app's name in user-facing
+  text, including menus, window titles, dialogs, warnings, and command-line
+  output. The shared name is Quill Debug in debug builds and Quill in
+  release builds. Use `quill_core::app_text!` when the text must be a
+  compile-time string. Keep document format names, filenames, URLs, and
+  identifiers stable.
 - The release app stays under 10 MB (decimal MB, the whole `Quill.app`). Check
   the size of any change that adds a dependency or data file.
 - Every format shares the size limits in `quill_core::limits`. What Quill
@@ -57,5 +63,23 @@ without asking. macOS is the primary target; Windows and Linux come second.
   Without that testing nobody can tell whether a change helps. The mirror
   holds a copy of the text only while VoiceOver is running, so it adds no
   cost per edit for anyone else; keep it that way.
+- Dialogs use the operating system's own controls. On macOS that means
+  AppKit controls (buttons, checkboxes, radio buttons, popups, fields, color
+  wells, tables) in a real window, through `mac_dialog.rs` and the shared
+  `dialog.rs` model. Do not add `Dialog::custom`, a non-button `swatch` or a
+  `slider` to a dialog that opens on the Mac: `mac_dialog::supported` returns
+  false for them and the whole dialog falls back to Quill's canvas, which
+  looks out of place. Replace a clickable preview with checkboxes, a popup or
+  a table row, and use the system Colors panel or a color button for colors.
+  The canvas controls exist only for Windows and Linux fallbacks. New or
+  changed dialogs need a test that `mac_dialog::supported` is true for them.
+- A dialog's title bar is the name of the menu command that opens it,
+  without the "...". Format > Borders and Shading... opens "Borders and
+  Shading", Check Grammar... opens "Check Grammar". Change the menu label,
+  `Cmd::name` and the dialog title together, and keep the menu's own
+  wording when the command's differs. A dialog opened from a button inside
+  another dialog is titled for that action. When a menu command has two forms
+  (Hyperlink... and Edit Hyperlink...), each dialog title follows the form
+  its menu item showed.
 - Test with copies of documents, and run test copies of Quill with their own
   `HOME` so they do not touch anyone's settings or recovery files.

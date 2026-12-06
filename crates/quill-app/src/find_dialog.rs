@@ -1,6 +1,5 @@
-//! Edit > Find (⌘F), Replace (⌘H) and Go To (⌘G). Find and Replace are
-//! modeless windows, as in the original; what they last looked for is kept
-//! for Find Again (⌘⌥A) and the next time they open.
+//! Find and Replace are modeless windows, as in the original. They remember
+//! the last search for Find Again, Find Previous, and the next time they open.
 
 use crate::dialog::{Dialog, Kind, units};
 use crate::docview::{Clipboard, DocView};
@@ -396,8 +395,6 @@ pub fn character_spec(
     for (id, v) in [
         ("bold", spec.bold),
         ("italic", spec.italic),
-        ("outline", spec.outline),
-        ("shadow", spec.shadow),
         ("strike", spec.strike),
         ("smallcaps", spec.small_caps),
         ("allcaps", spec.all_caps),
@@ -460,8 +457,6 @@ pub fn read_character_spec(d: &Dialog, view: &mut DocView) -> Option<CharSpec> {
     s.color = spec_color(d);
     s.bold = d.check3_state("bold");
     s.italic = d.check3_state("italic");
-    s.outline = d.check3_state("outline");
-    s.shadow = d.check3_state("shadow");
     s.strike = d.check3_state("strike");
     s.small_caps = d.check3_state("smallcaps");
     s.all_caps = d.check3_state("allcaps");

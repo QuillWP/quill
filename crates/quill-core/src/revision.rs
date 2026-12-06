@@ -8,6 +8,7 @@
 //! layout cache need nothing new. Entries from successful reads stay for
 //! the process lifetime, so the table has a budget (see `MAX_REVISIONS`).
 
+use crate::APP_NAME;
 use crate::props::CharProps;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -191,7 +192,7 @@ impl std::fmt::Display for RevisionLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "The file has more tracked changes than Quill can keep ({}). Accept or reject some of them where it was made, then open it again.",
+            "The file has more tracked changes than {APP_NAME} can keep ({}). Accept or reject some of them where it was made, then open it again.",
             MAX_REVISIONS - TYPING_RESERVE
         )
     }

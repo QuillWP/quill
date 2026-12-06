@@ -154,6 +154,17 @@ impl Palette {
 /// by name. The All tab has only the paragraph fixed rows, and the two kinds
 /// of style share one list after them, so they are sorted together.
 pub fn entries(doc: &Document, tab: Tab, show_all: bool) -> Vec<Entry> {
+    entries_keeping(doc, tab, show_all, None)
+}
+
+/// `entries`, with paragraph style `keep` listed even when the document's
+/// list would leave it out (the style the caret is in).
+pub fn entries_keeping(
+    doc: &Document,
+    tab: Tab,
+    show_all: bool,
+    keep: Option<StyleId>,
+) -> Vec<Entry> {
     let mut rows = Vec::new();
     let mut named: Vec<(String, Entry)> = Vec::new();
     if tab != Tab::Character {
@@ -161,7 +172,7 @@ pub fn entries(doc: &Document, tab: Tab, show_all: bool) -> Vec<Entry> {
         rows.push(Entry::ClearParagraph);
         rows.push(Entry::Paragraph(0));
         named.extend(
-            visible_paragraph_styles(doc, show_all)
+            visible_paragraph_styles(doc, show_all, keep)
                 .into_iter()
                 .map(|id| {
                     let e = Entry::Paragraph(id);
@@ -186,11 +197,11 @@ pub fn entries(doc: &Document, tab: Tab, show_all: bool) -> Vec<Entry> {
     rows
 }
 
-fn visible_paragraph_styles(doc: &Document, show_all: bool) -> Vec<StyleId> {
+fn visible_paragraph_styles(doc: &Document, show_all: bool, keep: Option<StyleId>) -> Vec<StyleId> {
     if show_all {
         (1..doc.styles.styles.len() as StyleId).collect()
     } else {
-        crate::document_styles::paragraph_styles(doc, None)
+        crate::document_styles::paragraph_styles(doc, keep)
             .into_iter()
             .filter(|&id| id != 0)
             .collect()

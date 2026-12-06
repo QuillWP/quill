@@ -18,8 +18,6 @@ macro_rules! fields {
         $apply!(italic, 3);
         $apply!(underline, 4);
         $apply!(strike, 5);
-        $apply!(outline, 6);
-        $apply!(shadow, 7);
         $apply!(small_caps, 8);
         $apply!(all_caps, 9);
         $apply!(hidden, 10);
@@ -31,7 +29,9 @@ macro_rules! fields {
 }
 
 impl CharacterFormat {
-    pub const ALL: u16 = (1 << 15) - 1;
+    /// Every field's bit. Bits 6 and 7 were Outline and Shadow, which are
+    /// gone; they stay unused so the other bits keep their numbers.
+    pub const ALL: u16 = ((1 << 15) - 1) & !(0b11 << 6);
 
     pub fn difference(a: CharProps, b: CharProps) -> u16 {
         let mut mask = 0;
@@ -70,9 +70,7 @@ impl CharacterFormat {
     pub fn from_selection(mut props: CharProps, paragraph: CharProps) -> Self {
         let mask = Self::difference(props, paragraph);
         macro_rules! toggle { ($($field:ident),*) => { $(props.$field ^= paragraph.$field;)* }; }
-        toggle!(
-            bold, italic, strike, outline, shadow, small_caps, all_caps, hidden
-        );
+        toggle!(bold, italic, strike, small_caps, all_caps, hidden);
         Self::new(props, mask)
     }
 
@@ -82,7 +80,7 @@ impl CharacterFormat {
         let mut out = paragraph;
         Self::copy_fields(&mut out, self.props, self.mask);
         macro_rules! toggle { ($($field:ident, $bit:expr);*) => { $(if self.mask & (1 << $bit) != 0 { out.$field ^= paragraph.$field; })* }; }
-        toggle!(bold, 2; italic, 3; strike, 5; outline, 6; shadow, 7; small_caps, 8; all_caps, 9; hidden, 10);
+        toggle!(bold, 2; italic, 3; strike, 5; small_caps, 8; all_caps, 9; hidden, 10);
         out
     }
 }

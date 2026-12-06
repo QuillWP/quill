@@ -2,6 +2,7 @@
 //! AppKit presents titled application-modal panels on the main thread.
 
 use crate::app::UserEvent;
+use crate::build_info::{APP_NAME, app_text};
 use objc2::declare::ClassBuilder;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -163,7 +164,7 @@ fn paper_twips(size: NSSize) -> Result<(i32, i32), String> {
         if points.is_finite() && (720.0..=288_000.0).contains(&twips) {
             Ok(twips as i32)
         } else {
-            Err("The selected paper size is outside Quill's supported range.".to_string())
+            Err(app_text!("The selected paper size is outside ", "'s supported range.").to_string())
         }
     };
     Ok((convert(size.width)?, convert(size.height)?))
@@ -418,7 +419,7 @@ pub fn page_setup(
             setFrame: NSRect::new(NSPoint::new(12., 8.), NSSize::new(140., 28.))];
         let _: () = msg_send![&*view, addSubview: button];
         let _: () = msg_send![&*accessory, setView: &*view];
-        let title = NSString::from_str("Quill");
+        let title = NSString::from_str(APP_NAME);
         let _: () = msg_send![&*accessory, setTitle: &*title];
         let _: () = msg_send![&*panel, addAccessoryController: &*accessory];
         let context = Box::new(Completion {

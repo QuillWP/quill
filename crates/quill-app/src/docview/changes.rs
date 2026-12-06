@@ -181,8 +181,6 @@ fn format_differences(old: &CharProps, new: &CharProps, doc: &quill_core::Docume
         "Underline",
     );
     flag(new.strike, old.strike, "Strikethrough");
-    flag(new.outline, old.outline, "Outline");
-    flag(new.shadow, old.shadow, "Shadow");
     flag(new.small_caps, old.small_caps, "Small Caps");
     flag(new.all_caps, old.all_caps, "All Caps");
     flag(new.hidden, old.hidden, "Hidden");

@@ -8,6 +8,14 @@ pub fn format_number(n: i32, fmt: &str, custom: Option<&str>) -> String {
     match fmt {
         "lowerLetter" => letters(n, false),
         "upperLetter" => letters(n, true),
+        "lowerAlphabetic" | "upperAlphabetic" if n > 0 => {
+            let label = crate::tools::alphabetic_number(n as u32);
+            if fmt == "upperAlphabetic" {
+                label.to_ascii_uppercase()
+            } else {
+                label
+            }
+        }
         "lowerRoman" => roman(n).to_lowercase(),
         "upperRoman" => roman(n),
         // 01, 02 ... 09, then 10 on as usual.
@@ -404,6 +412,86 @@ mod tests {
         assert_eq!(f(15, "ganada"), "가");
         assert_eq!(f(3, "decimalEnclosedCircle"), "③");
         assert_eq!(f(12, "decimalFullWidth"), "１２");
+    }
+
+    /// Every format at the ends of the range a list's counter can reach. A
+    /// file may start a list anywhere in i32, so no format may panic,
+    /// overflow or grow without bound on what it finds there.
+    #[test]
+    fn every_format_survives_the_extremes() {
+        let formats = [
+            "lowerLetter",
+            "upperLetter",
+            "lowerAlphabetic",
+            "upperAlphabetic",
+            "lowerRoman",
+            "upperRoman",
+            "decimal",
+            "decimalZero",
+            "ordinal",
+            "cardinalText",
+            "ordinalText",
+            "custom",
+            "decimalFullWidth",
+            "decimalFullWidth2",
+            "decimalEnclosedCircle",
+            "decimalEnclosedCircleChinese",
+            "decimalEnclosedFullstop",
+            "decimalEnclosedParen",
+            "ideographTraditional",
+            "ideographZodiac",
+            "ideographDigital",
+            "koreanDigital",
+            "koreanDigital2",
+            "japaneseCounting",
+            "koreanCounting",
+            "chineseCounting",
+            "chineseCountingThousand",
+            "taiwaneseCounting",
+            "taiwaneseCountingThousand",
+            "ideographLegalTraditional",
+            "chineseLegalSimplified",
+            "japaneseLegal",
+            "aiueo",
+            "aiueoFullWidth",
+            "iroha",
+            "irohaFullWidth",
+            "ganada",
+            "chosung",
+            "russianLower",
+            "russianUpper",
+            "arabicAlpha",
+            "thaiLetters",
+            "hebrew1",
+            "chicago",
+            "somethingNew",
+        ];
+        let custom = Some("001, 002, 003, ...");
+        for fmt in formats {
+            for n in [
+                i32::MIN,
+                -1,
+                0,
+                1,
+                9,
+                10,
+                26,
+                27,
+                3999,
+                4000,
+                9999,
+                10_000,
+                i32::MAX,
+            ] {
+                let text = format_number(n, fmt, custom);
+                assert!(!text.is_empty(), "{fmt} {n}");
+                assert!(
+                    text.chars().count() <= 40,
+                    "{fmt} {n} grew to {} characters: {text}",
+                    text.chars().count()
+                );
+            }
+        }
     }
 
     #[test]

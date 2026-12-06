@@ -3,6 +3,8 @@
 // window. Debug builds keep the console for their diagnostic output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use crate::build_info::{APP_NAME, app_text};
+
 mod advanced;
 mod advanced_dialog;
 mod alerts;
@@ -30,6 +32,7 @@ mod folder_access;
 mod font_names;
 mod frame_dialog;
 mod icon;
+mod icon_path;
 mod image;
 mod lang_dialogs;
 mod language;
@@ -44,6 +47,9 @@ mod local_dictionary;
 mod mac_alert;
 #[cfg(target_os = "macos")]
 mod mac_text_mirror;
+mod ribbon;
+mod ribbon_icons;
+mod ribbon_tabs;
 mod source_dialogs;
 // Its only callers are left out of tests, which keep Quill's own editor.
 #[cfg(all(target_os = "macos", not(test)))]
@@ -134,7 +140,7 @@ fn main() {
     match check_options(&args[1..]) {
         Options::Run => {}
         Options::Version => {
-            println!("Quill {}", env!("CARGO_PKG_VERSION"));
+            println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Options::Help => {
@@ -225,23 +231,23 @@ fn main() {
     }
 }
 
-const USAGE: &str = "\
+const USAGE: &str = app_text!("\
 usage: quill [FILE...] [--with-events[=all]] [--events-file=PATH]
        quill --snapshot out.png [--size WxH] [--scale N] [--open FILE] [--script STEPS] [--settings FILE]
 
   -h, --help         show this message
   --version          show the version
-  --with-events      log every step to a file as it happens, to find where Quill
+  --with-events      log every step to a file as it happens, to find where ", "
                      hangs or misbehaves when it raises no panic. Each line is
                      flushed at once, so after a freeze the end of the file is the
                      last thing done, and a watchdog adds a \"STUCK\" line naming
                      the last step. The file is quill-events.log in the folder
-                     Quill was started from, started afresh each run, and lines
+                     ", " was started from, started afresh each run, and lines
                      are echoed to the console. Off unless asked for.
   --with-events=all  the same with mouse moves, redraws and every wake of the
                      event loop too: very detailed.
   --events-file=PATH write the log there instead (QUILL_EVENTS_FILE does too).
-";
+");
 
 /// What the command line asks for, before anything starts up.
 #[derive(Debug, PartialEq)]

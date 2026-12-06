@@ -86,8 +86,6 @@ pub(super) fn character_mask(e: &Element) -> u16 {
             "i" => 1 << 3,
             "u" => 1 << 4,
             "strike" | "dstrike" => 1 << 5,
-            "outline" => 1 << 6,
-            "shadow" => 1 << 7,
             "smallCaps" => 1 << 8,
             "caps" => 1 << 9,
             "vanish" => 1 << 10,
@@ -264,8 +262,6 @@ impl Reader<'_, '_> {
                 all_caps: false,
                 small_caps: false,
                 strike: false,
-                outline: false,
-                shadow: false,
                 hidden: false,
                 ..under
             };
@@ -277,8 +273,6 @@ impl Reader<'_, '_> {
             styled.all_caps ^= under.all_caps;
             styled.small_caps ^= under.small_caps;
             styled.strike ^= under.strike;
-            styled.outline ^= under.outline;
-            styled.shadow ^= under.shadow;
             styled.hidden ^= under.hidden;
             *c = styled;
             c.character_style = self.character_ids.get(st).copied().unwrap_or(0);
@@ -300,8 +294,6 @@ impl Reader<'_, '_> {
                 "caps" => c.all_caps = p.on(),
                 "smallCaps" => c.small_caps = p.on(),
                 "strike" | "dstrike" => c.strike = p.on(),
-                "outline" => c.outline = p.on(),
-                "shadow" => c.shadow = p.on(),
                 "vanish" => c.hidden = p.on(),
                 "color" => {
                     if let Some(v) = p.attr("val") {
@@ -367,6 +359,7 @@ impl Reader<'_, '_> {
                         p.first = -v;
                     }
                 }
+                "contextualSpacing" => p.contextual_spacing = x.on(),
                 "spacing" => {
                     if let Some(v) = x.int("before") {
                         p.before = v;

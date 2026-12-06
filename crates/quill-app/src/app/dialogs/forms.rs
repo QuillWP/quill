@@ -4,6 +4,7 @@
 //! buttons and passes the rest to `form_outcome`.
 
 use crate::app::WinState;
+use crate::build_info::app_text;
 use crate::dialog::Outcome;
 use crate::docview::{Clipboard, DialogId, Effect};
 use crate::format_dialogs;
@@ -32,7 +33,7 @@ impl WinState {
                     if let Some((d, st)) = next {
                         self.dialogs.push((Which::ReplaceFonts(st), d));
                     }
-                    self.refresh_style_list(saved);
+                    self.refresh_style_list(saved.map(crate::styles_palette::Entry::Paragraph));
                 } else if let Which::TableCells(refusal) = which
                     && let Some(m) = refusal.take()
                 {
@@ -40,8 +41,11 @@ impl WinState {
                 } else if matches!(which, Which::Document) {
                     // Say why OK did nothing, as the original does.
                     self.alert(
-                        "Quill can't use these settings. Check that each measurement is a \
-                         number, and that the margins leave at least half an inch for text.",
+                        app_text!(
+                            "",
+                            " can't use these settings. Check that each measurement is a \
+                         number, and that the margins leave at least half an inch for text."
+                        ),
                         format_dialogs::Alert::Info,
                     );
                 }
@@ -62,8 +66,11 @@ impl WinState {
             }
             Outcome::Cancel => {
                 crate::palette::drop_edits();
+                if let Which::Style(st) = which {
+                    crate::style_dialog::discard_preview(st, &mut self.view);
+                }
                 self.dialogs.pop();
-                // The editor's Apply may have saved a style before Cancel.
+                // Apply's changes to the document were taken back; the list still refreshes.
                 self.refresh_style_list(None);
             }
             Outcome::Changed(id) => format_dialogs::changed(which, d, &self.view, id),
@@ -108,7 +115,7 @@ impl WinState {
         self.dialogs.push(next);
     }
 
-    /// Format > Border, for paragraphs or table cells, with color boxes
+    /// Format > Borders and Shading, for paragraphs or table cells, with color boxes
     /// for its lines and shading.
     pub(super) fn border_outcome(&mut self, o: &Outcome) {
         if self.color_popout_outcome(o) {
@@ -343,9 +350,10 @@ impl WinState {
                         draft.words_to_system = false;
                     }
                     Ok(None) => {}
-                    Err(error) => {
-                        crate::app::alert("Quill could not select the custom dictionary.", &error)
-                    }
+                    Err(error) => crate::app::alert(
+                        app_text!("", " could not select the custom dictionary."),
+                        &error,
+                    ),
                 }
                 let origin = d.origin;
                 *d = crate::prefs_dialog::preferences_with(*panel, families, draft);

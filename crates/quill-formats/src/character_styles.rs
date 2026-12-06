@@ -13,15 +13,13 @@ pub fn encode(format: CharacterFormat) -> String {
         quill_core::Underline::Dotted => 4,
     };
     format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{}",
         format.mask,
         c.size,
         u8::from(c.bold),
         u8::from(c.italic),
         underline,
         u8::from(c.strike),
-        u8::from(c.outline),
-        u8::from(c.shadow),
         u8::from(c.small_caps),
         u8::from(c.all_caps),
         u8::from(c.hidden),
@@ -45,9 +43,9 @@ pub fn decode(text: &str, font: u16) -> Option<CharacterFormat> {
         .map(str::parse)
         .collect::<Result<_, _>>()
         .ok()?;
-    // A 15th value, superscript or subscript, is newer.
-    if !(14..=15).contains(&values.len())
-        || [2, 3, 5, 6, 7, 8, 9, 10]
+    // A 13th value, superscript or subscript, is newer.
+    if !(12..=13).contains(&values.len())
+        || [2, 3, 5, 6, 7, 8]
             .iter()
             .any(|&i| !(0..=1).contains(&values[i]))
     {
@@ -67,15 +65,13 @@ pub fn decode(text: &str, font: u16) -> Option<CharacterFormat> {
             _ => return None,
         },
         strike: values[5] != 0,
-        outline: values[6] != 0,
-        shadow: values[7] != 0,
-        small_caps: values[8] != 0,
-        all_caps: values[9] != 0,
-        hidden: values[10] != 0,
-        color: quill_core::Rgb(u32::try_from(values[11]).ok()? & 0xFF_FFFF),
-        position: i32::try_from(values[12]).ok()?,
-        spacing: i32::try_from(values[13]).ok()?,
-        script: match values.get(14) {
+        small_caps: values[6] != 0,
+        all_caps: values[7] != 0,
+        hidden: values[8] != 0,
+        color: quill_core::Rgb(u32::try_from(values[9]).ok()? & 0xFF_FFFF),
+        position: i32::try_from(values[10]).ok()?,
+        spacing: i32::try_from(values[11]).ok()?,
+        script: match values.get(12) {
             Some(1) => quill_core::Script::Super,
             Some(2) => quill_core::Script::Sub,
             _ => quill_core::Script::None,

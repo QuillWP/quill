@@ -2,6 +2,7 @@
 //! side of them. Each change is one undo step, named for what it did.
 
 use super::DocView;
+use crate::build_info::app_text;
 use quill_core::bibstyle::BibStyle;
 use quill_core::para::chars;
 use quill_core::sources::{BibliographyOptions, Citation, ImportOutcome, Source, SourceError};
@@ -188,6 +189,11 @@ impl DocView {
     /// Update Bibliography: make it again from the sources as they are now.
     pub fn update_bibliography(&mut self) {
         if self.doc.existing_bibliography().is_none() {
+            self.status = Some(if self.doc.props.bibliography.is_some() {
+                app_text!("", " could not identify the bibliography entries safely.").into()
+            } else {
+                "This document has no bibliography.".into()
+            });
             return;
         }
         let sel = self.sel;

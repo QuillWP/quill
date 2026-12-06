@@ -12,6 +12,7 @@ use std::time::Instant;
 
 const WIDTH: f32 = 112.0;
 const PRESETS: [f64; 5] = [50.0, 75.0, 100.0, 125.0, 150.0];
+const CUSTOM: usize = PRESETS.len();
 pub(super) const MIN: f64 = 10.0;
 pub(super) const MAX: f64 = 800.0;
 
@@ -53,6 +54,9 @@ impl Edit {
 
 impl WinState {
     pub(super) fn zoom_box(&self) -> Option<Rect> {
+        if self.ribbon_height() > 0.0 {
+            return Some(self.ribbon_zoom_box(WIDTH));
+        }
         if self.toolbar.rows.is_some() {
             return self.editable_item_rect(crate::editable_toolbar::Item::Zoom);
         }
@@ -220,7 +224,7 @@ impl WinState {
             self.apply_zoom(n);
             return;
         }
-        if choice == 5 {
+        if usize::from(choice) == CUSTOM {
             self.begin_zoom_edit();
             return;
         }
@@ -262,14 +266,25 @@ impl WinState {
         if !self.commit_zoom() {
             return true;
         }
-        let (m, actions) = self.zoom_menu();
-        let open = menu::place(
-            label,
-            &m,
-            r,
-            Rect::new(0.0, 0.0, self.width, self.height),
-            true,
-        );
+        self.open_zoom_menu(r, label, false);
+        true
+    }
+
+    pub(super) fn open_zoom_menu(&mut self, r: Rect, label: &mut Label, above: bool) {
+        let (mut m, actions) = self.zoom_menu();
+        if above && self.zoom_box().is_none() {
+            m.items[CUSTOM].enabled = false;
+        }
+        let bounds = Rect::new(0.0, 0.0, self.width, self.height);
+        let anchor = if above {
+            Rect::new(r.x, 0.0, r.w, r.h)
+        } else {
+            r
+        };
+        let mut open = menu::place(label, &m, anchor, bounds, !above);
+        if above {
+            open.rect.y = (r.y - open.rect.h).max(0.0);
+        }
         self.menu = Some(MenuTrack {
             source: MenuSource::Zoom,
             menus: vec![m],
@@ -280,7 +295,6 @@ impl WinState {
             opened: Instant::now(),
             held: true,
         });
-        true
     }
 
     pub(super) fn zoom_menu(&self) -> (Menu, Vec<Action>) {
@@ -327,18 +341,23 @@ impl WinState {
                 bars::background(),
             );
         }
-        round_rect(
-            c,
-            r,
-            4.0,
-            if self.zoom.edit.is_some() {
-                0x0A84FF
+        // The ribbon's controls are square.
+        let square = self.ribbon_height() > 0.0;
+        let shape = |c: &mut Canvas, r: Rect, radius: f32, color: u32| {
+            if square {
+                c.fill(r, color);
             } else {
-                0xB8B8B8
-            },
-        );
+                round_rect(c, r, radius, color);
+            }
+        };
+        let rim = if self.zoom.edit.is_some() {
+            0x0A84FF
+        } else {
+            0xB8B8B8
+        };
+        shape(c, r, 4.0, rim);
         let hair = c.hair();
-        round_rect(c, r.inset(hair), 3.0, color::WHITE);
+        shape(c, r.inset(hair), 3.0, color::WHITE);
         c.vline(r.right() - 24.0, r.y + 2.0, r.bottom() - 2.0, 0xDDDDDD);
         label.draw(
             c,

@@ -43,6 +43,8 @@ impl App {
         match effect {
             Effect::None => {}
             Effect::About => about(),
+            #[cfg(any(target_os = "macos", windows))]
+            Effect::CheckForUpdates => self.check_for_updates(),
             Effect::Licenses => licenses(),
             Effect::ReplaceFonts => self.replace_missing_fonts(id),
             Effect::LocateFont => self.locate_font(id),
@@ -64,7 +66,8 @@ impl App {
             }
             Effect::Dialog(d) => self.dialog_effect(id, d),
             Effect::Open => self.open_dialog(el, Some(id)),
-            Effect::FindAgain => self.on_window(id, |st| st.find_again()),
+            Effect::FindAgain => self.on_window(id, |st| st.find_again(false)),
+            Effect::FindPrevious => self.on_window(id, |st| st.find_again(true)),
             Effect::Split => self.on_window(id, |st| st.toggle_split()),
             Effect::Mirror => self.mirror(el, id),
             Effect::MarkdownSource => self.markdown_view(id, true),
@@ -82,6 +85,7 @@ impl App {
                 let reply = matches!(effect, Effect::ReplyToAnnotation);
                 self.on_window(id, |st| st.annotation_command(reply));
             }
+            Effect::InsertField(ch) => self.on_window(id, |st| st.insert_field(ch)),
             Effect::DeleteAnnotation => self.on_window(id, |st| st.delete_annotation()),
             Effect::InsertPicture => self.choose_picture(id),
             Effect::NativePreview => {
@@ -245,7 +249,7 @@ impl App {
     /// Asks for a picture, starting in the document's folder, and inserts it.
     fn choose_picture(&mut self, id: WindowId) {
         let mut dialog = crate::file_dialog::FileDialog::new()
-            .set_title("Insert Picture")
+            .set_title("Picture")
             .add_filter(
                 "Pictures",
                 &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"],

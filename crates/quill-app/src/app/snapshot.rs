@@ -64,9 +64,11 @@ pub fn snapshot(
         windows: &windows,
     };
     let mut cache = GlyphCache::new();
-    let mut doc = doc.unwrap_or_else(|| crate::settings::get().new_document());
-    // As when the app opens a file.
-    crate::font_names::use_family_names(&mut doc);
+    if script == "startup" {
+        super::startup::snapshot(out, width, height, scale, &mut fonts, &mut cache);
+        return;
+    }
+    let doc = doc.unwrap_or_else(|| crate::settings::get().new_document());
     let mut st = WinState::new(DocView::new(doc, "Untitled1".into()));
     st.ui = ui_scale(scale);
     // There is no system to follow offscreen: Auto draws light.
@@ -322,9 +324,11 @@ fn command(st: &mut WinState, sc: &mut Scene, extend: bool, name: &str) {
     };
     match effect {
         Effect::Dialog(d) => st.open_dialog_with_clipboard(d, sc.env, sc.clip),
-        Effect::FindAgain => st.find_again(),
+        Effect::FindAgain => st.find_again(false),
+        Effect::FindPrevious => st.find_again(true),
         Effect::Split => st.toggle_split(),
         Effect::Pane(story) => st.open_pane(story),
+        Effect::InsertField(ch) => st.insert_field(ch),
         Effect::OpenNote(story, note) => st.open_note_in(story, note),
         Effect::ReplyToAnnotation => st.annotation_command(true),
         Effect::ResolveAnnotation => st.annotation_command(false),
@@ -373,11 +377,12 @@ fn save(st: &WinState, arg: &str) {
 
 /// Writes every page to a PDF file: pdf:/path/out.pdf.
 fn write_pdf(st: &mut WinState, label: &mut Label, arg: &str) {
-    let v = st.main_view_mut();
-    v.headers_wanted = true;
-    v.update_layout(label.fonts);
-    let n = v.page_count();
-    let bytes = crate::pdf::write(v, label.fonts, label.cache, 0..n);
+    let main = st.main_view();
+    let mut view = DocView::new(main.doc.compact_for_save(), main.title.clone()).into_print();
+    view.print_ligatures = crate::settings::with(|s| s.ligatures);
+    view.update_layout(label.fonts);
+    let n = view.page_count();
+    let bytes = crate::pdf::write(&mut view, label.fonts, label.cache, 0..n);
     if let Err(e) = std::fs::write(arg, bytes) {
         eprintln!("quill: cannot write {arg}: {e}");
     }

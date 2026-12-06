@@ -16,17 +16,6 @@ pub(crate) fn sort_key(s: &Source) -> (String, String, String) {
     (who, s.year.trim().to_lowercase(), title_key(&s.title))
 }
 
-fn year(ctx: &Context, s: &Source) -> String {
-    let y = s.year.trim();
-    if y.is_empty() {
-        return "n.d.".into();
-    }
-    match ctx.marks.get(&s.tag) {
-        Some(m) => format!("{y}{m}"),
-        None => y.to_string(),
-    }
-}
-
 /// Smith and Lee; Smith, Lee, and Park; Smith et al.
 fn cite_authors(list: &[Name]) -> String {
     match list {
@@ -107,7 +96,7 @@ pub(crate) fn citation(ctx: &Context, entries: &[(&CitationEntry, Option<&Source
             });
         }
         if !e.no_year {
-            head.push(year(ctx, s));
+            head.push(crate::bibstyle::marked_year(ctx, s));
         }
         let mut text = head.join(" ");
         if !e.pages.trim().is_empty() {
@@ -150,7 +139,7 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
         }
         title_done = true;
     }
-    r.t(&format!(" {}.", year(ctx, s)));
+    r.t(&format!(" {}.", crate::bibstyle::marked_year(ctx, s)));
     let place = {
         let (city, publisher) = (s.city.trim(), s.publisher.trim());
         match (city.is_empty(), publisher.is_empty()) {

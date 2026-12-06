@@ -2,6 +2,7 @@
 //! the Finder has nowhere to print, and a release build stops at once on a
 //! panic, so without this file the message and its source line are lost.
 
+use crate::build_info::APP_NAME;
 use std::io::Write;
 
 /// Add each panic to the crash log, then report it as before.
@@ -14,7 +15,7 @@ pub fn install() {
     std::panic::set_hook(Box::new(move |info| {
         let now = crate::clock::now();
         let entry = format!(
-            "{} {} - Quill {}{}, thread {}\n{info}\n{}\n\n",
+            "{} {} - {APP_NAME} {}{}, thread {}\n{info}\n{}\n\n",
             now.iso_date(),
             now.time_with_seconds(),
             env!("CARGO_PKG_VERSION"),

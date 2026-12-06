@@ -1,5 +1,6 @@
 //! Atomic autosave files and startup crash recovery.
 
+use crate::build_info::app_text;
 use quill_core::Document;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,7 +90,8 @@ pub fn slot(current: Option<&Path>, title: &str, serial: u64) -> Result<PathBuf,
     match current {
         Some(path) => Ok(path.to_path_buf()),
         None => Ok(new_path(
-            &directory().ok_or_else(|| "Quill's recovery folder is unavailable.".to_string())?,
+            &directory()
+                .ok_or_else(|| app_text!("", "'s recovery folder is unavailable.").to_string())?,
             title,
             serial,
         )),

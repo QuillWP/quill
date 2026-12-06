@@ -2,6 +2,8 @@
 //! as `build.rs` recorded them. The About window of a debug build shows it,
 //! so a test copy says which build it is.
 
+pub use quill_core::{APP_NAME, app_text};
+
 /// One line for the About window, such as "Built 2026-11-10 23:41 EST,
 /// dark-mode d3f57d0", in the building machine's time when it was known.
 /// "modified" at the end means the build had changes that were not

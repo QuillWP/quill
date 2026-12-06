@@ -260,6 +260,7 @@ impl WinState {
         ToolState {
             has_selection: !self.view.sel.is_empty(),
             can_undo: self.view.can_undo(),
+            can_redo: self.view.can_redo(),
             show_marks: self.view.show_marks,
         }
     }
@@ -276,7 +277,9 @@ impl WinState {
     /// Where the ruler starts, or in outline view the outline bar.
     pub(super) fn ruler_top(&self) -> f32 {
         if let Some(rows) = self.editable_rows() {
-            return self.toolbar_top() + crate::editable_toolbar::rows_height(rows);
+            return self.toolbar_top()
+                + self.ribbon_height()
+                + crate::editable_toolbar::rows_height(rows);
         }
         self.paragraph_toolbar_top()
             + if self.toolbar.show_paragraph {
@@ -322,6 +325,9 @@ impl WinState {
             pap: v.current_pap(),
             text_left,
             text_width,
+            paper_edges: v
+                .paper_edges_window()
+                .map(|(left, right)| (left * z / self.ui, right * z / self.ui)),
             columns,
             inch: 72.0 * z / self.ui,
             tabs: self.dialog_tabs().map(|t| t.0),

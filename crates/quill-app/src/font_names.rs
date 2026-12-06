@@ -39,6 +39,41 @@ pub fn is_installed(name: &str) -> bool {
         .is_none_or(|i| i.families.contains(&name.to_lowercase()))
 }
 
+/// Borrow the stored name if it is installed, otherwise a display-only
+/// alternate or the default selected in Settings.
+pub fn display_name<'a>(
+    doc: &'a Document,
+    name: &'a str,
+    fonts: &quill_layout::Fonts,
+    default: &'a str,
+) -> &'a str {
+    if fonts.has_family(name) {
+        return name;
+    }
+    doc.font_alternates
+        .get(&name.to_lowercase())
+        .map(String::as_str)
+        .filter(|alternate| fonts.has_family(alternate))
+        .unwrap_or(default)
+}
+
+pub fn display_table(doc: &Document, fonts: &quill_layout::Fonts) -> Vec<String> {
+    crate::settings::with(|settings| {
+        doc.fonts
+            .iter()
+            .map(|name| display_name(doc, name, fonts, &settings.font).to_owned())
+            .collect()
+    })
+}
+
+pub fn prepare_opened_document(doc: &mut Document, file: &std::path::Path) {
+    // RTF paste and import use the native family/face representation.
+    // DOCX and QWP keep the source font name, including exact face names.
+    if quill_formats::Format::from_path(file) == Some(quill_formats::Format::Rtf) {
+        use_family_names(doc);
+    }
+}
+
 /// Rewrites `doc`'s fonts that are named by PostScript name to their
 /// family, everywhere they are used.
 pub fn use_family_names(doc: &mut Document) {
@@ -73,7 +108,7 @@ fn rename(doc: &mut Document, names: &Names) {
     };
     let fix_story = |story: &mut quill_core::Story| {
         for p in &mut story.paras {
-            p.runs.iter_mut().for_each(|r| fix(&mut r.chp));
+            p.format_range(0, p.len(), &mut |chp| fix(chp));
             fix(&mut p.mark_chp);
         }
     };
@@ -88,6 +123,34 @@ fn rename(doc: &mut Document, names: &Names) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_font_fallback_prefers_an_installed_alternate_to_the_settings_default() {
+        let font_file = std::path::PathBuf::from("unused.ttf");
+        let fonts = quill_layout::Fonts::new(quill_layout::Catalog::from_files(&[
+            ("Alternate", font_file.clone(), 0, 400, false),
+            ("Configured Default", font_file, 0, 400, false),
+        ]));
+        let mut doc = Document::new();
+        let original = doc.font_id("Original Missing Face");
+        let name = doc.font_name(original);
+        assert_eq!(
+            display_name(&doc, name, &fonts, "Configured Default"),
+            "Configured Default"
+        );
+        doc.font_alternates
+            .insert("original missing face".into(), "Alternate".into());
+        let name = doc.font_name(original);
+        assert_eq!(
+            display_name(&doc, name, &fonts, "Configured Default"),
+            "Alternate"
+        );
+        assert_eq!(
+            display_name(&doc, "Alternate", &fonts, "Configured Default"),
+            "Alternate"
+        );
+        assert_eq!(doc.font_name(original), "Original Missing Face");
+    }
 
     #[test]
     fn postscript_names_become_the_family_in_its_style() {

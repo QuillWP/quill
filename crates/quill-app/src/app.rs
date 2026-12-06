@@ -3,6 +3,8 @@
 
 use crate::app_menus::Action;
 use crate::bars::Hit;
+#[cfg(not(target_os = "macos"))]
+use crate::build_info::{APP_NAME, app_text};
 use crate::canvas::Rect;
 use crate::chrome::ScrollPart;
 use crate::commands::Cmd;
@@ -48,15 +50,19 @@ mod print;
 mod printing;
 mod redraw;
 mod revisions;
+mod ribbon_ui;
 mod scrolling;
 mod sessions;
 mod snapshot;
+mod startup;
 mod styles;
 #[cfg(not(target_os = "macos"))]
 mod system_preview;
 mod tips;
 mod toolbar_layout;
 mod toolbar_palette;
+#[cfg(any(target_os = "macos", windows))]
+mod updates;
 mod window_ui;
 pub use fonts::start_font_load;
 use fonts::{FontFolders, FontLoad};
@@ -91,6 +97,8 @@ pub struct WinState {
     menu: Option<MenuTrack>,
     scroll_press: Option<(ScrollPart, f32, f32)>,
     horizontal_press: Option<(ScrollPart, f32, f32)>,
+    status_controls: crate::chrome::StatusControls,
+    selected_words: Option<(u64, quill_core::Selection, usize)>,
     /// Open dialogs and what they are for; the last is in front (Tabs can
     /// open over Paragraph, as in the original).
     pub dialogs: Vec<(Which, Dialog)>,
@@ -182,6 +190,11 @@ struct ToolbarState {
     return_to_color: bool,
     pub show: bool,
     rows: Option<crate::editable_toolbar::Rows>,
+    /// The ribbon is in use instead of the classic toolbars.
+    ribbon_on: bool,
+    ribbon: crate::ribbon::State,
+    /// The ribbon button under the pointer.
+    ribbon_hover: Option<usize>,
     /// Set while the toolbar is being edited in this window.
     edit: Option<crate::editable_toolbar::Live>,
     pressed: Option<usize>,
@@ -266,6 +279,8 @@ impl WinState {
             menu: None,
             scroll_press: None,
             horizontal_press: None,
+            status_controls: crate::chrome::StatusControls::default(),
+            selected_words: None,
             dialogs: Vec::new(),
             vscroll: Rect::default(),
             width: 0.0,
@@ -313,7 +328,12 @@ impl WinState {
                 color_anchor: Rect::default(),
                 return_to_color: false,
                 show: true,
-                rows: crate::editable_toolbar::current(),
+                rows: ribbon_ui::wanted()
+                    .then(Vec::new)
+                    .or_else(crate::editable_toolbar::current),
+                ribbon_on: ribbon_ui::wanted(),
+                ribbon: crate::ribbon::State::default(),
+                ribbon_hover: None,
                 edit: None,
                 pressed: None,
                 hover: None,
@@ -416,6 +436,8 @@ impl WinState {
         match action {
             Action::None | Action::Window(_) => {}
             Action::About => return Effect::About,
+            #[cfg(any(target_os = "macos", windows))]
+            Action::CheckForUpdates => return Effect::CheckForUpdates,
             Action::Licenses => return Effect::Licenses,
             #[cfg(target_os = "macos")]
             Action::ReadAloud | Action::StopReading | Action::SizeWindow | Action::MoveWindow => {}
@@ -465,7 +487,10 @@ impl WinState {
             }
             Action::ToggleRuler => self.toolbar.show_ruler = !self.toolbar.show_ruler,
             Action::ToggleStylesPalette => self.toggle_palette(),
-            Action::EditToolbar => self.begin_toolbar_edit(),
+            Action::EditToolbar => {
+                self.leave_ribbon();
+                self.begin_toolbar_edit();
+            }
             Action::RemoveToolbarItem(row, place) => {
                 self.remove_toolbar_item(row as usize, place as usize)
             }
@@ -516,6 +541,8 @@ impl WinState {
 pub enum UserEvent {
     /// A search of the font sources finished.
     FontsFound,
+    #[cfg(any(target_os = "macos", windows))]
+    UpdateChecked(Result<Option<String>, String>),
     #[cfg(target_os = "linux")]
     LinuxMenu { window: WindowId, action: Action },
     #[cfg(windows)]
@@ -598,6 +625,9 @@ pub struct App {
     #[cfg(target_os = "macos")]
     native_print_window: Option<WindowId>,
     windows: Vec<(WindowId, DocWindow)>,
+    startup: Option<startup::StartupWindow>,
+    #[cfg(any(target_os = "macos", windows))]
+    checking_for_updates: bool,
     /// GTK polling must not turn editor timers into continuous repainting.
     #[cfg(target_os = "linux")]
     editor_wake: Option<Instant>,
@@ -684,6 +714,9 @@ impl App {
             pending: files,
             recent: crate::recent::load(),
             windows: Vec::new(),
+            startup: None,
+            #[cfg(any(target_os = "macos", windows))]
+            checking_for_updates: false,
             #[cfg(target_os = "linux")]
             editor_wake: None,
             fonts_scan: Some(fonts_scan),
@@ -731,8 +764,11 @@ fn licenses() {
         message_box(
             rfd::MessageLevel::Info,
             "Licenses",
-            "Quill's licenses are in the files that come with it: LICENSE-MIT, \
-             LICENSE-APACHE and THIRD-PARTY-NOTICES.txt.",
+            app_text!(
+                "",
+                "'s licenses are in the files that come with it: LICENSE-MIT, \
+             LICENSE-APACHE and THIRD-PARTY-NOTICES.txt."
+            ),
             rfd::MessageButtons::Ok,
         );
     }
@@ -744,9 +780,9 @@ fn licenses() {
 fn about() {
     message_box(
         rfd::MessageLevel::Info,
-        "About Quill",
+        app_text!("About ", ""),
         format!(
-            "Quill {}{}\n\nA small word processor written in Rust, inspired by Lucas's favorite word processor from 1992.\n\n{}\nhttps://quillwp.com\nSee Help > Licenses… for the full text.",
+            "{APP_NAME} {}{}\n\nA small word processor written in Rust, inspired by Lucas's favorite word processor from 1992.\n\n{}\nhttps://quillwp.com\nSee Help > Licenses… for the full text.",
             env!("CARGO_PKG_VERSION"),
             if cfg!(debug_assertions) {
                 format!("\n{}", crate::build_info::summary())

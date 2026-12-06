@@ -88,6 +88,9 @@ fn toolbar_and_formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
     state.width = 900.0;
     state.height = 700.0;
     state.ui = 1.5;
+    // These are the classic toolbars' pop-ups and overflow menus.
+    state.toolbar.ribbon_on = false;
+    state.toolbar.rows = None;
     for hit in [Hit::FontPopup, Hit::SizePopup, Hit::StylePopup] {
         state.open_popup(hit, &mut label, &env);
         let rect = state.menu.as_ref().expect("a pop-up opens").open.rect;
@@ -171,7 +174,10 @@ fn paragraph_styles_lists_styles_and_its_buttons_make_edit_and_delete_them() {
         (Which::ParagraphStyles(st), d) => crate::style_dialog::list_selected(st, d),
         _ => None,
     };
-    assert_eq!(selected(&state), Some(quote));
+    assert_eq!(
+        selected(&state),
+        Some(crate::styles_palette::Entry::Paragraph(quote))
+    );
     // Edit opens the editor on the chosen style.
     state.dialog_outcome(Outcome::Button("edit"), &mut clip);
     assert!(matches!(
@@ -209,11 +215,12 @@ fn define_in_editor(state: &mut WinState) {
 fn the_style_dialogs_character_style_menu_makes_a_new_style_and_comes_back_to_it() {
     let doc = quill_core::text::from_plain_text("Body text");
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
-    let none = state.view.doc.styles.characters.len();
-    let last = none;
+    // Normal is not a choice: the menu has only the New Character Style.
+    let last = 0;
     // The menu's last choice is the one that makes a style.
     assert_eq!(
         state.dialogs[0]
@@ -237,7 +244,8 @@ fn the_style_dialogs_character_style_menu_makes_a_new_style_and_comes_back_to_it
     assert_eq!(state.dialogs.len(), 1, "back in the Style dialog");
     let id = state.view.doc.styles.find_character("Aside").unwrap();
     let d = &state.dialogs[0].1;
-    assert_eq!(d.selected("character_style"), id as usize - 1);
+    assert_eq!(d.selected("character_style"), 0);
+    assert_eq!(d.selected("charmode"), 1);
     assert!(d.options("character_style").iter().any(|o| o == "Aside"));
     let Which::Style(st) = &state.dialogs[0].0 else {
         panic!("the Style dialog");
@@ -245,15 +253,12 @@ fn the_style_dialogs_character_style_menu_makes_a_new_style_and_comes_back_to_it
     assert_eq!(st.character, id);
     // Cancelling the editor leaves everything as it was.
     let count = state.view.doc.styles.characters.len();
-    state.dialogs[0].1.set_selected("character_style", count);
+    state.dialogs[0].1.set_selected("character_style", 1);
     state.dialog_outcome(Outcome::Changed("character_style"), &mut clip);
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
     assert_eq!(state.view.doc.styles.characters.len(), count);
-    assert_eq!(
-        state.dialogs[0].1.selected("character_style"),
-        id as usize - 1
-    );
+    assert_eq!(state.dialogs[0].1.selected("character_style"), 0);
 }
 
 #[test]
@@ -329,15 +334,17 @@ fn character_styles_window_edits_and_adds_styles_through_its_editor() {
 fn character_style_dialog_edits_stay_pending_and_cancel_does_not_add_fonts() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
     let original = quill_formats::native::write(&state.view.doc, 0);
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
-    state.dialog_outcome(Outcome::Button("character"), &mut clip);
     let editor = &mut state.dialogs.last_mut().unwrap().1;
     editor.set_options("font", vec!["A pending font".into()], 0);
     editor.set_field("size", "18");
     editor.set_on("bold", true);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
+    for id in ["font", "size", "bold"] {
+        state.dialog_outcome(Outcome::Changed(id), &mut clip);
+    }
     assert!(matches!(&state.dialogs[0].0, Which::Style(st)
         if st.chp.bold && st.chp.size == 36 && st.fonts.contains(&"A pending font".into())));
     assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
@@ -345,10 +352,11 @@ fn character_style_dialog_edits_stay_pending_and_cancel_does_not_add_fonts() {
     assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
     assert!(!state.view.doc.is_modified());
 
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
-    state.dialog_outcome(Outcome::Button("character"), &mut clip);
     state.dialogs.last_mut().unwrap().1.set_field("size", "22");
+    state.dialog_outcome(Outcome::Changed("size"), &mut clip);
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
     assert!(!state.view.doc.is_modified());
@@ -358,7 +366,7 @@ fn character_style_dialog_edits_stay_pending_and_cancel_does_not_add_fonts() {
 fn character_editor_defines_manual_defaults_and_apply_applies_the_defined_style() {
     let doc = quill_core::text::from_plain_text("Body text");
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
-    let (d, st) = crate::style_dialog::editor(&state.view, None);
+    let (d, st) = crate::style_dialog::editor(&state.view, &[], None);
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
     state
@@ -367,12 +375,13 @@ fn character_editor_defines_manual_defaults_and_apply_applies_the_defined_style(
         .unwrap()
         .1
         .set_field("name", "Large body");
-    state.dialog_outcome(Outcome::Button("character"), &mut clip);
     let editor = &mut state.dialogs.last_mut().unwrap().1;
     editor.set_field("size", "18");
     editor.set_on("bold", true);
     editor.set_options("font", vec!["A new style font".into()], 0);
-    state.dialog_outcome(Outcome::Ok, &mut clip);
+    for id in ["size", "bold", "font"] {
+        state.dialog_outcome(Outcome::Changed(id), &mut clip);
+    }
     assert!(!state.view.doc.fonts.contains(&"A new style font".into()));
     define_in_editor(&mut state);
     let id = state.view.doc.styles.find("Large body").unwrap();
@@ -420,25 +429,16 @@ fn choosing_a_character_style_in_format_style_links_it_and_normal_restores_parag
     let original = quill_formats::native::write(&doc, 0);
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
     let (mut d, st) =
-        crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     let manual = st.chp;
     assert_eq!(
         d.options("character_style"),
-        &["Normal", "Emphasis", "New Character Style\u{2026}"]
+        &["Emphasis", "New Character Style\u{2026}"]
     );
-    d.set_selected("character_style", 1);
+    d.set_selected("charmode", 1);
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
-    state.dialog_outcome(Outcome::Changed("character_style"), &mut clip);
-    let struck = |state: &WinState| {
-        state.dialogs[0]
-            .1
-            .items
-            .iter()
-            .filter(|item| item.id.starts_with("char") && item.id.len() == 5)
-            .all(|item| item.struck)
-    };
-    assert!(struck(&state), "the manual values show, struck through");
+    state.dialog_outcome(Outcome::Changed("charmode"), &mut clip);
     assert!(
         state.dialogs[0]
             .1
@@ -452,7 +452,7 @@ fn choosing_a_character_style_in_format_style_links_it_and_normal_restores_parag
         state.dialogs[0]
             .1
             .item_label("character_status")
-            .starts_with("Linked to Emphasis (Italic).")
+            .starts_with("Emphasis sets Italic")
     );
 
     // Define saves the link; the text in that style takes Italic.
@@ -466,12 +466,12 @@ fn choosing_a_character_style_in_format_style_links_it_and_normal_restores_parag
         unreachable!()
     };
     assert_eq!(st.character, 2);
-    assert_eq!(state.dialogs[0].1.selected("character_style"), 1);
+    assert_eq!(state.dialogs[0].1.selected("character_style"), 0);
+    assert_eq!(state.dialogs[0].1.selected("charmode"), 1);
 
-    // Normal brings the paragraph style's own formatting back.
-    state.dialogs[0].1.set_selected("character_style", 0);
-    state.dialog_outcome(Outcome::Changed("character_style"), &mut clip);
-    assert!(!struck(&state));
+    // Manual Formatting brings the paragraph style's own formatting back.
+    state.dialogs[0].1.set_selected("charmode", 0);
+    state.dialog_outcome(Outcome::Changed("charmode"), &mut clip);
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert!(state.dialogs.is_empty());
     assert_eq!(state.view.doc.styles.get(0).character, 1);
@@ -484,7 +484,8 @@ fn choosing_a_character_style_in_format_style_links_it_and_normal_restores_parag
 #[test]
 fn paragraph_style_editor_stages_changes_and_cancel_keeps_the_document_clean() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
     let original = state.view.doc.styles.clone();
     let mut clip = Clipboard::new();
@@ -505,7 +506,8 @@ fn paragraph_style_editor_stages_changes_and_cancel_keeps_the_document_clean() {
     assert_eq!(state.view.doc.styles, original);
     assert!(!state.view.doc.is_modified());
 
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
     state.dialog_outcome(Outcome::Button("paragraph"), &mut clip);
     state
@@ -528,7 +530,7 @@ fn defining_paragraph_format_changes_the_chosen_style_and_undo_restores_it() {
     doc.forget_history();
     let original = quill_formats::native::write(&doc, 0);
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(heading));
+    let (d, st) = crate::style_dialog::editor(&state.view, &[], Some(heading));
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
     let body = state.view.doc.main.paras[0].clone();
@@ -1335,10 +1337,13 @@ fn assert_visual_baseline(
     height: u32,
     scale: f32,
     script: &str,
-    expected: &[u8],
+    (ribbon, expected): (bool, &[u8]),
 ) {
     let path = std::env::temp_dir().join(format!("quill-visual-{name}-{}.png", std::process::id()));
-    crate::settings::update(|settings| *settings = crate::settings::Settings::default());
+    crate::settings::update(|settings| {
+        *settings = crate::settings::Settings::default();
+        settings.ribbon = ribbon;
+    });
     snapshot(&path, width, height, scale, None, script);
     let actual = std::fs::read(&path).expect("read rendered visual snapshot");
     let _ = std::fs::remove_file(path);
@@ -1383,7 +1388,10 @@ fn representative_window_visuals_match_baselines() {
         620,
         1.0,
         "",
-        include_bytes!("../../../../tests/visual/narrow-overflow.png"),
+        (
+            false,
+            include_bytes!("../../../../tests/visual/narrow-overflow.png"),
+        ),
     );
     assert_visual_baseline(
         "compact-100",
@@ -1391,7 +1399,10 @@ fn representative_window_visuals_match_baselines() {
         520,
         1.0,
         &format!("zoom:100|{sample}"),
-        include_bytes!("../../../../tests/visual/compact-100.png"),
+        (
+            false,
+            include_bytes!("../../../../tests/visual/compact-100.png"),
+        ),
     );
     assert_visual_baseline(
         "comfortable-retina-150",
@@ -1399,7 +1410,10 @@ fn representative_window_visuals_match_baselines() {
         700,
         2.0,
         &format!("zoom:150|{sample}"),
-        include_bytes!("../../../../tests/visual/comfortable-retina-150.png"),
+        (
+            false,
+            include_bytes!("../../../../tests/visual/comfortable-retina-150.png"),
+        ),
     );
     assert_visual_baseline(
         "wide-200",
@@ -1407,7 +1421,33 @@ fn representative_window_visuals_match_baselines() {
         720,
         1.0,
         &format!("zoom:200|{sample}"),
-        include_bytes!("../../../../tests/visual/wide-200.png"),
+        (
+            false,
+            include_bytes!("../../../../tests/visual/wide-200.png"),
+        ),
+    );
+    // The ribbon, with room for every caption and squeezed to icons.
+    assert_visual_baseline(
+        "ribbon-retina-150",
+        900,
+        700,
+        2.0,
+        &format!("zoom:150|{sample}"),
+        (
+            true,
+            include_bytes!("../../../../tests/visual/ribbon-retina-150.png"),
+        ),
+    );
+    assert_visual_baseline(
+        "ribbon-narrow",
+        650,
+        620,
+        1.0,
+        "",
+        (
+            true,
+            include_bytes!("../../../../tests/visual/ribbon-narrow.png"),
+        ),
     );
 }
 
@@ -2246,6 +2286,27 @@ fn nested_modal_keyboard_actions_close_one_layer_at_a_time() {
 }
 
 #[test]
+fn split_divider_uses_a_vertical_resize_cursor() {
+    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
+    state.width = 800.0;
+    state.height = 600.0;
+    state.ui = 1.5;
+    state.toggle_split();
+
+    let hover = |state: &WinState| {
+        let r = state.split_divider().unwrap();
+        state.cursor_icon((r.x + r.w / 2.0) * state.ui, (r.y + r.h / 2.0) * state.ui)
+    };
+    assert_eq!(hover(&state), CursorIcon::NsResize);
+    state.switch_pane();
+    assert_eq!(hover(&state), CursorIcon::NsResize);
+    assert_ne!(state.cursor_icon(250.0, 20.0), CursorIcon::NsResize);
+
+    state.split.drag = Some(state.split_divider().unwrap().y);
+    assert_eq!(state.cursor_icon(250.0, 20.0), CursorIcon::NsResize);
+}
+
+#[test]
 fn split_panes_keep_independent_scroll_positions() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
     state.width = 800.0;
@@ -2508,6 +2569,53 @@ fn deleting_a_comment_from_its_focused_editor_preserves_text_for_undo() {
     );
 }
 #[test]
+fn status_bar_opens_go_to_and_applies_a_zoom_preset() {
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut state = WinState::new(DocView::new(Document::new(), "Status".into()));
+    state.zoom.scale = 1.0;
+    paint_editor(&mut state, 820, 480, &mut fonts);
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut cache = GlyphCache::new();
+    let mut clip = Clipboard::new();
+    let mut label = Label {
+        fonts: &mut fonts,
+        cache: &mut cache,
+    };
+    let page = state.status_controls.page;
+    let zoom = state.status_controls.zoom;
+    let k = state.ui;
+    assert_eq!(
+        state.mouse_down(
+            (page.x + 6.0) * k,
+            (page.y + 8.0) * k,
+            Mods::default(),
+            &mut label,
+            &env,
+            &mut clip
+        ),
+        Effect::Dialog(DialogId::GoTo)
+    );
+    let (x, y) = ((zoom.x + 6.0) * k, (zoom.y + 8.0) * k);
+    state.mouse_down(x, y, Mods::default(), &mut label, &env, &mut clip);
+    state.mouse_up(x, y, &mut clip);
+    let menu = state.menu.as_ref().unwrap();
+    assert!(menu.open.rect.bottom() <= zoom.y);
+    let row = crate::menu::item_rect(menu.menu(), &menu.open, 3).unwrap();
+    let (x, y) = ((row.x + 6.0) * k, (row.y + row.h / 2.0) * k);
+    state.mouse_down(x, y, Mods::default(), &mut label, &env, &mut clip);
+    state.mouse_up(x, y, &mut clip);
+    assert_eq!(state.zoom.scale, 1.25);
+    assert!(!state.view.doc.is_modified());
+}
+
+#[test]
 fn horizontal_scrollbar_click_drag_and_release_pan_the_document() {
     let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
         return;
@@ -2555,16 +2663,114 @@ fn horizontal_scrollbar_click_drag_and_release_pan_the_document() {
 }
 
 #[test]
-fn a_styles_character_dialog_picks_colors_from_the_palette() {
+fn paragraph_style_numbering_is_staged_and_applied_through_the_editor() {
+    use crate::list_dialog::{StyleList, Tab};
+    use quill_core::numbering::labels;
+
+    let mut state = WinState::new(DocView::new(
+        quill_core::text::from_plain_text("One\nTwo"),
+        "Example".into(),
+    ));
+    let mut clip = Clipboard::without_system();
+    state.view.exec(Cmd::SelectAll, false, &mut clip);
+    let (mut dialog, style) = crate::style_dialog::editor(&state.view, &[], None);
+    dialog.set_field("name", "Steps");
+    state.dialogs.push((Which::Style(style), dialog));
+    state.dialog_outcome(Outcome::Button("numbering"), &mut clip);
+    let (Which::StyleNumbering(choices), dialog) = state.dialogs.last_mut().unwrap() else {
+        panic!("expected the style numbering picker");
+    };
+    let index = choices
+        .iter()
+        .position(|choice| *choice == Some(StyleList::Preset(Tab::Numbered, 0, 0)))
+        .unwrap();
+    dialog.set_selected("list_style", index);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(state.view.doc.styles.find("Steps").is_none());
+    assert!(state.view.doc.styles.numbering.lists.is_empty());
+    state.dialog_outcome(Outcome::Apply, &mut clip);
+
+    let doc = &state.view.doc;
+    let id = doc.styles.find("Steps").unwrap();
+    let list = doc.styles.get(id).pap.list.unwrap();
+    let label_text: Vec<_> = labels(&doc.styles.numbering, &doc.main.paras)
+        .into_iter()
+        .map(|label| label.unwrap().text)
+        .collect();
+    assert_eq!(label_text, ["1.", "2."]);
+
+    let end = doc.main.paras[1].len();
+    state
+        .view
+        .doc
+        .split_paragraph(quill_core::StoryId::Main, Position::new(1, end));
+    assert_eq!(state.view.doc.main.paras[2].pap.style, id);
+    assert_eq!(state.view.doc.main.paras[2].pap.list, Some(list));
+    state.dialog_outcome(Outcome::Button("numbering"), &mut clip);
+    let (_, dialog) = state.dialogs.last_mut().unwrap();
+    dialog.set_selected("list_style", 1); // None.
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(
+        state
+            .view
+            .doc
+            .main
+            .paras
+            .iter()
+            .all(|p| p.pap.list.is_none())
+    );
+    state.view.doc.undo();
+    assert_eq!(state.view.doc.main.paras[0].pap.list, Some(list));
+
+    let doc = &mut state.view.doc;
+    doc.toggle_list(quill_core::StoryId::Main, 1, 1, true);
+    let direct = doc.main.paras[1].pap.list.unwrap();
+    assert!(doc.is_bulleted(direct));
+    let mut pap = doc.styles.get(id).pap.clone();
+    pap.list = None;
+    doc.redefine_style(id, pap, Default::default());
+    assert!(doc.main.paras[0].pap.list.is_none());
+    assert_eq!(doc.main.paras[1].pap.list, Some(direct));
+}
+
+#[test]
+fn list_label_font_is_staged_then_applied_to_the_number_only() {
+    use quill_core::numbering::labels;
+
+    let mut state = WinState::new(DocView::new(Document::new(), "List".into()));
+    let mut clip = Clipboard::without_system();
+    state.view.exec(Cmd::NumberedList, false, &mut clip);
+    let (dialog, list) = crate::list_dialog::customize(&state.view).unwrap();
+    let original_size = state.view.current_chp().size;
+    state.dialogs.push((Which::CustomizeList(list), dialog));
+    state.dialog_outcome(Outcome::Button("label_font"), &mut clip);
+    let (_, font) = state.dialogs.last_mut().unwrap();
+    font.set_field("size", "18");
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+
+    let label_size = |doc: &Document| {
+        labels(&doc.styles.numbering, &doc.main.paras)[0]
+            .as_ref()
+            .unwrap()
+            .chp
+            .size
+    };
+    assert_eq!(label_size(&state.view.doc), original_size);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(label_size(&state.view.doc), 36);
+    assert_eq!(state.view.current_chp().size, original_size);
+    state.view.doc.undo();
+    assert_eq!(label_size(&state.view.doc), original_size);
+}
+
+#[test]
+fn a_styles_manual_formatting_picks_colors_from_the_palette() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let (d, st) = crate::style_dialog::editor(&state.view, Some(state.view.current_pap().style));
+    let (d, st) =
+        crate::style_dialog::editor(&state.view, &[], Some(state.view.current_pap().style));
     state.dialogs.push((Which::Style(st), d));
     let mut clip = Clipboard::new();
-    state.dialog_outcome(Outcome::Button("character"), &mut clip);
-    assert!(matches!(
-        state.dialogs.last().unwrap().0,
-        Which::StyleCharacter(_)
-    ));
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     assert!(
         state.dialogs.last().unwrap().1.popout.is_some(),
@@ -2646,7 +2852,12 @@ fn apply_in_paragraph_styles_gives_the_style_to_the_paragraph() {
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
     let (mut d, st) = crate::style_dialog::list(&state.view);
     let mut st = st;
-    crate::style_dialog::refresh_list(&mut st, &mut d, &state.view, Some(id));
+    crate::style_dialog::refresh_list(
+        &mut st,
+        &mut d,
+        &state.view,
+        Some(crate::styles_palette::Entry::Paragraph(id)),
+    );
     state.dialogs.push((Which::ParagraphStyles(st), d));
     let mut clip = Clipboard::new();
     state.dialog_outcome(Outcome::Apply, &mut clip);
@@ -3210,6 +3421,25 @@ fn view_commands_in_a_pane_change_the_main_text() {
 }
 
 #[test]
+fn formatting_an_annotation_stays_with_its_text_when_the_pane_closes() {
+    let mut doc = quill_core::text::from_plain_text("Body text");
+    let id = doc.insert_annotation(Position::new(0, 4), Default::default(), Default::default());
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state.open_note_in(quill_core::StoryId::Annotations, id);
+    state
+        .view
+        .exec(Cmd::Bold, false, &mut Clipboard::without_system());
+    state.view.type_text("Bold remark");
+    state.close_pane();
+
+    let doc = &state.main_view().doc;
+    let at = doc.annotation_text_start(id).unwrap();
+    assert!(doc.annotations.paras[at.para].chp_of_char(at.offset).bold);
+    assert!(!doc.main.paras[0].chp_of_char(0).bold);
+    assert_eq!(doc.annotation_text(id), "Bold remark");
+}
+
+#[test]
 fn typing_in_an_annotation_is_not_tracked_and_tracking_stays_on() {
     use quill_core::notes::AnnotationInfo;
     let mut doc = quill_core::text::from_plain_text("Body text");
@@ -3279,4 +3509,143 @@ fn ime_candidates_follow_the_focused_field() {
     assert_eq!(state.text_target(), TextTarget::Document);
     state.begin_zoom_edit();
     assert_eq!(state.text_target(), TextTarget::Zoom);
+}
+
+#[test]
+fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
+    use crate::ribbon::Tab;
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut cache = GlyphCache::new();
+    let mut clip = Clipboard::new();
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut state = WinState::new(DocView::new(Document::new(), "Ribbon".into()));
+    state.width = 900.0;
+    state.height = 700.0;
+    state.toolbar.ribbon_on = true;
+    state.toolbar.rows = Some(Vec::new());
+    paint_editor(&mut state, 900, 700, &mut fonts);
+    let ribbon_top = state.toolbar_top();
+    assert_eq!(
+        state.ribbon_height(),
+        crate::ribbon::TAB_H + crate::ribbon::PANEL_H
+    );
+    assert_eq!(state.ruler_top(), ribbon_top + state.ribbon_height());
+
+    let mut click = |state: &mut WinState, x: f32, y: f32| {
+        let mut label = Label {
+            fonts: &mut fonts,
+            cache: &mut cache,
+        };
+        state.mouse_down(x, y, Mods::default(), &mut label, &env, &mut clip);
+        state.mouse_up(x, y, &mut clip);
+    };
+
+    // A click on the Insert tab shows it.
+    click(&mut state, 117.0, ribbon_top + 14.0);
+    assert_eq!(state.toolbar.ribbon.tab, Tab::Insert);
+    click(&mut state, 30.0, ribbon_top + 14.0);
+    assert_eq!(state.toolbar.ribbon.tab, Tab::Home);
+
+    // The pop-ups open under their own fields.
+    let font_field = state
+        .toolbar
+        .ribbon
+        .item_rect(Hit::FontPopup)
+        .expect("Font field");
+    assert_eq!(state.toolbar_popup_rect(Hit::FontPopup), font_field);
+
+    // Bold on the ribbon turns bold on at the insertion point.
+    assert!(!state.view.current_chp().bold);
+    let bold = state
+        .toolbar
+        .ribbon
+        .item_rect(Hit::Bold)
+        .expect("Bold button");
+    click(&mut state, bold.x + bold.w / 2.0, bold.y + bold.h / 2.0);
+    assert!(state.view.current_chp().bold);
+
+    // Folding leaves the tabs and gives the room back.
+    let fold = state
+        .toolbar
+        .ribbon
+        .item_at(state.width - 150.0, ribbon_top + 14.0)
+        .expect("the fold arrow");
+    click(&mut state, fold.rect.x + 4.0, fold.rect.y + 4.0);
+    assert!(state.toolbar.ribbon.folded);
+    assert_eq!(state.ribbon_height(), crate::ribbon::TAB_H);
+}
+
+#[test]
+fn style_editor_apply_previews_and_cancel_takes_it_back() {
+    let doc = quill_core::text::from_plain_text("Body text");
+    let mut state = WinState::new(DocView::new(doc, "Doc".into()));
+    let original = quill_formats::native::write(&state.view.doc, 0);
+    let (d, st) = crate::style_dialog::editor(&state.view, &[], None);
+    state.dialogs.push((Which::Style(st), d));
+    let mut clip = Clipboard::new();
+    {
+        let d = &mut state.dialogs.last_mut().unwrap().1;
+        d.set_field("name", "Preview me");
+        d.set_on("bold", true);
+    }
+    state.dialog_outcome(Outcome::Changed("bold"), &mut clip);
+    state.dialog_outcome(Outcome::Apply, &mut clip);
+    let id = state.view.doc.styles.find("Preview me").unwrap();
+    assert_eq!(state.view.doc.main.paras[0].pap.style, id, "Apply shows it");
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert!(state.dialogs.is_empty());
+    assert_eq!(state.view.doc.styles.find("Preview me"), None);
+    assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
+}
+
+#[test]
+fn style_editor_ok_closes_after_edits_and_after_apply() {
+    for apply_first in [false, true] {
+        for new_style in [false, true] {
+            let doc = quill_core::text::from_plain_text("Body text");
+            let mut state = WinState::new(DocView::new(doc, "Doc".into()));
+            let id = (!new_style).then(|| state.view.current_pap().style);
+            let (d, st) = crate::style_dialog::editor(&state.view, &[], id);
+            state.dialogs.push((Which::Style(st), d));
+            let mut clip = Clipboard::new();
+            {
+                let d = &mut state.dialogs.last_mut().unwrap().1;
+                if new_style {
+                    d.set_field("name", "Fresh");
+                }
+                d.set_on("bold", true);
+            }
+            state.dialog_outcome(Outcome::Changed("bold"), &mut clip);
+            if apply_first {
+                state.dialog_outcome(Outcome::Apply, &mut clip);
+            }
+            state.dialog_outcome(Outcome::Ok, &mut clip);
+            assert!(
+                state.dialogs.is_empty(),
+                "apply_first {apply_first}, new {new_style}"
+            );
+        }
+    }
+}
+
+#[test]
+fn style_editor_ok_closes_over_the_stylesheets_list() {
+    let doc = quill_core::text::from_plain_text("Body text");
+    let mut state = WinState::new(DocView::new(doc, "Doc".into()));
+    let (d, st) = crate::style_dialog::list(&state.view);
+    state.dialogs.push((Which::ParagraphStyles(st), d));
+    let mut clip = Clipboard::new();
+    state.dialog_outcome(Outcome::Button("edit"), &mut clip);
+    assert!(matches!(state.dialogs[1].0, Which::Style(_)));
+    state.dialogs[1].1.set_on("bold", true);
+    state.dialog_outcome(Outcome::Changed("bold"), &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 1, "back at the list");
 }

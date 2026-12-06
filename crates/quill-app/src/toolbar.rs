@@ -94,6 +94,7 @@ const TOOLS: &[Tool] = &[
     small("Show/Hide ¶", MARKS_S, Some(Cmd::ShowMarks)),
     tool("Hyperlink", LINK_S, Some(Cmd::Hyperlink)),
     tool("Remove Link", UNLINK_S, Some(Cmd::RemoveHyperlink)),
+    tool("Numbered List", NUMBERED_LIST_S, Some(Cmd::NumberedList)),
 ];
 
 /// The standard toolbar's buttons, left to right: a picture in `TOOLS`,
@@ -233,6 +234,7 @@ pub fn picture_named(name: &str) -> Option<(&'static str, (u32, u32), Option<Cmd
 pub struct ToolState {
     pub has_selection: bool,
     pub can_undo: bool,
+    pub can_redo: bool,
     /// Show/Hide ¶ is on.
     pub show_marks: bool,
 }
@@ -242,6 +244,7 @@ pub(crate) fn enabled(cmd: Option<Cmd>, s: &ToolState) -> bool {
         None => false,
         Some(Cmd::Cut | Cmd::Copy) => s.has_selection,
         Some(Cmd::Undo) => s.can_undo,
+        Some(Cmd::Redo) => s.can_redo,
         Some(_) => true,
     }
 }
@@ -563,6 +566,16 @@ const BULLET_S: &str = "
     line k/1.25 8 9 16 9
     line k/1.25 8 14 16 14
 ";
+const NUMBERED_LIST_S: &str = "
+    line k 3 3 4.5 2 4.5 6
+    line k 3 6 6 6
+    line k 3 7.5 5.5 7.5 5.5 8.5 3 10.5 6 10.5
+    line k 3 12 5.5 12 5.5 16 3 16
+    line k 4 14 5.5 14
+    line k/1.25 8 4 16 4
+    line k/1.25 8 9 16 9
+    line k/1.25 8 14 16 14
+";
 const UNNEST_S: &str = "
     line k/1.25 2.5 3 15.5 3
     line k/1.25 9 7 15.5 7
@@ -669,9 +682,10 @@ mod tests {
 
     #[test]
     fn picture_indices_follow_the_tools_table() {
-        assert_eq!(TOOLS.len(), 26);
+        assert_eq!(TOOLS.len(), 27);
         assert_eq!(TOOLS[11].name, "Spelling");
         assert_eq!(TOOLS[23].name, "Show/Hide ¶");
+        assert_eq!(TOOLS[26].cmd, Some(Cmd::NumberedList));
     }
 
     #[test]

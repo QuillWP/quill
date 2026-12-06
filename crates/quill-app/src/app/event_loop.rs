@@ -6,6 +6,7 @@ use super::sessions::reopen_last_session;
 use super::{App, UserEvent, alert, message_box};
 #[cfg(target_os = "macos")]
 use crate::app_menus::Action;
+use crate::build_info::APP_NAME;
 use crate::chrome::ScrollPart;
 #[cfg(target_os = "macos")]
 use crate::commands::Cmd;
@@ -101,10 +102,10 @@ impl ApplicationHandler<UserEvent> for App {
             if !interrupted.is_empty() {
                 let answer = message_box(
                     rfd::MessageLevel::Warning,
-                    "Quill",
+                    APP_NAME,
                     format!(
-                        "Quill did not finish recovering {} document{} last time. The recovery \
-                         files may make Quill stop again.\n\nSkip them unless you are ready to try once more.",
+                        "{APP_NAME} did not finish recovering {} document{} last time. The recovery \
+                         files may make {APP_NAME} stop again.\n\nSkip them unless you are ready to try once more.",
                         interrupted.len(),
                         if interrupted.len() == 1 { "" } else { "s" }
                     ),
@@ -142,6 +143,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Documents the Finder started Quill to open arrive before this.
         #[cfg(target_os = "macos")]
         files.extend(crate::mac_open::take());
+        let show_startup = !self.reopened && files.is_empty();
         if !self.reopened {
             // Until Quit sets it again, a restart is taken as a crash.
             let quit_cleanly = crate::settings::with(|s| s.quit_cleanly);
@@ -152,7 +154,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.reopened = true;
         self.open_files(el, &files);
-        if self.windows.is_empty() {
+        if self.windows.is_empty()
+            && self.startup.is_none()
+            && !(show_startup && self.show_startup(el))
+        {
             self.new_window(el, crate::settings::get().new_document(), None);
         }
         self.sync_menus();
@@ -167,6 +172,8 @@ impl ApplicationHandler<UserEvent> for App {
         let _ = el;
         match event {
             UserEvent::FontsFound => {}
+            #[cfg(any(target_os = "macos", windows))]
+            UserEvent::UpdateChecked(result) => self.finish_update_check(result),
             #[cfg(target_os = "macos")]
             UserEvent::DockStylesPalette => {
                 if let Some(i) = self.front_index() {
@@ -179,7 +186,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             #[cfg(target_os = "linux")]
             UserEvent::LinuxMenu { window, action } => {
-                if self.index(window).is_some() {
+                if self.is_startup_window(window) {
+                    self.menu_action(el, action);
+                } else if self.index(window).is_some() {
                     self.front = Some(window);
                     self.menu_action(el, action);
                     if let Some(i) = self.index(window) {
@@ -191,7 +200,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::LinuxClose(id) => self.window_event(el, id, WindowEvent::CloseRequested),
             #[cfg(windows)]
             UserEvent::WindowsMenu { window, action } => {
-                if self.index(window).is_some() {
+                if self.is_startup_window(window) {
+                    self.menu_action(el, action);
+                } else if self.index(window).is_some() {
                     self.front = Some(window);
                     self.menu_action(el, action);
                 }
@@ -337,6 +348,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         crate::events::window_event(&event);
+        if self.is_startup_window(id) {
+            self.startup_event(el, event);
+            return;
+        }
         if self.is_palette_window(id) {
             self.palette_window_event(el, event);
             return;

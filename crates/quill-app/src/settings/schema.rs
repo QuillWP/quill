@@ -118,6 +118,7 @@ static ENTRIES: &[Entry] = &[
     flag!("smart_quotes", smart_quotes),
     flag!("auto_links", auto_links),
     flag!("auto_lists", auto_lists),
+    flag!("auto_capitalize", auto_capitalize),
     flag!("formatted_clipboard", formatted_clipboard),
     heading!("View", Some("Preferences > View")),
     flag!("show_hidden", show_hidden),
@@ -299,46 +300,6 @@ static ENTRIES: &[Entry] = &[
     flag!("font_italic", font_italic),
     scalar!("size", |s| s.size.to_string(), |s, v| s.size =
         v.parse().unwrap_or(24u16).clamp(2, 3276)),
-    scalar!(
-        "superscript_raise",
-        |s| s.document.scripts.raise.to_string(),
-        |s, v| {
-            if let Ok(n) = v.parse() {
-                s.document.scripts.raise = n;
-                s.document.scripts = s.document.scripts.clamped();
-            }
-        }
-    ),
-    scalar!(
-        "superscript_size",
-        |s| s.document.scripts.super_size.to_string(),
-        |s, v| {
-            if let Ok(n) = v.parse() {
-                s.document.scripts.super_size = n;
-                s.document.scripts = s.document.scripts.clamped();
-            }
-        }
-    ),
-    scalar!(
-        "subscript_drop",
-        |s| s.document.scripts.drop.to_string(),
-        |s, v| {
-            if let Ok(n) = v.parse() {
-                s.document.scripts.drop = n;
-                s.document.scripts = s.document.scripts.clamped();
-            }
-        }
-    ),
-    scalar!(
-        "subscript_size",
-        |s| s.document.scripts.sub_size.to_string(),
-        |s, v| {
-            if let Ok(n) = v.parse() {
-                s.document.scripts.sub_size = n;
-                s.document.scripts = s.document.scripts.clamped();
-            }
-        }
-    ),
     heading!("Spelling", Some("Preferences > Spelling")),
     flag!("always_suggest", always_suggest),
     flag!("spelling_as_you_type", spelling_as_you_type),
@@ -360,6 +321,7 @@ static ENTRIES: &[Entry] = &[
     ),
     heading!("Toolbar", Some("Preferences > Toolbar")),
     flag!("view_toolbar", view_toolbar),
+    flag!("ribbon", ribbon),
     flag!("paragraph_toolbar_tabs", paragraph_toolbar_tabs),
     flag!("show_styles_palette", show_styles_palette),
     flag!("styles_palette_docked", styles_palette_docked),

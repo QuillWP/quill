@@ -244,3 +244,10 @@ fn word_table_paragraphs_keep_inherited_space_after_and_explicit_overrides() {
         );
     }
 }
+
+#[test]
+fn rtf_outline_and_shadow_words_are_ignored_and_the_text_stays() {
+    let doc = rtf::read(br"{\rtf1\ansi {\outl\shad\b Plain words}\par}").unwrap();
+    assert_eq!(doc.main.paras[0].text, "Plain words");
+    assert!(doc.main.paras[0].chp_of_char(0).bold);
+}

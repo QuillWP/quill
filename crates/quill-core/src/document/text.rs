@@ -296,7 +296,15 @@ impl Document {
             });
         }
         let mut out = vec![paras[start.para].slice(start.offset, paras[start.para].len())];
-        out.extend(paras[start.para + 1..end.para].iter().cloned());
+        out.extend(
+            paras[start.para + 1..end.para]
+                .iter()
+                .cloned()
+                .map(|mut p| {
+                    p.bibliography_entry = false;
+                    p
+                }),
+        );
         let ends_with_mark = end.offset == 0;
         if !ends_with_mark {
             out.push(paras[end.para].slice(0, end.offset));

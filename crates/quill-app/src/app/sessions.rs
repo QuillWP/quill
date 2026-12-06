@@ -2,6 +2,7 @@
 //! frames to reopen, and what the last session left open.
 
 use super::{App, message_box};
+use crate::build_info::APP_NAME;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -64,9 +65,9 @@ pub(super) fn reopen_last_session(quit_cleanly: bool) -> Vec<PathBuf> {
             }
             let answer = message_box(
                 rfd::MessageLevel::Info,
-                "Quill",
+                APP_NAME,
                 format!(
-                    "Quill did not quit normally last time. Reopen the documents that \
+                    "{APP_NAME} did not quit normally last time. Reopen the documents that \
                      were open?\n\n{list}"
                 ),
                 rfd::MessageButtons::OkCancelCustom("Reopen".into(), "Don't Reopen".into()),

@@ -139,7 +139,10 @@ fn files_that_are_not_what_their_names_say_get_a_clear_answer() {
     // Text with more paragraphs than Quill holds is refused before it is
     // turned into paragraphs.
     let lines = "\n".repeat(quill_core::limits::MAX_PARAGRAPHS + 1);
-    assert!(error(&file("lines.txt", lines.as_bytes())).contains("too large for Quill"));
+    assert!(
+        error(&file("lines.txt", lines.as_bytes()))
+            .contains(&format!("too large for {}", quill_core::APP_NAME))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -150,7 +153,10 @@ fn documents_over_the_size_limit_are_not_saved() {
     doc.main.paras = vec![p; quill_core::limits::MAX_PARAGRAPHS + 1];
     let path = std::env::temp_dir().join(format!("quill-over-{}.qwp", std::process::id()));
     let e = save(&doc, &path, Format::Quill).unwrap_err();
-    assert!(e.contains("Quill's limit is"), "{e}");
+    assert!(
+        e.contains(&format!("{}'s limit is", quill_core::APP_NAME)),
+        "{e}"
+    );
     assert!(!path.exists());
 }
 
@@ -244,7 +250,6 @@ fn only_formats_without_a_page_say_so() {
         (Format::Rtf, false),
         (Format::Odt, false),
         (Format::Html, true),
-        (Format::Markdown, true),
         (Format::Text, true),
     ] {
         let path = dir.join(format!("a.{}", format.extensions()[0]));
@@ -264,7 +269,6 @@ fn superscripts_and_shifts_by_hand_survive_every_format() {
     p.format_range(4, 5, &mut |c| c.script = Script::Super);
     p.format_range(11, 12, &mut |c| c.script = Script::Sub);
     p.format_range(18, 20, &mut |c| c.position = 60);
-    doc.props.scripts.super_size = 80;
     let dir = std::env::temp_dir().join(format!("quill-scripts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for format in [
@@ -277,7 +281,12 @@ fn superscripts_and_shifts_by_hand_survive_every_format() {
     ] {
         let path = dir.join(format!("a.{}", format.extensions()[0]));
         save(&doc, &path, format).unwrap();
-        let back = load(&path).unwrap();
+        let back = if format == Format::Markdown {
+            let saved = std::fs::read_to_string(&path).unwrap();
+            markdown::read(&saved, Some(&dir)).0
+        } else {
+            load(&path).unwrap()
+        };
         assert_eq!(at(&back, 4).script, Script::Super, "{format:?}");
         assert_eq!(at(&back, 11).script, Script::Sub, "{format:?}");
         // The text keeps its own size; only drawing makes it smaller.
@@ -286,9 +295,6 @@ fn superscripts_and_shifts_by_hand_survive_every_format() {
         if format != Format::Markdown {
             assert_eq!(at(&back, 18).position, 60, "{format:?}");
             assert_eq!(at(&back, 18).script, Script::None, "{format:?}");
-        }
-        if format == Format::Quill {
-            assert_eq!(back.props.scripts, doc.props.scripts);
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -622,7 +628,7 @@ fn a_backup_is_named_after_its_document_and_opens_as_its_format() {
                 backup.display()
             );
             let ext = backup.extension().unwrap().to_str().unwrap();
-            assert!(READABLE.contains(&ext), "{ext} is not readable");
+            assert_eq!(READABLE.contains(&ext), format != Format::Markdown);
             // The Mac only lets a sandboxed Quill write a backup whose
             // extension its Info.plist declares.
             let plist = include_str!("../../../tools/Info.plist");
@@ -1109,6 +1115,50 @@ fn docx_reuses_one_image_part_for_repeated_placements() {
 }
 
 #[test]
+fn contextual_spacing_survives_docx_and_qwp() {
+    let doc = super::docx::tests_read_body(
+        r#"<w:p><w:pPr><w:spacing w:after="200"/><w:contextualSpacing/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    );
+    let qwp = super::native::read(&super::native::write(&doc, 0)).unwrap();
+    let docx = super::docx::read(&super::docx::write(&doc, 0)).unwrap();
+    for back in [doc, qwp, docx] {
+        assert!(back.main.paras[0].pap.contextual_spacing);
+        assert_eq!(back.main.paras[0].pap.after, 200);
+        assert!(!back.main.paras[1].pap.contextual_spacing);
+    }
+}
+
+#[test]
+fn section_margins_survive_qwp_and_docx() {
+    use quill_core::{SectionMargins, SectionProps, para::Mark};
+    let mut doc = text::from_plain_text("First\nSecond");
+    let margins = SectionMargins {
+        left: 1000,
+        right: 1800,
+        top: -1300,
+        bottom: 1800,
+        gutter: 120,
+    };
+    doc.main.paras[0].mark = Mark::SectionBreak;
+    doc.main.paras[0].section = Some(Box::new(SectionProps {
+        margins: Some(margins),
+        restart_page_numbers: true,
+        page_number_start: 3,
+        ..SectionProps::default()
+    }));
+    let qwp = super::native::read(&super::native::write(&doc, 0)).unwrap();
+    let (docx, report) = super::docx::read::read_reported(&super::docx::write(&doc, 0)).unwrap();
+    assert!(!report.notes().contains(&super::report::PAGE_SIZES));
+    for back in [qwp, docx] {
+        assert_eq!(back.nth_section(0).margins, Some(margins));
+        assert!(back.nth_section(0).restart_page_numbers);
+        assert_eq!(back.nth_section(0).page_number_start, 3);
+        assert_eq!(back.nth_section(1).margins, None);
+        assert_eq!(back.props.margins(), doc.props.margins());
+    }
+}
+
+#[test]
 fn frames_survive_docx_and_rtf() {
     use quill_core::{Frame, FrameH, FrameRel, FrameV};
     let mut doc = text::from_plain_text("O\nnce upon\nPlaced\nEnd");
@@ -1126,6 +1176,8 @@ fn frames_survive_docx_and_rtf() {
         from_text: 180,
         drop_lines: 0,
         in_margin: false,
+        overlay: false,
+        avoid_body: false,
     };
     doc.main.paras[0].pap.frame = Some(drop);
     doc.main.paras[2].pap.frame = Some(placed);
@@ -2486,7 +2538,7 @@ fn cited_document() -> Document {
     )
     .unwrap();
     doc.make_bibliography(BibliographyOptions {
-        title: "Works".into(),
+        title: String::new(),
         cited_only: false,
     });
     doc
@@ -2552,8 +2604,12 @@ fn other_formats_save_the_text_a_citation_shows() {
     ] {
         let path = dir.join(name);
         save(&doc, &path, format).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let back = load(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let text = quill_core::text::to_plain_text(&back, "\n");
+        let text = if format == Format::Markdown {
+            std::fs::read_to_string(&path).unwrap()
+        } else {
+            let back = load(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            quill_core::text::to_plain_text(&back, "\n")
+        };
         assert!(
             text.contains("As shown (see Smith"),
             "{name} lost the citation: {text:?}"
@@ -2562,7 +2618,7 @@ fn other_formats_save_the_text_a_citation_shows() {
             !text.contains(quill_core::para::chars::CITATION),
             "{name} wrote the citation mark"
         );
-        assert!(text.contains("Works"), "{name} lost the bibliography");
+        assert!(text.contains("On writing"), "{name} lost the bibliography");
     }
     // .odt does too.
     let path = dir.join("a.odt");
@@ -2735,8 +2791,8 @@ fn a_word_bibliography_becomes_live_and_keeps_word_s_text_until_updated() {
     let o = doc.props.bibliography.clone().unwrap();
     assert_eq!((o.title.as_str(), o.cited_only), ("Bibliography", false));
     let range = doc.existing_bibliography().expect("a bibliography");
-    assert_eq!(doc.main.paras[range.start].text, "Bibliography");
-    assert_eq!(range.len(), 3, "the heading and two entries");
+    assert_eq!(doc.main.paras[range.start - 1].text, "Bibliography");
+    assert_eq!(range.len(), 2, "the two entries");
     let mut doc = doc;
     assert!(doc.update_bibliography().is_some());
     let text = quill_core::text::to_plain_text(&doc, "\n");
@@ -2755,8 +2811,44 @@ fn another_citation_style_is_left_as_word_stored_it() {
 }
 
 #[test]
+fn bibliography_update_preserves_custom_heading_and_following_text_after_reopening() {
+    let mut doc = cited_document();
+    let range = doc.existing_bibliography().unwrap();
+    let mut heading = doc.main.paras[0].slice(0, 0);
+    heading.insert(0, "My references", heading.mark_chp);
+    doc.main.paras.insert(range.start, heading);
+    let entry_style = doc.main.paras[range.start + 1].pap.style;
+    let after = doc.main.paras.last_mut().unwrap();
+    after.pap.style = entry_style;
+    after.insert(0, "Keep this after the bibliography", after.mark_chp);
+
+    for (format, back) in [
+        ("QWP", native::read(&native::write(&doc, 0)).unwrap()),
+        ("DOCX", docx::read(&docx::write(&doc, 0)).unwrap()),
+        ("ODT", odt_read::read(&odt::write(&doc, 0)).unwrap()),
+    ] {
+        let mut back = back;
+        let entries = back.existing_bibliography().unwrap();
+        assert_eq!(entries, range.start + 1..range.end + 1, "{format}");
+        assert_eq!(back.main.paras[entries.start - 1].text, "My references");
+        assert_eq!(back.update_bibliography(), Some(entries.start), "{format}");
+        assert_eq!(back.main.paras[entries.start - 1].text, "My references");
+        assert_eq!(
+            back.main.paras.last().unwrap().text,
+            "Keep this after the bibliography"
+        );
+    }
+}
+
+#[test]
 fn odt_keeps_citations_their_sources_and_the_bibliography() {
-    let doc = cited_document();
+    let mut doc = cited_document();
+    let id = doc.citation_ids()[0];
+    let mut citation = doc.citation(id).unwrap().clone();
+    citation.entries[1].pages = "13-15".into();
+    citation.entries[1].suffix = "appendix".into();
+    assert!(doc.set_citation(id, citation));
+
     let bytes = odt::write(&doc, 0);
     let content = {
         let z = crate::zip::Archive::open(&bytes).unwrap();
@@ -2767,7 +2859,7 @@ fn odt_keeps_citations_their_sources_and_the_bibliography() {
     assert!(content.contains(r#"text:bibliography-type="article""#));
     assert!(content.contains(r#"qref:cite-pages="5""#));
     assert!(content.contains("<text:bibliography "));
-    assert!(content.contains("<text:index-title "));
+    assert!(!content.contains("<text:index-title "));
 
     let back = odt_read::read(&bytes).unwrap();
     // Every source here is cited, so every one is in the file.
@@ -2798,16 +2890,24 @@ fn odt_keeps_citations_their_sources_and_the_bibliography() {
 }
 
 #[test]
-fn an_odt_drops_sources_nothing_cites_as_libreoffice_has_no_list_for_them() {
+fn odt_keeps_uncited_sources_alongside_bibliography_marks() {
+    use quill_core::sources::{Name, Source, SourceKind};
+
     let mut doc = cited_document();
-    doc.add_source(quill_core::sources::Source::new(
-        "unused",
-        quill_core::sources::SourceKind::Misc,
-    ))
-    .unwrap();
+    let mut source = Source::new("unused", SourceKind::Misc);
+    source.authors.push(Name::Person {
+        last: "Doe".into(),
+        first: String::new(),
+        middle: String::new(),
+    });
+    source.title = "A < B & C".into();
+    source.day = "12".into();
+    source.accessed = "2026-12-03".into();
+    doc.add_source(source.clone()).unwrap();
     let back = odt_read::read(&odt::write(&doc, 0)).unwrap();
-    assert!(back.source("unused").is_none());
-    assert!(back.source("smith20").is_some());
+    assert_eq!(back.source("unused"), Some(&source));
+    assert_eq!(back.source("smith20"), doc.source("smith20"));
+    assert_eq!(back.citation_ids().len(), 1);
 }
 
 /// A body as LibreOffice writes one: a mark showing its identifier, and a
@@ -2834,7 +2934,7 @@ fn a_libreoffice_bibliography_becomes_live_and_can_be_updated() {
     let o = doc.props.bibliography.clone().unwrap();
     assert_eq!((o.title.as_str(), o.cited_only), ("Bibliography", true));
     let range = doc.existing_bibliography().unwrap();
-    assert_eq!(range.len(), 2);
+    assert_eq!(range.len(), 1);
     assert!(doc.update_bibliography().is_some());
     let text = quill_core::text::to_plain_text(&doc, "\n");
     assert!(text.contains("Author1. (2017). Title1."), "{text}");
@@ -2903,6 +3003,52 @@ fn a_word_file_in_mla_reads_as_mla_and_every_style_survives_docx_odt_and_qwp() {
                 "{name} {style:?}"
             );
         }
+    }
+}
+
+#[test]
+fn paragraph_styles_keep_shared_outline_numbering_in_qwp_and_docx() {
+    use quill_core::numbering::{ListDefinition, ListKind, ListRef};
+    use quill_core::{Position, StoryId};
+
+    let mut doc = quill_core::text::from_plain_text("One\nSubheading\nTwo\nNew subheading");
+    let first = doc.add_style("Step", 0, None, Default::default(), Default::default());
+    let child = doc.add_style("Substep", 0, None, Default::default(), Default::default());
+    let mut definition = ListDefinition::standard(false);
+    definition.kind = ListKind::Multilevel;
+    definition.levels[1].format = "decimal".into();
+    definition.levels[1].text = "%1.%2.".into();
+    definition.levels[1].style = Some(child);
+    let list = doc.add_style_list(definition, first, 0).unwrap();
+    for (style, level) in [(first, 0), (child, 1)] {
+        let mut pap = doc.styles.get(style).pap.clone();
+        let reference = ListRef { level, ..list };
+        pap.list = Some(reference);
+        let format = doc.list_level(reference).unwrap();
+        pap.left = format.left;
+        pap.first = -format.hanging;
+        doc.redefine_style(style, pap, Default::default());
+    }
+    doc.apply_style(StoryId::Main, 0, 0, first);
+    doc.apply_style(StoryId::Main, 1, 1, child);
+    doc.apply_style(StoryId::Main, 2, 2, first);
+    for (name, mut reopened) in [
+        ("QWP", native::read(&native::write(&doc, 0)).unwrap()),
+        ("DOCX", docx::read(&docx::write(&doc, 0)).unwrap()),
+    ] {
+        let child = reopened.styles.find("Substep").unwrap();
+        reopened.apply_style(StoryId::Main, 3, 3, child);
+        assert_eq!(
+            numbered_paragraphs(&reopened),
+            ["1.|One", "1.1.|Subheading", "2.|Two", "2.1.|New subheading",],
+            "{name}"
+        );
+        let stop = reopened.main.paras[3].len();
+        reopened.split_paragraph(StoryId::Main, Position::new(3, stop));
+        assert_eq!(
+            reopened.main.paras[4].pap.list,
+            reopened.styles.get(child).pap.list
+        );
     }
 }
 

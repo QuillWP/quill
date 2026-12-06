@@ -135,13 +135,16 @@ impl Reader<'_, '_> {
         // in Quill; when more than one of them numbers its paragraphs, the
         // last one's list is kept, so the file reads the same every time.
         for style in self.numbered_styles.clone() {
-            let (num, level) = &self.style_nums[&style];
-            let (Some(&sid), Some(&list)) = (self.styles.get(&style), self.list_ids.get(num))
-            else {
+            let numbering = &self.style_nums[&style];
+            let (Some(&sid), Some(&list)) = (
+                self.styles.get(&style),
+                self.list_ids.get(&numbering.num_id),
+            ) else {
                 continue;
             };
-            let level = *level;
-            let level = level.unwrap_or_else(|| self.style_level(list, sid));
+            let level = numbering
+                .level
+                .unwrap_or_else(|| self.style_level(list, sid));
             if let Some(st) = self.doc.styles.styles.get_mut(sid as usize) {
                 st.pap.list = Some(quill_core::numbering::ListRef {
                     list,

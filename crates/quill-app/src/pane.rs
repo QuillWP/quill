@@ -39,15 +39,16 @@ pub enum PaneHit {
 
 /// The Same As Previous button, in the icon row.
 fn same_box(top: f32) -> Rect {
-    Rect::new(292.0, top + TITLE + 5.0, 120.0, 19.0)
+    Rect::new(402.0, top + TITLE + 5.0, 120.0, 19.0)
 }
 
 /// Labeled field buttons fit beside Same As Previous even at the
 /// window's minimum width. Drawing and hit testing share their bounds.
-const FIELD_ICONS: [(f32, f32, char, &str, &str); 3] = [
+const FIELD_ICONS: [(f32, f32, char, &str, &str); 4] = [
     (8.0, 116.0, chars::FIELD_PAGE, PAGE_ICON, "Page Number"),
-    (130.0, 72.0, chars::FIELD_DATE, DATE_ICON, "Date"),
-    (208.0, 72.0, chars::FIELD_TIME, TIME_ICON, "Time"),
+    (130.0, 106.0, chars::FIELD_PAGES, PAGES_ICON, "Page Count"),
+    (242.0, 72.0, chars::FIELD_DATE, DATE_ICON, "Date"),
+    (320.0, 72.0, chars::FIELD_TIME, TIME_ICON, "Time"),
 ];
 
 fn field_box(top: f32, x: f32, width: f32) -> Rect {
@@ -193,6 +194,14 @@ const PAGE_ICON: &str = "
     line B 12 6 11 14
     line B 5 8 14 8
     line B 4.5 12 13.5 12
+";
+const PAGES_ICON: &str = "
+    rrect W k 6 3 12 16 1
+    rrect W k 2 1 12 16 1
+    line B 5 6 5 12
+    line B 9 6 9 12
+    line B 4 8 11 8
+    line B 3.5 10.5 10.5 10.5
 ";
 const DATE_ICON: &str = "
     rrect W k 2 3 18 18 1.5

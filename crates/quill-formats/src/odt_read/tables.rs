@@ -287,6 +287,8 @@ impl<'a> Reader<'a> {
                 pad: own,
                 width,
                 borders: cp.map(borders).unwrap_or_default(),
+                diagonal_down: Default::default(),
+                diagonal_up: Default::default(),
                 shading_color: cp
                     .and_then(|p| p.attr("background-color"))
                     .and_then(parse_color),
@@ -347,6 +349,7 @@ impl<'a> Reader<'a> {
         row_end.pap.set_level(self.table_depth);
         row_end.mark = Mark::RowEnd;
         row_end.row = Some(Box::new(RowProps {
+            repeat_header: false,
             cells,
             gap,
             indent: if table.align == Align::Left {

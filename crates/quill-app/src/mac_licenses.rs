@@ -6,6 +6,7 @@
 //! else (see `licenses`). Both draw on files in the app bundle, so nothing
 //! needs the network.
 
+use crate::build_info::app_text;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
@@ -160,7 +161,7 @@ fn make_about() -> *mut AnyObject {
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(700.0, 430.0));
         let window: *mut AnyObject = msg_send![class!(NSPanel), alloc];
         let window: *mut AnyObject = msg_send![window, initWithContentRect: rect styleMask: 3usize backing: 2usize defer: false];
-        let _: () = msg_send![window, setTitle: &*NSString::from_str("About Quill")];
+        let _: () = msg_send![window, setTitle: &*NSString::from_str(app_text!("About ", ""))];
         let _: () = msg_send![window, setReleasedWhenClosed: false];
         let content: *mut AnyObject = msg_send![window, contentView];
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -174,15 +175,7 @@ fn make_about() -> *mut AnyObject {
         // A debug build also says when and from what it was built.
         let build = cfg!(debug_assertions).then(crate::build_info::summary);
         let mut lines = vec![
-            (
-                if cfg!(debug_assertions) {
-                    "Quill Debug".to_owned()
-                } else {
-                    "Quill".to_owned()
-                },
-                370.0,
-                24.0,
-            ),
+            (crate::build_info::APP_NAME.to_owned(), 370.0, 24.0),
             (
                 format!("Version {}", env!("CARGO_PKG_VERSION")),
                 346.0,

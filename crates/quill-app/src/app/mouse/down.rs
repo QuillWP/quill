@@ -5,7 +5,7 @@
 use super::{FrameDrag, ScaleDrag};
 use crate::app::menu_track::MenuSource;
 use crate::app::scrolling::scroll_step;
-use crate::app::{DIVIDER, Env, SPLIT_BOX, WinState, revisions};
+use crate::app::{Env, SPLIT_BOX, WinState, revisions};
 use crate::bars::{Hit, ScaleGrab};
 use crate::canvas::{Label, Rect};
 use crate::chrome::BAR;
@@ -32,13 +32,14 @@ type Handler = fn(&mut WinState, &Down, &mut Label, &Env, &mut Clipboard) -> Opt
 
 /// The handlers before the text, in order: what is open or being edited
 /// first, then the bars from the top of the window down, then a pane.
-const ABOVE_TEXT: [Handler; 15] = [
+const ABOVE_TEXT: [Handler; 16] = [
     WinState::click_toolbar_editor,
     WinState::click_ruler_tab,
     WinState::click_dialog,
     WinState::click_tool_palette,
     WinState::click_open_menu,
     WinState::click_zoom_or_edit,
+    WinState::click_status,
     WinState::click_horizontal_bar,
     WinState::click_side_panels,
     WinState::click_menu_bar,
@@ -222,6 +223,25 @@ impl WinState {
         None
     }
 
+    fn click_status(
+        &mut self,
+        p: &Down,
+        label: &mut Label,
+        _: &Env,
+        _: &mut Clipboard,
+    ) -> Option<Effect> {
+        if self.status_controls.page.contains(p.cx, p.cy) {
+            self.focus_main();
+            return Some(Effect::Dialog(DialogId::GoTo));
+        }
+        if self.status_controls.zoom.contains(p.cx, p.cy) {
+            self.open_zoom_menu(self.status_controls.zoom, label, true);
+            return Some(Effect::None);
+        }
+        (p.cy >= self.height - BAR && !self.status_controls.horizontal.contains(p.cx, p.cy))
+            .then_some(Effect::None)
+    }
+
     /// Quill's own horizontal scroll bar.
     fn click_horizontal_bar(
         &mut self,
@@ -293,6 +313,9 @@ impl WinState {
         env: &Env,
         clip: &mut Clipboard,
     ) -> Option<Effect> {
+        if self.ribbon_height() > 0.0 {
+            return self.ribbon_click((p.cx, p.cy), label, env, clip);
+        }
         if self.toolbar.rows.is_some() {
             return self.editable_toolbar_click(p.cx, p.cy, label, env, clip);
         }
@@ -402,7 +425,14 @@ impl WinState {
             return Some(Effect::None);
         }
         let (cx, cy) = (p.cx, p.cy);
-        let grab = bars::scale_grab(&self.ruler_state(), self.ruler_top(), cx, cy);
+        let ruler = self.ruler_state();
+        if ruler
+            .paper_edges
+            .is_some_and(|(left, right)| cx < left || cx > right)
+        {
+            return Some(Effect::None);
+        }
+        let grab = bars::scale_grab(&ruler, self.ruler_top(), cx, cy);
         // A double-click opens Tabs on a tab stop and Paragraph on an
         // indent marker.
         let now = Instant::now();
@@ -529,10 +559,7 @@ impl WinState {
         let on_box = !self.native.scrollbars
             && self.split.panes.is_none()
             && Rect::new(self.width - BAR, top, BAR, SPLIT_BOX).contains(cx, cy);
-        let on_divider = self.active_rects().is_some_and(|(a, o)| {
-            let y = a.y.min(o.y) + if a.y < o.y { a.h } else { o.h };
-            cy >= y && cy < y + DIVIDER
-        });
+        let on_divider = self.split_divider().is_some_and(|r| r.contains(cx, cy));
         if on_box || on_divider {
             let double = self
                 .split

@@ -24,12 +24,13 @@
 //! repaired rather than trusted: run lengths that do not fit the text,
 //! and font, style and picture numbers that point nowhere.
 
+use quill_core::{APP_NAME, app_text};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use quill_core::document::{
-    DocumentProps, FootnotePosition, LineNumbering, PageNumberFormat, SavedView, SectionProps,
-    SectionStart, SummaryInfo,
+    DocumentProps, FootnotePosition, LineNumbering, PageBorderDisplay, PageBorderLine, PageBorders,
+    PageNumberFormat, SavedView, SectionProps, SectionStart, SummaryInfo,
 };
 use quill_core::notes::AnnotationInfo;
 use quill_core::props::{
@@ -57,7 +58,8 @@ const MAJOR: u16 = 1;
 /// superscript and subscript as a flag, and each document's sizes for them.
 /// 1.11: lists as Word defines them. 1.12: automatic paragraph spacing.
 /// 1.13: sources, citations, the citation style and the live bibliography.
-const MINOR: u16 = 13;
+/// 1.14: bibliography entries are marked independently of paragraph style.
+const MINOR: u16 = 14;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -165,6 +167,12 @@ fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
     let mut o = Out(Vec::new());
     for f in &doc.fonts {
         o.text(1, f);
+    }
+    for (name, alternate) in &doc.font_alternates {
+        o.nest(18, |o| {
+            o.text(1, name);
+            o.text(2, alternate);
+        });
     }
     for s in &doc.styles.styles {
         o.nest(2, |o| style(o, s));
@@ -290,8 +298,6 @@ fn chp(o: &mut Out, c: &CharProps) {
         italic,
         underline,
         strike,
-        outline,
-        shadow,
         small_caps,
         all_caps,
         hidden,
@@ -323,8 +329,6 @@ fn chp(o: &mut Out, c: &CharProps) {
         },
     );
     o.flag(6, strike);
-    o.flag(7, outline);
-    o.flag(8, shadow);
     o.flag(9, small_caps);
     o.flag(10, all_caps);
     o.flag(11, hidden);
@@ -429,6 +433,8 @@ fn frame(o: &mut Out, f: &Frame) {
         from_text,
         drop_lines,
         in_margin,
+        overlay,
+        avoid_body,
     } = *f;
     o.nest(1, |o| match h {
         FrameH::Left => kind(o, 0, None),
@@ -453,6 +459,8 @@ fn frame(o: &mut Out, f: &Frame) {
     o.int(6, from_text as i64);
     o.uint(7, drop_lines as u64);
     o.flag(8, in_margin);
+    o.flag(9, overlay);
+    o.flag(10, avoid_body);
 }
 
 fn rel(r: FrameRel) -> u64 {
@@ -483,6 +491,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
         after,
         before_is_auto: _,
         after_is_auto: _,
+        contextual_spacing,
         line,
         tabs,
         page_break_before,
@@ -544,6 +553,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
     o.flag(11, *keep_with_next);
     o.flag(12, *keep_together);
     o.flag(13, *suppress_line_numbers);
+    o.flag(25, *contextual_spacing);
     // Stored upside down so that a paragraph with the default (on) writes
     // nothing extra.
     if !*widow_control {
@@ -669,6 +679,7 @@ fn list_instance(o: &mut Out, l: &quill_core::numbering::ListInstance) {
 
 fn row(o: &mut Out, r: &RowProps) {
     let RowProps {
+        repeat_header,
         cells,
         gap,
         indent,
@@ -680,6 +691,8 @@ fn row(o: &mut Out, r: &RowProps) {
         let CellProps {
             width,
             borders: b,
+            diagonal_down,
+            diagonal_up,
             shading_color,
             valign,
             vmerge,
@@ -688,6 +701,11 @@ fn row(o: &mut Out, r: &RowProps) {
         o.nest(1, |o| {
             o.int(1, *width as i64);
             o.nest(2, |o| borders(o, b));
+            for (tag, line) in [(11, diagonal_down), (12, diagonal_up)] {
+                if *line != BorderLine::default() {
+                    o.nest(tag, |o| border_line(o, line));
+                }
+            }
             if let Some(color) = shading_color {
                 o.uint(5, color.0 as u64);
             }
@@ -724,6 +742,9 @@ fn row(o: &mut Out, r: &RowProps) {
         RowHeight::Exactly(t) => kind(o, 2, Some(t)),
     });
     o.uint(5, align(*al));
+    if *repeat_header {
+        o.uint(10, 1);
+    }
     let TableSpacing {
         pad_top,
         pad_bottom,
@@ -737,6 +758,32 @@ fn row(o: &mut Out, r: &RowProps) {
     }
 }
 
+fn page_borders(o: &mut Out, borders: &PageBorders) {
+    for (i, side) in borders.sides.iter().enumerate() {
+        if let Some(side) = side {
+            o.nest(i as u32 + 1, |o| {
+                o.text(1, &side.style);
+                if let Some(color) = side.color {
+                    o.uint(2, color.0 as u64);
+                }
+                o.uint(3, side.size as u64);
+                o.uint(4, side.space as u64);
+                o.flag(5, side.shadow);
+            });
+        }
+    }
+    o.uint(
+        5,
+        match borders.display {
+            PageBorderDisplay::All => 0,
+            PageBorderDisplay::First => 1,
+            PageBorderDisplay::ExceptFirst => 2,
+        },
+    );
+    o.flag(6, borders.from_page_edge);
+    o.flag(7, borders.behind_text);
+}
+
 fn section(o: &mut Out, s: &SectionProps) {
     let SectionProps {
         start,
@@ -747,6 +794,7 @@ fn section(o: &mut Out, s: &SectionProps) {
         different_first_page,
         page_number_format,
         restart_page_numbers,
+        page_number_start,
         margin_page_numbers,
         page_number_from_top,
         page_number_from_right,
@@ -754,6 +802,8 @@ fn section(o: &mut Out, s: &SectionProps) {
         line_count_by,
         line_from_text,
         headers,
+        margins,
+        page_borders: border,
     } = s;
     o.uint(
         1,
@@ -781,6 +831,9 @@ fn section(o: &mut Out, s: &SectionProps) {
         },
     );
     o.flag(8, *restart_page_numbers);
+    if *page_number_start != 1 {
+        o.uint(18, *page_number_start as u64);
+    }
     o.flag(9, *margin_page_numbers);
     o.int(10, *page_number_from_top as i64);
     o.int(11, *page_number_from_right as i64);
@@ -808,6 +861,19 @@ fn section(o: &mut Out, s: &SectionProps) {
             }
         });
     }
+    if let Some(m) = margins {
+        o.nest(17, |o| {
+            for (i, v) in [m.left, m.right, m.top, m.bottom, m.gutter]
+                .into_iter()
+                .enumerate()
+            {
+                o.int(i as u32 + 1, v as i64);
+            }
+        });
+    }
+    if let Some(border) = border {
+        o.nest(19, |o| page_borders(o, border));
+    }
 }
 
 fn document_props(o: &mut Out, p: &DocumentProps) {
@@ -832,7 +898,6 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         citation_style,
         bibliography,
         view,
-        scripts,
     } = p;
     o.int(1, *page_width as i64);
     o.int(2, *page_height as i64);
@@ -884,12 +949,18 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
             o.flag(2, b.cited_only);
         });
     }
-    o.nest(21, |o| {
-        o.uint(1, scripts.raise as u64);
-        o.uint(2, scripts.super_size as u64);
-        o.uint(3, scripts.drop as u64);
-        o.uint(4, scripts.sub_size as u64);
-    });
+}
+
+pub(crate) fn encode_source(s: &Source) -> Vec<u8> {
+    let mut out = Out(Vec::new());
+    source(&mut out, s);
+    out.0
+}
+
+pub(crate) fn decode_source(bytes: &[u8]) -> Option<Source> {
+    let mut source = read_source(bytes).ok()?;
+    source.keep_in_bounds();
+    (!source.tag.is_empty()).then_some(source)
 }
 
 /// A source's fields, then its names. The text fields are numbered from 10
@@ -973,6 +1044,7 @@ fn paragraph(o: &mut Out, p: &Paragraph) {
         mark_chp,
         row: r,
         section: s,
+        bibliography_entry,
     } = p;
     o.text(1, text);
     for run in runs {
@@ -998,6 +1070,9 @@ fn paragraph(o: &mut Out, p: &Paragraph) {
     }
     if let Some(s) = s {
         o.nest(7, |o| section(o, s));
+    }
+    if *bibliography_entry {
+        o.flag(8, true);
     }
 }
 
@@ -1169,8 +1244,6 @@ fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
                 }
             }
             6 => c.strike = flag(f)?,
-            7 => c.outline = flag(f)?,
-            8 => c.shadow = flag(f)?,
             9 => c.small_caps = flag(f)?,
             10 => c.all_caps = flag(f)?,
             11 => c.hidden = flag(f)?,
@@ -1330,6 +1403,8 @@ fn read_frame(b: &[u8]) -> Result<Frame, Damaged> {
             6 => fr.from_text = i32_of(f)?,
             7 => fr.drop_lines = uint(f)?.min(u8::MAX as u64) as u8,
             8 => fr.in_margin = flag(f)?,
+            9 => fr.overlay = flag(f)?,
+            10 => fr.avoid_body = flag(f)?,
             _ => {}
         }
     }
@@ -1506,6 +1581,7 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
             }
             23 => p.before_is_auto = flag(f)?,
             24 => p.after_is_auto = flag(f)?,
+            25 => p.contextual_spacing = flag(f)?,
             _ => {}
         }
     }
@@ -1514,6 +1590,7 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
 
 fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
     let mut r = RowProps {
+        repeat_header: false,
         cells: Vec::new(),
         gap: 0,
         indent: 0,
@@ -1548,6 +1625,8 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
                         8 => c.pad.top = Some(i32_of(f)?),
                         9 => c.pad.right = Some(i32_of(f)?),
                         10 => c.pad.bottom = Some(i32_of(f)?),
+                        11 => c.diagonal_down = read_border_line(f)?,
+                        12 => c.diagonal_up = read_border_line(f)?,
                         _ => {}
                     }
                 }
@@ -1567,10 +1646,57 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
             7 => r.spacing.pad_bottom = i32_of(f)?,
             8 => r.spacing.before = i32_of(f)?,
             9 => r.spacing.after = i32_of(f)?,
+            10 => r.repeat_header = flag(f)?,
             _ => {}
         }
     }
     Ok(r)
+}
+
+fn read_page_border_line(b: &[u8]) -> Result<PageBorderLine, Damaged> {
+    let mut line = PageBorderLine {
+        style: "single".into(),
+        color: None,
+        size: 4,
+        space: 0,
+        shadow: false,
+    };
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => {
+                let style = std::str::from_utf8(f).map_err(|_| Damaged)?;
+                if style.len() <= 64 && style.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    line.style = style.to_owned();
+                }
+            }
+            2 => line.color = Some(Rgb(u32_of(f)? & 0xFF_FFFF)),
+            3 => line.size = u16_of(f)?,
+            4 => line.space = u16_of(f)?,
+            5 => line.shadow = flag(f)?,
+            _ => {}
+        }
+    }
+    Ok(line)
+}
+
+fn read_page_borders(b: &[u8]) -> Result<PageBorders, Damaged> {
+    let mut borders = PageBorders::default();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1..=4 => borders.sides[tag as usize - 1] = Some(read_page_border_line(f)?),
+            5 => {
+                borders.display = match uint(f)? {
+                    1 => PageBorderDisplay::First,
+                    2 => PageBorderDisplay::ExceptFirst,
+                    _ => PageBorderDisplay::All,
+                }
+            }
+            6 => borders.from_page_edge = flag(f)?,
+            7 => borders.behind_text = flag(f)?,
+            _ => {}
+        }
+    }
+    Ok(borders)
 }
 
 fn read_section(b: &[u8], budget: &mut crate::ReadBudget) -> Result<SectionProps, Damaged> {
@@ -1605,6 +1731,7 @@ fn read_section(b: &[u8], budget: &mut crate::ReadBudget) -> Result<SectionProps
                 }
             }
             8 => s.restart_page_numbers = flag(f)?,
+            18 => s.page_number_start = uint(f)?.clamp(1, u32::MAX as u64) as u32,
             9 => s.margin_page_numbers = flag(f)?,
             10 => s.page_number_from_top = i32_of(f)?,
             11 => s.page_number_from_right = i32_of(f)?,
@@ -1638,6 +1765,22 @@ fn read_section(b: &[u8], budget: &mut crate::ReadBudget) -> Result<SectionProps
                 }
                 s.headers = Some(Arc::new(set));
             }
+            17 => {
+                let mut m = quill_core::SectionMargins::default();
+                for (tag, f) in fields(f)? {
+                    let slot = match tag {
+                        1 => &mut m.left,
+                        2 => &mut m.right,
+                        3 => &mut m.top,
+                        4 => &mut m.bottom,
+                        5 => &mut m.gutter,
+                        _ => continue,
+                    };
+                    *slot = i32_of(f)?;
+                }
+                s.margins = Some(m);
+            }
+            19 => s.page_borders = Some(Box::new(read_page_borders(f)?)),
             _ => {}
         }
     }
@@ -1705,19 +1848,6 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
                     }
                 }
                 p.bibliography = Some(b);
-            }
-            21 => {
-                let s = &mut p.scripts;
-                for (tag, g) in fields(f)? {
-                    match tag {
-                        1 => s.raise = u16_of(g)?,
-                        2 => s.super_size = u16_of(g)?,
-                        3 => s.drop = u16_of(g)?,
-                        4 => s.sub_size = u16_of(g)?,
-                        _ => {}
-                    }
-                }
-                *s = s.clamped();
             }
             _ => {}
         }
@@ -1867,6 +1997,7 @@ fn read_paragraph(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Paragraph,
             5 => p.mark_chp = read_chp(f)?,
             6 => p.row = Some(Box::new(read_row(f)?)),
             7 => p.section = Some(Box::new(read_section(f, budget)?)),
+            8 => p.bibliography_entry = uint(f)? != 0,
             _ => {}
         }
     }
@@ -1938,15 +2069,16 @@ pub fn read(bytes: &[u8]) -> Result<Document, String> {
     };
     let major = u16::from_le_bytes([major[0], major[1]]);
     if major > MAJOR {
-        return Err(
-            "This document was saved by a newer version of Quill. Open it there and save a \
+        return Err(app_text!(
+            "This document was saved by a newer version of ",
+            ". Open it there and save a \
              copy as Word Document."
-                .into(),
-        );
+        )
+        .into());
     }
     let mut budget = crate::ReadBudget::default();
     read_body(&rest[4..], &z, &mut budget).map_err(|_| match budget.too_large() {
-        Some(why) => format!("The document is too large for Quill: {why}."),
+        Some(why) => format!("The document is too large for {APP_NAME}: {why}."),
         None => "The document in the file is damaged.".to_string(),
     })
 }
@@ -2071,6 +2203,24 @@ fn read_body(
                     doc.citations.insert(id, c);
                 }
             }
+            18 if doc.font_alternates.len() < 4096 => {
+                let (mut name, mut alternate) = ("", "");
+                for (tag, data) in fields(f)? {
+                    match tag {
+                        1 => name = std::str::from_utf8(data).map_err(|_| Damaged)?,
+                        2 => alternate = std::str::from_utf8(data).map_err(|_| Damaged)?,
+                        _ => {}
+                    }
+                }
+                if !name.is_empty()
+                    && !alternate.is_empty()
+                    && name.len() <= 1020
+                    && alternate.len() <= 255
+                {
+                    doc.font_alternates
+                        .insert(name.to_owned(), alternate.to_owned());
+                }
+            }
             _ => {}
         }
     }
@@ -2093,6 +2243,11 @@ fn read_body(
     repair(&mut doc);
     doc.styles.ensure_normal_character();
     doc.styles.ensure_title_styles();
+    if let Some(entries) = doc.existing_bibliography() {
+        for p in &mut doc.main.paras[entries] {
+            p.bibliography_entry = true;
+        }
+    }
     doc.forget_history();
     doc.mark_saved();
     Ok(doc)

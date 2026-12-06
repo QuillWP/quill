@@ -30,8 +30,15 @@ fn restyle_pap(p: &ParaProps, old: &ParaProps, new: &ParaProps) -> ParaProps {
         keep_together,
         widow_control,
         suppress_line_numbers,
-        borders
+        borders,
+        list
     );
+    // Indents on an explicit list (or a paragraph removed from the
+    // style's list) belong to that override when the style changes lists.
+    if p.list != old.list && old.list != new.list {
+        out.left = p.left;
+        out.first = p.first;
+    }
     if p.shading_color == old.shading_color {
         out.shading_color = new.shading_color;
     }
@@ -48,8 +55,8 @@ pub(super) fn restyle_chp(c: CharProps, old: &CharProps, new: &CharProps) -> Cha
     }
     let mut out = c;
     carry!(
-        out, font, size, bold, italic, underline, strike, outline, shadow, small_caps, all_caps,
-        hidden, color, position, spacing, script
+        out, font, size, bold, italic, underline, strike, small_caps, all_caps, hidden, color,
+        position, spacing, script
     );
     out
 }
@@ -168,6 +175,22 @@ impl Document {
         st.pap = pap.clone();
         st.own_chp = own;
         st.chp = chp;
+        if old.pap.list != pap.list {
+            let numbering = &mut self.styles.numbering;
+            if let Some(level) = old
+                .pap
+                .list
+                .and_then(|list| numbering.level_for_style(list))
+                && level.style == Some(id)
+            {
+                level.style = None;
+            }
+            if let Some(level) = pap.list.and_then(|list| numbering.level_for_style(list))
+                && level.style.is_none()
+            {
+                level.style = Some(id);
+            }
+        }
         // Restyle the paragraphs, in every story.
         let restyle = |styles: &StyleSheet, p: &mut Paragraph| {
             p.pap = restyle_pap(&p.pap, &old.pap, &pap);
@@ -272,6 +295,21 @@ impl Document {
         self.record_sheet();
         let gone = self.styles.styles.remove(id as usize);
         let fix = |s: StyleId| if s > id { s - 1 } else { s };
+        let fix_level = |level: &mut crate::numbering::ListLevel| {
+            level.style = level.style.filter(|&style| style != id).map(fix);
+        };
+        for definition in &mut self.styles.numbering.definitions {
+            definition.levels.iter_mut().for_each(fix_level);
+        }
+        for list in &mut self.styles.numbering.lists {
+            for level in list
+                .overrides
+                .iter_mut()
+                .filter_map(|o| o.definition.as_mut())
+            {
+                fix_level(level);
+            }
+        }
         // A list item remembers the style it goes back to when its list
         // ends: the replacement for the deleted one, else its new number.
         let fix_back = |s: StyleId| if s == id { fix(with) } else { fix(s) };

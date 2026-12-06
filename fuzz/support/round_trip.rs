@@ -31,9 +31,16 @@ fn symbol_chars(doc: &Document) -> Vec<(char, String)> {
     let mut out = Vec::new();
     for para in &doc.main.paras {
         for (a, b, c) in para.run_bounds() {
-            let font = doc.font_name(c.font);
+            // XML cannot carry a control character in a font name, so DOCX
+            // drops it: "Wingdi\0ngs" is Wingdings after saving. Compare
+            // the names as every format can keep them.
+            let font: String = doc
+                .font_name(c.font)
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect();
             if !matches!(
-                font,
+                font.as_str(),
                 "Wingdings"
                     | "Wingdings 2"
                     | "Wingdings 3"
@@ -52,7 +59,7 @@ fn symbol_chars(doc: &Document) -> Vec<(char, String)> {
                     && !('\u{E000}'..='\u{E004}').contains(&ch)
                     && ch != '\u{FFFC}'
             });
-            out.extend(kept.map(|ch| (ch, font.to_string())));
+            out.extend(kept.map(|ch| (ch, font.clone())));
         }
     }
     out

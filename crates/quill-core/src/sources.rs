@@ -236,7 +236,7 @@ pub struct BibliographyOptions {
 impl Default for BibliographyOptions {
     fn default() -> Self {
         BibliographyOptions {
-            title: "References".into(),
+            title: String::new(),
             cited_only: true,
         }
     }
@@ -712,34 +712,33 @@ impl Document {
         p
     }
 
-    /// The bibliography's paragraphs, heading first.
+    /// The generated entries. Any heading belongs to the document text.
     pub fn bibliography_paragraphs(&self, o: &BibliographyOptions) -> Vec<Paragraph> {
         let style = self.props.citation_style;
         let ctx = self.citation_context();
         let mut out = Vec::new();
-        if !o.title.is_empty() {
-            let title = [Piece::plain(&o.title)];
-            out.push(self.bibliography_paragraph(BIBLIOGRAPHY_HEADING, &title));
-        }
         for s in self.bibliography_sources(o) {
             let pieces = bibstyle::bibliography_entry(style, &ctx, s);
             out.push(self.bibliography_paragraph(BIBLIOGRAPHY, &pieces));
         }
-        if out.len() == usize::from(!o.title.is_empty()) {
+        if out.is_empty() {
             let none = [Piece::plain("No sources found.")];
             out.push(self.bibliography_paragraph(BIBLIOGRAPHY, &none));
+        }
+        for p in &mut out {
+            p.bibliography_entry = true;
         }
         out
     }
 
     /// Insert > Bibliography: put a bibliography at the end of the document,
     /// or make the one there again in its place, and keep `o` so Update
-    /// Bibliography can do it later. It is ordinary paragraphs: an optional
-    /// heading, then one entry each in the "bibliography" style. At the end
+    /// Bibliography can do it later. The generated entries form a field. At the end
     /// of the document an empty paragraph follows, to write on in. Returns
     /// where it starts.
     pub fn make_bibliography(&mut self, o: BibliographyOptions) -> usize {
         self.ensure_bibliography_styles();
+        let old = self.existing_bibliography();
         // The options first: which sources get a letter after the year
         // depends on them.
         self.change_document_props(DocumentProps {
@@ -747,7 +746,7 @@ impl Document {
             ..self.props.clone()
         });
         let mut paras = self.bibliography_paragraphs(&o);
-        if let Some(old) = self.existing_bibliography() {
+        if let Some(old) = old {
             let start = old.start;
             self.splice(StoryId::Main, old.start, old.len(), paras);
             return start;
@@ -775,32 +774,43 @@ impl Document {
         Some(self.make_bibliography(o))
     }
 
-    /// The paragraphs of the bibliography: the last run of paragraphs in
-    /// the "bibliography" style, and the heading just above it, if it is in
-    /// the "bibliography heading" style or says what the options' heading
-    /// does (Word's own bibliographies have an ordinary Heading 1).
+    /// The contiguous generated entries, excluding any preceding heading.
+    /// Older documents identify their entries by style.
     pub fn existing_bibliography(&self) -> Option<std::ops::Range<usize>> {
-        let entry = self.styles.find(BIBLIOGRAPHY)?;
+        let options = self.props.bibliography.as_ref()?;
         let paras = &self.main.paras;
-        let last = paras.iter().rposition(|p| p.pap.style == entry)?;
-        let mut start = last;
-        while start > 0 && paras[start - 1].pap.style == entry {
-            start -= 1;
+        let marked = paras.iter().any(|p| p.bibliography_entry);
+        let style = self.styles.find(BIBLIOGRAPHY);
+        let is_entry = |p: &Paragraph| {
+            !p.pap.in_table
+                && p.mark == Mark::Paragraph
+                && if marked {
+                    p.bibliography_entry
+                } else {
+                    Some(p.pap.style) == style
+                }
+        };
+        let start = paras.iter().position(is_entry)?;
+        let end = paras[start..]
+            .iter()
+            .position(|p| !is_entry(p))
+            .map_or(paras.len(), |len| start + len);
+        // If the entries have been broken into separate blocks, neither is
+        // safe to replace. In particular, never take text between them.
+        if paras[end..].iter().any(is_entry) {
+            return None;
         }
-        if let Some(h) = start.checked_sub(1).map(|i| &paras[i]) {
-            let title = self
-                .props
-                .bibliography
-                .as_ref()
-                .map_or("", |o| o.title.as_str());
-            let is_heading_style = self.styles.find(BIBLIOGRAPHY_HEADING) == Some(h.pap.style);
-            let says_title =
-                !title.is_empty() && crate::contents::visible_text(h) == title && !h.pap.in_table;
-            if is_heading_style || says_title {
-                start -= 1;
+        if !marked {
+            let expected = self.bibliography_paragraphs(options);
+            if !paras[start..end]
+                .iter()
+                .map(|p| &p.text)
+                .eq(expected.iter().map(|p| &p.text))
+            {
+                return None;
             }
         }
-        Some(start..last + 1)
+        Some(start..end)
     }
 }
 
@@ -1047,14 +1057,12 @@ mod tests {
         d.make_bibliography(BibliographyOptions::default());
         let texts: Vec<String> = d.main.paras.iter().map(|p| p.text.clone()).collect();
         let joined = texts.join("|");
-        assert!(joined.contains("References"));
+        assert!(!joined.contains("References"));
         let adams_at = joined.find("Adams, R.").unwrap();
         let smith_at = joined.find("Smith, J.").unwrap();
         assert!(adams_at < smith_at, "sorted by author");
         assert!(!joined.contains("Zed"), "only cited sources");
-        let heading = d.styles.find("bibliography heading").unwrap();
         let entry = d.styles.find("bibliography").unwrap();
-        assert!(d.main.paras.iter().any(|p| p.pap.style == heading));
         let hanging = d.main.paras.iter().find(|p| p.pap.style == entry).unwrap();
         assert!(hanging.pap.first < 0 && hanging.pap.left > 0);
 
@@ -1083,28 +1091,42 @@ mod tests {
             .join("|");
         assert!(all.contains("(1999)"));
         assert!(all.contains("After"));
-        assert_eq!(all.matches("References").count(), 1);
+        assert!(!all.contains("References"));
     }
 
     #[test]
-    fn a_bibliography_replaces_an_empty_last_paragraph_and_finds_words_heading() {
-        let mut d = Document::new();
+    fn bibliography_updates_only_marked_entries_even_with_matching_styles_around_it() {
+        let mut d = doc_with_text("References");
         d.add_source(smith()).unwrap();
+        let options = BibliographyOptions {
+            title: "References".into(),
+            cited_only: false,
+        };
+        assert_eq!(d.make_bibliography(options), 1);
+        let entry_style = d.main.paras[1].pap.style;
+        let after = d.main.paras.last_mut().unwrap();
+        after.pap.style = entry_style;
+        after.insert(0, "Text after the field", after.mark_chp);
+        let after = after.clone();
+        let before = d.main.paras[0].clone();
+        assert_eq!(d.update_bibliography(), Some(1));
+        assert_eq!(d.main.paras[0], before);
+        assert_eq!(d.main.paras[2], after);
+        assert_eq!(d.existing_bibliography(), Some(1..2));
+    }
+
+    #[test]
+    fn a_legacy_bibliography_with_ambiguous_boundaries_is_left_alone() {
+        let mut d = doc_with_text("Heading");
         d.make_bibliography(BibliographyOptions::default());
-        // The new document's empty paragraph is gone: the heading is first.
-        assert_eq!(d.main.paras[0].text, "References");
-        // A heading in another style that says the title is found too.
-        let heading = d.styles.find("heading 1").unwrap();
-        d.main.paras[0].pap.style = heading;
-        assert_eq!(d.existing_bibliography().unwrap().start, 0);
-        let chp = d.main.paras[0].chp_at(0);
-        let len = d.main.paras[0].len();
-        d.main.paras[0].remove(0, len);
-        d.main.paras[0].insert(0, "Sources", chp);
-        let n = d.main.paras.len();
-        assert_eq!(d.existing_bibliography().unwrap().start, 1);
-        assert!(d.update_bibliography().is_some());
-        assert_eq!(d.main.paras.len(), n + 1, "the other heading stays");
+        d.main.paras[1].bibliography_entry = false;
+        assert_eq!(d.existing_bibliography(), Some(1..2));
+        d.main.paras[2].pap.style = d.main.paras[1].pap.style;
+        let chp = d.main.paras[2].mark_chp;
+        d.main.paras[2].insert(0, "Do not overwrite.", chp);
+        let original = d.main.clone();
+        assert_eq!(d.update_bibliography(), None);
+        assert_eq!(d.main, original);
     }
 
     #[test]

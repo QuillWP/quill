@@ -1,5 +1,5 @@
 //! Scrolling and the split window: the scroll bars, the wheel, and the
-//! two panes of Window > Split.
+//! two panes of Window > Split Window.
 
 use super::{DIVIDER, MIN_PANE, WinState, revisions};
 use crate::canvas::Rect;
@@ -16,7 +16,7 @@ fn wheel_rows(rest: &mut f32, dy: f32) -> i32 {
     rows as i32
 }
 
-/// Window > Split (⌘⌥S): two panes on the same text, each scrolled on its
+/// Window > Split Window (⌘⌥S): two panes on the same text, each scrolled on its
 /// own. The active pane's scroll position is the view's; the other's
 /// waits here.
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +89,12 @@ impl WinState {
         Some(if sp.upper_active { (u, l) } else { (l, u) })
     }
 
+    pub(super) fn split_divider(&self) -> Option<Rect> {
+        let (active, other) = self.active_rects()?;
+        let y = active.y.max(other.y) - DIVIDER;
+        Some(Rect::new(0.0, y, self.width, DIVIDER))
+    }
+
     /// Give the keyboard and the insertion point's scrolling to the other
     /// pane.
     pub(super) fn switch_pane(&mut self) {
@@ -148,16 +154,9 @@ impl WinState {
         }
     }
 
-    /// The scroll wheel: lists in a window under the pointer scroll by
-    /// rows, otherwise the text scrolls.
+    /// Use the same bar bounds for painting and pointer input.
     pub(super) fn horizontal_bar(&self) -> Rect {
-        let end = self.width - self.right_gutter();
-        let start = if self.view.status.is_some() {
-            end
-        } else {
-            210.0
-        };
-        Rect::new(start, self.height - BAR, (end - start).max(0.0), BAR)
+        self.status_controls.horizontal
     }
 
     pub(super) fn horizontal_step(&mut self, part: ScrollPart) {

@@ -154,7 +154,7 @@ class PackageTests(unittest.TestCase):
         # The real file is a property list that turns the sandbox on.
         real = plistlib.loads((package.ROOT / "tools/Quill.entitlements").read_bytes())
         self.assertIs(real["com.apple.security.app-sandbox"], True)
-        self.assertNotIn("com.apple.security.network.client", real)
+        self.assertIs(real["com.apple.security.network.client"], True)
         # One read-only exception: the Print panel's custom paper sizes.
         self.assertEqual(real["com.apple.security.temporary-exception.shared-preference.read-only"],
                          ["com.apple.print.custompapers"])

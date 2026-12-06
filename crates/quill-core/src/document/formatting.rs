@@ -228,8 +228,19 @@ impl Document {
             .iter()
             .map(|p| {
                 let old_style = self.styles.get(p.pap.style);
-                let mut p = p.clone();
-                p.pap = new_style.pap.clone();
+                let mut styled = p.clone();
+                styled.pap = new_style.pap.clone();
+                // A paragraph's own list takes precedence over numbering
+                // supplied by its new style.
+                if styled.pap.list.is_some()
+                    && p.pap.list.is_some()
+                    && p.pap.list != old_style.pap.list
+                {
+                    styled.pap.list = p.pap.list;
+                    styled.pap.left = p.pap.left;
+                    styled.pap.first = p.pap.first;
+                }
+                let mut p = styled;
                 let mut restyle = |c: &mut CharProps| {
                     let before = *c;
                     *c = restyle_chp(*c, &old_style.chp, &new_style.chp);

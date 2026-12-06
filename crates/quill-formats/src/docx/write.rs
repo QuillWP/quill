@@ -8,7 +8,9 @@
 use super::names;
 use super::sources as docsrc;
 use crate::zip;
-use quill_core::document::{FootnotePosition, SavedView, blank_header};
+use quill_core::document::{
+    FootnotePosition, PageBorderDisplay, PageBorders, SavedView, blank_header,
+};
 use quill_core::para::Mark;
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
@@ -157,12 +159,7 @@ fn set_citing(doc: &Document) -> CitingGuard {
     if doc.props.bibliography.is_some()
         && let Some(range) = doc.existing_bibliography()
     {
-        let entry = doc.styles.find("bibliography");
-        let first = if Some(doc.main.paras[range.start].pap.style) == entry {
-            range.start
-        } else {
-            range.start + 1
-        };
+        let first = range.start;
         c.bibliography = Some((range, first));
     }
     CITING.with(|slot| *slot.borrow_mut() = c);
@@ -447,26 +444,6 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
     );
     on_off(
         &mut o,
-        "outline",
-        c.outline,
-        if force & (1 << 6) != 0 {
-            !c.outline
-        } else {
-            base.outline
-        },
-    );
-    on_off(
-        &mut o,
-        "shadow",
-        c.shadow,
-        if force & (1 << 7) != 0 {
-            !c.shadow
-        } else {
-            base.shadow
-        },
-    );
-    on_off(
-        &mut o,
         "vanish",
         c.hidden,
         if force & (1 << 10) != 0 {
@@ -561,6 +538,12 @@ fn fill_attr(color: Option<quill_core::props::Rgb>) -> String {
 fn frame_pr(o: &mut String, f: &quill_core::Frame) {
     use quill_core::{FrameH, FrameRel, FrameV};
     o.push_str("<w:framePr");
+    if f.overlay {
+        o.push_str(r#" quill:overlay="1""#);
+        if f.avoid_body {
+            o.push_str(r#" quill:avoidBody="1""#);
+        }
+    }
     if f.drop_lines > 0 {
         let kind = if f.in_margin { "margin" } else { "drop" };
         let _ = write!(o, r#" w:dropCap="{kind}" w:lines="{}""#, f.drop_lines);
@@ -734,6 +717,12 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
             p.left, p.right
         );
     }
+    on_off(
+        &mut o,
+        "contextualSpacing",
+        p.contextual_spacing,
+        base.contextual_spacing,
+    );
     if p.align != base.align {
         let jc = match p.align {
             Align::Left => "left",
@@ -1133,6 +1122,7 @@ impl RunWriter<'_> {
             chars::TAB => "<w:tab/>",
             chars::LINE_BREAK => "<w:br/>",
             chars::PAGE_BREAK => r#"<w:br w:type="page"/>"#,
+            chars::COLUMN_BREAK => r#"<w:br w:type="column"/>"#,
             chars::OPTIONAL_HYPHEN => "<w:softHyphen/>",
             chars::NONBREAKING_HYPHEN => "<w:noBreakHyphen/>",
             chars::OBJECT => "",
@@ -1202,6 +1192,7 @@ fn start_link(link: u32, out: &mut String) -> u32 {
 fn date_or_page_field(run: &mut RunText, c: char, out: &mut String) -> bool {
     let (instr, shown) = match c {
         chars::FIELD_PAGE => (" PAGE ", "1"),
+        chars::FIELD_PAGES => (" NUMPAGES ", "1"),
         chars::FIELD_DATE => (r#" DATE \@ "M/d/yy" "#, ""),
         chars::FIELD_TIME => (r#" TIME \@ "h:mm AM/PM" "#, ""),
         _ => return false,
@@ -1395,19 +1386,47 @@ pub(crate) fn field_quote(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+fn page_borders(out: &mut String, borders: &PageBorders) {
+    let display = match borders.display {
+        PageBorderDisplay::All => "allPages",
+        PageBorderDisplay::First => "firstPage",
+        PageBorderDisplay::ExceptFirst => "notFirstPage",
+    };
+    let offset = if borders.from_page_edge {
+        "page"
+    } else {
+        "text"
+    };
+    let order = if borders.behind_text { "back" } else { "front" };
+    let _ = write!(
+        out,
+        r#"<w:pgBorders w:display="{display}" w:offsetFrom="{offset}" w:zOrder="{order}">"#
+    );
+    for (name, side) in ["top", "left", "bottom", "right"]
+        .into_iter()
+        .zip(&borders.sides)
+    {
+        if let Some(side) = side {
+            let shadow = if side.shadow { r#" w:shadow="1""# } else { "" };
+            let color = side
+                .color
+                .map_or_else(|| "auto".to_owned(), |c| format!("{:06X}", c.0 & 0xFF_FFFF));
+            let _ = write!(
+                out,
+                r#"<w:{name} w:val="{}" w:sz="{}" w:space="{}" w:color="{color}"{shadow}/>"#,
+                escape_attr(&side.style),
+                side.size,
+                side.space,
+            );
+        }
+    }
+    out.push_str("</w:pgBorders>");
+}
+
 fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut String) {
     let p = &doc.props;
-    // A negative top or bottom margin means "exactly" in .docx.
-    let top = if p.top_exact {
-        -p.margin_top
-    } else {
-        p.margin_top
-    };
-    let bottom = if p.bottom_exact {
-        -p.margin_bottom
-    } else {
-        p.margin_bottom
-    };
+    let margins = sec.effective_margins(p);
+    let (top, bottom) = (margins.top, margins.bottom);
     let kind = match sec.start {
         SectionStart::NoBreak => "continuous",
         SectionStart::NewColumn => "nextColumn",
@@ -1436,12 +1455,15 @@ fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut S
         } else {
             ""
         },
-        p.margin_right,
-        p.margin_left,
+        margins.right,
+        margins.left,
         sec.header_from_top,
         sec.footer_from_bottom,
-        p.gutter
+        margins.gutter
     );
+    if let Some(borders) = &sec.page_borders {
+        page_borders(out, borders);
+    }
     let fmt = match sec.page_number_format {
         PageNumberFormat::Arabic => "decimal",
         PageNumberFormat::UpperRoman => "upperRoman",
@@ -1450,9 +1472,9 @@ fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut S
         PageNumberFormat::LowerLetter => "lowerLetter",
     };
     let start = if sec.restart_page_numbers {
-        r#" w:start="1""#
+        format!(r#" w:start="{}""#, sec.page_number_start)
     } else {
-        ""
+        String::new()
     };
     if sec.line_numbers != quill_core::LineNumbering::Off {
         let restart = match sec.line_numbers {
@@ -1634,7 +1656,12 @@ fn list_level_xml(
             );
         }
         None => {
-            let _ = write!(out, r#"<w:numFmt w:val="{}"/>"#, esc(&l.format));
+            let format = match l.format.as_str() {
+                "lowerAlphabetic" => "lowerLetter",
+                "upperAlphabetic" => "upperLetter",
+                other => other,
+            };
+            let _ = write!(out, r#"<w:numFmt w:val="{}"/>"#, esc(format));
         }
     }
     if let Some(r) = l.restart {
@@ -2024,6 +2051,9 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
                 let _ = write!(out, r#"<w:trHeight w:val="{h}" w:hRule="exact"/>"#);
             }
         }
+        if props.repeat_header {
+            out.push_str("<w:tblHeader/>");
+        }
         out.push_str("</w:trPr>");
         for (k, &(a, b)) in row.cells.iter().enumerate() {
             let cell = &props.cells[k];
@@ -2043,14 +2073,7 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
                 quill_core::table::Merged::Top(_) => out.push_str(r#"<w:vMerge w:val="restart"/>"#),
                 quill_core::table::Merged::Under => out.push_str("<w:vMerge/>"),
             }
-            if !cell.borders.is_none() {
-                out.push_str("<w:tcBorders>");
-                border(out, "top", &cell.borders.top, false);
-                border(out, "left", &cell.borders.left, false);
-                border(out, "bottom", &cell.borders.bottom, cell.borders.shadow);
-                border(out, "right", &cell.borders.right, cell.borders.shadow);
-                out.push_str("</w:tcBorders>");
-            }
+            cell_borders(out, cell);
             if cell.shading_color.is_some() {
                 let _ = write!(
                     out,
@@ -2086,6 +2109,25 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         out.push_str("</w:tr>");
     }
     out.push_str("</w:tbl>");
+}
+
+fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps) {
+    let edges = &cell.borders;
+    let diagonals = [("tl2br", &cell.diagonal_down), ("tr2bl", &cell.diagonal_up)];
+    if edges.is_none() && diagonals.iter().all(|(_, line)| line.is_none()) {
+        return;
+    }
+    out.push_str("<w:tcBorders>");
+    border(out, "top", &edges.top, false);
+    border(out, "left", &edges.left, false);
+    border(out, "bottom", &edges.bottom, edges.shadow);
+    border(out, "right", &edges.right, edges.shadow);
+    for (name, line) in diagonals {
+        if !line.is_none() {
+            border(out, name, line, false);
+        }
+    }
+    out.push_str("</w:tcBorders>");
 }
 
 /// Paragraphs and tables.
@@ -2220,7 +2262,16 @@ fn font_table_xml(doc: &Document) -> String {
     let mut out =
         format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts {W_NS}>"#);
     for f in &doc.fonts {
-        let _ = write!(out, r#"<w:font w:name="{}"/>"#, esc(f));
+        if let Some(alternate) = doc.font_alternates.get(&f.to_lowercase()) {
+            let _ = write!(
+                out,
+                r#"<w:font w:name="{}"><w:altName w:val="{}"/></w:font>"#,
+                esc(f),
+                esc(alternate)
+            );
+        } else {
+            let _ = write!(out, r#"<w:font w:name="{}"/>"#, esc(f));
+        }
     }
     out.push_str("</w:fonts>");
     out

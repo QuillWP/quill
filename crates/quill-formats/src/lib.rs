@@ -2,9 +2,11 @@
 
 #![deny(unsafe_code)]
 
+use quill_core::{APP_NAME, app_text};
 pub mod bibtex;
 mod character_styles;
 mod comments;
+mod document_path;
 pub mod docx;
 mod export;
 pub mod html;
@@ -29,6 +31,7 @@ mod atomic;
 #[allow(unused_imports)]
 use atomic::{TempCleanup, file_error, sync_parent};
 pub use atomic::{copy_atomic, set_save_folder, write_atomic};
+pub use document_path::local_document_reference;
 /// Base64 as pictures use it in HTML and ODT, for the app's own small files.
 pub use export::base64;
 pub use odt_read::base64_decode;
@@ -171,8 +174,7 @@ impl Format {
     /// The formats Save As offers: all but Markdown. Saving Markdown is on
     /// hold while its round trip is looked at again (a document saved as
     /// Markdown and used in a window loses its fonts), so it is not offered.
-    /// Markdown still opens, a Markdown file still saves as itself with Save,
-    /// and the writer is unchanged.
+    /// Opening Markdown is also on hold until more formatting survives a round trip.
     pub const SAVE_AS: [Format; 6] = [
         Format::Quill,
         Format::Docx,
@@ -249,8 +251,6 @@ pub const READABLE: &[&str] = &[
     "fodt",
     "html",
     "htm",
-    "md",
-    "markdown",
     "txt",
     "text",
     "qwp-backup",
@@ -259,8 +259,6 @@ pub const READABLE: &[&str] = &[
     "odt-backup",
     "html-backup",
     "htm-backup",
-    "md-backup",
-    "markdown-backup",
     "txt-backup",
     "text-backup",
 ];
@@ -321,17 +319,15 @@ pub fn load_reported(
     path: &Path,
     interpret_rtf: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
-    load_reported_trusting(path, interpret_rtf, false)
-}
-
-/// `load_reported`, with `trust_outside_pictures` true to also load the
-/// pictures a Markdown file names outside its own folder. The report of a
-/// normal load lists those (`outside_pictures`) so the person can be asked.
-pub fn load_reported_trusting(
-    path: &Path,
-    interpret_rtf: bool,
-    trust_outside_pictures: bool,
-) -> Result<(Document, report::ImportReport), LoadError> {
+    if Format::from_path(path) == Some(Format::Markdown) {
+        return Err(LoadError::Unsupported(
+            app_text!(
+                "Markdown import is paused while ",
+                " improves format coverage."
+            )
+            .into(),
+        ));
+    }
     // Whatever the file says, its measurements end up within Word's range,
     // and it's no bigger than Quill can save and open again.
     // A file with more tracked changes than the table can keep is refused
@@ -341,11 +337,10 @@ pub fn load_reported_trusting(
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
     let dropped = quill_core::link::dropped();
-    let read =
-        quill_core::revision::strict(|| read_any(path, interpret_rtf, trust_outside_pictures))
-            .map_err(LoadError::RevisionLimit)
-            .and_then(|read| read)
-            .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
+    let read = quill_core::revision::strict(|| read_any(path, interpret_rtf))
+        .map_err(LoadError::RevisionLimit)
+        .and_then(|read| read)
+        .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
     let (mut doc, mut report) = match read {
         Ok(read) => read,
         Err(e) => {
@@ -470,7 +465,7 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<String> {
 fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadError> {
     match size.too_large() {
         Some(why) => Err(LoadError::TooLarge(format!(
-            "\u{201c}{}\u{201d} is too large for Quill: {why}.",
+            "\u{201c}{}\u{201d} is too large for {APP_NAME}: {why}.",
             path.display()
         ))),
         None => Ok(()),
@@ -511,7 +506,6 @@ fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, LoadError> {
 fn read_any(
     path: &Path,
     interpret_rtf: bool,
-    trust_outside_pictures: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
     let plain = |doc: Document| (doc, report::ImportReport::default());
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
@@ -524,13 +518,13 @@ fn read_any(
     if bytes.starts_with(OLD_OFFICE) {
         if has_password(&bytes) {
             return Err(LoadError::Unsupported(format!(
-                "\u{201c}{}\u{201d} is protected by a password, which Quill can't open. \
+                "\u{201c}{}\u{201d} is protected by a password, which {APP_NAME} can't open. \
                  Remove the password in Word or LibreOffice and save it again.",
                 name()
             )));
         }
         return Err(LoadError::Unsupported(format!(
-            "\u{201c}{}\u{201d} is an old Word 97-2003 document (.doc), which Quill can't open. \
+            "\u{201c}{}\u{201d} is an old Word 97-2003 document (.doc), which {APP_NAME} can't open. \
              Open it in Word or LibreOffice and save it as .docx.",
             name()
         )));
@@ -566,7 +560,7 @@ fn read_any(
         }
         return docx::read::read_classified(&bytes).map_err(|error| match error {
             docx::read::ReadError::MissingDocumentPart => LoadError::Unsupported(format!(
-                "\u{201c}{}\u{201d} is a zip archive, not a document Quill can open.",
+                "\u{201c}{}\u{201d} is a zip archive, not a document {APP_NAME} can open.",
                 name()
             )),
             docx::read::ReadError::Invalid(message) => document_error(path, "DOCX", message),
@@ -574,14 +568,6 @@ fn read_any(
     }
     if interpret_rtf && bytes.starts_with(b"{\\rtf") {
         return rtf::read::read_reported(&bytes).map_err(|e| document_error(path, "RTF", e));
-    }
-    if Format::from_path(path) == Some(Format::Markdown) && looks_like_text(&bytes) {
-        let text = decode_text(bytes);
-        too_large(path, quill_core::limits::Size::of_text(&text))?;
-        let (doc, mut report) =
-            markdown::read_trusting(&text, path.parent(), trust_outside_pictures);
-        report.no_page = true;
-        return Ok((doc, report));
     }
     if odt_read::is_flat(&bytes) {
         return odt_read::read_flat_reported(&bytes).map_err(|e| document_error(path, "ODT", e));
@@ -596,14 +582,14 @@ fn read_any(
     }
     if Format::from_path(path) == Some(Format::Odt) {
         return Err(LoadError::Unsupported(format!(
-            "\u{201c}{}\u{201d} is not an OpenDocument Text file Quill can read.",
+            "\u{201c}{}\u{201d} is not an OpenDocument Text file {APP_NAME} can read.",
             path.display()
         )));
     }
     // Anything else is read as text, if it is text.
     if !looks_like_text(&bytes) {
         return Err(LoadError::Unsupported(format!(
-            "\u{201c}{}\u{201d} isn't a document Quill can read.",
+            "\u{201c}{}\u{201d} isn't a document {APP_NAME} can read.",
             name()
         )));
     }
@@ -703,7 +689,7 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
     };
     let oversized = || {
         LoadError::TooLarge(format!(
-            "\u{201c}{}\u{201d} is too large for Quill to open ({} MB maximum).",
+            "\u{201c}{}\u{201d} is too large for {APP_NAME} to open ({} MB maximum).",
             path.display(),
             limit / (1024 * 1024)
         ))
@@ -787,7 +773,7 @@ fn save_reading_back(
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Some(why) = doc.size().too_large() {
         return Err(SaveFailure::TooLarge(format!(
-            "Quill didn't save \u{201c}{file}\u{201d}: {why}."
+            "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
         )));
     }
     // The exports and plain text carry no tracked changes: they get the
@@ -868,7 +854,7 @@ fn save_reading_back(
     };
     if let Err(e) = back {
         return Err(SaveFailure::ReadBack(format!(
-            "Quill didn't save \u{201c}{file}\u{201d}, because it couldn't read the result back \
+            "{APP_NAME} didn't save \u{201c}{file}\u{201d}, because it couldn't read the result back \
              correctly ({e}). The file on disk is unchanged.{}",
             if format == Format::Quill {
                 " Saving a copy in another format may work."
@@ -983,7 +969,10 @@ fn native_loss(doc: &Document, back: &Document) -> Option<NativeLoss> {
         ("citations", back.citations == doc.citations),
         ("section settings", back.section == doc.section),
         ("pictures", back.objects == doc.objects),
-        ("fonts", back.fonts == doc.fonts),
+        (
+            "fonts",
+            back.fonts == doc.fonts && back.font_alternates == doc.font_alternates,
+        ),
     ]
     .into_iter()
     .find(|(_, same)| !same)
@@ -1050,7 +1039,7 @@ fn write_picture_file(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> {
                 }
             }
             return Err(format!(
-                "Quill did not replace the existing picture file: {}",
+                "{APP_NAME} did not replace the existing picture file: {}",
                 path.display()
             )
             .into());
@@ -1114,7 +1103,7 @@ pub fn save_markdown_text(text: &str, path: &Path) -> Result<(), SaveFailure> {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Some(why) = quill_core::limits::Size::of_text(text).too_large() {
         return Err(SaveFailure::TooLarge(format!(
-            "Quill didn't save \u{201c}{file}\u{201d}: {why}."
+            "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
         )));
     }
     Ok(write_atomic(path, text.as_bytes())?)

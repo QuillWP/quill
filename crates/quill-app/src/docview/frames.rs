@@ -99,9 +99,22 @@ fn ink_right(layout: &ParaLayout, para: &Paragraph, fonts: &Fonts) -> Option<f32
         .reduce(f32::max)
 }
 
-/// How far down a frame sits, in points from the top margin, given the
-/// height of the text area and the page.
-fn frame_top(f: &Frame, h: f32, text_h: f32, page_h: f32, top_margin: f32) -> f32 {
+/// A frame's left edge within its horizontal reference area.
+pub(super) fn frame_left(f: &Frame, lo: f32, width: f32, w: f32, page: usize) -> f32 {
+    match f.h {
+        FrameH::Left => lo,
+        FrameH::Right => lo + width - w,
+        FrameH::Center => lo + (width - w) / 2.0,
+        FrameH::Inside if page.is_multiple_of(2) => lo,
+        FrameH::Inside => lo + width - w,
+        FrameH::Outside if page.is_multiple_of(2) => lo + width - w,
+        FrameH::Outside => lo,
+        FrameH::At(t) => lo + t as f32 / 20.0,
+    }
+}
+
+/// How far down a frame sits, in points from the top margin.
+pub(super) fn frame_top(f: &Frame, h: f32, text_h: f32, page_h: f32, top_margin: f32) -> f32 {
     let page = f.v_rel == FrameRel::Page;
     let local = match f.v {
         FrameV::InLine => 0.0,
@@ -203,6 +216,23 @@ impl DocView {
         }
     }
 
+    /// The caret is in an empty framed paragraph: pressing Return there
+    /// takes the paragraph out of its frame, as it leaves an empty list
+    /// item, so there is a way to type past a frame at the end of the text.
+    pub(super) fn on_empty_frame(&self) -> bool {
+        let p = &self.doc.main.paras[self.sel.focus.para];
+        self.sel.is_empty() && p.is_empty() && p.pap.frame.is_some() && !p.pap.in_table
+    }
+
+    /// Take the caret's paragraph out of its frame.
+    pub(super) fn leave_frame_here(&mut self) {
+        let para = self.sel.focus.para;
+        self.doc.begin("Unframe", self.sel);
+        self.doc
+            .format_paras(MAIN, para, para, |pap| pap.frame = None);
+        self.finish_edit(self.sel);
+    }
+
     /// Whether frames are placed on the page (not shown in the text).
     pub(super) fn frames_on(&self) -> bool {
         self.page_view || self.headers_wanted || self.printing
@@ -257,7 +287,7 @@ impl DocView {
         };
         let pt = |t: i32| t as f32 / 20.0;
         let props = &self.doc.props;
-        let column = pt(props.text_width());
+        let column = pt(self.column_twips(i));
         // Auto width: as wide as the widest line, so a picture or a drop
         // cap gets a frame its own size.
         let w = if f.drop_lines > 0 {
@@ -289,7 +319,11 @@ impl DocView {
                 FrameV::At(t) if f.v_rel == FrameRel::Column => pt(t),
                 _ => 0.0,
             };
-            self.frame_on_one_page(y + down, h, paras[i].pap.page_break_before)
+            if f.overlay {
+                y + down
+            } else {
+                self.frame_on_one_page(y + down, h, paras[i].pap.page_break_before)
+            }
         } else if self.pagination.pages.is_empty() {
             y
         } else {
@@ -306,10 +340,9 @@ impl DocView {
         let (page, column_x, _) = self.on_page(fy);
         // Inside and Outside depend on which side of a spread the page is:
         // page 1 is a right-hand page.
-        let right_hand = page % 2 == 0;
         let (lo, hi) = match f.h_rel {
             FrameRel::Page => {
-                let left = pt(props.page_margins(page).0) + column_x;
+                let left = pt(self.page_horizontal_margins(page).0) + column_x;
                 (-left, pt(props.page_width) - left)
             }
             _ => (0.0, column),
@@ -317,16 +350,7 @@ impl DocView {
         let x = if f.drop_lines > 0 && f.in_margin {
             -w - pt(f.from_text)
         } else {
-            match f.h {
-                FrameH::Left => lo,
-                FrameH::Right => hi - w,
-                FrameH::Center => (lo + hi - w) / 2.0,
-                FrameH::Inside if right_hand => lo,
-                FrameH::Inside => hi - w,
-                FrameH::Outside if right_hand => hi - w,
-                FrameH::Outside => lo,
-                FrameH::At(t) => lo + pt(t),
-            }
+            frame_left(&f, lo, hi - lo, w, page)
         };
         Some(FrameBox {
             first: i,
@@ -361,7 +385,7 @@ impl DocView {
     /// Place the paragraphs, then lay out again the ones a frame now
     /// pushes aside, until nothing changes.
     pub(super) fn place_and_wrap(&mut self, fonts: &mut Fonts, opts: &LayoutOptions) {
-        let fonts_table = self.doc.fonts.clone();
+        let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         self.fit_drop_cap_layouts(fonts, opts, &name);
         for _ in 0..4 {
@@ -403,8 +427,7 @@ impl DocView {
         if k >= self.pagination.pages.len() {
             return Vec::new();
         }
-        let p = &self.doc.props;
-        let left = p.page_margins(k).0 as f32 / 20.0;
+        let left = self.page_horizontal_margins(k).0 as f32 / 20.0;
         self.pagination
             .frames
             .iter()

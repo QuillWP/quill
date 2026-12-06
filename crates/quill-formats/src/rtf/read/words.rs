@@ -252,6 +252,7 @@ impl Reader {
                     ),
                     paras: std::mem::take(&mut self.paras),
                     pap: std::mem::take(&mut self.pap),
+                    list_text: self.lists.text_end.take(),
                 });
             }
             "atnid" => {
@@ -309,6 +310,7 @@ impl Reader {
                     ),
                     paras: std::mem::take(&mut self.paras),
                     pap: std::mem::take(&mut self.pap),
+                    list_text: self.lists.text_end.take(),
                 });
                 self.st.dest = Dest::Header(index);
             }
@@ -332,6 +334,7 @@ impl Reader {
                     ),
                     paras: std::mem::take(&mut self.paras),
                     pap: std::mem::take(&mut self.pap),
+                    list_text: self.lists.text_end.take(),
                 });
             }
             "chatn" if self.st.dest == Dest::Text => {
@@ -638,6 +641,7 @@ impl Reader {
             "footery" => self.sec.footer_from_bottom = v.max(0),
             "titlepg" => self.sec.different_first_page = true,
             "pgnrestart" => self.sec.restart_page_numbers = true,
+            "pgnstarts" => self.sec.page_number_start = v.clamp(1, 99_999) as u32,
             "pgndec" => self.sec.page_number_format = PageNumberFormat::Arabic,
             "pgnucrm" => self.sec.page_number_format = PageNumberFormat::UpperRoman,
             "pgnlcrm" => self.sec.page_number_format = PageNumberFormat::LowerRoman,
@@ -736,6 +740,7 @@ impl Reader {
             }
             "line" => self.ch(chars::LINE_BREAK),
             "page" => self.ch(chars::PAGE_BREAK),
+            "column" => self.ch(chars::COLUMN_BREAK),
             "tab" => self.ch(chars::TAB),
             "emdash" => self.ch('\u{2014}'),
             "endash" => self.ch('\u{2013}'),
@@ -774,8 +779,6 @@ impl Reader {
             "b" => self.st.chp.bold = on,
             "i" => self.st.chp.italic = on,
             "strike" | "striked" => self.st.chp.strike = on,
-            "outl" => self.st.chp.outline = on,
-            "shad" => self.st.chp.shadow = on,
             "scaps" => self.st.chp.small_caps = on,
             "caps" => self.st.chp.all_caps = on,
             "v" => self.st.chp.hidden = on,

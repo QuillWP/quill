@@ -2,6 +2,7 @@
 //! dialog is laid out from the original; the helper,
 //! a bar under the formatting toolbar in the original, is a small window here.
 
+use crate::build_info::APP_NAME;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::Document;
@@ -10,7 +11,7 @@ use quill_core::merge::{
     merge_with_includes,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// File > Print Merge.
 pub fn print_merge() -> Dialog {
@@ -77,39 +78,41 @@ pub enum Progress {
     Done(Box<Outcome>),
 }
 
-/// The file `name` names: as it is when absolute, else in `base`.
-fn named_file(base: Option<&std::path::Path>, name: &str) -> PathBuf {
-    let named = PathBuf::from(name);
-    if named.is_absolute() {
-        named
-    } else {
-        base.map_or(named.clone(), |dir| dir.join(&named))
-    }
+/// Check a document-supplied path before opening it or resolving symlinks.
+fn merge_path(base: Option<&Path>, name: &str) -> Result<PathBuf, String> {
+    quill_formats::local_document_reference(base, Path::new(name)).ok_or_else(|| {
+        format!("Print Merge cannot access “{name}” through a document link. Choose the data file in Print Merge Helper, or use a local copy for INCLUDE.")
+    })
 }
 
-/// In the App Sandbox Quill may not read a file the person did not choose.
-/// When the file `name` names is refused, ask once to be let into its
-/// folder, saying Quill needs it to `purpose` it. The file is opened only
-/// to see whether it may be, without waiting on a pipe (see
-/// `open_regular_file`), so a DATA or INCLUDE naming one cannot hang the
-/// merge before the question about a file outside the folder; nothing is
-/// read from it here.
-fn reach(base: Option<&std::path::Path>, name: &str, purpose: &str) {
-    let path = named_file(base, name);
-    if let Err(error) = quill_formats::open_regular_file(&path)
+fn chosen_data<'a>(view: &'a DocView, name: &str) -> Option<&'a Path> {
+    view.chosen_merge_data
+        .as_ref()
+        .filter(|(chosen_name, _)| chosen_name == name)
+        .map(|(_, path)| path.as_path())
+}
+
+pub fn data_needs_picker(view: &DocView) -> bool {
+    let Some((name, _, _)) = data_instruction(&view.doc) else {
+        return true;
+    };
+    let base = view.path.as_deref().and_then(Path::parent);
+    chosen_data(view, &name).is_none() && merge_path(base, &name).is_err()
+}
+
+/// Ask the sandbox for folder access if the checked local path needs it.
+fn reach(path: &Path, purpose: &str) {
+    if let Err(error) = quill_formats::open_regular_file(path)
         && error.kind() == std::io::ErrorKind::PermissionDenied
     {
-        crate::folder_access::ask_for_folder_of(&path, purpose);
+        crate::folder_access::ask_for_folder_of(path, purpose);
     }
 }
 
-fn named_path(
-    base: Option<&std::path::Path>,
-    name: &str,
-) -> Result<(PathBuf, bool), std::io::Error> {
-    let path = named_file(base, name);
+fn named_path(base: Option<&Path>, path: &Path) -> Result<(PathBuf, bool), std::io::Error> {
     let real = path.canonicalize()?;
     let inside = base
+        .and_then(|folder| quill_formats::local_document_reference(None, folder))
         .and_then(|folder| folder.canonicalize().ok())
         .is_some_and(|folder| real.starts_with(folder));
     Ok((real, !inside))
@@ -118,7 +121,7 @@ fn named_path(
 fn allow_outside(kind: &str, name: &str, path: &std::path::Path) -> bool {
     let answer = crate::app::message_box(
         rfd::MessageLevel::Warning,
-        "Quill",
+        APP_NAME,
         format!(
             "This document's {kind} instruction names a file outside its folder.\n\n{name}\n\n{}\n\nLoading it copies its contents into the merged document. Load it only if you trust this document.",
             path.display()
@@ -138,13 +141,19 @@ pub fn data_for(view: &DocView) -> Result<(String, Data), String> {
     let Some((name, _, _)) = data_instruction(&view.doc) else {
         return Err("This document has no DATA instruction. Use View > Print Merge Helper to choose a data document.".into());
     };
-    let base = view.path.as_ref().and_then(|p| p.parent());
-    reach(base, &name, "read the merge data");
-    let (path, outside) = named_path(base, &name)
-        .map_err(|e| format!("The data document “{name}” could not be opened: {e}"))?;
-    if outside && !allow_outside("DATA", &name, &path) {
-        return Err(format!("The data document “{name}” was not loaded."));
-    }
+    let path = if let Some(chosen) = chosen_data(view, &name) {
+        chosen.to_path_buf()
+    } else {
+        let base = view.path.as_deref().and_then(Path::parent);
+        let path = merge_path(base, &name)?;
+        reach(&path, "read the merge data");
+        let (path, outside) = named_path(base, &path)
+            .map_err(|e| format!("The data document “{name}” could not be opened: {e}"))?;
+        if outside && !allow_outside("DATA", &name, &path) {
+            return Err(format!("The data document “{name}” was not loaded."));
+        }
+        path
+    };
     let doc = quill_formats::load(&path).map_err(|e| {
         format!("The data document \u{201C}{name}\u{201D} could not be opened: {e}")
     })?;
@@ -187,8 +196,9 @@ fn load_include(
     name: &str,
     outside_files: &mut HashMap<PathBuf, bool>,
 ) -> Result<Document, String> {
-    reach(base, name, "read the included document");
-    let (path, outside) = named_path(base, name)
+    let path = merge_path(base, name)?;
+    reach(&path, "read the included document");
+    let (path, outside) = named_path(base, &path)
         .map_err(|error| format!("The included document “{name}” could not be opened: {error}"))?;
     if outside {
         let allowed = *outside_files
@@ -331,6 +341,7 @@ pub fn attach_data(view: &mut DocView, path: &std::path::Path) {
         _ => path.display().to_string(),
     };
     let instruction = format!("{OPEN}DATA {name}{CLOSE}");
+    view.chosen_merge_data = Some((name, path.to_path_buf()));
     match data_instruction(&view.doc) {
         Some((_, s, e)) => {
             view.set_selection(quill_core::Selection::new(s, e));
@@ -350,6 +361,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_document_network_reference_requires_a_picker() {
+        let doc = quill_core::text::from_plain_text("«DATA //server.invalid/share/people.txt»");
+        let view = DocView::new(doc, "Letter".into());
+        assert!(data_needs_picker(&view));
+        assert!(
+            data_for(&view)
+                .unwrap_err()
+                .contains("Choose the data file")
+        );
+        let rejected = load_include(
+            None,
+            "//server.invalid/share/people.txt",
+            &mut HashMap::new(),
+        );
+        assert!(
+            rejected
+                .err()
+                .unwrap()
+                .contains("use a local copy for INCLUDE")
+        );
+    }
+
+    #[test]
+    fn choosing_merge_data_authorizes_only_the_matching_instruction() {
+        let mut view = DocView::new(Document::new(), "Letter".into());
+        let selected = Path::new("people.txt");
+        attach_data(&mut view, selected);
+        let (name, _, _) = data_instruction(&view.doc).unwrap();
+        assert_eq!(chosen_data(&view, &name), Some(selected));
+        assert!(!data_needs_picker(&view));
+
+        let different = "//server.invalid/share/other.txt";
+        view.doc = quill_core::text::from_plain_text(&format!("«DATA {different}»"));
+        assert_eq!(chosen_data(&view, different), None);
+        assert!(data_needs_picker(&view));
+    }
+
+    #[test]
     fn merge_paths_are_checked_after_canonicalizing() {
         let root = std::env::temp_dir().join(format!("quill-merge-paths-{}", std::process::id()));
         let document = root.join("document");
@@ -360,17 +409,17 @@ mod tests {
         std::fs::write(document.join("inside.txt"), "inside").unwrap();
         std::fs::write(elsewhere.join("outside.txt"), "outside").unwrap();
 
-        assert!(!named_path(Some(&document), "inside.txt").unwrap().1);
         assert!(
-            named_path(Some(&document), "../elsewhere/outside.txt")
+            !named_path(Some(&document), &document.join("inside.txt"))
                 .unwrap()
                 .1
         );
         assert!(
-            named_path(None, &document.join("inside.txt").display().to_string())
+            named_path(Some(&document), &elsewhere.join("outside.txt"))
                 .unwrap()
                 .1
         );
+        assert!(named_path(None, &document.join("inside.txt")).unwrap().1);
         std::fs::remove_dir_all(root).unwrap();
     }
 

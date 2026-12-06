@@ -10,6 +10,7 @@
 //! «SKIPIF test» omits a record; «INCLUDE file» inserts another document;
 //! and «SET name=text» and «ASK name=text» define reusable values.
 
+use crate::app_text;
 use crate::document::Document;
 use crate::para::{Mark, Paragraph};
 use crate::props::{CharProps, ParaProps};
@@ -230,7 +231,7 @@ const MAX_ITEMS: usize = 4_000_000;
 /// output to count.
 const MAX_STEPS: usize = 4 * MAX_ITEMS;
 
-const TOO_LARGE: &str = "The merged document would be larger than Quill can hold";
+const TOO_LARGE: &str = app_text!("The merged document would be larger than ", " can hold");
 
 fn too_large(what: &str) -> MergeError {
     MergeError {
@@ -859,9 +860,7 @@ mod tests {
         let data = Data::from_document(&doc("Name\nA")).unwrap();
         let (out, errors) = merge_with_includes(&main, &data, None, &mut |_| Ok(doc(&text)));
         assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("larger than Quill can hold")),
+            errors.iter().any(|e| e.message.contains(super::TOO_LARGE)),
             "{errors:?}"
         );
         // Nothing merged comes back: only the main document's first paragraph.
@@ -878,9 +877,7 @@ mod tests {
         let data = Data::from_document(&doc(&records)).unwrap();
         let (out, errors) = merge(&main, &data, None);
         assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("larger than Quill can hold")),
+            errors.iter().any(|e| e.message.contains(super::TOO_LARGE)),
             "{errors:?}"
         );
         assert_eq!(out.main.paras.len(), 1);

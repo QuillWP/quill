@@ -2,6 +2,7 @@
 
 use super::doc_windows::strip_ext;
 use super::{App, UserEvent, alert};
+use crate::build_info::app_text;
 use crate::docview::DocView;
 use quill_layout::{Fonts, GlyphCache};
 
@@ -36,7 +37,7 @@ impl App {
                 Ok(Some(job)) => job,
                 Ok(None) => return,
                 Err(e) => {
-                    alert("Quill could not open Print.", &e);
+                    alert(app_text!("", " could not open Print."), &e);
                     return;
                 }
             };
@@ -64,7 +65,7 @@ impl App {
                 });
             if let Err(e) = spawn {
                 w.st.main_view_mut().status = None;
-                alert("Quill could not start printing.", &e.to_string());
+                alert(app_text!("", " could not start printing."), &e.to_string());
             }
             return;
         }
@@ -144,7 +145,10 @@ impl App {
                 self.native_print_window = None;
             }
             w.st.main_view_mut().status = None;
-            alert("Quill could not start the PDF job.", &e.to_string());
+            alert(
+                app_text!("", " could not start the PDF job."),
+                &e.to_string(),
+            );
         }
     }
 }

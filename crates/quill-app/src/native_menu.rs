@@ -395,6 +395,10 @@ impl NativeMenu {
         let mut shown = Vec::new();
         for (k, menu) in menus.iter().enumerate() {
             let sub = Submenu::new(&menu.title, true);
+            if menu.title == "Window" {
+                sub.append(&PredefinedMenuItem::minimize(None))?;
+                sub.append(&PredefinedMenuItem::separator())?;
+            }
             for (n, it) in menu.items.iter().enumerate() {
                 // The application menu gets the Mac's standard items before
                 // its last item, Quit.

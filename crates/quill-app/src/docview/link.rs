@@ -2,6 +2,7 @@
 //! (Edit > Hyperlink), taking links off, and following one.
 
 use super::{DocView, MAIN};
+use crate::build_info::{APP_NAME, app_text};
 use quill_core::Link;
 use quill_core::para::chars;
 use quill_core::props::Rgb;
@@ -187,7 +188,7 @@ impl DocView {
             self.show_file_link(url);
         } else if !follow(url) {
             self.status = Some(format!(
-                "Quill does not open links like {}",
+                "{APP_NAME} does not open links like {}",
                 shortened(url.trim(), 80)
             ));
         }
@@ -199,7 +200,7 @@ impl DocView {
     /// it. The question can be turned off with "Don't show this again".
     fn show_file_link(&mut self, url: &str) {
         let Some(path) = file_link_path(url) else {
-            self.status = Some("Quill shows only files on this computer.".into());
+            self.status = Some(app_text!("", " shows only files on this computer.").into());
             return;
         };
         use crate::settings::Warning;
@@ -207,7 +208,7 @@ impl DocView {
             let (go, ticked) = crate::alerts::confirm_once(
                 &format!("Show this file in the {FILE_VIEWER}?"),
                 &format!(
-                    "The link goes to {}.\n\nQuill shows the file without opening it. Open it \
+                    "The link goes to {}.\n\n{APP_NAME} shows the file without opening it. Open it \
                      only if you know what it is: a file someone else links to can be a program.",
                     path.display()
                 ),
@@ -222,7 +223,7 @@ impl DocView {
         }
         if !reveal(&path) || !path.exists() {
             self.status = Some(format!(
-                "Quill can't find {}. It may have moved, or be somewhere Quill can't look.",
+                "{APP_NAME} can't find {}. It may have moved, or be somewhere {APP_NAME} can't look.",
                 shortened(&path.display().to_string(), 80)
             ));
         }

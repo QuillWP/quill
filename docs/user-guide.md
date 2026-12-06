@@ -13,9 +13,8 @@ below). The sandboxed app opens and saves only the documents
 you choose, and keeps its settings, recovery files and crash log in its own
 folder, `~/Library/Containers/com.quillwp.Quill/Data/Library/Preferences/`.
 Quill remembers the documents and folders you chose, so Open Recent and
-reopening work after a restart. A Markdown file's pictures and a Print Merge
-data document sit beside the document in a folder you did not choose, so the
-first time Quill needs one it asks you to allow that folder, once.
+reopening work after a restart. If Print Merge needs a local data file in a
+folder you have yet to grant access to, Quill asks you to allow that folder.
 
 The original offered styles, tables, frames, pictures, footnotes, headers and
 footers, outlines, tables of contents and indexes in a 914 KB program that
@@ -46,33 +45,12 @@ headers/footers, section columns, positioned frames, image cropping, print-merge
 behavior, and other advanced layout settings are not reproduced. HTML page/date/time
 fields are placeholders, and browser printing can paginate differently from Quill.
 
-Markdown (.md, .markdown) opens, and a Markdown file you opened saves as itself with Save.
-Saving a document as Markdown is on hold, so Save As does not offer it: turning a
-formatted document into a Markdown window loses its fonts and more, and that needs a
-better design first. Markdown carries headings 1 to 6, bold, italic,
-strikethrough, links, bulleted and numbered lists, block quotes, code, rules, tables
-(with column alignment) and pictures; underline, superscript and subscript are written
-as the HTML tags <u>, <sup> and <sub>. Markdown's lists open as lists and save as bullets
-and 1, 2, 3 numbering (see Lists below). Saving
-copies the pictures into a folder beside the file (for Trip.md, a folder called
-Trip_images) and names them where they stand, so keep the folder with the file.
-Changed pictures get new file names; existing picture files are never overwritten.
-If a picture file conflicts, saving stops and leaves the old Markdown file alone. A picture
-that the Markdown links to on the web stays a link to it, and web addresses in the text
-become links when the file is opened. Pictures beside the file or in a folder under it
-load on their own. If the file names pictures anywhere else, Quill leaves them out and asks
-once whether to load them; Don't Load is the default, and Show Paths lists the files. Loading
-copies the pictures into the document, so load them only from files you trust.
-Saving a Markdown file you opened first lists what the file cannot carry (fonts, colors, page
-layout, headers and footers, footnotes, comments, tracked changes, tab stops, frames and the
-like) and lets you cancel; the document you are editing keeps them. The Source and WYSIWYG
-views (a Markdown file as its text, and formatted again) are on hold along with saving as
-Markdown, so no menu offers them for now.
+Markdown import (.md and .markdown), Save As, and the Source and WYSIWYG
+views are on hold while Quill improves round-trip formatting.
 
-Paste puts text only into a Markdown file, in either view: the copied text's fonts and pictures
-are not brought along. In a Markdown file, as in any document, Return carries on a list with
-the next item and Return on an empty item ends the list; Return on an empty paragraph in a
-quote takes it out of the quote, one level each time.
+On Windows, Print Merge checks paths supplied by the document before opening
+them. To use data from a network share, choose the file in **View → Print Merge
+Helper**. Copy network INCLUDE files to a local folder before using them.
 
 DOCX itself can carry all the document content of Lucas's favorite word
 processor from 1992 that Quill implements. Two Quill preferences have no
@@ -194,8 +172,9 @@ Layout given while the annotations, footnote, header or footer pane has the
 keyboard change the main text's view, and the pane keeps the keyboard.
 
 Tracked changes are kept in .qwp, .docx and RTF, and Word reads and writes them
-the same way. Word's tracked changes to paragraph, table and section formatting are
-accepted when the file opens, with a note saying so. Plain text, the ODT and HTML
+the same way. Word's tracked changes to paragraph, table and section formatting and to table
+structure are accepted when the file opens, with a note saying so. Tracked moves
+open as a deletion and an insertion. Plain text, the ODT and HTML
 exports and copies to other programs get the text with every change accepted.
 
 ## Annotations
@@ -203,8 +182,8 @@ exports and copies to other programs get the text with every change accepted.
 Insert > Annotation adds a note in the annotations pane, signed with Preferences'
 initials. With text selected, the annotation is about that text, which is shaded.
 Insert > Reply to Annotation answers one, and Insert > Resolve Annotation marks the
-thread resolved. Edits to annotations are never tracked changes, even with Track
-Changes on.
+thread resolved. You can format text while editing an annotation. Edits to
+annotations are never tracked changes, even with Track Changes on.
 
 Annotations travel with the document. In .docx, RTF and ODT each one keeps the text
 it is about, its author, initials, date and time, its own paragraphs and their
@@ -221,17 +200,19 @@ EndNote or a LaTeX project; a source already listed is skipped. Export… writes
 .bib file.
 
 Insert > Citation… (Command-Option-C) puts a citation at the insertion point. Type in Search
-to narrow the list, then press Enter to cite the first match, or fill in pages, a prefix or a
-suffix first. Add Another cites a further source in the same citation. Double-click a
+to narrow the list. On a Mac, Up and Down select a match while Search keeps focus.
+Press Enter to cite the selected match, or fill in pages, a prefix or a suffix first. Add Another cites a further source in the same citation. Double-click a
 citation to change it, or right-click it for Edit Source… and Convert Citation to Text.
 
-Insert > Bibliography… makes the list of works cited at the end of the document, with its
-own heading, and Update Bibliography makes it again after you add or change citations. The
+Insert > Bibliography… adds the generated list at the end of the document. Type your own
+heading in the paragraph above it. Quill shades the entries on screen. Update Bibliography
+refreshes the entries without replacing the heading or the text around them. The
 Style menu in Manage Sources sets APA 7, MLA 9, Chicago author-date or IEEE for the whole
 document; changing it is one Undo step.
 
 Citations, sources and the bibliography are kept in .qwp and .docx, where Word sees them as
-its own, and in ODT, where LibreOffice sees them as bibliography marks. RTF, HTML, Markdown
+its own, and in ODT, where LibreOffice sees citations as bibliography marks. Quill
+keeps uncited ODT sources in the document metadata. RTF, HTML, Markdown
 and text keep the text each citation shows. Insert > Convert Citations to Text does that
 in the document itself.
 
@@ -268,9 +249,9 @@ Copy puts HTML, RTF and plain text on the clipboard.
 Paste accepts RTF or HTML formatting, preserving fonts, sizes, colors,
 bold/italic/underline, paragraph breaks, common paragraph alignment/spacing,
 lists and tables.
-Use **Edit > Paste as Text** (Command-Shift-V)
-or Paste Special > Unformatted Text to use plain text instead. Include Formatted
-Text in Clipboard controls outgoing formatted copies. HTML import reads inline
+Use **Edit > Paste as Text** (Option-Shift-Command-V on Mac,
+Ctrl+Shift+V on Windows and Linux) to use plain text instead.
+Include Formatted Text in Clipboard controls outgoing formatted copies. HTML import reads inline
 formatting and the page's own style sheet; scripts never run, and linked
 style sheets and pictures are never fetched (pictures carried in the page are
 kept). RTF supports
@@ -345,8 +326,8 @@ an outline look sets all nine levels, such as 1. 1.1. 1.1.1. or "Article I. / Se
 None takes the paragraphs out of their list. Customize… changes the list the insertion point
 is in, one level at a time: its number format (where %1 to %9 stand for each level's number,
 which Insert Level Number puts in), number style, start, when it restarts, legal numbering, where
-the number and the text sit, what follows the number, and the style linked to the level. A
-preview shows the list as it will number. Apply To This Point Forward makes the change a new list
+the number and the text sit, what follows the number, and the style linked to the level.
+Font… formats the number or bullet for the selected level. A preview shows the list as it will number. Apply To This Point Forward makes the change a new list
 from the insertion point on. Right-click an item of a numbered list for Restart
 Numbering, Continue Numbering (from the list above) and Set Numbering Value…, which starts a new
 list at a number.
@@ -355,6 +336,12 @@ General > Start Lists from Typed Markers is on by default. With it, typing `* `,
 the start of a paragraph starts a bulleted list, and `1. `, `1) `, `a. `, `A) `, `i. ` and the
 like a numbered one in that style, as Word's AutoFormat does. Tab after the marker starts the
 list too; Option-Tab types a plain tab. Undo gives back what was typed.
+
+General > Capitalize First Letter of Sentences is on by default. With it, the first letter you type
+in a paragraph, or after a period, exclamation mark or question mark and a space, is capitalized.
+A line break (Shift-Return) does not start a sentence. Undo brings back the lowercase letter, so a
+lowercase letter after a period is still possible. A period after an initial, an abbreviation such as e.g. or Mr., or another period
+(an ellipsis) does not start a sentence. Pasted and dictated text is left as it is. English only.
 
 Word's lists open as lists and save back to .docx, RTF and ODT as the same lists, with their
 levels, restarts, legal and outline numbering and numbering styles. RTF and ODT files from
@@ -395,6 +382,14 @@ the font will not be available on other computers. A font that is not installed 
 Edit > Missing Fonts > Highlight Missing Fonts and stays in the document, so
 Replace Missing Fonts can still replace it.
 
+## Two views of a document
+
+Choose **Window → Split Window** to show two independently scrolling panes of
+the same document. Drag the divider to resize the panes. Choose **Split Window**
+again to rejoin them. On the Mac, **⌘⌥S** also toggles the split.
+
+Choose **Window → New Window** to open another window on the same document.
+
 ## Facing pages
 
 Facing pages is a setting of the document. Choose **File → Document Setup** and
@@ -403,6 +398,9 @@ Left and Right. The gutter adds space to the inside edge on every page. The
 margins apply in Page Layout and print output. New documents start with facing
 pages off.
 
+Leading table rows marked as repeating headers appear again when the table
+continues on another page, including in print and PDF output.
+
 While the document uses facing pages, **View → Page Layout** shows the first
 page on the right and the later pages in pairs. **View → Fill Horizontally**
 fits the pair to the document pane. With facing pages off, Page Layout is a
@@ -410,6 +408,49 @@ single column of pages. Quill documents remember the view when saved.
 
 Turning facing pages off makes the two margins equal, with the gutter added to
 them, so the text keeps its width and does not reflow.
+
+## Section margins
+
+Choose **Format → Section** and turn on **Use section margins** to set
+margins and a gutter for the selected section. Turn it off to return to
+the document settings in **File → Document Setup**. Section margins
+are used in Page Layout, print and PDF and are saved in QWP and DOCX.
+
+## Column breaks
+
+In a section with more than one column, **Insert > Break > Column Break**
+(Command-Shift-Return on Mac, Ctrl+Shift+Enter on Windows and Linux, the
+Insert tab's Column break button, or the right-click Insert menu) ends the
+current column: the text after it starts at the top of the next column.
+After the last column it starts the next page, and in a one-column section it
+acts as a page break. Column breaks are saved in QWP, DOCX, RTF and HTML. ODT
+keeps one as a paragraph that starts a new column, so the text splits into two
+paragraphs there. Markdown and plain text leave it out.
+
+## Page number and page count
+
+In a header or footer, **Page Number** shows the number of the page it is on
+and **Page Count** shows how many pages the document has, both kept current as
+the document changes. The header and footer pane has a button for each, next to
+Date and Time. **Insert > Page Number** and **Page Count**, and the Insert
+tab's Auto text buttons, put the field at the insertion point when a header or
+footer is open. From the text they open the footer, and put the field in it if
+the footer is empty. Page Count is saved as DOCX `NUMPAGES`, ODT `page-count`
+and an RTF `NUMPAGES` field. HTML writes `[Pages]`, and Markdown and plain
+text leave it out. Page Count shows the pages in the whole document, not the
+last page number, so a section that restarts numbering does not change it.
+
+## Frames
+
+**Insert > Frame** (or the Insert tab's Frame button) turns the selected
+paragraphs into a frame. In Normal view a frame is outlined with a dotted box;
+Page Layout places it on the page. Return inside a frame continues the frame;
+Return on an empty framed paragraph takes it out, so you can type after the
+frame. **Format > Frame** sets where the frame sits (left, center or right, and
+in line or at the top, center or bottom, relative to the margin, page or
+column), its width and its distance from the text, which is how text wraps
+around it; Position places it by dragging, and Unframe turns it back into
+ordinary paragraphs.
 
 ## Hidden text
 
@@ -434,6 +475,16 @@ Fonts**. The choice belongs to the program, not to a document, and applies to
 the screen, printing and PDF.
 
 ## Platform interface
+
+On the Mac and Linux, document windows open with the ribbon: tabs for Home,
+Insert, Layout, Review, Cite and View, and a Picture tab that appears while a
+picture is selected. Each tab holds groups of buttons. Click a tab to change
+what the ribbon shows, and click the arrow at the right of the tab bar to fold
+the panel away until you click a tab again. In a narrow window the smaller
+buttons lose their captions and keep their pictures; hold the pointer over one
+to see its name. View > Standard Toolbar shows or hides the ribbon. Settings > Toolbar >
+Use the Ribbon switches to the classic toolbars described below, and so does
+Edit > Customize Toolbar. Windows keeps the classic toolbars for now.
 
 The standard toolbar stays across the top of every document window. Settings > Toolbar
 can show or hide it and add tab controls to the paragraph toolbar.
@@ -523,12 +574,22 @@ the table keeps its borders, and Format > Border changes them. Gridlines are a s
 guide for cells with no border, as in tables from other programs, and have their own
 `table_gridline_color` and `table_gridline_dotted`.
 
-**Format > Stylesheets...** opens the Paragraph Styles chooser. Its
-**This Document** option
-shows Normal, the styles the document uses and the styles it defines; **All Styles** adds
-the automatic ones. Under the list are the chosen style's description and how many
+To make numbering part of a paragraph style, edit the style and choose
+**Bullets and Numbering…**. Pick a bullet, number or outline preset, or
+choose another style's numbering to share its sequence. For an outline,
+choose the level this style uses. **OK** saves the style and **Apply**
+also gives it to the selected paragraphs. Choose **None** in the
+numbering picker to remove numbering supplied by the style.
+
+**Format > Stylesheets...** opens the same list of styles as the Style Sheets palette. The
+selector above the list shows **All Styles**, only **Paragraph** styles or only **Character**
+styles, and each row starts with the symbol that marks its kind (a paragraph mark or an A).
+**Styles in Use** under the list shows Normal, the styles the document uses and the styles it
+defines; **All Styles** adds the automatic ones. Under the list are the chosen style's description and how many
 paragraphs use it. **+** opens the style editor on a new style made from the
-selection's formatting, and **Edit...** (or a double-click) opens it on the chosen style.
+selection's formatting (a character style when the Character selector is chosen), and
+**Edit...** (or a double-click) opens it on the chosen style. The buttons work on a
+character style the way they do on a paragraph style.
 **-** removes a style the document defines (Normal and the automatic styles stay). When
 paragraphs use it, Quill asks what they become: **No Style (Normal)** or another style
 chosen from the menu. Deleting can be undone. **Duplicate** makes a copy named "... copy".
@@ -548,12 +609,15 @@ styles and hand formatting) and leave the paragraph alone; with just a caret, th
 typed is plain.
 
 In the style editor, **Paragraph...** edits the style's indents, spacing and pagination,
-and **Character...** its manual font, size, color and character formatting. Each of those
-returns to the editor without changing the document. **OK** saves the style in this
+opens a dialog of the same kind. The **Character** menu chooses between
+**Manual Formatting**, which shows the Character dialog's font, size, color and effects
+in the editor itself, and **Character Style**, which shows a menu of the document's
+character styles. A **Sample** under the menu shows the formatting. Neither changes the
+document until you save. **OK** saves the style in this
 document, updating the paragraphs that use it, and closes the editor; it does not restyle
-the selection. **Apply** saves it and also gives it to the selected paragraphs, leaving the
-editor open. None of these writes the document file: use **Save**. Cancel discards edits
-not yet saved. Page margins are document settings in **Format > Document Setup...**.
+the selection. **Apply** shows the style on the selected paragraphs as a preview, leaving
+the editor open; **Cancel** takes that back. None of these writes the document file: use **Save**. Cancel discards edits
+not yet saved. Page margins are document settings in **File > Document Setup...**.
 **Use As Default** remains unavailable.
 
 **View > Stylesheets** shows the Style Sheets palette: one list of the document's
@@ -584,7 +648,7 @@ adds the styles it uses. Turn on **Show All Styles** at the bottom of the
 palette to see every style in the selected tab. Applying a hidden style
 makes it visible with the checkbox off. Custom styles always appear.
 
-The bottom **Character Style** menu ends with **New Character Style...**, which opens the
+The **Character Style** menu ends with **New Character Style...**, which opens the
 character style editor. Saving it closes the editor and returns to the style editor with the
 new style listed and chosen; Cancel leaves the menu as it was.
 
@@ -626,9 +690,11 @@ can open the native files as direct formatting but lose named-style identity whe
 saving them.
 
 
-Format > Border picks the sides, the line style and a line color box (it opens the same palette
-as the Character dialog's), and the distance from text. Apply To is Paragraph, Cells or Table;
-a side changed on a cell is also set on the cell across it, so a shared edge stays one color.
+Format > Border shows a live preview. Click a line in the preview or use
+its button to add or select it, then choose a style or color or click Remove
+Line. Apply To is Paragraph, Cells or Table. Choose Cells to edit either
+diagonal independently. A cell edge that changes is also set on the cell
+across it, so a shared edge stays one color.
 The Background box sets a plain background color (No Color puts it away); gray percentages are not offered. Imported RGB fills stay exact through native saves, DOCX,
 RTF, HTML, ODT and PDF output, and changing only borders keeps the existing shading. Colored
 patterns and DOCX theme-only fills without a resolved RGB value still use a fallback and an
@@ -641,10 +707,11 @@ which stops the message for that document, or replace them, ten fonts to a page.
 the same at any time. Highlight Missing Fonts in that submenu marks the affected text
 on screen. In Replace Missing Fonts, Locate Font... adds a folder, an app or a font file
 as a font source (see Preferences > Font Sources below) and then lists the fonts still
-missing. Calibri, Cambria, Arial, Times New Roman, Courier New and Georgia each have a free
-font made with the same widths: Carlito, Caladea, Arimo, Tinos, Cousine and Gelasio. When
-one is installed, Replace Missing Fonts offers it first and text set in the missing font
-shows in it; when it is not, a Get button beside the font opens its page on Google Fonts.
+missing. A DOCX can name an alternate to display when its original font is unavailable.
+When the alternate is also unavailable, the text uses the default font from Settings.
+Saving keeps the original font name unless you replace it. Replace Missing Fonts can
+offer a font with matching widths, such as Carlito for Calibri. A Get button beside an
+available match opens its page on Google Fonts.
 Quill first says it is taking you to fonts.google.com, with OK, Cancel and "Don't show this
 again". Quill never downloads fonts itself. Text typed into a table of contents made editable goes to its
 headings when you choose Update Table of Contents, unless lines were added or removed.

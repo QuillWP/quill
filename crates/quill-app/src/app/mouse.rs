@@ -247,6 +247,7 @@ impl WinState {
         // The toolbars and ruler light the control under the pointer.
         let hover = self.toolbar_button_at(cx, cy);
         let bar = self.bar_hit(cx, cy);
+        let ribbon = self.ribbon_index_at(cx, cy);
         let badge = self
             .review
             .badges
@@ -277,11 +278,13 @@ impl WinState {
             || pal_changed
             || hover != self.toolbar.hover
             || bar != self.toolbar.bar_hover
+            || ribbon != self.toolbar.ribbon_hover
             || badge != self.review.badge_hover
             || badge_tip_changed;
         self.review.badge_hover = badge;
         self.toolbar.hover = hover;
         self.toolbar.bar_hover = bar;
+        self.toolbar.ribbon_hover = ribbon;
         if lit {
             self.retip(cx, cy);
         }
@@ -438,6 +441,9 @@ impl WinState {
                 CursorIcon::Default
             };
         }
+        if self.split.drag.is_some() {
+            return CursorIcon::NsResize;
+        }
         if self.palette.resize_grab.is_some() || self.palette_resize_hit(cx, cy) {
             return CursorIcon::EwResize;
         }
@@ -453,13 +459,22 @@ impl WinState {
         {
             return CursorIcon::Text;
         }
-        let (dx, dy) = self.document_point(x, y);
-        let in_text = self.menu.is_none()
+        let unobstructed = self.menu.is_none()
             && self
                 .dialogs
                 .last()
-                .is_none_or(|(_, d)| d.modeless && !d.contains(cx, cy))
-            && self.view.area.contains(dx, dy);
+                .is_none_or(|(_, d)| d.modeless && !d.contains(cx, cy));
+        if unobstructed
+            && (self.status_controls.page.contains(cx, cy)
+                || self.status_controls.zoom.contains(cx, cy))
+        {
+            return CursorIcon::Pointer;
+        }
+        if unobstructed && self.split_divider().is_some_and(|r| r.contains(cx, cy)) {
+            return CursorIcon::NsResize;
+        }
+        let (dx, dy) = self.document_point(x, y);
+        let in_text = unobstructed && self.view.area.contains(dx, dy);
         if let Some(handle) = self.view.picture_cursor(dx, dy)
             && (in_text || self.view.dragging())
         {

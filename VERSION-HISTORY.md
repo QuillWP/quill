@@ -6,12 +6,91 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.34.0 - 2026-12-06
+
+This beta moves document windows to a ribbon, makes the paragraph style editor
+and Stylesheets list handle character styles, draws superscripts and subscripts
+the way Word does, drops the Outline and Shadow text effects, and fixes a
+number of DOCX layout problems. Intel builds are made but have not been run on
+an Intel Mac.
+
+### Ribbon and menus
+
+- Document windows open with a ribbon (Home, Insert, Layout, Review, Citations
+  and View tabs, plus a Picture tab while a picture is selected) in place of the
+  standard, formatting and paragraph toolbars. Settings > Toolbar > Use the
+  Ribbon, or Edit > Customize Toolbar, switches back to the classic toolbars.
+  Mac and Linux only; Windows keeps the classic toolbars. The icons are Tabler
+  Icons (MIT).
+- The ribbon and bars draw in the macOS system font, tooltips name the command
+  and its shortcut, and unavailable buttons are lighter. The Home ribbon loses
+  Larger, Smaller, Clear and Character; the Paragraph group shows icons only,
+  with alignment first.
+- The Format menu loses Font Size, Font Style and Document Setup (which stays
+  in File). The Font Size dialog and Command-Option-F are removed; the size
+  keys still work.
+- Edit offers Paste and Paste as Text directly. Mac and Windows get more of
+  Word's keyboard shortcuts. The toolbar and ribbon Style menu lists the same
+  styles as the Stylesheets palette.
+- Starting Quill without a file opens a document center with a New Document
+  tile and recent files. The status bar shows word counts. Check for Updates
+  opens the releases page when a newer version exists.
+
+### Styles and character formatting
+
+- The paragraph style editor has a Character menu (Manual Formatting or
+  Character Style), a sample of the result, Apply as a preview and Cancel that
+  takes the preview back. Format > Stylesheets lists character styles too.
+- Outline and Shadow text effects are removed everywhere. Files that carry
+  them open without the effect.
+- Superscript and subscript sizes are no longer settings. Quill uses the
+  size and offsets in each font, capped at 35% up and 7.5% down, which matches
+  Word's output for Arial, Times New Roman, Verdana, Georgia and Aptos and is a
+  few percent off for Calibri and Courier New.
+- Paragraph styles can attach a bullet, numbering or outline preset.
+
+### Layout and documents
+
+- Insert > Break > Column Break. New Page Count field for headers and footers.
+- Sections can have their own margins in Page Layout, print and PDF, kept in
+  QWP and DOCX. Diagonal table-cell borders are preserved. Repeating table
+  header rows appear on continuation pages and are kept in DOCX and QWP.
+- Frames no longer switch the window to Page Layout, and Return in an empty
+  frame leaves it. The first letter of a sentence is capitalized (English),
+  with a preference to turn it off.
+- Split Window in the Window menu. Imported DOCX lists keep their indents.
+- Bibliography entries are shaded and Update Bibliography replaces only the
+  generated entries. Undated works get n.d.-a style suffixes.
+
+### Fixes
+
+- Extra pages from empty positioned DOCX header or footer text boxes and from
+  blank section-break paragraphs are gone. Floating header pictures respect
+  their offsets, page numbering keeps a section's starting number, and DOCX
+  keeps the setting that suppresses space between paragraphs of one style.
+- DOCX font names stay intact when the font is missing.
+- Print and PDF keep text after page breaks in sections with custom margins.
+- Clicking Comment while the annotations pane is open no longer adds an
+  annotation inside the one being read.
+- Print Merge checks network paths, and HTML import limits stylesheet
+  processing and reports what it omitted.
+- ODT keeps uncited sources and both letter-numbering sequences. RTF warns when
+  Word will open resolved annotations as unresolved. A .docx with tracked cell
+  changes reports that their history was dropped.
+
 ## 0.33.0 - 2026-12-03
 
 This beta adds lists that number themselves, citations and bibliographies, a combined
 Review pane with shaded tracked changes, annotations that round-trip through
 .docx, RTF and ODT, native Windows menus and toolbars, and macOS thesaurus,
 grammar and JPEG services. It also splits the longest functions in the code.
+
+### File handling
+
+- Markdown import (.md and .markdown, including backups) is on hold while Quill
+  improves round-trip formatting.
+- Print Merge blocks network file references supplied by documents. Choose the
+  data file directly to use a file from a network share.
 
 ### Lists
 

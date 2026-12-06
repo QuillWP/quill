@@ -22,11 +22,13 @@ fn text(out: &mut String, s: &str) {
             chars::TAB => out.push_str("\\tab "),
             chars::LINE_BREAK => out.push_str("\\line "),
             chars::PAGE_BREAK => out.push_str("\\page "),
+            chars::COLUMN_BREAK => out.push_str("\\column "),
             chars::NONBREAKING_SPACE => out.push_str("\\~"),
             chars::OPTIONAL_HYPHEN => out.push_str("\\-"),
             chars::NONBREAKING_HYPHEN => out.push_str("\\_"),
             chars::FIELD_PAGE => out.push_str("\\chpgn "),
             chars::FIELD_DATE => out.push_str("\\chdate "),
+            chars::FIELD_PAGES => out.push_str("{\\field{\\*\\fldinst NUMPAGES}{\\fldrslt 1}}"),
             chars::FIELD_TIME => out.push_str("\\chtime "),
             chars::OBJECT => {}
             c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
@@ -122,8 +124,6 @@ fn character_values(out: &mut String, c: &CharProps, mask: u16, tables: &Tables)
         (c.bold, "\\b", 2),
         (c.italic, "\\i", 3),
         (c.strike, "\\strike", 5),
-        (c.outline, "\\outl", 6),
-        (c.shadow, "\\shad", 7),
         (c.small_caps, "\\scaps", 8),
         (c.all_caps, "\\caps", 9),
         (c.hidden, "\\v", 10),
@@ -230,8 +230,6 @@ fn explicit_chp(out: &mut String, c: &CharProps, tables: &Tables) {
         (c.bold, "\\b"),
         (c.italic, "\\i"),
         (c.strike, "\\strike"),
-        (c.outline, "\\outl"),
-        (c.shadow, "\\shad"),
         (c.small_caps, "\\scaps"),
         (c.all_caps, "\\caps"),
         (c.hidden, "\\v"),
@@ -711,6 +709,9 @@ fn section(out: &mut String, s: &quill_core::SectionProps, landscape: bool) {
     });
     if s.restart_page_numbers {
         out.push_str("\\pgnrestart");
+        if s.page_number_start != 1 {
+            let _ = write!(out, "\\pgnstarts{}", s.page_number_start);
+        }
     }
     if s.margin_page_numbers {
         let _ = write!(
@@ -940,8 +941,8 @@ fn number_format_code(format: &str) -> u8 {
     match format {
         "upperRoman" => 1,
         "lowerRoman" => 2,
-        "upperLetter" => 3,
-        "lowerLetter" => 4,
+        "upperLetter" | "upperAlphabetic" => 3,
+        "lowerLetter" | "lowerAlphabetic" => 4,
         "ordinal" => 5,
         "cardinalText" => 6,
         "ordinalText" => 7,

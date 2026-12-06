@@ -27,6 +27,7 @@ pub struct Keeps {
     pub page_break_before: bool,
     pub keep_with_next: bool,
     pub keep_together: bool,
+    pub blank_section_break: bool,
     /// Don't leave a lone first or last line on a page.
     pub widow_control: bool,
 }
@@ -37,6 +38,7 @@ impl Default for Keeps {
             page_break_before: false,
             keep_with_next: false,
             keep_together: false,
+            blank_section_break: false,
             widow_control: true,
         }
     }
@@ -55,6 +57,8 @@ pub struct Unit {
     pub last: bool,
     /// The line ends with a manual page break.
     pub hard_break: bool,
+    /// That break is a column break.
+    pub column_break: bool,
     /// Room the footnotes referenced on this line need on its page.
     pub notes: f32,
 }
@@ -80,6 +84,7 @@ pub fn line_units(para: usize, l: &ParaLayout, top: f32) -> Vec<Unit> {
             first: li == 0,
             last: li + 1 == n,
             hard_break: line.hard_break,
+            column_break: line.column_break,
             notes: 0.0,
         })
         .collect()
@@ -131,6 +136,21 @@ impl Default for SectionLayout {
     }
 }
 
+/// Source of the leading rows repeated on a table's continuation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RepeatedHeader {
+    pub from: f32,
+    pub to: f32,
+    pub first_para: usize,
+    pub end_para: usize,
+}
+
+impl RepeatedHeader {
+    pub fn height(self) -> f32 {
+        self.to - self.from
+    }
+}
+
 /// One column's share of the continuous layout: `y..end`, put on page
 /// `page` at (`x`, `top`) points from the top left corner of its text
 /// area, `w` wide.
@@ -143,12 +163,35 @@ pub struct Band {
     pub x: f32,
     pub top: f32,
     pub w: f32,
+    pub header: Option<RepeatedHeader>,
     /// The first line's paragraph and line.
     pub para: usize,
     pub line: usize,
     /// The band follows a manual page break.
     pub manual: bool,
     unit: usize,
+}
+
+impl Band {
+    pub fn column_top(&self) -> f32 {
+        self.top - self.header.map_or(0.0, RepeatedHeader::height)
+    }
+}
+
+fn header_for(
+    unit: &Unit,
+    headers: &[Option<RepeatedHeader>],
+    room: f32,
+    note_sep: f32,
+) -> Option<RepeatedHeader> {
+    let header = headers.get(unit.para).copied().flatten()?;
+    let notes = if unit.notes > 0.0 {
+        unit.notes + note_sep
+    } else {
+        0.0
+    };
+    // An oversized header must not force the first body line off the page.
+    (header.height() + unit.bottom - unit.top + notes <= room).then_some(header)
 }
 
 /// Why a column ended.
@@ -158,6 +201,10 @@ enum End {
     Full,
     /// A page break, or a paragraph with Page Break Before.
     Page,
+    /// A column break: the next column, or the next page after the last.
+    Column,
+    /// The trailing blank section marker overflowed by itself.
+    SectionMarkOverflow,
     /// The units ran out.
     Done,
 }
@@ -173,6 +220,7 @@ fn column_end(
     end: usize,
     height: f32,
     note_sep: f32,
+    next_section_on_new_page: bool,
 ) -> (usize, End) {
     let first_of = |i: usize| {
         let p = units[i].para;
@@ -193,6 +241,10 @@ fn column_end(
         notes += u.notes;
         let sep = if notes > 0.0 { note_sep } else { 0.0 };
         if u.bottom - top + notes + sep > height && i > first {
+            if next_section_on_new_page && i + 1 == end && keep.blank_section_break && !u.hard_break
+            {
+                return (end, End::SectionMarkOverflow);
+            }
             let mut b = i;
             let para_first = first_of(i);
             let lines_in_para = units[para_first..]
@@ -231,7 +283,14 @@ fn column_end(
             return (b, End::Full);
         }
         if u.hard_break && i + 1 < units.len() {
-            return (i + 1, End::Page);
+            return (
+                i + 1,
+                if u.column_break {
+                    End::Column
+                } else {
+                    End::Page
+                },
+            );
         }
     }
     (end, End::Done)
@@ -249,16 +308,41 @@ pub fn paginate_sections(
     page_heights: &[f32],
     note_sep: f32,
 ) -> Vec<Band> {
-    let page_height = |page: usize| {
+    paginate_with_headers(units, keeps, sections, page_heights, note_sep, &[])
+}
+
+/// Paginate with room for table headers repeated at the start of a band.
+/// Each entry is the header to repeat if a band starts in that paragraph.
+pub fn paginate_with_headers(
+    units: &[Unit],
+    keeps: &[Keeps],
+    sections: &[SectionLayout],
+    page_heights: &[f32],
+    note_sep: f32,
+    headers: &[Option<RepeatedHeader>],
+) -> Vec<Band> {
+    paginate_with_section_heights(units, keeps, sections, note_sep, headers, |page, _| {
         page_heights
             .get(page)
             .or_else(|| page_heights.last())
             .copied()
             .unwrap_or(36.0)
-            .max(36.0)
-    };
+    })
+}
+
+/// The supplied height uses the section that starts the page. A
+/// continuous section takes over the page geometry on its next page.
+pub fn paginate_with_section_heights(
+    units: &[Unit],
+    keeps: &[Keeps],
+    sections: &[SectionLayout],
+    note_sep: f32,
+    headers: &[Option<RepeatedHeader>],
+    page_height: impl Fn(usize, usize) -> f32,
+) -> Vec<Band> {
+    let body_height = |p, s| page_height(p, s).max(36.0);
     let mut bands: Vec<Band> = Vec::new();
-    let band = |i: usize, end: usize, page, section, x, top, w| Band {
+    let band = |i: usize, end: usize, page, section, x, top, w, header| Band {
         y: units[i].top,
         end: if end < units.len() {
             units[end].top
@@ -270,6 +354,7 @@ pub fn paginate_sections(
         x,
         top,
         w,
+        header,
         para: units[i].para,
         line: units[i].line,
         manual: i > 0 && units[i - 1].hard_break,
@@ -284,6 +369,7 @@ pub fn paginate_sections(
             x: 0.0,
             top: 0.0,
             w: 0.0,
+            header: None,
             para: 0,
             line: 0,
             manual: false,
@@ -292,9 +378,17 @@ pub fn paginate_sections(
     }
     let (mut page, mut col, mut top) = (0usize, 0usize, 0.0f32);
     let mut last = End::Done;
+    let mut page_section = 0;
     let mut i = 0;
     for (s, sec) in sections.iter().enumerate() {
-        let end = sections.get(s + 1).map_or(units.len(), |n| {
+        let next_section = sections.get(s + 1);
+        let next_section_on_new_page = next_section.is_some_and(|n| {
+            matches!(
+                n.start,
+                SectionStart::NewPage | SectionStart::OddPage | SectionStart::EvenPage
+            )
+        });
+        let end = next_section.map_or(units.len(), |n| {
             units.partition_point(|u| u.para < n.first_para)
         });
         if i >= end {
@@ -302,6 +396,7 @@ pub fn paginate_sections(
         }
         let cols = sec.columns.max(1);
         let stride = sec.column_width + sec.spacing;
+        let previous_page = page;
         if !bands.is_empty() {
             let start = if last == End::Page {
                 SectionStart::NewPage
@@ -319,8 +414,9 @@ pub fn paginate_sections(
                             prev,
                             i,
                             page,
-                            page_height(page),
+                            body_height(page, page_section),
                             note_sep,
+                            headers,
                         );
                     }
                     top = bands
@@ -329,7 +425,9 @@ pub fn paginate_sections(
                         .map(|b| b.top + b.end - b.y)
                         .fold(top, f32::max);
                     col = 0;
-                    if top > 0.0 && units[i].bottom - units[i].top > page_height(page) - top {
+                    if top > 0.0
+                        && units[i].bottom - units[i].top > body_height(page, page_section) - top
+                    {
                         (page, top) = (page + 1, 0.0);
                     }
                 }
@@ -348,26 +446,46 @@ pub fn paginate_sections(
                 }
             }
         }
+        if bands.is_empty() || page != previous_page {
+            page_section = s;
+        }
         loop {
-            let (next, why) = column_end(units, keeps, i, end, page_height(page) - top, note_sep);
-            bands.push(band(
+            let room = body_height(page, page_section) - top;
+            let header = header_for(&units[i], headers, room, note_sep);
+            let header_height = header.map_or(0.0, RepeatedHeader::height);
+            let (next, why) = column_end(
+                units,
+                keeps,
+                i,
+                end,
+                room - header_height,
+                note_sep,
+                next_section_on_new_page,
+            );
+            let mut placed = band(
                 i,
                 next,
                 page,
                 s,
                 col as f32 * stride,
-                top,
+                top + header_height,
                 sec.column_width,
-            ));
+                header,
+            );
+            if why == End::SectionMarkOverflow {
+                placed.end = units[next - 2].bottom;
+            }
+            bands.push(placed);
             i = next;
             last = why;
             if i >= end {
                 break;
             }
-            if why == End::Full && col + 1 < cols {
+            if matches!(why, End::Full | End::Column) && col + 1 < cols {
                 col += 1;
             } else {
                 (page, col, top) = (page + 1, 0, 0.0);
+                page_section = s;
             }
         }
     }
@@ -389,6 +507,7 @@ fn balance(
     page: usize,
     height: f32,
     note_sep: f32,
+    headers: &[Option<RepeatedHeader>],
 ) {
     let Some(last) = bands.last().copied() else {
         return;
@@ -398,14 +517,17 @@ fn balance(
         .rposition(|b| b.page != page || b.section != last.section)
         .map_or(0, |k| k + 1);
     let first = bands[k];
-    let room = height - first.top;
+    let top = first.column_top();
+    let room = height - top;
     let cols = sec.columns.max(1);
     let fill = |h: f32| {
         let mut out = Vec::new();
         let mut j = first.unit;
         for _ in 0..cols {
-            let (next, why) = column_end(units, keeps, j, end, h, note_sep);
-            out.push((j, next));
+            let header = header_for(&units[j], headers, room, note_sep);
+            let used = header.map_or(0.0, RepeatedHeader::height);
+            let (next, why) = column_end(units, keeps, j, end, h - used, note_sep, false);
+            out.push((j, next, header));
             j = next;
             if j >= end || why == End::Page {
                 break;
@@ -432,7 +554,7 @@ fn balance(
     };
     bands.truncate(k);
     let stride = sec.column_width + sec.spacing;
-    for (c, (a, b)) in cols_out.into_iter().enumerate() {
+    for (c, (a, b, header)) in cols_out.into_iter().enumerate() {
         let mut band = first;
         band.y = units[a].top;
         band.end = if b < units.len() {
@@ -441,6 +563,8 @@ fn balance(
             units[b - 1].bottom
         };
         band.x = c as f32 * stride;
+        band.top = top + header.map_or(0.0, RepeatedHeader::height);
+        band.header = header;
         band.para = units[a].para;
         band.line = units[a].line;
         band.manual = a > 0 && units[a - 1].hard_break;
@@ -495,6 +619,7 @@ mod tests {
                 end_x: 0.0,
                 left: 0.0,
                 hard_break: false,
+                column_break: false,
                 changed: false,
             });
         }
@@ -632,11 +757,75 @@ mod tests {
     }
 
     #[test]
+    fn overflow_of_a_blank_section_marker_does_not_make_a_page() {
+        let one_line = para(1);
+        let units: Vec<_> = [0.0, 35.0, 45.0]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, top)| line_units(i, &one_line, top))
+            .collect();
+        let mut keeps = [Keeps::default(); 3];
+        keeps[1].blank_section_break = true;
+        let first = cols(0, SectionStart::NewPage, 1);
+        let next = cols(2, SectionStart::NewPage, 1);
+        let pages = |keeps: &[Keeps], next| {
+            paginate_sections(&units, keeps, &[first, next], &[40.0], 0.0)
+                .iter()
+                .map(|b| (b.page, b.para))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pages(&keeps, next), [(0, 0), (1, 2)]);
+        assert_eq!(
+            pages(&keeps, cols(2, SectionStart::OddPage, 1)),
+            [(0, 0), (2, 2)]
+        );
+        keeps[1].page_break_before = true;
+        assert_eq!(pages(&keeps, next), [(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(pages(&[], next), [(0, 0), (1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn a_continuous_section_uses_its_height_on_the_next_page() {
+        let line = para(1);
+        let units: Vec<_> = (0..10)
+            .flat_map(|i| line_units(i, &line, i as f32 * 10.0))
+            .collect();
+        let sections = [
+            cols(0, SectionStart::NewPage, 1),
+            cols(2, SectionStart::NoBreak, 1),
+        ];
+        let bands =
+            paginate_with_section_heights(&units, &[], &sections, 0.0, &[], |_, s| [40.0, 60.0][s]);
+        let starts: Vec<_> = bands.iter().map(|b| (b.page, b.section, b.para)).collect();
+        assert_eq!(starts, [(0, 0, 0), (0, 1, 2), (1, 1, 4)]);
+    }
+
+    #[test]
     fn columns_fill_side_by_side() {
         let paras: Vec<_> = (0..10).map(|_| para(1)).collect();
         let b = sections(&paras, &[cols(0, SectionStart::NewPage, 2)], 40.0);
         let at: Vec<_> = b.iter().map(|b| (b.page, b.x, b.para)).collect();
         assert_eq!(at, [(0, 0.0, 0), (0, 120.0, 4), (1, 0.0, 8)]);
+    }
+
+    #[test]
+    fn a_column_break_starts_the_next_column_and_after_the_last_the_next_page() {
+        let mut paras: Vec<_> = (0..4).map(|_| para(1)).collect();
+        paras[0].lines[0].hard_break = true;
+        paras[0].lines[0].column_break = true;
+        let b = sections(&paras, &[cols(0, SectionStart::NewPage, 2)], 100.0);
+        let at: Vec<_> = b.iter().map(|b| (b.page, b.x, b.para)).collect();
+        assert_eq!(at, [(0, 0.0, 0), (0, 120.0, 1)]);
+        // In one column it is a page break, as in Word.
+        let b = sections(&paras, &[cols(0, SectionStart::NewPage, 1)], 100.0);
+        let at: Vec<_> = b.iter().map(|b| (b.page, b.para)).collect();
+        assert_eq!(at, [(0, 0), (1, 1)]);
+        // A break in the last column goes on to the next page.
+        paras[1].lines[0].hard_break = true;
+        paras[1].lines[0].column_break = true;
+        let b = sections(&paras, &[cols(0, SectionStart::NewPage, 2)], 100.0);
+        let at: Vec<_> = b.iter().map(|b| (b.page, b.x, b.para)).collect();
+        assert_eq!(at, [(0, 0.0, 0), (0, 120.0, 1), (1, 0.0, 2)]);
     }
 
     #[test]

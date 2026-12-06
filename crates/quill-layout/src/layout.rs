@@ -7,7 +7,7 @@
 use crate::fonts::{EmojiSequence, FaceKey, Fonts, VMetrics};
 use ab_glyph::GlyphId;
 use quill_core::numbering::{LevelAlign, LevelSuffix};
-use quill_core::para::{Paragraph, chars};
+use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, TabAlign, TabLeader,
     TabStop, Underline,
@@ -30,6 +30,8 @@ pub struct LayoutOptions {
     pub show_changes: bool,
     /// What the page number, date and time fields show.
     pub page_number: u32,
+    /// What the page count field shows: the pages in the document.
+    pub page_count: u32,
     pub page_format: quill_core::PageNumberFormat,
     /// What each footnote reference shows, by note id.
     pub note_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
@@ -50,8 +52,6 @@ pub struct LayoutOptions {
     /// How large the comments pane's own text is drawn compared with its
     /// nominal size, to hold it steady as the document's zoom changes.
     pub comment_scale: f32,
-    /// How the document draws superscripts and subscripts.
-    pub scripts: quill_core::ScriptSizes,
     /// The paragraph's list number or bullet, when it is in a list.
     pub label: Option<quill_core::numbering::ListLabel>,
 }
@@ -81,6 +81,7 @@ impl Default for LayoutOptions {
             show_marks: false,
             show_changes: true,
             page_number: 1,
+            page_count: 1,
             page_format: quill_core::PageNumberFormat::Arabic,
             note_labels: Default::default(),
             annotation_labels: Default::default(),
@@ -90,7 +91,6 @@ impl Default for LayoutOptions {
             objects: Default::default(),
             wrap: Vec::new(),
             comment_scale: 1.0,
-            scripts: quill_core::ScriptSizes::default(),
             label: None,
         }
     }
@@ -105,6 +105,7 @@ pub enum Kind {
     Tab(TabLeader),
     LineBreak,
     PageBreak,
+    ColumnBreak,
     /// Optional hyphen: invisible unless the line breaks after it.
     SoftHyphen,
     /// Collapsed hidden text.
@@ -158,6 +159,9 @@ pub struct Line {
     /// The line ends with a page break, so pagination can tell without
     /// the glyphs.
     pub hard_break: bool,
+    /// The hard break is a column break: the next text starts in the next
+    /// column rather than on the next page.
+    pub column_break: bool,
     /// The line holds a tracked change, shown, so it gets a bar in the
     /// margin.
     pub changed: bool,
@@ -247,6 +251,8 @@ pub struct Joins {
     /// spacing after one paragraph and before the next is one space, not
     /// two, as on a web page.
     pub auto_above: bool,
+    pub same_style_above: bool,
+    pub same_style_below: bool,
 }
 
 impl Joins {
@@ -258,7 +264,18 @@ impl Joins {
         let boxed = !pap.borders.is_none() || pap.shading_color.is_some();
         let list = pap.list.map(|l| l.list);
         let same_list = |j: usize| list.is_some() && paras[j].pap.list.map(|l| l.list) == list;
+        let same_style = |p: &Paragraph| {
+            p.pap.style == pap.style
+                && p.pap.frame == pap.frame
+                && p.pap.in_table == pap.in_table
+                && p.pap.nest == pap.nest
+        };
         Joins {
+            same_style_above: i > 0
+                && paras[i - 1].mark == Mark::Paragraph
+                && same_style(&paras[i - 1]),
+            same_style_below: paras[i].mark == Mark::Paragraph
+                && paras.get(i + 1).is_some_and(same_style),
             above: boxed && i > 0 && joins(&paras[i - 1].pap, pap),
             below: boxed && i + 1 < paras.len() && joins(pap, &paras[i + 1].pap),
             list_above: i > 0 && same_list(i - 1),
@@ -359,12 +376,16 @@ pub fn layout_paragraph_joined(
     let (above, below) = border_room(pap, joins, boxed);
     // Automatic spacing leaves none between paragraphs of one list, and
     // joins the automatic spacing after the paragraph above into one.
-    let before = if pap.auto_before() && (joins.list_above || joins.auto_above) {
+    let before = if (pap.contextual_spacing && joins.same_style_above)
+        || (pap.auto_before() && (joins.list_above || joins.auto_above))
+    {
         0
     } else {
         pap.before
     };
-    let after = if pap.auto_after() && joins.list_below {
+    let after = if (pap.contextual_spacing && joins.same_style_below)
+        || (pap.auto_after() && joins.list_below)
+    {
         0
     } else {
         pap.after
@@ -443,16 +464,20 @@ pub fn layout_paragraph_joined(
         );
         let line_glyphs = &mut glyphs[first_glyph..];
         let last_line = end >= items.len();
-        let goes_on = line_glyphs
-            .last()
-            .is_some_and(|g| matches!(g.kind, Kind::LineBreak | Kind::PageBreak));
+        let goes_on = line_glyphs.last().is_some_and(|g| {
+            matches!(
+                g.kind,
+                Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
+            )
+        });
         let shift = align_line(line_glyphs, x, right_edge, pap.align, last_line);
 
         let (height, baseline) =
             line_height(&items[line_start..end], &out.styles, mark_vm, pap.line);
         // Where the line's text starts and ends in the paragraph.
         let offset = |k: usize| items.get(k).map_or(para.len(), |it| it.offset as usize);
-        let (line_left, end_x, hard_break) = line_extent(&glyphs[first_glyph..], indent + shift);
+        let (line_left, end_x, hard_break, column_break) =
+            line_extent(&glyphs[first_glyph..], indent + shift);
         out.lines.push(Line {
             first: first_glyph,
             last: glyphs.len(),
@@ -464,6 +489,7 @@ pub fn layout_paragraph_joined(
             end_x,
             left: line_left,
             hard_break,
+            column_break,
             changed: false,
         });
         y += height;
@@ -660,7 +686,10 @@ fn align_line(line: &mut [Glyph], x: f32, right_edge: f32, align: Align, last_li
     // Width without trailing spaces, for alignment.
     let mut content_end = x;
     for g in line.iter().rev() {
-        if matches!(g.kind, Kind::Space | Kind::LineBreak | Kind::PageBreak) {
+        if matches!(
+            g.kind,
+            Kind::Space | Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
+        ) {
             content_end = g.x;
         } else {
             break;
@@ -758,17 +787,23 @@ fn line_height(
 }
 
 /// Where a placed line's glyphs start and its text ends (`empty` for a
-/// line with no glyphs, or only a break), and whether it ends in a page
-/// break.
-fn line_extent(line: &[Glyph], empty: f32) -> (f32, f32, bool) {
+/// line with no glyphs, or only a break), whether it ends in a page or
+/// column break, and whether that break is a column break.
+fn line_extent(line: &[Glyph], empty: f32) -> (f32, f32, bool, bool) {
     let left = line.first().map_or(empty, |g| g.x);
     let end_x = line
         .iter()
         .rev()
-        .find(|g| !matches!(g.kind, Kind::LineBreak | Kind::PageBreak))
+        .find(|g| {
+            !matches!(
+                g.kind,
+                Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
+            )
+        })
         .map_or(empty, |g| g.x + g.advance);
-    let hard_break = line.last().is_some_and(|g| g.kind == Kind::PageBreak);
-    (left, end_x, hard_break)
+    let column = line.last().is_some_and(|g| g.kind == Kind::ColumnBreak);
+    let hard_break = column || line.last().is_some_and(|g| g.kind == Kind::PageBreak);
+    (left, end_x, hard_break, column)
 }
 
 /// The box a bordered or shaded paragraph `height` tall draws.
@@ -887,8 +922,8 @@ fn break_line(
         match item.kind {
             // A page break stands on a line of its own: the text before it
             // ends its line, and the text after starts the next one.
-            Kind::PageBreak if k > i => return (k, false),
-            Kind::LineBreak | Kind::PageBreak => return (k + 1, false),
+            Kind::PageBreak | Kind::ColumnBreak if k > i => return (k, false),
+            Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak => return (k + 1, false),
             Kind::Space => {
                 // Spaces never push a line over; they hang in the margin.
                 match &mut pending {
@@ -1047,7 +1082,9 @@ fn measure(
     let mut items = Vec::with_capacity(para.text.len());
     for (start, end, chp) in para.run_bounds() {
         let deleted = quill_core::revision::is_deleted(chp.rev);
-        let mut shown = opts.scripts.shown(shown(*chp, opts.show_changes));
+        let shown_chp = shown(*chp, opts.show_changes);
+        let face = fonts.resolve(&font_name(shown_chp.font), shown_chp.bold, shown_chp.italic);
+        let mut shown = fonts.script_sizes(face).shown_by(shown_chp);
         // Text about an annotation that is gone isn't shaded.
         if shown.comment != 0 && !opts.annotation_labels.contains_key(&shown.comment) {
             shown.comment = 0;
@@ -1055,7 +1092,6 @@ fn measure(
         let chp = &shown;
         let style = style_for(styles, *chp);
         let size = chp.size as f32 / 2.0;
-        let face = fonts.resolve(&font_name(chp.font), chp.bold, chp.italic);
         let vm = fonts.vmetrics(face, size);
         let spacing = chp.spacing as f32 / 20.0;
         let hidden = (chp.hidden && !opts.show_hidden) || (!opts.show_changes && deleted);
@@ -1086,7 +1122,7 @@ fn measure(
                 None => fonts.glyph(face, shown),
             };
             let mut advance = match kind {
-                Kind::Hidden | Kind::LineBreak | Kind::PageBreak => 0.0,
+                Kind::Hidden | Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak => 0.0,
                 Kind::Tab(_) => 0.0,
                 _ if inside.is_some() => 0.0,
                 _ => fonts.advance(gface, id, glyph_size) + spacing,
@@ -1167,9 +1203,11 @@ fn kind_of(c: char, hidden: bool) -> Kind {
         chars::TAB => Kind::Tab(TabLeader::None),
         chars::LINE_BREAK => Kind::LineBreak,
         chars::PAGE_BREAK => Kind::PageBreak,
+        chars::COLUMN_BREAK => Kind::ColumnBreak,
         chars::OPTIONAL_HYPHEN => Kind::SoftHyphen,
         chars::OBJECT => Kind::Object,
         chars::FIELD_PAGE
+        | chars::FIELD_PAGES
         | chars::FIELD_DATE
         | chars::FIELD_TIME
         | chars::FOOTNOTE
@@ -1196,7 +1234,7 @@ fn drawn_char(c: char, kind: Kind, chp: &CharProps, size: f32) -> (char, f32) {
     };
     let shown = match kind {
         Kind::SoftHyphen => '-',
-        Kind::Tab(_) | Kind::LineBreak | Kind::PageBreak => ' ',
+        Kind::Tab(_) | Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak => ' ',
         _ if c == chars::NONBREAKING_SPACE => ' ',
         _ if c == chars::NONBREAKING_HYPHEN => '-',
         _ => shown,
@@ -1242,6 +1280,7 @@ fn field_item(
     let mut break_after = false;
     let value = match c {
         chars::FIELD_PAGE => opts.page_format.text(opts.page_number),
+        chars::FIELD_PAGES => opts.page_count.to_string(),
         chars::FIELD_DATE => opts.date.clone(),
         chars::FOOTNOTE => opts
             .note_labels
@@ -1342,7 +1381,7 @@ fn add_rules(out: &mut ParaLayout) {
         while visible_end > 0
             && matches!(
                 glyphs[visible_end - 1].kind,
-                Kind::Space | Kind::LineBreak | Kind::PageBreak
+                Kind::Space | Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
             )
         {
             visible_end -= 1;
@@ -1503,7 +1542,10 @@ impl ParaLayout {
     pub fn hit(&self, li: usize, x: f32) -> (usize, bool) {
         let line = &self.lines[li];
         for g in self.line_glyphs(line) {
-            if matches!(g.kind, Kind::LineBreak | Kind::PageBreak) {
+            if matches!(
+                g.kind,
+                Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
+            ) {
                 return (g.offset as usize, false);
             }
             // The characters after the first of an emoji sequence, or of an

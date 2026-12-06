@@ -278,19 +278,30 @@ impl Reader<'_, '_> {
             let mut depth = 0;
             let mut num_id = None;
             let mut level = None;
+            let mut indents = (false, false);
             while let Some(st) = cur
                 && depth < 20
-                && num_id.is_none()
             {
-                if let Some(num) = st.ppr.as_ref().and_then(|p| p.child("numPr")) {
-                    num_id = num.child("numId").and_then(|n| n.attr("val"));
-                    level = level.or_else(|| num.child("ilvl").and_then(|l| l.int("val")));
+                if let Some(ppr) = &st.ppr {
+                    let (left, first) = super::indent_fields(ppr.child("ind"));
+                    indents.0 |= left;
+                    indents.1 |= first;
+                    if num_id.is_none()
+                        && let Some(num) = ppr.child("numPr")
+                    {
+                        num_id = num.child("numId").and_then(|n| n.attr("val"));
+                        level = level.or_else(|| num.child("ilvl").and_then(|l| l.int("val")));
+                    }
                 }
                 cur = st.based_on.as_ref().and_then(|b| raw.paragraph.get(b));
                 depth += 1;
             }
             if let Some(num_id) = num_id {
-                let numbering = (num_id.to_string(), level.map(|l| l.clamp(0, 8) as usize));
+                let numbering = super::StyleNumbering {
+                    num_id: num_id.to_string(),
+                    level: level.map(|l| l.clamp(0, 8) as usize),
+                    indents,
+                };
                 if self.style_nums.insert(id.clone(), numbering).is_none() {
                     self.numbered_styles.push(id.clone());
                 }

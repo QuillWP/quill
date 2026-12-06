@@ -7,7 +7,7 @@ use crate::report as notes;
 use crate::xml::{Element, Node};
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::CharProps;
-use quill_core::sources::{BibliographyOptions, CitationEntry};
+use quill_core::sources::BibliographyOptions;
 use quill_core::{Object, SectionStart, limits};
 
 /// Whether collapsible white space was the last thing written, so more of
@@ -173,7 +173,7 @@ impl<'a> Reader<'a> {
             && let Some(c) = self.doc.citations.get_mut(&id)
         {
             if c.entries.len() < limits::MAX_CITATION_ENTRIES {
-                c.entries.push(CitationEntry::new(&entry.tag));
+                c.entries.push(entry);
             }
             return;
         }
@@ -207,6 +207,7 @@ impl<'a> Reader<'a> {
                 let is_title = child.name == "index-title";
                 for p in &mut out[start..] {
                     p.pap.style = if is_title { heading } else { entry };
+                    p.bibliography_entry = !is_title;
                     if is_title && title.is_empty() {
                         title = quill_core::contents::visible_text(p);
                     }
@@ -253,6 +254,9 @@ impl<'a> Reader<'a> {
         }
         let pap = self.finish_tabs(pap);
         let mut p = Paragraph::new(pap, ps.chp);
+        if ps.break_column {
+            append(&mut p, &chars::COLUMN_BREAK.to_string(), ps.chp);
+        }
         if let Some(text) = label.and_then(|l| l.text) {
             self.report.note(notes::NUMBERING);
             append(&mut p, &text, ps.chp);
@@ -353,6 +357,10 @@ impl<'a> Reader<'a> {
                 }
                 "page-number" => {
                     append(p, &chars::FIELD_PAGE.to_string(), chp);
+                    ws.0 = false;
+                }
+                "page-count" => {
+                    append(p, &chars::FIELD_PAGES.to_string(), chp);
                     ws.0 = false;
                 }
                 "date" | "time" if x.attr("fixed") != Some("true") => {

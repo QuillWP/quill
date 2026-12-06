@@ -8,6 +8,7 @@
 //! so whatever Markdown cannot carry is gone.
 
 use super::DocView;
+use crate::build_info::APP_NAME;
 use quill_core::Document;
 use quill_formats::markdown;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ pub struct MarkdownSource {
 
 fn source_size_error(size: quill_core::limits::Size) -> Option<String> {
     size.too_large()
-        .map(|why| format!("Markdown source is too large for Quill: {why}."))
+        .map(|why| format!("Markdown source is too large for {APP_NAME}: {why}."))
 }
 
 impl DocView {

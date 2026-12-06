@@ -73,7 +73,6 @@ impl DocView {
             Zoom100 => Effect::Zoom(0),
             StyleDialog => Effect::Dialog(DialogId::Style),
             CharacterStylesDialog => Effect::Dialog(DialogId::CharacterStyles),
-            FontSizeDialog => Effect::Dialog(DialogId::FontSize),
             Preferences => Effect::Dialog(DialogId::Preferences),
             DefaultFont => Effect::Dialog(DialogId::DefaultFont),
             Find => Effect::Dialog(DialogId::Find),
@@ -87,6 +86,7 @@ impl DocView {
             Renumber => Effect::Dialog(DialogId::Renumber),
             ShowClipboard => Effect::Dialog(DialogId::ShowClipboard),
             FindAgain => Effect::FindAgain,
+            FindPrevious => Effect::FindPrevious,
             SplitWindow => Effect::Split,
             InsertFootnote => Effect::Dialog(DialogId::Footnote),
             Hyperlink => Effect::Dialog(DialogId::Hyperlink),
@@ -103,10 +103,10 @@ impl DocView {
             Spelling => Effect::Dialog(DialogId::Spelling),
             PrintMerge => Effect::Dialog(DialogId::PrintMerge),
             PrintMergeHelper => {
-                if quill_core::merge::data_instruction(&self.doc).is_some() {
-                    Effect::Dialog(DialogId::MergeHelper)
-                } else {
+                if crate::merge_dialogs::data_needs_picker(self) {
                     Effect::ChooseMergeData
+                } else {
+                    Effect::Dialog(DialogId::MergeHelper)
                 }
             }
             Hyphenation => Effect::Dialog(DialogId::Hyphenation),
@@ -130,6 +130,11 @@ impl DocView {
             ManageSources => Effect::Dialog(DialogId::Sources),
             InsertBibliography => Effect::Dialog(DialogId::Bibliography),
             ViewFootnotes => Effect::Pane(StoryId::Notes),
+            InsertPageNumber => Effect::InsertField(chars::FIELD_PAGE),
+            InsertPageCount => Effect::InsertField(chars::FIELD_PAGES),
+            // In the annotations pane a second click would nest a new
+            // annotation inside the one being read, so it does nothing.
+            InsertAnnotation if self.captions => Effect::None,
             InsertAnnotation => {
                 let id = self.insert_annotation();
                 Effect::OpenNote(StoryId::Annotations, id)
@@ -182,14 +187,14 @@ impl DocView {
             IndexEntry => self.insert_entry('i'),
             TocEntry => self.insert_entry('c'),
             InsertFrame => {
-                // Frame the selected paragraphs where they are, and show
-                // them placed.
+                // Frame the selected paragraphs where they are. The view
+                // stays as it is: Normal view outlines a frame (see
+                // `draw_frame`) so it can be seen there.
                 self.format_paras("Insert Frame", |p| {
                     if p.frame.is_none() && !p.in_table {
                         p.frame = Some(quill_core::Frame::default());
                     }
                 });
-                self.page_view = true;
             }
             GoBack => self.go_back(),
             InsertDate => {
@@ -379,6 +384,7 @@ impl DocView {
             }
             NewParagraph if self.on_empty_list_item() => self.leave_list_item(),
             NewParagraph if self.on_empty_quote() => self.leave_quote_here(),
+            NewParagraph if self.on_empty_frame() => self.leave_frame_here(),
             NewParagraph => {
                 self.doc.begin_typing(self.sel);
                 let at = self.delete_selection();
@@ -409,6 +415,7 @@ impl DocView {
             // A break can't go inside a table cell: say so rather than
             // do nothing, or break only the line.
             PageBreak
+            | ColumnBreak
             | SectionBreak
             | SectionBreakNextPage
             | SectionBreakContinuous
@@ -418,27 +425,30 @@ impl DocView {
             {
                 self.status = Some(format!(
                     "A {} can't go inside a table.",
-                    if cmd == PageBreak {
-                        "page break"
-                    } else {
-                        "section break"
+                    match cmd {
+                        PageBreak => "page break",
+                        ColumnBreak => "column break",
+                        _ => "section break",
                     }
                 ));
             }
-            PageBreak => {
+            PageBreak | ColumnBreak => {
                 // One step. At the end of a paragraph the break is followed
                 // by an empty line on the next page, as a line break is, so
                 // the insertion point lands on the new page and typing goes
                 // there.
-                self.doc.begin("Page Break", self.sel);
+                let (name, ch) = if cmd == PageBreak {
+                    ("Page Break", chars::PAGE_BREAK)
+                } else {
+                    ("Column Break", chars::COLUMN_BREAK)
+                };
+                self.doc.begin(name, self.sel);
                 let at = self.delete_selection();
                 let chp = self
                     .editing
                     .typing_chp
                     .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
-                let end = self
-                    .doc
-                    .insert_text(MAIN, at, &chars::PAGE_BREAK.to_string(), chp);
+                let end = self.doc.insert_text(MAIN, at, &ch.to_string(), chp);
                 self.finish_edit(Selection::caret(end));
             }
             ChangeBreakNextPage

@@ -2,6 +2,7 @@
 //! Edit Character Style, which shows everything a style sets on one page.
 //! A blank control there means the style leaves that property to the
 //! paragraph, so what a style sets is always in view.
+use crate::build_info::app_text;
 use crate::canvas::Rect;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
@@ -10,16 +11,7 @@ use quill_core::find::CharSpec;
 use quill_core::{CharProps, Document, Underline};
 
 /// The on/off properties, as the Character dialog names its check boxes.
-const SWITCHES: [&str; 8] = [
-    "bold",
-    "italic",
-    "outline",
-    "shadow",
-    "strike",
-    "smallcaps",
-    "allcaps",
-    "hidden",
-];
+const SWITCHES: [&str; 6] = ["bold", "italic", "strike", "smallcaps", "allcaps", "hidden"];
 
 pub fn dialog(view: &DocView) -> Dialog {
     let mut d = Dialog::new("Character Styles", 460.0, 336.0);
@@ -103,8 +95,6 @@ pub fn summary(doc: &Document, f: CharacterFormat) -> String {
         (2, p.bold, "Bold"),
         (3, p.italic, "Italic"),
         (5, p.strike, "Strikethrough"),
-        (6, p.outline, "Outline"),
-        (7, p.shadow, "Shadow"),
         (8, p.small_caps, "Small Caps"),
         (9, p.all_caps, "All Caps"),
         (10, p.hidden, "Hidden"),
@@ -169,8 +159,6 @@ macro_rules! switches {
         $apply!(bold, 2);
         $apply!(italic, 3);
         $apply!(strike, 5);
-        $apply!(outline, 6);
-        $apply!(shadow, 7);
         $apply!(small_caps, 8);
         $apply!(all_caps, 9);
         $apply!(hidden, 10);
@@ -300,7 +288,7 @@ pub fn finish_editor(
         }
     };
     view.doc.commit(view.sel);
-    let id = saved.ok_or("Quill could not add another style.")?;
+    let id = saved.ok_or(app_text!("", " could not add another style."))?;
     view.finish_character_style_edit(None);
     refresh(list, view, id);
     list.set_label(
@@ -360,7 +348,7 @@ pub fn delete(view: &mut DocView, id: u16) -> bool {
 
 /// Redefine character style `id` from the selection, as one undoable step.
 /// The selection's own formatting joins what the style already set.
-fn update(view: &mut DocView, id: u16) -> Option<u16> {
+pub fn update(view: &mut DocView, id: u16) -> Option<u16> {
     let old = view.doc.styles.character(id).cloned()?;
     let base = view.doc.styles.get(view.current_pap().style).chp;
     let props = view.current_chp();

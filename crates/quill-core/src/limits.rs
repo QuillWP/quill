@@ -4,6 +4,7 @@
 //! sums overflow and layout gets sizes nothing could show. Every reader
 //! calls `Document::keep_in_bounds` on what it reads.
 
+use crate::APP_NAME;
 use crate::document::{DocumentProps, SectionProps};
 use crate::para::Paragraph;
 use crate::props::{
@@ -117,7 +118,7 @@ impl Size {
     /// Why a document this size is too large for Quill, or None if it isn't.
     pub fn too_large(&self) -> Option<String> {
         let over = |n: usize, max: usize, what: &str| {
-            (n > max).then(|| format!("it has {n} {what}, and Quill's limit is {max}"))
+            (n > max).then(|| format!("it has {n} {what}, and {APP_NAME}'s limit is {max}"))
         };
         over(self.paragraphs, MAX_PARAGRAPHS, "paragraphs")
             .or_else(|| over(self.characters, MAX_CHARACTERS, "characters"))
@@ -208,7 +209,15 @@ impl DocumentProps {
 impl SectionProps {
     pub fn keep_in_bounds(&mut self) {
         self.columns = self.columns.clamp(1, MAX_COLUMNS);
+        if let Some(m) = &mut self.margins {
+            m.left = length(m.left);
+            m.right = length(m.right);
+            m.top = length(m.top);
+            m.bottom = length(m.bottom);
+            m.gutter = distance(m.gutter);
+        }
         self.line_count_by = self.line_count_by.max(1);
+        self.page_number_start = self.page_number_start.clamp(1, 99_999);
         for d in [
             &mut self.column_spacing,
             &mut self.header_from_top,

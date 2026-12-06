@@ -139,12 +139,6 @@ impl<'a> Reader<'a> {
         if let Some(v) = e.attr("display") {
             c.hidden = v == "none";
         }
-        if let Some(v) = e.attr("text-outline") {
-            c.outline = v == "true";
-        }
-        if let Some(v) = e.attr("text-shadow") {
-            c.shadow = v != "none";
-        }
         if let Some(v) = e.attr("text-position") {
             let (raise, script) = script_of(v);
             c.script = script;

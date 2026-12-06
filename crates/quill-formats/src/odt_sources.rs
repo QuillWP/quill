@@ -3,14 +3,57 @@
 //! OpenDocument has no list of sources: each citation is a
 //! `text:bibliography-mark` that carries its source's fields, named as
 //! BibTeX names them (`text:author`, `text:title`, `text:year` and so on).
-//! A source nobody cites is therefore not in the file. Quill reads a source
-//! from the first mark that names it. What a mark has no place for (the
+//! Quill saves uncited sources as user-defined metadata and reads cited
+//! sources from the first mark that names them. What a mark has no place for (the
 //! pages, prefix and suffix of the citation, and which parts to leave out)
 //! goes in attributes of Quill's own namespace, which other programs skip.
 
 use crate::xml::Element;
 use quill_core::limits;
 use quill_core::sources::{Citation, CitationEntry, Name, Source, SourceKind};
+
+const UNCITED_SOURCE: &str = "Quill uncited source ";
+
+pub(crate) fn uncited_metadata(
+    doc: &quill_core::Document,
+    marked: &std::collections::HashSet<&str>,
+) -> String {
+    use std::fmt::Write;
+
+    let mut metadata = String::new();
+    for (index, source) in doc.sources.iter().enumerate() {
+        if !marked.contains(source.tag.as_str()) {
+            let value = crate::export::base64(&crate::native::encode_source(source));
+            let _ = write!(
+                metadata,
+                r#"<meta:user-defined meta:name="{UNCITED_SOURCE}{index}" meta:value-type="string">{value}</meta:user-defined>"#
+            );
+        }
+    }
+    metadata
+}
+
+pub(crate) fn read_uncited_metadata(doc: &mut quill_core::Document, meta: &Element) {
+    let mut tags: std::collections::HashSet<_> = doc
+        .sources
+        .iter()
+        .map(|source| source.tag.clone())
+        .collect();
+    for entry in meta.children_named("user-defined") {
+        if doc.sources.len() >= limits::MAX_SOURCES {
+            break;
+        }
+        if entry
+            .attr("name")
+            .is_some_and(|name| name.starts_with(UNCITED_SOURCE))
+            && let Some(bytes) = crate::odt_read::base64_decode(&entry.text())
+            && let Some(source) = crate::native::decode_source(&bytes)
+            && tags.insert(source.tag.clone())
+        {
+            doc.sources.push(source);
+        }
+    }
+}
 
 fn type_name(k: SourceKind) -> &'static str {
     match k {
@@ -159,7 +202,7 @@ pub fn mark_attributes(s: &Source) -> String {
     out
 }
 
-/// The attributes only Quill reads, for a citation's first entry: the
+/// The attributes only Quill reads, for a citation entry: the
 /// pages, prefix and suffix, and what is left out.
 pub fn citation_attributes(e: &CitationEntry, style: quill_core::bibstyle::BibStyle) -> String {
     let mut out = format!(" qref:cite-style=\"{}\"", style.key());

@@ -4,6 +4,7 @@
 //! alert behind and left Quill spinning with nothing to answer. An NSAlert
 //! is Quill's own window and runs in the same modal loop as the Save panel.
 
+use crate::build_info::APP_NAME;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, msg_send_id};
@@ -34,7 +35,7 @@ fn buttons(kind: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
 /// The bold line and the smaller text under it. A box titled just "Quill"
 /// has its first paragraph as the bold line.
 fn headline<'a>(title: &'a str, text: &'a str) -> (&'a str, &'a str) {
-    if title == "Quill" {
+    if title == APP_NAME {
         text.split_once("\n\n").unwrap_or((text, ""))
     } else {
         (title, text)
@@ -144,8 +145,8 @@ mod tests {
 
     #[test]
     fn a_box_titled_quill_leads_with_its_first_paragraph() {
-        assert_eq!(headline("Quill", "Save?\n\nDetail"), ("Save?", "Detail"));
-        assert_eq!(headline("Quill", "Save?"), ("Save?", ""));
+        assert_eq!(headline(APP_NAME, "Save?\n\nDetail"), ("Save?", "Detail"));
+        assert_eq!(headline(APP_NAME, "Save?"), ("Save?", ""));
         assert_eq!(
             headline("Be Careful", "Save?\n\nA"),
             ("Be Careful", "Save?\n\nA")

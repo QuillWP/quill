@@ -23,6 +23,13 @@ pub struct Decoded {
     pub px: Vec<u32>,
 }
 
+impl Decoded {
+    pub fn from_png(data: &[u8]) -> Option<Self> {
+        let (w, h, rgba) = png(data)?;
+        Some(shrink(w, h, &rgba, 1))
+    }
+}
+
 /// Decode to straight RGBA, 8 bits a channel.
 pub fn decode_rgba(data: &[u8], format: ImageFormat) -> Option<(u32, u32, Vec<u8>)> {
     match format {

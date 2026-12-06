@@ -153,6 +153,8 @@ pub fn read(d: &Dialog, base: &Frame) -> Option<Frame> {
         from_text,
         drop_lines: 0,
         in_margin: false,
+        overlay: base.overlay,
+        avoid_body: base.avoid_body,
     })
 }
 

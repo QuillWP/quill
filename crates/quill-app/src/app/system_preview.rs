@@ -1,5 +1,6 @@
 //! Windows/Linux preview through the desktop's PDF viewer.
 use super::{App, UserEvent, alert};
+use crate::build_info::app_text;
 use crate::docview::DocView;
 use quill_layout::{Fonts, GlyphCache};
 
@@ -37,7 +38,10 @@ impl App {
                 let _ = proxy.send_event(UserEvent::PrintFinished { window, result });
             });
         if let Err(e) = spawn {
-            alert("Quill could not open system preview.", &e.to_string());
+            alert(
+                app_text!("", " could not open system preview."),
+                &e.to_string(),
+            );
         }
     }
 }

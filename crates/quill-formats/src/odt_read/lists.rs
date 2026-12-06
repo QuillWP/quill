@@ -452,10 +452,13 @@ impl<'a> Reader<'a> {
             match lvl.name.as_str() {
                 "list-level-style-number" | "outline-level-style" => {
                     let fmt = lvl.attr("num-format").unwrap_or("");
+                    let letter_sync = matches!(lvl.attr("num-letter-sync"), Some("true" | "1"));
                     l.format = match fmt {
                         "1" => "decimal",
-                        "a" => "lowerLetter",
-                        "A" => "upperLetter",
+                        "a" if letter_sync => "lowerLetter",
+                        "A" if letter_sync => "upperLetter",
+                        "a" => "lowerAlphabetic",
+                        "A" => "upperAlphabetic",
                         "i" => "lowerRoman",
                         "I" => "upperRoman",
                         "" => "none",

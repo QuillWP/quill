@@ -45,7 +45,7 @@ mod tests {
     }
 
     #[test]
-    fn superscripts_are_drawn_by_the_document_s_sizes() {
+    fn superscripts_are_drawn_the_way_word_draws_them() {
         let Some(mut f) = fonts() else { return };
         let mut p = para("x2", ParaProps::default());
         p.format_range(1, 2, &mut |c| c.script = quill_core::Script::Super);
@@ -53,23 +53,17 @@ mod tests {
             let g = &l.glyphs[1];
             l.styles[g.style as usize]
         };
+        let face = f.resolve("Times", false, false);
+        let amounts = f.script_sizes(face);
         let l = lay(&p, 400.0, &mut f);
         let st = style_of(&l);
-        // 12 pt text: drawn at two thirds the size, a third of it up.
-        assert_eq!((st.size, st.raise), (8.0, 4.0));
-        assert_eq!(st.chp.size, 16);
-        // Other sizes for the document change only how it is drawn.
-        let opts = LayoutOptions {
-            width: 400.0,
-            scripts: quill_core::ScriptSizes {
-                raise: 25,
-                super_size: 100,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let l = layout_paragraph(&p, &names, &mut f, &opts);
-        assert_eq!((style_of(&l).size, style_of(&l).raise), (12.0, 3.0));
+        // 12 pt text: drawn at the font's own size and raise (65% and at
+        // most 35% for the usual fonts).
+        assert!((0.5..=0.8).contains(&amounts.super_size));
+        assert!(amounts.raise <= 0.35);
+        assert_eq!(st.size, (24.0 * amounts.super_size).round() / 2.0);
+        assert_eq!(st.raise, (12.0 * amounts.raise).round());
+        assert_eq!(st.chp.size, (24.0 * amounts.super_size).round() as u16);
         assert_eq!(p.chp_of_char(1).size, 24);
     }
 
@@ -116,6 +110,39 @@ mod tests {
         set[1].pap.before = 120;
         let l = layout_paragraph_joined(&set[1], &names, &mut f, &opts, Joins::around(&set, 1));
         assert_eq!(l.before, 6.0);
+    }
+
+    #[test]
+    fn contextual_spacing_is_suppressed_only_against_the_same_style() {
+        let Some(mut f) = fonts() else { return };
+        let pap = ParaProps {
+            before: 120,
+            after: 200,
+            contextual_spacing: true,
+            ..Default::default()
+        };
+        let paras = [
+            para("one", pap.clone()),
+            para("two", pap.clone()),
+            para("three", ParaProps { style: 1, ..pap }),
+        ];
+        let layout = |i: usize, f: &mut Fonts| {
+            layout_paragraph_joined(
+                &paras[i],
+                &names,
+                f,
+                &LayoutOptions::default(),
+                Joins::around(&paras, i),
+            )
+        };
+        let first = layout(0, &mut f);
+        let next = layout(1, &mut f);
+        let text_height = first.lines[0].height;
+        assert_eq!(first.before, 6.0);
+        assert!((first.height - text_height - 6.0).abs() < 0.01);
+        assert_eq!(next.before, 0.0);
+        assert!((next.height - next.lines[0].height - 10.0).abs() < 0.01);
+        assert_eq!(layout(2, &mut f).before, 6.0);
     }
 
     #[test]

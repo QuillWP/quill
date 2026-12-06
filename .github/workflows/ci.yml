@@ -1,5 +1,6 @@
-# Build, test and package Quill on all three systems, and report its
-# footprint against the budget (tools/footprint.py) on every push.
+# Build, test and package Quill on all three systems, report its footprint
+# against the budget (tools/footprint.py), measure how much the tests reach,
+# and fuzz the untrusted-input boundaries on every push.
 name: CI
 
 on:
@@ -57,3 +58,70 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
           if-no-files-found: error
+
+  # The fuzz targets are programs of their own and nothing else builds them,
+  # so a change to a reader can break one without any test noticing. Build
+  # every target, then run each for a few seconds. Fuzzing needs nightly and
+  # a sanitizer, so this runs on Linux alone.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Build every target
+        run: cargo +nightly fuzz build
+
+      - name: Generate fuzz seeds
+        run: python3 tools/overnight_fuzz.py --seed-only
+
+      - name: Run every target
+        run: |
+          for target in $(ls fuzz/fuzz_targets | sed 's/\.rs$//'); do
+            echo "::group::$target"
+            cargo +nightly fuzz run "$target" "fuzz/corpus/$target" -- -max_total_time=20
+            echo "::endgroup::"
+          done
+
+  # How much of the workspace the tests reach. There is no floor yet: this
+  # records the number on each push so a drop shows in the summary, and so
+  # a floor can be set from what is measured rather than guessed.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev fonts-dejavu-core
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Measure
+        shell: bash
+        run: cargo llvm-cov --workspace | tee coverage.txt
+
+      - name: Report
+        run: cat coverage.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.txt

@@ -8,6 +8,7 @@
 //! in a row are collapsed, so a tight loop leaves a short file that names
 //! the loop. See `quill --help`.
 
+use crate::build_info::APP_NAME;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -96,7 +97,7 @@ pub fn start(detailed: bool, args: &[String]) -> PathBuf {
     ALL.store(detailed, Ordering::Relaxed);
     ENABLED.store(true, Ordering::Relaxed);
     log(&format!(
-        "event log started: Quill {}{} on {} {}{}",
+        "event log started: {APP_NAME} {}{} on {} {}{}",
         env!("CARGO_PKG_VERSION"),
         if cfg!(debug_assertions) {
             " (debug build)"

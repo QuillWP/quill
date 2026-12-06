@@ -115,15 +115,12 @@ pub fn sort_key(style: BibStyle, order: &[String], s: &Source) -> (String, Strin
 pub fn year_marks(scope: &[&Source]) -> HashMap<String, char> {
     let mut groups: HashMap<(String, String), Vec<&Source>> = HashMap::new();
     for s in scope {
-        if s.year.trim().is_empty() {
-            continue;
-        }
         let who = author_key(s);
         if who.is_empty() {
             continue;
         }
         groups
-            .entry((who, s.year.trim().to_string()))
+            .entry((who, source_year(s).to_string()))
             .or_default()
             .push(s);
     }
@@ -430,12 +427,17 @@ fn apa_cite_authors(list: &[Name]) -> String {
 }
 
 /// The year with its letter, or "n.d.".
-fn apa_year(ctx: &Context, s: &Source) -> String {
-    let y = s.year.trim();
-    if y.is_empty() {
-        return "n.d.".into();
+fn source_year(s: &Source) -> &str {
+    match s.year.trim() {
+        "" => "n.d.",
+        year => year,
     }
+}
+
+pub(crate) fn marked_year(ctx: &Context, s: &Source) -> String {
+    let y = source_year(s);
     match ctx.marks.get(&s.tag) {
+        Some(m) if y == "n.d." => format!("{y}-{m}"),
         Some(m) => format!("{y}{m}"),
         None => y.to_string(),
     }
@@ -490,7 +492,7 @@ fn apa_citation(ctx: &Context, entries: &[(&CitationEntry, Option<&Source>)]) ->
         let year = if e.no_year {
             String::new()
         } else {
-            apa_year(ctx, s)
+            marked_year(ctx, s)
         };
         let mut extra = String::new();
         if !e.pages.trim().is_empty() {
@@ -600,7 +602,7 @@ pub(crate) fn edition_text(e: &str) -> String {
 
 /// The date in a reference: "(2020)" or "(2020, March 5)".
 fn apa_date(ctx: &Context, s: &Source) -> String {
-    let mut d = apa_year(ctx, s);
+    let mut d = marked_year(ctx, s);
     let dated = matches!(
         s.kind,
         SourceKind::Website | SourceKind::Conference | SourceKind::Misc
@@ -1020,6 +1022,32 @@ mod tests {
             ],
         );
         assert_eq!(got, "(Smith, 2018, 2020)");
+    }
+
+    #[test]
+    fn undated_works_by_the_same_author_have_matching_citation_and_reference_letters() {
+        let mut first = book();
+        first.year.clear();
+        first.title = "The Apple".into();
+        let mut second = first.clone();
+        second.tag = "zebras".into();
+        second.title = "Zebras".into();
+        second.year = "n.d.".into();
+        let ctx = Context {
+            marks: year_marks(&[&second, &first]),
+            ..Context::default()
+        };
+        assert_eq!(
+            cite(&ctx, &[(CitationEntry::new(&first.tag), first.clone())]),
+            "(Smith, n.d.-a)"
+        );
+        assert_eq!(
+            cite(&ctx, &[(CitationEntry::new(&second.tag), second.clone())]),
+            "(Smith, n.d.-b)"
+        );
+        assert!(flat(&apa_entry(&ctx, &first)).contains("(n.d.-a). The Apple."));
+        assert!(flat(&apa_entry(&ctx, &second)).contains("(n.d.-b). Zebras."));
+        assert!(year_marks(&[&first]).is_empty());
     }
 
     #[test]

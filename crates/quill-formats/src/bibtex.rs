@@ -682,12 +682,26 @@ fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
-            '&' | '%' | '_' | '#' | '$' | '{' | '}' => {
+            '&' | '%' | '_' | '#' | '$' | '{' | '}' | '\\' => {
                 out.push('\\');
                 out.push(c);
             }
             c => out.push(c),
         }
+    }
+    out
+}
+
+/// Web addresses and DOIs are written as they are, but a brace in one would
+/// unbalance the field and split the entry when the file is read back, and a
+/// backslash would turn the escape in front of the next brace into text.
+fn escape_braces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '{' | '}' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
     }
     out
 }
@@ -779,8 +793,8 @@ pub fn write(sources: &[Source]) -> String {
             put("publisher", publisher);
         }
         put("address", escape(&s.city));
-        put("url", s.url.clone());
-        put("doi", s.doi.clone());
+        put("url", escape_braces(&s.url));
+        put("doi", escape_braces(&s.doi));
         put("urldate", escape(&s.accessed));
         out.push_str("}\n\n");
     }
@@ -1043,5 +1057,25 @@ mod tests {
         assert_eq!(b.title, s.title);
         assert_eq!(b.authors[0], Name::Org("Smith, Jones & Co".into()));
         assert_eq!(b.pages, "1-2");
+    }
+
+    #[test]
+    fn braces_in_an_address_or_doi_keep_the_entry_whole() {
+        let mut s = Source::new("web", SourceKind::Website);
+        s.title = "A page".into();
+        s.url = "https://example.org/a{b".into();
+        s.doi = "10.1000/x}y @misc{z, title = {q".into();
+        let text = write(&[s.clone()]);
+        let back = parse(&text);
+        assert_eq!(back.sources.len(), 1, "{text}");
+        assert_eq!(back.sources[0].url, "https://example.org/a{b");
+
+        // A backslash before a brace must not read as an escaped backslash.
+        s.title = r"a\}b".into();
+        s.url = r"x\}".into();
+        let back = parse(&write(&[s.clone()]));
+        assert_eq!(back.sources.len(), 1);
+        assert_eq!(back.sources[0].title, s.title);
+        assert_eq!(back.sources[0].url, s.url);
     }
 }

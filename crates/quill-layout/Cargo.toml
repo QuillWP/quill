@@ -18,7 +18,10 @@ fontdb = { version = "0.24", default-features = false, features = ["std", "fs", 
 ab_glyph_rasterizer = "0.1.10"
 unicode-segmentation = { version = "1.13", default-features = false }
 # The font tables ab_glyph does not show, such as a symbol font's codes.
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "apple-layout"] }
+# gvar-alloc lets a variable font's glyph carry more than 32 variation
+# tuples; macOS's system font (San Francisco) has 54 and draws nothing
+# without it.
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "apple-layout", "gvar-alloc"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 memmap2 = "0.9"

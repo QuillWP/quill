@@ -1,5 +1,6 @@
 //! Quill-only learned words. Reading and writing never changes the OS dictionary.
 
+use crate::build_info::{APP_NAME, app_text};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,7 @@ impl Dictionary {
         }
         let bytes = quill_formats::read_file_with_limit(path, MAX_BYTES as u64)?;
         Self::parse(&bytes)
-            .map_err(|e| format!("Invalid Quill dictionary “{}”: {e}", path.display()))
+            .map_err(|e| format!("Invalid {APP_NAME} dictionary “{}”: {e}", path.display()))
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -67,7 +68,7 @@ impl Dictionary {
             return Ok(());
         }
         if self.words.len() >= MAX_WORDS {
-            return Err("The Quill dictionary already contains 10,000 words.".into());
+            return Err(app_text!("The ", " dictionary already contains 10,000 words.").into());
         }
         let mut next = self.words.clone();
         next.insert(key);
@@ -76,7 +77,7 @@ impl Dictionary {
             .map(|word| format!("{word}\n"))
             .collect::<String>();
         if text.len() > MAX_BYTES {
-            return Err("The Quill dictionary would exceed 2 MB.".into());
+            return Err(app_text!("The ", " dictionary would exceed 2 MB.").into());
         }
         // Commit memory only after the atomic write succeeds.
         crate::settings::write_user_file(path, text.as_bytes())?;

@@ -18,6 +18,8 @@ DATA_NOTICES = (
     ("Thesaurus data (WordNet, Princeton University)", "WordNet_license.txt"),
     ("Hyphenation patterns (hyph_en_US)", "README_hyph_en_US.txt"),
 )
+# Artwork compiled into every build, Mac included.
+ARTWORK_NOTICES = (("Ribbon icons (Tabler Icons)", "Tabler_Icons_license.txt"),)
 
 
 def metadata(target: str | None) -> dict:
@@ -183,7 +185,8 @@ def main() -> int:
         )
     # The language data in data/ is not Cargo-sourced; its license texts live
     # in data/licenses and are repeated here for packages that ship the data.
-    for title, name in DATA_NOTICES if not (args.target and "apple" in args.target) else ():
+    data_notices = () if args.target and "apple" in args.target else DATA_NOTICES
+    for title, name in (*data_notices, *ARTWORK_NOTICES):
         text = (ROOT / "data" / "licenses" / name).read_text(encoding="utf-8")
         lines.extend(
             ["", title, "-" * len(title), f"Source: data/licenses/{name}", "", text.strip()]

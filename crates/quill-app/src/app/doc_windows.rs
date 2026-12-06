@@ -5,6 +5,7 @@ use super::sessions::restore_frame;
 #[cfg(not(target_os = "macos"))]
 use super::window_icon;
 use super::{App, Env, WinState, Window, alert, ask, message_box};
+use crate::build_info::{APP_NAME, app_text};
 use crate::docview::{Clipboard, DocView, Port};
 use quill_core::Document;
 use quill_layout::{Fonts, GlyphCache};
@@ -47,7 +48,7 @@ pub(super) fn set_window_appearance(window: &Window, appearance: crate::settings
 
 /// Whether `window` should draw dark: the Appearance setting, or the
 /// system's look when that is Auto.
-fn appearance_is_dark(window: &Window) -> bool {
+pub(super) fn appearance_is_dark(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     let system = {
         let _ = window;
@@ -180,13 +181,14 @@ impl DocWindow {
             self.window.request_redraw();
             let detail = format!(
                 "{error}\n\nThe disk may be full, the drive may have been disconnected or be \
-                 read-only, or Quill may not be allowed to write to its recovery folder. \
+                 read-only, or {APP_NAME} may not be allowed to write to its recovery folder. \
                  Your document is not lost, but edits since you last saved it could be if \
-                 Quill stops unexpectedly. Saving the document now, or to another place, \
+                 {APP_NAME} stops unexpectedly. Saving the document now, or to another place, \
                  keeps your work safe.\n\nQuill will keep trying, and the status line shows \
                  this problem until a recovery copy is saved."
             );
-            const MESSAGE: &str = "Quill could not save a recovery copy of this document.";
+            const MESSAGE: &str =
+                app_text!("", " could not save a recovery copy of this document.");
             #[cfg(target_os = "macos")]
             if crate::mac_alert::warn_with_checkbox(
                 MESSAGE,
@@ -204,7 +206,7 @@ impl DocWindow {
             }
         }
         self.st.view.status = Some(format!(
-            "Quill could not save a recovery copy of this document. {error}"
+            "{APP_NAME} could not save a recovery copy of this document. {error}"
         ));
         self.window.request_redraw();
     }
@@ -410,7 +412,7 @@ impl App {
                 }
                 None => alert(
                     &format!(
-                        "Quill could not read the picture \u{201c}{}\u{201d}.",
+                        "{APP_NAME} could not read the picture \u{201c}{}\u{201d}.",
                         file_name(path)
                     ),
                     "The file is not a PNG, JPEG, GIF, BMP, TIFF or WebP picture, or its picture data is damaged.",
@@ -418,7 +420,7 @@ impl App {
             },
             Err(e) => alert(
                 &format!(
-                    "Quill could not open the picture \u{201c}{}\u{201d}.",
+                    "{APP_NAME} could not open the picture \u{201c}{}\u{201d}.",
                     file_name(path)
                 ),
                 &e.to_string(),
@@ -511,7 +513,7 @@ impl App {
             w.1.window.focus_window();
             let answer = message_box(
                 rfd::MessageLevel::Warning,
-                "Quill",
+                APP_NAME,
                 "Keep your changes to the toolbar?",
                 rfd::MessageButtons::YesNoCancelCustom(
                     "Keep".into(),
@@ -736,6 +738,7 @@ impl App {
                 text_mirror,
             },
         ));
+        self.startup = None;
         Some(index)
     }
 

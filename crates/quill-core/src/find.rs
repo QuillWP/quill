@@ -16,8 +16,6 @@ pub struct CharSpec {
     pub italic: Option<bool>,
     pub underline: Option<Underline>,
     pub strike: Option<bool>,
-    pub outline: Option<bool>,
-    pub shadow: Option<bool>,
     pub small_caps: Option<bool>,
     pub all_caps: Option<bool>,
     pub hidden: Option<bool>,
@@ -231,7 +229,11 @@ fn deleted_at(story: &Story, pos: Position) -> bool {
 fn is_white(c: char) -> bool {
     matches!(
         c,
-        ' ' | chars::TAB | chars::NONBREAKING_SPACE | chars::LINE_BREAK | chars::PAGE_BREAK
+        ' ' | chars::TAB
+            | chars::NONBREAKING_SPACE
+            | chars::LINE_BREAK
+            | chars::PAGE_BREAK
+            | chars::COLUMN_BREAK
     )
 }
 

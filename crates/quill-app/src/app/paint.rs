@@ -3,7 +3,7 @@
 //! painted, so a later one draws over an earlier one.
 
 use super::menu_track::MenuSource;
-use super::{DIVIDER, Env, SPLIT_BOX, WinState, format_edit, revisions};
+use super::{Env, SPLIT_BOX, WinState, format_edit, revisions};
 use crate::bars::{FormattingToolbarState, Hit, ParagraphToolbarState};
 use crate::canvas::{Canvas, Label, Rect, color};
 use crate::chrome::BAR;
@@ -37,6 +37,8 @@ struct Layout {
 struct StatusText {
     page: String,
     style: String,
+    words: String,
+    zoom: String,
     paragraphs: String,
     characters: String,
     message: Option<String>,
@@ -88,7 +90,14 @@ impl WinState {
         }
         self.sync_pane();
         if self.toolbar.edit.is_none() {
-            self.toolbar.rows = crate::editable_toolbar::current();
+            self.toolbar.ribbon_on = super::ribbon_ui::wanted();
+            // The ribbon takes the place of every classic row, so the rows
+            // are empty while it is showing.
+            self.toolbar.rows = if self.toolbar.ribbon_on {
+                Some(Vec::new())
+            } else {
+                crate::editable_toolbar::current()
+            };
         }
         self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
@@ -306,11 +315,7 @@ impl WinState {
     /// second scroll bar and divider.
     fn draw_scroll_bars(&self, c: &mut Canvas, layout: &Layout) {
         let Layout {
-            w,
-            top,
-            split_box,
-            panes,
-            ..
+            w, top, split_box, ..
         } = *layout;
         let max = self.main_view().max_scroll();
         let frac = if max > 0.0 {
@@ -330,7 +335,7 @@ impl WinState {
             c.fill(Rect::new(r.x + 4.0, r.y + 2.0, r.w - 8.0, 1.0), 0xA0A0A0);
             c.fill(Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, 1.0), 0xA0A0A0);
         }
-        if let (Some((a, o)), Some(sp)) = (panes, &self.split.panes) {
+        if let (Some(divider), Some(sp)) = (self.split_divider(), &self.split.panes) {
             let of = if max > 0.0 {
                 sp.other_scroll / max
             } else {
@@ -340,11 +345,13 @@ impl WinState {
                 chrome::draw_scroll(c, self.split.other_scrollbar, of, true, max > 0.0, None);
             }
             // The bar between the panes, flat with hairline edges.
-            let y = a.y.min(o.y) + if sp.upper_active { a.h } else { o.h };
-            c.fill(Rect::new(0.0, y, w, DIVIDER), chrome::TRACK);
-            c.fill(Rect::new(0.0, y, w, c.hair()), chrome::EDGE);
+            c.fill(divider, chrome::TRACK);
             c.fill(
-                Rect::new(0.0, y + DIVIDER - c.hair(), w, c.hair()),
+                Rect::new(divider.x, divider.y, divider.w, c.hair()),
+                chrome::EDGE,
+            );
+            c.fill(
+                Rect::new(divider.x, divider.bottom() - c.hair(), divider.w, c.hair()),
                 chrome::EDGE,
             );
         }
@@ -355,8 +362,33 @@ impl WinState {
     }
 
     /// What the status bar says about the main view.
-    fn status_text(&self) -> StatusText {
+    fn status_text(&mut self) -> StatusText {
+        let selection = self.view.sel;
+        let selected = if selection.is_empty() {
+            None
+        } else {
+            let generation = self.view.text_generation;
+            let words = match self.selected_words {
+                Some((cached, sel, count)) if cached == generation && sel == selection => count,
+                _ => {
+                    let count = if selection.range()
+                        == (self.view.doc.main.start(), self.view.doc.main.end())
+                    {
+                        self.view.status_count.words
+                    } else {
+                        quill_core::text::selected_words(&self.view.doc, selection)
+                    };
+                    self.selected_words = Some((generation, selection, count));
+                    count
+                }
+            };
+            Some(words)
+        };
         let main = self.main_view();
+        let mut words = chrome::count_label(main.status_count.words, "word");
+        if let Some(selected) = selected {
+            words.push_str(&format!(" · {} selected", chrome::count_number(selected)));
+        }
         StatusText {
             page: format!(
                 "Page {} of {}",
@@ -364,6 +396,8 @@ impl WinState {
                 main.page_count().max(1)
             ),
             style: self.view.style_name(),
+            words,
+            zoom: super::zoom::percent_text(self.zoom.scale as f64 * 100.0) + " ▾",
             paragraphs: chrome::count_label(main.status_count.paragraphs, "paragraph"),
             characters: chrome::count_label(main.status_count.characters, "character"),
             message: self.view.status.clone(),
@@ -447,19 +481,21 @@ impl WinState {
 
     /// The status bar, the horizontal scroll bar in it, and the grow box.
     fn draw_status_bar(
-        &self,
+        &mut self,
         c: &mut Canvas,
         label: &mut Label,
         layout: &Layout,
         status: &StatusText,
     ) {
         let Layout { w, h, gutter, .. } = *layout;
-        let hbar = chrome::draw_status(
+        self.status_controls = chrome::draw_status(
             c,
             label,
             Rect::new(0.0, h - BAR, w - gutter, BAR),
             chrome::Status {
                 page: &status.page,
+                words: &status.words,
+                zoom: &status.zoom,
                 style: &status.style,
                 paragraphs: &status.paragraphs,
                 characters: &status.characters,
@@ -471,7 +507,7 @@ impl WinState {
             let max = v.max_scroll_x();
             chrome::draw_scroll(
                 c,
-                hbar,
+                self.status_controls.horizontal,
                 if max > 0.0 { v.scroll_x / max } else { 0.0 },
                 false,
                 max > 0.0,
@@ -504,6 +540,7 @@ impl WinState {
         }
         self.draw_palette(c, label);
         self.draw_editable_toolbar(c, label);
+        self.draw_ribbon(c, label);
         if self.toolbar.rows.is_none() && self.toolbar.show_formatting {
             self.draw_formatting_toolbar(c, label);
         }

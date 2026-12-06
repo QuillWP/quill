@@ -243,6 +243,24 @@ impl Numbering {
         Some(levels)
     }
 
+    /// The override or definition that owns this level's paragraph-style link.
+    pub(crate) fn level_for_style(&mut self, reference: ListRef) -> Option<&mut ListLevel> {
+        let list = self
+            .lists
+            .get_mut(reference.list.checked_sub(1)? as usize)?;
+        if let Some(level) = list
+            .overrides
+            .iter_mut()
+            .find(|override_| override_.level == reference.level && override_.definition.is_some())
+        {
+            return level.definition.as_mut();
+        }
+        self.definitions
+            .get_mut(list.definition as usize)?
+            .levels
+            .get_mut(reference.level as usize)
+    }
+
     /// A new list on a new copy of Word's standard numbered (or bulleted)
     /// definition. Returns its id.
     pub fn add_standard(&mut self, bullets: bool) -> u32 {
@@ -564,6 +582,31 @@ impl crate::document::Document {
                 }
             }
         });
+    }
+
+    /// Start a list for a paragraph style, as part of the style's Undo step.
+    pub fn add_style_list(
+        &mut self,
+        mut definition: ListDefinition,
+        style: StyleId,
+        level: u8,
+    ) -> Option<ListRef> {
+        let numbering = &self.styles.numbering;
+        if numbering.definitions.len() >= crate::limits::MAX_LIST_DEFINITIONS
+            || numbering.lists.len() >= crate::limits::MAX_LISTS
+        {
+            return None;
+        }
+        let level = level.min(LEVELS as u8 - 1);
+        definition.levels.get_mut(level as usize)?.style = Some(style);
+        self.record_sheet();
+        let numbering = &mut self.styles.numbering;
+        let id = numbering.definitions.len() as u32;
+        numbering.definitions.push(definition);
+        Some(ListRef {
+            list: numbering.add_list(id),
+            level,
+        })
     }
 
     /// Insert > Numbered List and Bullet, as Word's buttons do: paragraphs

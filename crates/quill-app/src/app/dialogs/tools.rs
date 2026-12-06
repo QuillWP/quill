@@ -3,6 +3,7 @@
 
 use crate::app::WinState;
 use crate::dialog::Outcome;
+use crate::format_dialogs;
 use crate::format_dialogs::Which;
 
 impl WinState {
@@ -66,7 +67,7 @@ impl WinState {
             return;
         };
         match *o {
-            Outcome::Ok => {
+            Outcome::Ok | Outcome::Button("ok") => {
                 let choice = crate::list_dialog::read(d, st);
                 self.dialogs.pop();
                 self.view.apply_list_look(choice);
@@ -93,15 +94,70 @@ impl WinState {
         };
         match *o {
             Outcome::Ok => {
-                let (def, from) = crate::list_dialog::read_customize(d, st);
+                let (mut def, from) = crate::list_dialog::read_customize(d, st);
                 let list = st.list;
+                for level in &mut def.levels {
+                    if level.chp.mask & 1 != 0
+                        && let Some(name) = st.fonts.get(level.chp.props.font as usize)
+                    {
+                        level.chp.props.font = self.view.doc.font_id(name);
+                    }
+                }
                 self.dialogs.pop();
                 self.view.set_list_definition_here(list, def, from);
             }
             Outcome::Changed(id) => crate::list_dialog::customize_changed(d, st, id),
+            Outcome::Button("label_font") => {
+                let pending = crate::list_dialog::label_font_view(st, self.view.current_chp());
+                let base = pending.current_chp();
+                let (mut editor, _) = format_dialogs::character(&pending, &self.font_families);
+                editor.title = "List Label Font".into();
+                editor.items.retain(|item| item.id != "apply");
+                self.dialogs.push((Which::ListLabelFont(base), editor));
+            }
             Outcome::Cancel => {
                 self.dialogs.pop();
             }
+            _ => {}
+        }
+    }
+
+    pub(super) fn list_label_font_outcome(&mut self, o: &Outcome) {
+        use quill_core::character_styles::CharacterFormat;
+
+        if self.color_popout_outcome(o) {
+            return;
+        }
+        let Some((Which::ListLabelFont(base), d)) = self.dialogs.last_mut() else {
+            return;
+        };
+        match *o {
+            Outcome::Button("color") => self.toggle_color_popout("color"),
+            Outcome::Ok => {
+                let base = *base;
+                let Some((Which::CustomizeList(st), _)) = self.dialog_below() else {
+                    return;
+                };
+                let mut pending = crate::list_dialog::label_font_view(st, base);
+                let Some((_, d)) = self.dialogs.last() else {
+                    return;
+                };
+                let Some(props) = format_dialogs::read_character(d, &base, &mut pending) else {
+                    return;
+                };
+                self.close_color_dialog();
+                if let Some((Which::CustomizeList(st), dialog)) = self.dialogs.last_mut() {
+                    let format = &mut st.def.levels[st.level].chp;
+                    let changed = CharacterFormat::difference(base, props);
+                    let mut own = format.props;
+                    CharacterFormat::copy_fields(&mut own, props, changed);
+                    *format = CharacterFormat::new(own, format.mask | changed);
+                    st.fonts = pending.doc.fonts;
+                    crate::list_dialog::refresh_customize_preview(dialog, st);
+                }
+            }
+            Outcome::Changed(id) => format_dialogs::character_changed(d, id),
+            Outcome::Cancel => self.close_color_dialog(),
             _ => {}
         }
     }

@@ -126,6 +126,33 @@ impl WinState {
         self.focus_pane();
     }
 
+    /// A page number or page count field at the insertion point of the
+    /// header or footer in the pane. From the text, this opens the footer,
+    /// and puts the field in it when it has nothing yet.
+    pub fn insert_field(&mut self, ch: char) {
+        use quill_core::StoryId;
+        let in_header = self
+            .pane
+            .as_ref()
+            .is_some_and(|p| p.story.header_index_checked().is_some());
+        if in_header {
+            self.focus_pane();
+            self.view.type_text(&ch.to_string());
+            return;
+        }
+        self.open_pane(StoryId::Footer);
+        let empty = self.view.doc.main.paras.iter().all(|p| p.text.is_empty());
+        if empty {
+            self.view.type_text(&ch.to_string());
+        } else {
+            self.view.status = Some(
+                "This footer has text already. Put the insertion point where the field goes, \
+                 then click it again."
+                    .into(),
+            );
+        }
+    }
+
     /// Reply to Annotation (`reply`) or Resolve Annotation, from the text
     /// or from the annotations pane. A reply opens in the pane to be
     /// typed.
@@ -260,10 +287,12 @@ impl WinState {
             if p.other.doc.main != *story
                 || p.other.doc.styles != view.doc.styles
                 || p.other.doc.fonts != view.doc.fonts
+                || p.other.doc.font_alternates != view.doc.font_alternates
                 || p.other.doc.objects != view.doc.objects
             {
                 p.other.doc.main = story.clone();
                 p.other.doc.fonts = view.doc.fonts.clone();
+                p.other.doc.font_alternates = view.doc.font_alternates.clone();
                 p.other.doc.styles = view.doc.styles.clone();
                 p.other.doc.objects = view.doc.objects.clone();
                 p.other.doc.note_marks = view.doc.note_marks.clone();

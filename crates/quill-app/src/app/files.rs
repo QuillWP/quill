@@ -1,7 +1,8 @@
 //! Opening, saving, backup creation, and close confirmation.
 
 use super::doc_windows::{file_name, strip_ext};
-use super::{App, alert, message_box, warn};
+use super::{App, alert, warn};
+use crate::build_info::{APP_NAME, app_text};
 use crate::docview::DocView;
 use crate::format_dialogs::Which;
 use quill_core::Selection;
@@ -24,57 +25,6 @@ fn font_reminder() {
         )
     {
         crate::settings::suppress(crate::settings::Warning::MissingFontReminder);
-    }
-}
-
-/// A Markdown file names pictures outside its own folder. They stay out
-/// unless the person says to load them, and Don't Load is the default
-/// button so a stray Return loads nothing. Show Paths lists the files and
-/// comes back to the question.
-fn ask_to_load_outside_pictures(name: &str, pictures: &[PathBuf]) -> bool {
-    const SHOWN: usize = 15;
-    let count = pictures.len();
-    let what = if count == 1 {
-        "1 picture outside its folder".to_string()
-    } else {
-        format!("{count} pictures outside its folder")
-    };
-    loop {
-        let answer = message_box(
-            rfd::MessageLevel::Warning,
-            "Quill",
-            format!(
-                "\u{201c}{name}\u{201d} links to {what}.\n\nLoading a picture copies it \
-                 into the document, and it is included when you save or share the document. \
-                 Load them only if you trust this file."
-            ),
-            rfd::MessageButtons::YesNoCancelCustom(
-                "Don't Load".into(),
-                "Show Paths".into(),
-                "Load Pictures".into(),
-            ),
-        );
-        match answer {
-            rfd::MessageDialogResult::Custom(label) if label == "Load Pictures" => return true,
-            rfd::MessageDialogResult::Custom(label) if label == "Show Paths" => {
-                let mut list = pictures
-                    .iter()
-                    .take(SHOWN)
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if count > SHOWN {
-                    list.push_str(&format!("\n{} more.", count - SHOWN));
-                }
-                message_box(
-                    rfd::MessageLevel::Info,
-                    "Quill",
-                    format!("Pictures outside the folder:\n\n{list}"),
-                    rfd::MessageButtons::Ok,
-                );
-            }
-            _ => return false,
-        }
     }
 }
 
@@ -105,7 +55,7 @@ impl App {
             }
             let rtf = crate::settings::with(|s| s.interpret_rtf);
             crate::ev!("reading {path:?}");
-            let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
+            let (mut doc, report) = match quill_formats::load_reported(path, rtf) {
                 Ok(d) => d,
                 // A file named as a document that holds plain text can
                 // still be read, as text.
@@ -125,7 +75,7 @@ impl App {
                         Err(e) => {
                             alert(
                                 &format!(
-                                    "Quill could not open \u{201c}{}\u{201d}.",
+                                    "{APP_NAME} could not open \u{201c}{}\u{201d}.",
                                     file_name(path)
                                 ),
                                 &e.to_string(),
@@ -136,36 +86,22 @@ impl App {
                 }
                 Err(e) => {
                     alert(
-                        &format!("Quill could not open \u{201c}{}\u{201d}.", file_name(path)),
+                        &format!(
+                            "{APP_NAME} could not open \u{201c}{}\u{201d}.",
+                            file_name(path)
+                        ),
                         &e.to_string(),
                     );
                     continue;
                 }
             };
             crate::ev!("read with notes: {:?}", report.notes());
-            // In the App Sandbox the pictures beside a Markdown file need the
-            // person's leave for their folder, asked for once.
-            if report
-                .notes()
-                .contains(&quill_formats::report::MARKDOWN_PICTURES)
-                && Format::from_path(path) == Some(Format::Markdown)
-                && crate::folder_access::ask_for_folder_of(path, "show the pictures of")
-                && let Ok(again) = quill_formats::load_reported(path, rtf)
-            {
-                (doc, report) = again;
-            }
-            if !report.outside_pictures.is_empty()
-                && ask_to_load_outside_pictures(&file_name(path), &report.outside_pictures)
-                && let Ok(trusted) = quill_formats::load_reported_trusting(path, rtf, true)
-            {
-                (doc, report) = trusted;
-            }
             if report.no_page {
                 crate::settings::with(|s| doc.props.take_paper(&s.document));
             }
             crate::image::prepare_document_previews(&mut doc);
             self.ensure_fonts();
-            crate::font_names::use_family_names(&mut doc);
+            crate::font_names::prepare_opened_document(&mut doc, path);
             let missing = self
                 .fonts
                 .as_ref()
@@ -234,7 +170,7 @@ impl App {
                     format!("\u{201c}{}\u{201d} may not look right.", file_name(path))
                 } else {
                     format!(
-                        "Quill opened \u{201c}{}\u{201d} with some changes.",
+                        "{APP_NAME} opened \u{201c}{}\u{201d} with some changes.",
                         file_name(path)
                     )
                 };
@@ -300,9 +236,9 @@ impl App {
         crate::settings::update(|s| added = crate::prefs_dialog::add_source_in(s, path));
         if added.is_err() {
             crate::app::warn(
-                "Quill has as many font sources as it can use.",
+                app_text!("", " has as many font sources as it can use."),
                 &format!(
-                    "Quill can use up to {} font sources. Remove one in Settings > Font \
+                    "{APP_NAME} can use up to {} font sources. Remove one in Settings > Font \
                      Sources, then try again.",
                     crate::settings::MAX_FONT_FOLDERS
                 ),
@@ -421,7 +357,10 @@ impl App {
             Err(SaveStop::Cancelled) => return false,
             Err(SaveStop::Failed(error)) => {
                 alert(
-                    &format!("Quill could not save \u{201c}{}\u{201d}.", file_name(&path)),
+                    &format!(
+                        "{APP_NAME} could not save \u{201c}{}\u{201d}.",
+                        file_name(&path)
+                    ),
                     &error,
                 );
                 return false;
@@ -433,7 +372,7 @@ impl App {
         {
             alert(
                 &format!(
-                    "Quill could not make a backup of \u{201c}{}\u{201d}.",
+                    "{APP_NAME} could not make a backup of \u{201c}{}\u{201d}.",
                     file_name(&path)
                 ),
                 &format!(
@@ -546,11 +485,11 @@ impl App {
                 };
                 super::ask(
                     &format!(
-                        "Quill cannot save \u{201c}{}\u{201d} in that format.",
+                        "{APP_NAME} cannot save \u{201c}{}\u{201d} in that format.",
                         file_name(&path)
                     ),
                     &format!(
-                        "It will be saved in Quill's own format as \u{201c}{}\u{201d}.{replaces}",
+                        "It will be saved in {APP_NAME}'s own format as \u{201c}{}\u{201d}.{replaces}",
                         file_name(&renamed)
                     ),
                     "Save",
@@ -582,7 +521,7 @@ impl App {
         // Anything else: the file on disk stays as it was.
         let Some((loss, back)) = check else {
             alert(
-                &format!("Quill could not save \u{201c}{name}\u{201d}."),
+                &format!("{APP_NAME} could not save \u{201c}{name}\u{201d}."),
                 &error.to_string(),
             );
             return false;
@@ -597,11 +536,11 @@ impl App {
         let keeps_undo = view.doc.can_match_saved(&back);
         let backup = quill_formats::backup_path(path);
         let detail = format!(
-            "{error}{}\n\nSave Anyway saves the document as Quill reads it back. The file \
+            "{error}{}\n\nSave Anyway saves the document as {APP_NAME} reads it back. The file \
              will open, and this window then shows what it holds, so you can check it and \
              fix what changed by hand. {}{}",
             if loss.para.is_some() {
-                "\n\nQuill has selected that paragraph."
+                app_text!("\n\n", " has selected that paragraph.")
             } else {
                 ""
             },
@@ -619,7 +558,7 @@ impl App {
             },
         );
         if !super::ask(
-            &format!("Quill could not save \u{201c}{name}\u{201d} exactly."),
+            &format!("{APP_NAME} could not save \u{201c}{name}\u{201d} exactly."),
             &detail,
             "Save Anyway",
         ) {
@@ -633,7 +572,7 @@ impl App {
             && let Err(error) = make_backup(path)
         {
             alert(
-                &format!("Quill could not make a backup of \u{201c}{name}\u{201d}."),
+                &format!("{APP_NAME} could not make a backup of \u{201c}{name}\u{201d}."),
                 &format!("{error}\n\nThe document was not saved, so the file is unchanged."),
             );
             return false;
@@ -644,7 +583,7 @@ impl App {
             Ok(back) => back,
             Err(error) => {
                 alert(
-                    &format!("Quill could not save \u{201c}{name}\u{201d}."),
+                    &format!("{APP_NAME} could not save \u{201c}{name}\u{201d}."),
                     &error,
                 );
                 return false;
@@ -680,7 +619,7 @@ impl App {
         w.window.focus_window();
         let answer = super::message_box(
             rfd::MessageLevel::Warning,
-            "Quill",
+            APP_NAME,
             format!(
                 "Save changes to \u{201c}{}\u{201d} before closing?",
                 w.st.main_view().title
@@ -729,7 +668,7 @@ impl SavePrompts for Dialogs {
             rfd::MessageLevel::Warning,
             "Some Settings May Be Lost",
             format!(
-                "Microsoft Word may remove these Quill-only settings when it resaves this file:\n\n{}\n\nSave a .qwp copy to preserve them. Save as a Word document anyway?",
+                "Microsoft Word may remove these {APP_NAME}-only settings when it resaves this file:\n\n{}\n\nSave a .qwp copy to preserve them. Save as a Word document anyway?",
                 losses.join("\n")
             ),
             rfd::MessageButtons::YesNo,
@@ -903,6 +842,19 @@ fn save_format_warning(doc: &quill_core::Document, format: Format, chosen: bool)
     } else {
         ""
     };
+    if chosen && format == Format::Rtf && doc.annotation_info.values().any(|info| info.done) {
+        return Some(format!(
+            "{APP_NAME} keeps resolved annotations in RTF. Microsoft Word opens those annotations \
+             as unresolved. Use .docx to share their resolved state with Word.{link}\n\nSave as RTF anyway?"
+        ));
+    }
+    if format == Format::Rtf
+        && (0..doc.sections().len()).any(|k| doc.nth_section(k).margins.is_some())
+    {
+        return Some(format!(
+            "RTF uses the document margins for every section. Use .qwp or .docx to keep the section margins.{link}\n\nSave as RTF anyway?"
+        ));
+    }
     let (limits, keeps_changes) = match format {
         Format::Text => (
             "Plain text does not keep formatting, pictures, tables or other document features.",
@@ -1054,10 +1006,14 @@ fn missing_fonts(doc: &quill_core::Document, fonts: &quill_layout::Fonts) -> Vec
     let mut out: Vec<(String, String)> = Vec::new();
     for id in used {
         let name = doc.font_name(id);
-        if let Some(shown) = fonts.substitute(name)
+        if fonts.substitute(name).is_some()
             && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
         {
-            out.push((name.to_string(), shown.to_string()));
+            let shown = crate::settings::with(|settings| {
+                let preferred = crate::font_names::display_name(doc, name, fonts, &settings.font);
+                fonts.substitute(preferred).unwrap_or(preferred).to_owned()
+            });
+            out.push((name.to_string(), shown));
         }
     }
     out
@@ -1241,6 +1197,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rtf_save_as_warns_about_resolved_annotations_in_word() {
+        let mut doc = Document::new();
+        let id = doc.insert_annotation(
+            quill_core::Position::new(0, 0),
+            Default::default(),
+            Default::default(),
+        );
+        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
+        doc.set_annotation_done(id, true);
+        let warning = super::save_format_warning(&doc, Format::Rtf, true).unwrap();
+        assert!(warning.contains("as unresolved"));
+        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
     }
 
     #[test]

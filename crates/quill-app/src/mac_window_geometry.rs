@@ -1,5 +1,6 @@
 //! Native Mac document window settings, Size To and Move To.
 
+use crate::build_info::APP_NAME;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, msg_send_id};
@@ -229,7 +230,7 @@ fn choose(window: &Window, operation: Operation) -> Option<(i32, i32)> {
             Err(()) => {
                 crate::mac_alert::show(
                     rfd::MessageLevel::Warning,
-                    "Quill",
+                    APP_NAME,
                     match operation {
                         Operation::Size => "Enter whole numbers from 0 through 100000.",
                         Operation::Move => {

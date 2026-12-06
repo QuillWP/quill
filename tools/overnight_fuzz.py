@@ -16,7 +16,7 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ['character_styles', 'native', 'clipboard', 'docx', 'rtf', 'html', 'odt', 'markdown', 'zip', 'xml', 'images', 'settings', 'merge_data', 'editing', 'sections']
+TARGETS = ['character_styles', 'native', 'clipboard', 'docx', 'rtf', 'html', 'odt', 'markdown', 'zip', 'xml', 'images', 'settings', 'merge_data', 'editing', 'sections', 'sources', 'numbering', 'list_editing', 'pagination', 'print_merge']
 # Share of the time for the targets that read whole documents; the rest split a quarter.
 DOCUMENT_TARGETS = TARGETS[:8]
 LIMIT = 262144
@@ -38,7 +38,7 @@ def budgets(hours, chosen=None):
 def now():
     return dt.datetime.now().astimezone().isoformat(timespec='seconds')
 
-def seed():
+def seed(*, generated_only=False):
     base = ROOT / 'fuzz/corpus'
     for target in TARGETS:
         (base / target).mkdir(parents=True, exist_ok=True)
@@ -46,11 +46,11 @@ def seed():
         if 0 < len(data) <= LIMIT:
             (base / target / hashlib.sha256(data).hexdigest()).write_bytes(data)
     samples = Path(os.environ.get('QUILL_TEST_CASES', ROOT / 'tests/cases'))
-    if not samples.is_dir():
+    if not generated_only and not samples.is_dir():
         raise RuntimeError(f'Missing sample directory: {samples}. Set QUILL_TEST_CASES to a folder of sample documents.')
     xml_archives = 0
     other_clips = 0
-    for folder, _, names in os.walk(samples):
+    for folder, _, names in (() if generated_only else os.walk(samples)):
         for name in names:
             if name.startswith(('._', '~$')):
                 continue
@@ -79,6 +79,13 @@ def seed():
                     xml_archives += 1
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
                 continue
+    for data in [
+        bytes([0, 2, 3, 4, 5, 6, 7, 8, 16, 1, 2, 3, 4, 5, 6, 7]),
+        bytes([6, 1, 0, 3, 4, 0, 6, 7, 208, 2, 4, 5, 6, 8, 9, 11]),
+    ]:
+        add('pagination', data)
+    for data in [b'\x00\x00\x01\x00', b'\x0f\x00\x01\x00\x00', b'\x39\x01\x00\x00\x01']:
+        add('print_merge', data)
     # Print Merge data: a header row and records, tab and comma separated,
     # with quotes, empty fields and ragged rows.
     for data in ['Name\tCity\nAda\tLondon\nGrace\tNew York\n',
@@ -86,11 +93,55 @@ def seed():
                  'First\tLast\tAmount\nA\tB\nC\tD\tE\tF\n\n',
                  'name\tNAME\tStraße\nx\ty\tz\n', 'Only\n']:
         add('merge_data', data.encode())
+    # Stylesheet and inline CSS go through the existing HTML and clipboard readers.
+    for sheet, body in [
+        ('p.note { color: #336699; font-weight: bold } div > p.note { font-style: italic }',
+         '<div><p class="note" style="font-family: &quot;Sample; Serif&quot;, serif">Note</p></div>'),
+        ('@charset "UTF-8"; @media print { p { color: black } } .note, #aside { margin: 1em }',
+         '<section><p id="aside">Aside</p><p class="note">Note</p></section>'),
+        ('.group p.note, .group > p { color: #663399; font-size: 1.1em }',
+         '<div class="group">' + '<p class="note">Item</p>' * 64 + '</div>'),
+    ]:
+        page = f'<style>{sheet}</style>{body}'.encode()
+        add('html', page)
+        add('clipboard', bytes([1]) + page)
     # Markdown the editor makes: headings, emphasis, quotes, lists in quotes.
     for data in ['# Title\n\nSome *text* and **bold**.\n\n> A quote\n>\n> 1. one\n> 2. two\n',
                  '- a\n- b\n  - c\n\n1. x\n2. y\n\n---\n\n`code` [link](x)\n',
                  '> > nested\n>\n> back\n\nplain\n']:
         add('markdown', data.encode())
+    # Reference files: one entry each as BibTeX and as RIS, with the fields
+    # a source keeps, and a tag and year the readers must not lose.
+    for data in ['@book{smith2020,\n  author = {Smith, John and Doe, Jane},\n'
+                 '  title = {A Book},\n  year = {2020},\n  publisher = {Press},\n}\n',
+                 '@article{dialogue,\n  author = {Plato},\n  title = {Ion},\n'
+                 '  journal = {Dialogues},\n  pages = {1--20},\n}\n']:
+        add('sources', data.encode())
+    for data in ['TY  - JOUR\nAU  - Smith, John\nTI  - A title\nPY  - 2020\n'
+                 'DO  - 10.1000/x\nER  - \n',
+                 'TY  - BOOK\nAU  - Doe, Jane\nTI  - Another title\nER  - \n']:
+        add('sources', data.encode())
+    # Numbering definitions as Word writes them: a level text naming the
+    # levels above, and a list that restarts one level where it is used.
+    for data in ['<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">'
+                 '<w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+                 '<w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="1">'
+                 '<w:start w:val="1"/><w:numFmt w:val="lowerLetter"/>'
+                 '<w:lvlText w:val="%1.%2."/></w:lvl></w:abstractNum>'
+                 '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>',
+                 '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0">'
+                 '<w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1)"/>'
+                 '</w:lvl></w:abstractNum><w:num w:numId="2">'
+                 '<w:abstractNumId w:val="2"/><w:lvlOverride w:ilvl="0">'
+                 '<w:startOverride w:val="5"/></w:lvlOverride></w:num>']:
+        add('numbering', data.encode())
+    # Shared outline styles, direct list overrides, list restarts and history.
+    for action in range(12):
+        add('list_editing', bytes([action, 1, 2]) + bytes([11, 0, 0]))
+    add('list_editing', b''.join(bytes(op) for op in [
+        (1, 3, 0), (5, 1, 0), (9, 0, 0), (10, 0, 0), (11, 0, 0),
+        (0, 4, 2), (3, 2, 7), (4, 2, 0), (6, 1, 0), (11, 0, 0),
+    ]))
     # Seed operation programs so the editing target reaches every action
     # before mutation starts, including Undo/Redo and explicit save checks.
     for action in range(13):
@@ -123,7 +174,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hours', type=float, help='share this many hours between the targets; the default is three hours each')
     parser.add_argument('--targets', help='comma-separated targets to run, sharing the hours evenly; the default is all of them')
+    parser.add_argument('--seed-only', action='store_true',
+                        help='write the built-in seeds without sample documents or a fuzz run')
     args = parser.parse_args()
+    if args.seed_only:
+        for target, count in seed(generated_only=True).items():
+            print(f'{target}: {count} corpus files')
+        return
     chosen = [t for t in args.targets.split(',') if t] if args.targets else None
     unknown = [t for t in chosen or [] if t not in TARGETS]
     if unknown:

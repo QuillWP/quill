@@ -68,20 +68,9 @@ pub fn word_count(doc: &Document) -> WordCount {
     } else {
         &doc.main
     };
-    let mut words = 0;
-    for p in &story.paras {
-        let mut in_word = false;
-        for c in p.text.chars() {
-            let space = c.is_whitespace() || c == '\u{000B}' || c == '\u{000C}';
-            if !space && !in_word {
-                words += 1;
-            }
-            in_word = !space;
-        }
-    }
     WordCount {
         characters: story.char_count(),
-        words,
+        words: story.paras.iter().map(|p| words_in_text(&p.text)).sum(),
         paragraphs: story
             .paras
             .iter()
@@ -90,11 +79,52 @@ pub fn word_count(doc: &Document) -> WordCount {
     }
 }
 
+fn words_in_text(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// Words in a selection of the main story, with the same rules as Word Count.
+pub fn selected_words(doc: &Document, selection: crate::Selection) -> usize {
+    let (start, end) = selection.range();
+    let paras = &doc.main.paras[start.para..=end.para];
+    if crate::tracking::any_changes(paras) {
+        let frag = doc.copy(crate::StoryId::Main, start, end);
+        return crate::tracking::accepted(&frag.paras)
+            .iter()
+            .map(|p| words_in_text(&p.text))
+            .sum();
+    }
+    paras
+        .iter()
+        .enumerate()
+        .map(|(i, para)| {
+            let from = if i == 0 { start.offset } else { 0 };
+            let to = if i + 1 == paras.len() {
+                end.offset
+            } else {
+                para.text.len()
+            };
+            words_in_text(&para.text[from..to])
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::para::{Mark, Paragraph};
     use crate::props::{CharProps, ParaProps};
+
+    #[test]
+    fn selected_words_counts_partial_words_and_paragraphs() {
+        use crate::{Position, Selection};
+
+        let doc = from_plain_text("déjà deux\nthree four five");
+        let start = Position::new(0, "dé".len());
+        let end = Position::new(1, "three fo".len());
+        assert_eq!(selected_words(&doc, Selection::new(end, start)), 4);
+        assert_eq!(selected_words(&doc, Selection::caret(start)), 0);
+    }
 
     #[test]
     fn round_trip_lines() {

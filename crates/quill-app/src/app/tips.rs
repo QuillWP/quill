@@ -31,6 +31,10 @@ impl WinState {
                 let item = self.toolbar.edit.as_ref()?.hover?;
                 Some(item.label()).filter(|name| !name.is_empty())
             })
+            .or_else(|| {
+                let tip = self.toolbar.ribbon.tip(self.toolbar.ribbon_hover?)?;
+                Some(tip).filter(|t| !t.is_empty())
+            })
             .or_else(|| match (self.toolbar.hover, self.toolbar.bar_hover) {
                 (Some(i), _) => toolbar::tip(i),
                 (None, Some(hit)) => bars::tip(hit),

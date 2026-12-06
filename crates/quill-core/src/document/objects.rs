@@ -121,6 +121,7 @@ impl Document {
         Document {
             main: self.main.clone(),
             fonts: self.fonts.clone(),
+            font_alternates: self.font_alternates.clone(),
             styles: self.styles.clone(),
             props: self.props.clone(),
             section: self.section.clone(),

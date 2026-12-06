@@ -87,11 +87,7 @@ impl Window {
                 // The program name becomes the window class, which is how
                 // a desktop matches the window to quill.desktop.
                 gtk::glib::set_prgname(Some(PROGRAM));
-                gtk::glib::set_application_name(if cfg!(debug_assertions) {
-                    "Quill Debug"
-                } else {
-                    "Quill"
-                });
+                gtk::glib::set_application_name(crate::build_info::APP_NAME);
             }
             match gtk::init() {
                 Ok(()) => Some(Host::new(&attrs, proxy)),

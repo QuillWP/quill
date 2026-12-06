@@ -14,6 +14,7 @@ use quill_core::notes::NoteKind;
 use quill_core::para::Paragraph;
 use quill_core::props::{CharProps, ParaProps, StyleId, Twips};
 use quill_core::sources::BibliographyOptions;
+use quill_core::{APP_NAME, app_text};
 use quill_core::{Document, Picture, SectionStart, Story};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -116,7 +117,11 @@ pub fn read_reported(data: &[u8]) -> Result<(Document, ImportReport), String> {
         .flatten()
         .is_some_and(|m| m.windows(15).any(|w| w == b"encryption-data"));
     if encrypted {
-        return Err("the document is protected by a password, which Quill cannot open".into());
+        return Err(app_text!(
+            "the document is protected by a password, which ",
+            " cannot open"
+        )
+        .into());
     }
     let content = part("content.xml")?.ok_or("the file has no content.xml")?;
     let styles = part("styles.xml")?;
@@ -324,9 +329,12 @@ fn build<'a>(
     r.read_block(body, &mut paras, false);
     r.budget.note_paragraph_count(paras.len());
     if let Some(why) = r.budget.too_large() {
-        return Err(format!("the document is too large for Quill: {why}"));
+        return Err(format!("the document is too large for {APP_NAME}: {why}"));
     }
     r.read_page();
+    if let Some(m) = meta.and_then(|m| m.child("meta")) {
+        crate::odt_sources::read_uncited_metadata(&mut r.doc, m);
+    }
     if paras.is_empty() {
         let n = r.doc.styles.get(0);
         paras.push(Paragraph::new(n.pap.clone(), n.chp));
@@ -373,7 +381,7 @@ fn build<'a>(
     r.doc.forget_history();
     // Headers, footers and notes are read after the body.
     if let Some(why) = r.budget.too_large() {
-        return Err(format!("the document is too large for Quill: {why}"));
+        return Err(format!("the document is too large for {APP_NAME}: {why}"));
     }
     Ok((r.doc, r.report))
 }
@@ -455,20 +463,20 @@ mod tests {
     }
 
     #[test]
-    fn letters_past_z_count_as_quill_s_lists_do() {
-        // Quill's lists count letters as Word does (aa, bb), whatever the
-        // file's letter sync says; ODF's own way (aa, ab) is not kept.
+    fn letter_numbering_preserves_both_odt_sequences() {
         let body = r#"<text:list text:style-name="L"><text:list-item><text:p>Item</text:p></text:list-item></text:list>"#;
-        for attribute in [
-            "",
-            r#"style:num-letter-sync="false""#,
-            r#"style:num-letter-sync="true""#,
+        for (attribute, expected) in [
+            ("", "ab.|Item"),
+            (r#"style:num-letter-sync="false""#, "ab.|Item"),
+            (r#"style:num-letter-sync="true""#, "bb.|Item"),
         ] {
             let styles = format!(
                 r#"<text:list-style style:name="L"><text:list-level-style-number text:level="1" text:start-value="28" style:num-format="a" style:num-suffix="." {attribute}/></text:list-style>"#
             );
             let doc = read_content(body, &styles);
-            assert_eq!(numbered_paragraphs(&doc), ["bb.|Item"]);
+            assert_eq!(numbered_paragraphs(&doc), [expected]);
+            let back = read(&crate::odt::write(&doc, 0)).unwrap();
+            assert_eq!(numbered_paragraphs(&back), [expected]);
         }
     }
 

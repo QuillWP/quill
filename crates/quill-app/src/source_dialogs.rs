@@ -3,9 +3,11 @@
 //! Manage Sources lists the document's sources with New, Edit and Delete.
 //! New and Edit open the source editor. Insert Citation picks a source from
 //! that list and adds the pages, prefix and suffix. Insert Bibliography
-//! asks for the heading and the style. The layouts are Quill's own: the
+//! asks which sources to include and which style to use. The layouts are
+//! Quill's own: the
 //! original had nothing like them.
 
+use crate::build_info::{APP_NAME, app_text};
 use crate::canvas::Rect;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
@@ -409,13 +411,13 @@ pub fn save_source(st: &SourceEdit, d: &Dialog, view: &mut DocView) -> Result<St
         Some(old) if *old == s => {}
         Some(old) => view
             .edit_source(&old.tag, s)
-            .map_err(|e| format!("Quill could not change the source ({e:?})."))?,
+            .map_err(|e| format!("{APP_NAME} could not change the source ({e:?})."))?,
         None => view.add_source(s).map_err(|e| match e {
             quill_core::sources::SourceError::TooMany => format!(
                 "A document can hold {} sources.",
                 quill_core::limits::MAX_SOURCES
             ),
-            _ => "Quill could not add the source.".to_string(),
+            _ => app_text!("", " could not add the source.").to_string(),
         })?,
     }
     Ok(tag)
@@ -479,7 +481,7 @@ pub fn citation(view: &DocView) -> (Dialog, CitationState) {
         if here.is_some() {
             "Edit Citation"
         } else {
-            "Insert Citation"
+            "Citation"
         },
         470.0,
         346.0,
@@ -671,14 +673,11 @@ pub fn bibliography(view: &DocView) -> Dialog {
         .iter()
         .position(|&s| s == view.doc.props.citation_style)
         .unwrap_or(0);
-    let mut d = Dialog::new("Bibliography", 340.0, 150.0);
+    let mut d = Dialog::new("Bibliography", 340.0, 114.0);
     d.text("Style:", 12.0, 15.0);
     d.popup("style", &styles, at, 70.0, 12.0, 160.0);
-    d.text("Heading:", 12.0, 43.0);
-    d.field("title", &o.title, 70.0, 40.0, 256.0);
-    d.check("cited", "Cited Sources Only", 70.0, 70.0, o.cited_only);
+    d.check("cited", "Cited Sources Only", 70.0, 43.0, o.cited_only);
     d.action_buttons(&[("cancel", "Cancel", 74.0, false), ("ok", "OK", 74.0, true)]);
-    d.focus("title");
     d
 }
 
@@ -688,7 +687,7 @@ pub fn apply_bibliography(d: &Dialog, view: &mut DocView) {
         .copied()
         .unwrap_or_default();
     let o = BibliographyOptions {
-        title: d.field_text("title").trim().to_string(),
+        title: String::new(),
         cited_only: d.is_on("cited"),
     };
     view.insert_bibliography(o, style);
@@ -1034,46 +1033,24 @@ mod tests {
             entries: vec![CitationEntry::new("smith20")],
         })
         .unwrap();
-        let mut d = bibliography(&v);
-        d.set_field("title", "Works Cited");
+        let d = bibliography(&v);
         apply_bibliography(&d, &mut v);
-        let all: String = v
-            .doc
-            .main
-            .paras
-            .iter()
-            .map(|p| p.text.clone())
-            .collect::<Vec<_>>()
-            .join("|");
-        assert!(all.contains("Works Cited") && all.contains("Smith, J. A. (2020)"));
-        assert_eq!(
-            v.doc.props.bibliography.as_ref().unwrap().title,
-            "Works Cited"
+        let entries = v.doc.existing_bibliography().unwrap();
+        assert_eq!(entries, 1..2);
+        assert!(
+            v.doc.main.paras[entries.start]
+                .text
+                .contains("Smith, J. A. (2020)")
         );
-        // Again with a new heading: one bibliography, not two.
-        let mut d = bibliography(&v);
-        assert_eq!(d.field_text("title"), "Works Cited");
-        d.set_field("title", "References");
+
+        let chp = v.doc.main.paras[0].mark_chp;
+        let end = v.doc.main.paras[0].len();
+        v.doc.main.paras[0].insert(end, " My own heading", chp);
+        let heading = v.doc.main.paras[0].clone();
+        let d = bibliography(&v);
         apply_bibliography(&d, &mut v);
-        let all: String = v
-            .doc
-            .main
-            .paras
-            .iter()
-            .map(|p| p.text.clone())
-            .collect::<Vec<_>>()
-            .join("|");
-        assert!(all.contains("References") && !all.contains("Works Cited"));
-        v.doc.undo();
-        let all: String = v
-            .doc
-            .main
-            .paras
-            .iter()
-            .map(|p| p.text.clone())
-            .collect::<Vec<_>>()
-            .join("|");
-        assert!(all.contains("Works Cited"));
+        assert_eq!(v.doc.main.paras[0], heading);
+        assert_eq!(v.doc.existing_bibliography(), Some(1..2));
     }
 
     #[test]

@@ -224,8 +224,12 @@ fn sync_native_dialog(
 fn sync_scrollbars(w: &mut DocWindow) {
     if let Some(scrollbars) = &w.scrollbars {
         // The scroll bars are AppKit views above everything Quill draws,
-        // so they go while the toolbar is edited and the document is off.
-        let editing = w.st.toolbar.edit.is_some();
+        // so they must be hidden while a drawn dialog covers the document.
+        let hidden = w.st.toolbar.edit.is_some()
+            || w.st
+                .dialogs
+                .iter()
+                .any(|(_, dialog)| !w.st.native.dialogs || !crate::mac_dialog::supported(dialog));
         let max = w.st.main_view().max_scroll();
         let state = crate::mac_widgets::ScrollbarState {
             frame: w.st.vscroll,
@@ -239,7 +243,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
             } else {
                 1.0
             },
-            hidden: editing,
+            hidden,
             enabled: max > 0.0,
         };
         let other = if let Some(v) = w.st.pane_view() {
@@ -248,7 +252,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
                 frame: w.st.split.other_scrollbar,
                 value: if max > 0.0 { v.scroll_y / max } else { 0.0 },
                 proportion: v.area.h / (v.area.h + max).max(1.0),
-                hidden: editing,
+                hidden,
                 enabled: max > 0.0,
             })
         } else {
@@ -263,7 +267,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
                         0.0
                     },
                     proportion: state.proportion,
-                    hidden: editing,
+                    hidden,
                     enabled: max > 0.0,
                 })
         };
@@ -273,7 +277,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
             frame: w.st.horizontal_bar(),
             value: if max > 0.0 { v.scroll_x / max } else { 0.0 },
             proportion: v.area.w / (v.area.w + max).max(1.0),
-            hidden: editing || max <= 0.0 || w.st.horizontal_bar().w < 3.0 * BAR,
+            hidden: hidden || max <= 0.0 || w.st.horizontal_bar().w < 3.0 * BAR,
             enabled: max > 0.0,
         };
         scrollbars.set_dark(w.st.dark);

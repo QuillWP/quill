@@ -25,13 +25,10 @@ pub enum Which {
     /// Paste Special, and the forms it offers.
     PasteSpecial(Vec<crate::paste_special::Form>),
     Character(CharProps),
-    /// Font > Other: the size when the dialog opened.
-    FontSize(u16),
     Paragraph(ParaProps),
     /// Paragraph formatting staged inside the Style dialog.
     StyleParagraph(ParaProps),
-    /// Manual character defaults staged inside the Style dialog.
-    StyleCharacter(CharProps),
+    StyleNumbering(Vec<Option<crate::list_dialog::StyleList>>),
     /// Edit Character Style for style `id`, or a new style when None.
     CharacterStyleEdit(Option<u16>),
     SummaryInfo,
@@ -94,6 +91,7 @@ pub enum Which {
     Lists(crate::list_dialog::ListDialogState),
     /// Its Customize, for the list at the caret.
     CustomizeList(crate::list_dialog::CustomizeState),
+    ListLabelFont(CharProps),
     /// The clipboard's text.
     Clipboard(String),
     Alert(Alert),
@@ -194,6 +192,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
         Which::ParagraphStyles(st) => crate::style_dialog::list_changed(st, d, view, id),
         Which::Character(_) => character_changed(d, id),
         Which::Border(st) if id == "applyto" => border_dialog::target_changed(st, d, view),
+        Which::Border(st) if border_dialog::is_line(id) => border_dialog::line_toggled(st, d, id),
         Which::Border(st) => border_dialog::changed(st, d, id),
         Which::Document if id == "mirror" => page_dialogs::mirror_toggled(d, &view.doc.props),
         Which::Document if matches!(id, "paper" | "paper_w" | "paper_h") => {
@@ -212,6 +211,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
             }
         }
         Which::Section if id == "margin_numbers" => page_dialogs::margin_numbers_changed(d),
+        Which::Section if id == "section_margins" => page_dialogs::section_margins_changed(d),
         Which::Toc | Which::Index => crate::contents_dialogs::level_changed(d, id),
         Which::SourceEditor(_) if id == "kind" => crate::source_dialogs::kind_changed(d),
         Which::Citation(st) if id == "search" => crate::source_dialogs::search_changed(st, d, view),
@@ -406,12 +406,18 @@ pub fn character(
     build_character(view, font_families)
 }
 
-fn build_character(
+/// The Character dialog's controls, from (`ox`, `oy`): the style editor
+/// shows the same ones for a style's manual formatting. They show the
+/// text formatting `view` has at its selection.
+pub fn add_character_controls(
+    d: &mut Dialog,
     view: &DocView,
     font_families: &[quill_layout::FontFamilyInfo],
-) -> (Dialog, Which) {
+    ox: f32,
+    oy: f32,
+) {
+    let first = d.items.len();
     let c = view.current_chp();
-    let mut d = Dialog::new("Character", 384.0, 298.0);
     let current = view.doc.font_name(c.font).to_string();
     let mut families = font_families.to_vec();
     if !families.iter().any(|f| f.has_font(&current)) {
@@ -445,8 +451,6 @@ fn build_character(
     let styles = [
         ("bold", "Bold", c.bold),
         ("italic", "Italic", c.italic),
-        ("outline", "Outline", c.outline),
-        ("shadow", "Shadow", c.shadow),
         ("strike", "Strikethru", c.strike),
         ("smallcaps", "Small Caps", c.small_caps),
         ("allcaps", "All Caps", c.all_caps),
@@ -502,6 +506,19 @@ fn build_character(
         units::points(c.spacing.abs())
     };
     d.field("sp_by", &by, 296.0, 218.0, 66.0);
+    for item in &mut d.items[first..] {
+        item.rect.x += ox;
+        item.rect.y += oy;
+    }
+}
+
+fn build_character(
+    view: &DocView,
+    font_families: &[quill_layout::FontFamilyInfo],
+) -> (Dialog, Which) {
+    let c = view.current_chp();
+    let mut d = Dialog::new("Character", 384.0, 298.0);
+    add_character_controls(&mut d, view, font_families, 0.0, 0.0);
     d.action_buttons(&[
         ("cancel", "Cancel", 68.0, false),
         ("apply", "Apply", 68.0, false),
@@ -550,18 +567,6 @@ pub fn parse_font_size(text: &str) -> Option<u16> {
         .then(|| (size * 2.0).round() as u16)
 }
 
-/// Font > Other: type a point size instead of choosing a preset.
-pub fn font_size(view: &DocView) -> (Dialog, Which) {
-    let size = view.current_chp().size;
-    let mut d = Dialog::new("Font Size", 250.0, 92.0);
-    d.text("Size:", 14.0, 16.0);
-    d.field("size", &crate::bars::format_size(size), 62.0, 12.0, 92.0);
-    d.text("points", 160.0, 16.0);
-    d.action_buttons(&[("cancel", "Cancel", 68.0, false), ("ok", "OK", 68.0, true)]);
-    d.focus("size");
-    (d, Which::FontSize(size))
-}
-
 pub fn read_character(d: &Dialog, base: &CharProps, view: &mut DocView) -> Option<CharProps> {
     let mut c = *base;
     let font = d.selected_text("font");
@@ -574,8 +579,6 @@ pub fn read_character(d: &Dialog, base: &CharProps, view: &mut DocView) -> Optio
     c.color = d.swatch_rgb("color").map_or(base.color, Rgb);
     c.bold = d.is_on("bold");
     c.italic = d.is_on("italic");
-    c.outline = d.is_on("outline");
-    c.shadow = d.is_on("shadow");
     c.strike = d.is_on("strike");
     c.small_caps = d.is_on("smallcaps");
     c.all_caps = d.is_on("allcaps");
@@ -600,7 +603,7 @@ pub fn read_character(d: &Dialog, base: &CharProps, view: &mut DocView) -> Optio
     Some(c)
 }
 
-/// Format > Paragraph (⌘M).
+/// Format > Paragraph.
 /// The Line popup in Paragraph. Multiple is a share of the auto height
 /// ("1.5 li"); the original had no such setting, but documents from elsewhere
 /// use it.
@@ -700,7 +703,7 @@ pub fn paragraph_properties(p: &ParaProps) -> Dialog {
 
     d.button("dropcap", "Drop Cap…", 358.0, 80.0, 68.0, false);
     d.button("tabs", "Tabs…", 358.0, 108.0, 68.0, false);
-    d.button("border", "Border…", 358.0, 136.0, 68.0, false);
+    d.button("border", "Borders…", 358.0, 136.0, 68.0, false);
     d.button("frame", "Frame…", 358.0, 164.0, 68.0, false);
     d.text("Alignment:", 18.0, 207.0);
     d.popup(
@@ -792,19 +795,10 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
                     ($($f:ident),*) => { $( if target.$f != base.$f { c.$f = target.$f; } )* };
                 }
                 changed!(
-                    font, size, bold, italic, underline, strike, outline, shadow, small_caps,
-                    all_caps, hidden, color, position, spacing, script
+                    font, size, bold, italic, underline, strike, small_caps, all_caps, hidden,
+                    color, position, spacing, script
                 );
             });
-            true
-        }
-        Which::FontSize(base) => {
-            let Some(size) = parse_font_size(&d.field_text("size")) else {
-                return false;
-            };
-            if size != *base {
-                view.format_chars("Formatting", move |c| c.size = size);
-            }
             true
         }
         Which::Paragraph(base) => {
@@ -858,7 +852,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::Preferences { .. } => true,
         // The milestone 8 dialogs are handled by the window.
         Which::Find(_)
-        | Which::StyleCharacter(_)
+        | Which::StyleNumbering(_)
         | Which::StyleParagraph(_)
         | Which::CharacterStyleEdit(_)
         | Which::GoTo
@@ -881,6 +875,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::SetNumberingValue
         | Which::Lists(_)
         | Which::CustomizeList(_)
+        | Which::ListLabelFont(_)
         | Which::Clipboard(_)
         | Which::PasteSpecial(_)
         | Which::Alert(_)
@@ -957,19 +952,6 @@ mod tests {
             Position::new(0, text.len()),
         ));
         v
-    }
-
-    #[test]
-    fn other_font_size_changes_only_after_valid_ok() {
-        let mut v = view("Some text");
-        let before = v.current_chp().size;
-        let (mut d, mut which) = font_size(&v);
-        d.set_field("size", "large");
-        assert!(!apply(&mut which, &mut d, &mut v));
-        assert_eq!(v.current_chp().size, before);
-        d.set_field("size", "13.5");
-        assert!(apply(&mut which, &mut d, &mut v));
-        assert_eq!(v.current_chp().size, 27);
     }
 
     #[test]

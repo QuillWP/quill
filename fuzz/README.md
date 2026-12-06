@@ -11,11 +11,20 @@ cargo +nightly fuzz run docx
 ```
 
 The targets cover ZIP containers, XML, DOCX, ODT, RTF, HTML, native .qwp files,
-image identification and decoding, settings, print-merge data and
-Markdown, plus `editing`, `sections`, `character_styles` and `clipboard`, described below.
+image identification and decoding, settings, print-merge data,
+Markdown, BibTeX and RIS reference files, and .docx list numbering, plus
+`editing`, `sections`, `character_styles` and `clipboard`, described below.
+`sources` reads the same text as BibTeX and as RIS and then reads Quill's own
+.bib back; `numbering` reads a document whose numbering.xml is the fuzz input,
+counts its lists as Word does and writes their numbers into the text.
 The `sections` target runs programs of section breaks of every kind, changing a break's
 kind, putting a table of contents in at any point, deleting across breaks, and Undo and
 Redo, checking the text, the contents and every save format after each.
+
+The `list_editing` target exercises paragraph styles that share outline
+numbering, direct list overrides, restarts, Undo and Redo. It checks native
+list state and visible DOCX labels after reopening. The workspace suite
+replays fixed editing programs through the same harness.
 
 ## Overnight campaign
 
@@ -30,10 +39,12 @@ After checking the Word files, run
 `python3 tools/make_combination_seeds.py --seed-corpus` to copy the DOCX fixtures
 into the DOCX and ZIP corpora and the RTF sources into the RTF corpus. Seed names
 use content hashes; Word lock files and macOS metadata files are excluded.
-This prepares inputs only and does not launch a fuzz campaign.
+This prepares inputs only and does not launch a fuzz campaign. CI uses
+`python3 tools/overnight_fuzz.py --seed-only` to generate the built-in
+corpora without requiring a local document collection.
 
 Run `python3 tools/overnight_fuzz.py` from the repository root under
-`caffeinate -i` to seed the missing corpora, build all fifteen targets with
+`caffeinate -i` to seed the missing corpora, build all eighteen targets with
 AddressSanitizer and checked arithmetic, and run each for three hours.
 Three targets run concurrently with three workers apiece. `--hours 8` instead
 shares eight hours, giving three quarters to the targets that read whole

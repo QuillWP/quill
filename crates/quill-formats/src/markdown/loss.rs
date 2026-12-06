@@ -10,8 +10,7 @@ use quill_core::props::{Align, BorderStyle, RowHeight, VAlign};
 
 pub const FONTS: &str = "Fonts and font sizes";
 pub const COLORS: &str = "Text colors";
-pub const EFFECTS: &str =
-    "Small caps, all caps, outline, shadow, hidden text and character spacing";
+pub const EFFECTS: &str = "Small caps, all caps, hidden text and character spacing";
 pub const ALIGNMENT: &str = "Centered, right-aligned and justified paragraphs";
 pub const INDENTS: &str = "Indents, other than those of lists and quotes";
 pub const TABS: &str = "Custom tab stops";
@@ -44,6 +43,14 @@ fn note(found: &mut Vec<&'static str>, what: &'static str) {
 fn blank(story: &quill_core::Story) -> bool {
     story.paras.iter().all(|p| p.text.trim().is_empty())
 }
+
+/// The page number, page count, date and time characters.
+const FIELD_CHARS: [char; 4] = [
+    chars::FIELD_PAGE,
+    chars::FIELD_PAGES,
+    chars::FIELD_DATE,
+    chars::FIELD_TIME,
+];
 
 /// Everything in `doc` that Markdown cannot carry, once each, in the order
 /// the warning lists them. `paper` is the page a Markdown file opens on,
@@ -136,6 +143,7 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
         if p.mark == Mark::SectionBreak
             || p.pap.page_break_before
             || p.text.contains(chars::PAGE_BREAK)
+            || p.text.contains(chars::COLUMN_BREAK)
         {
             note(&mut found, BREAKS);
         }
@@ -220,7 +228,7 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             if text.contains(chars::ANNOTATION) {
                 note(&mut found, COMMENTS);
             }
-            if text.contains([chars::FIELD_PAGE, chars::FIELD_DATE, chars::FIELD_TIME]) {
+            if text.contains(FIELD_CHARS) {
                 note(&mut found, FIELDS);
             }
             if text.contains(chars::OBJECT)
@@ -239,9 +247,7 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             if c.color != base.color && c.link == 0 {
                 note(&mut found, COLORS);
             }
-            if c.outline != base.outline
-                || c.shadow != base.shadow
-                || c.small_caps != base.small_caps
+            if c.small_caps != base.small_caps
                 || c.all_caps != base.all_caps
                 || c.hidden != base.hidden
                 || c.spacing != base.spacing

@@ -102,10 +102,12 @@ pub fn visible_chars(p: &Paragraph) -> Vec<(char, usize)> {
             match ch {
                 chars::TAB | chars::LINE_BREAK => out.push((' ', s + at)),
                 chars::PAGE_BREAK
+                | chars::COLUMN_BREAK
                 | chars::OBJECT
                 | chars::FOOTNOTE
                 | chars::CITATION
                 | chars::FIELD_PAGE
+                | chars::FIELD_PAGES
                 | chars::FIELD_DATE
                 | chars::FIELD_TIME
                 | chars::OPTIONAL_HYPHEN => {}

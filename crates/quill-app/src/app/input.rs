@@ -178,7 +178,10 @@ impl App {
             }
             // Menu keys still work while a modeless window has the
             // keyboard.
-            if !(mods.cmd && w.st.front_modeless()) {
+            let find_again = cfg!(target_os = "windows")
+                && event.logical_key == Key::Named(NamedKey::F3)
+                && mods == Mods::default();
+            if !(w.st.front_modeless() && (mods.cmd || find_again)) {
                 return;
             }
         }
@@ -229,18 +232,18 @@ impl App {
             PhysicalKey::Unidentified(_) => None,
         };
         if code == Some(KeyCode::KeyR) && mods.cmd && !mods.shift {
-            // ⌘R toggles the ruler, ⌘⌥R the formatting toolbar.
-            if mods.opt {
-                w.st.toolbar.show_formatting = !w.st.toolbar.show_formatting;
-            } else {
+            let ruler =
+                !mods.opt && !cfg!(target_os = "windows") && mods.ctrl == cfg!(target_os = "macos");
+            if ruler {
                 w.st.toolbar.show_ruler = !w.st.toolbar.show_ruler;
+                w.window.request_redraw();
+                return;
             }
-            w.window.request_redraw();
-            return;
-        }
-        if code == Some(KeyCode::KeyD) && mods.cmd && mods.ctrl && !mods.shift && !mods.opt {
-            self.effect(el, id, Effect::LookUp);
-            return;
+            if mods.opt && !mods.ctrl {
+                w.st.toolbar.show_formatting = !w.st.toolbar.show_formatting;
+                w.window.request_redraw();
+                return;
+            }
         }
         if code == Some(KeyCode::KeyF) && mods.cmd && mods.ctrl && !mods.shift && !mods.opt {
             self.effect(el, id, Effect::FullScreen);

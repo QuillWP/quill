@@ -233,13 +233,17 @@ pub fn dialog(view: &DocView) -> (Dialog, ListDialogState) {
     d.radio("bulleted", "Bulleted", 120.0, 8.0, 1, tab == Tab::Bulleted);
     d.radio("numbered", "Numbered", 210.0, 8.0, 1, tab == Tab::Numbered);
     d.radio("outline", "Outline", 310.0, 8.0, 1, tab == Tab::Outline);
-    d.custom(
-        "gallery",
+    let gallery = Rect::new(
         GALLERY_X,
         GALLERY_Y,
         width - 2.0 * GALLERY_X,
         2.0 * TILE_H + GAP,
     );
+    if cfg!(target_os = "macos") {
+        d.list("gallery", gallery_rows(tab), st.chosen, gallery, Some("ok"));
+    } else {
+        d.custom("gallery", gallery.x, gallery.y, gallery.w, gallery.h);
+    }
     d.radio("restart", "Restart Numbering", 14.0, 240.0, 2, false);
     d.radio("continue", "Continue Previous List", 170.0, 240.0, 2, true);
     d.button("customize", "Customize…", 14.0, 272.0, 100.0, false);
@@ -248,6 +252,19 @@ pub fn dialog(view: &DocView) -> (Dialog, ListDialogState) {
     d.enable("customize", here.is_some());
     changed(&mut d, &st);
     (d, st)
+}
+
+/// Each native table row shows the labels the preset produces.
+fn gallery_rows(tab: Tab) -> Vec<String> {
+    std::iter::once("None".into())
+        .chain(looks(tab).iter().map(|look| {
+            look.lines
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("     ")
+        }))
+        .collect()
 }
 
 /// Restart and Continue are for numbers only.
@@ -259,6 +276,12 @@ pub fn changed(d: &mut Dialog, st: &ListDialogState) {
 
 /// A radio button changed: a new gallery shows.
 pub fn tab_changed(d: &mut Dialog, st: &mut ListDialogState, id: &str) {
+    if id == "gallery" {
+        if let Some(row) = d.list_selected("gallery") {
+            st.chosen = row;
+        }
+        return;
+    }
     st.tab = match id {
         "bulleted" => Tab::Bulleted,
         "outline" => Tab::Outline,
@@ -266,6 +289,7 @@ pub fn tab_changed(d: &mut Dialog, st: &mut ListDialogState, id: &str) {
         _ => return,
     };
     st.chosen = st.chosen.min(looks(st.tab).len());
+    d.set_rows("gallery", gallery_rows(st.tab), st.chosen);
     changed(d, st);
 }
 
@@ -345,10 +369,109 @@ pub fn draw(st: &ListDialogState, id: &str, r: Rect, c: &mut Canvas, label: &mut
     }
 }
 
+/// Numbering the paragraph style editor can stage before saving the style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleList {
+    Clear,
+    Existing(quill_core::numbering::ListRef),
+    Preset(Tab, usize, u8),
+}
+
+impl StyleList {
+    pub fn definition(self) -> Option<ListDefinition> {
+        match self {
+            Self::Preset(tab, index, _) => looks(tab).into_iter().nth(index).map(|look| look.def),
+            _ => None,
+        }
+    }
+}
+
+pub fn style_picker(
+    view: &DocView,
+    current: Option<quill_core::numbering::ListRef>,
+    pending: Option<StyleList>,
+) -> (Dialog, Vec<Option<StyleList>>) {
+    let mut choices = vec![None, Some(StyleList::Clear)];
+    let mut names = vec!["Keep Current Numbering".into(), "None".into()];
+    for style in &view.doc.styles.styles {
+        if let Some(list) = style.pap.list.filter(|r| view.doc.list_level(*r).is_some()) {
+            names.push(format!("Use {} numbering", style.display_name()));
+            choices.push(Some(StyleList::Existing(list)));
+        }
+    }
+    for (tab, name) in [
+        (Tab::Bulleted, "Bullets"),
+        (Tab::Numbered, "Numbers"),
+        (Tab::Outline, "Outline"),
+    ] {
+        for (index, row) in gallery_rows(tab).into_iter().skip(1).enumerate() {
+            names.push(format!("{name}   {row}"));
+            choices.push(Some(StyleList::Preset(tab, index, 0)));
+        }
+    }
+    let level = match pending {
+        Some(StyleList::Existing(list)) => list.level,
+        Some(StyleList::Preset(_, _, level)) => level,
+        _ => current.map_or(0, |list| list.level),
+    };
+    let selected = choices
+        .iter()
+        .position(|choice| match (*choice, pending) {
+            (Some(StyleList::Preset(a, i, _)), Some(StyleList::Preset(b, j, _))) => {
+                a == b && i == j
+            }
+            (Some(StyleList::Existing(a)), Some(StyleList::Existing(b))) => a.list == b.list,
+            (a, b) => a == b,
+        })
+        .unwrap_or(0);
+
+    let mut d = Dialog::new("Paragraph Style Numbering", 425.0, 136.0);
+    d.text("List:", 14.0, 17.0);
+    d.popup_owned("list_style", names, selected, 74.0, 14.0, 337.0);
+    d.text("Level:", 14.0, 48.0);
+    let levels = (1..=LEVELS).map(|level| level.to_string()).collect();
+    d.popup_owned("level", levels, level as usize, 74.0, 45.0, 88.0);
+    d.action_buttons(&[("cancel", "Cancel", 74.0, false), ("ok", "OK", 74.0, true)]);
+    style_picker_changed(&mut d, &choices, "");
+    (d, choices)
+}
+
+pub fn style_picker_changed(d: &mut Dialog, choices: &[Option<StyleList>], id: &str) {
+    let choice = choices.get(d.selected("list_style")).copied().flatten();
+    let level = match choice {
+        Some(StyleList::Existing(list)) => Some(list.level),
+        Some(StyleList::Preset(Tab::Outline, _, _)) => Some(0),
+        _ => None,
+    };
+    d.enable("level", level.is_some());
+    if id == "list_style"
+        && let Some(level) = level
+    {
+        d.set_selected("level", level as usize);
+    }
+}
+
+pub fn read_style_picker(d: &Dialog, choices: &[Option<StyleList>]) -> Option<StyleList> {
+    let level = d.selected("level").min(LEVELS - 1) as u8;
+    match choices.get(d.selected("list_style")).copied().flatten()? {
+        StyleList::Existing(list) => Some(StyleList::Existing(quill_core::numbering::ListRef {
+            level,
+            ..list
+        })),
+        StyleList::Preset(tab, index, _) => Some(StyleList::Preset(
+            tab,
+            index,
+            if tab == Tab::Outline { level } else { 0 },
+        )),
+        StyleList::Clear => Some(StyleList::Clear),
+    }
+}
+
 /// What OK does with the dialog as it stands.
 pub fn read(d: &Dialog, st: &ListDialogState) -> ListChoice {
-    let def = st
-        .chosen
+    let def = d
+        .list_selected("gallery")
+        .unwrap_or(st.chosen)
         .checked_sub(1)
         .and_then(|i| looks(st.tab).into_iter().nth(i))
         .map(|l| l.def);
@@ -385,6 +508,7 @@ pub struct CustomizeState {
     pub para: usize,
     pub def: ListDefinition,
     pub level: usize,
+    pub fonts: Vec<String>,
     /// The number style popup's formats: Word's, then the level's own when
     /// it is none of those, so it saves back unchanged.
     formats: Vec<String>,
@@ -404,6 +528,7 @@ pub fn customize(view: &DocView) -> Option<(Dialog, CustomizeState)> {
         para,
         def: def.clone(),
         level: r.level as usize,
+        fonts: view.doc.fonts.clone(),
         formats: Vec::new(),
         styles,
     };
@@ -436,6 +561,7 @@ pub fn customize(view: &DocView) -> Option<(Dialog, CustomizeState)> {
     );
     d.text("Number style:", x, 55.0);
     d.popup("style", &[""], 0, 200.0, 52.0, 190.0);
+    d.button("label_font", "Font\u{2026}", 400.0, 52.0, 76.0, false);
     d.text("Start at:", x, 85.0);
     d.field("start", "", 200.0, 82.0, 60.0);
     d.text("Restart after:", 280.0, 85.0);
@@ -486,9 +612,17 @@ pub fn customize(view: &DocView) -> Option<(Dialog, CustomizeState)> {
         272.0,
         200.0,
     );
-    d.custom("preview", x, 300.0, 510.0, 120.0);
+    if cfg!(target_os = "macos") {
+        d.group("Preview", x, 300.0, 510.0, 120.0);
+        for (row, id) in PREVIEW_ROWS.into_iter().enumerate() {
+            d.note(id, "", x + 14.0, 320.0 + row as f32 * 16.0, 480.0);
+        }
+    } else {
+        d.custom("preview", x, 300.0, 510.0, 120.0);
+    }
     d.action_buttons(&[("cancel", "Cancel", 70.0, false), ("ok", "OK", 70.0, true)]);
     load(&mut d, &mut st);
+    refresh_customize_preview(&mut d, &st);
     Some((d, st))
 }
 
@@ -636,6 +770,20 @@ pub fn customize_changed(d: &mut Dialog, st: &mut CustomizeState, id: &str) {
             d.enable("tab", tab && d.is_on("tab_on"));
         }
     }
+    refresh_customize_preview(d, st);
+}
+
+/// Show the label's direct formatting over the paragraph's character defaults.
+pub fn label_font_view(st: &CustomizeState, mut base: quill_core::CharProps) -> DocView {
+    use quill_core::character_styles::CharacterFormat;
+
+    let format = st.def.levels[st.level].chp;
+    CharacterFormat::copy_fields(&mut base, format.props, format.mask);
+    let mut doc = quill_core::Document::new();
+    doc.fonts = st.fonts.clone();
+    doc.styles.styles[0].chp = base;
+    doc.main.paras[0].mark_chp = base;
+    DocView::new(doc, "List label font".into())
 }
 
 /// OK: the definition, and the paragraph This Point Forward starts at.
@@ -645,16 +793,19 @@ pub fn read_customize(d: &Dialog, st: &mut CustomizeState) -> (ListDefinition, O
     (st.def.clone(), from)
 }
 
-/// The preview: a few items of the list as it now numbers, the level
-/// being changed in blue, each at its level's indent.
-pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, label: &mut Label) {
+const PREVIEW_ROWS: [&str; 6] = [
+    "preview_1",
+    "preview_2",
+    "preview_3",
+    "preview_4",
+    "preview_5",
+    "preview_6",
+];
+
+fn preview_labels(
+    st: &CustomizeState,
+) -> impl Iterator<Item = (usize, Option<quill_core::numbering::ListLabel>)> {
     use quill_core::numbering::{ListRef, Numbering, labels};
-    if id != "preview" {
-        return;
-    }
-    c.fill(r, color::WHITE);
-    crate::canvas::round_rect(c, r.inset(-0.5), 6.0, 0xC8C8C8);
-    crate::canvas::round_rect(c, r, 6.0, color::WHITE);
     let mut numbering = Numbering::default();
     numbering.definitions.push(st.def.clone());
     let list = numbering.add_list(0);
@@ -675,30 +826,71 @@ pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, la
             p
         })
         .collect();
+    let labels = labels(&numbering, &paras);
+    sample.into_iter().zip(labels)
+}
+
+pub fn refresh_customize_preview(d: &mut Dialog, st: &CustomizeState) {
+    if d.item(PREVIEW_ROWS[0]).is_none() {
+        return;
+    }
+    let mut labels = preview_labels(st);
+    for id in PREVIEW_ROWS {
+        if let Some((level, label)) = labels.next() {
+            let prefix = label.map_or(String::new(), |l| l.text);
+            d.set_label(id, &format!("{}{prefix}  List item", "    ".repeat(level)));
+        } else {
+            d.set_label(id, "");
+        }
+    }
+}
+
+/// The preview: a few items of the list as it now numbers, the level
+/// being changed in blue, each at its level's indent.
+pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, label: &mut Label) {
+    if id != "preview" {
+        return;
+    }
+    c.fill(r, color::WHITE);
+    crate::canvas::round_rect(c, r.inset(-0.5), 6.0, 0xC8C8C8);
+    crate::canvas::round_rect(c, r, 6.0, color::WHITE);
     let font = quill_layout::fonts::UI_FONT;
     // About 0.6 of the page's width across the preview.
     let scale = r.w / (6.5 * 1440.0);
     let clip = c.set_clip(r);
-    for (k, (level, l)) in sample.iter().zip(labels(&numbering, &paras)).enumerate() {
+    for (k, (level, l)) in preview_labels(st).enumerate() {
         let y = r.y + 20.0 + k as f32 * 18.0;
         if y > r.bottom() - 4.0 {
             break;
         }
-        let def = &st.def.levels[*level];
+        let def = &st.def.levels[level];
         let x = r.x + 10.0 + (def.left - def.hanging).max(0) as f32 * scale;
-        let ink = if *level == st.level {
+        let ink = if level == st.level {
             0x007AFF
         } else {
             color::BLACK
         };
-        let w = label.draw(
-            c,
-            LabelFont::new(font, 11.0, false),
-            x,
-            y,
-            &l.map(|l| l.text).unwrap_or_default(),
-            ink,
-        );
+        let mut label_font = LabelFont::new(font, 11.0, false);
+        let mut ink = ink;
+        if let Some(l) = &l {
+            let mask = def.chp.mask;
+            if mask & 1 != 0 {
+                label_font.family = st
+                    .fonts
+                    .get(l.chp.font as usize)
+                    .map_or(font, String::as_str);
+            }
+            if mask & (1 << 1) != 0 {
+                label_font.size = (f32::from(l.chp.size) / 2.0).clamp(6.0, 16.0);
+            }
+            if mask & (1 << 11) != 0 {
+                ink = l.chp.color.0;
+            }
+            label_font.bold = l.chp.bold;
+            label_font.italic = l.chp.italic;
+        }
+        let text = l.as_ref().map_or("", |l| l.text.as_str());
+        let w = label.draw(c, label_font, x, y, text, ink);
         let text_x = (r.x + 10.0 + def.left as f32 * scale).max(x + w + 6.0);
         let bar = Rect::new(text_x, y - 5.0, (r.right() - 10.0 - text_x).max(8.0), 4.0);
         crate::canvas::round_rect(c, bar, 2.0, 0xD0D0D0);
@@ -709,6 +901,34 @@ pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, la
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn list_window_and_customize_use_native_controls() {
+        use crate::commands::Cmd;
+        use crate::docview::Clipboard;
+
+        let mut view = DocView::new(quill_core::text::from_plain_text("Item"), "L".into());
+        view.exec(Cmd::NumberedList, false, &mut Clipboard::without_system());
+        let (mut gallery, mut state) = dialog(&view);
+        assert!(crate::mac_dialog::supported(&gallery));
+        gallery.select_row("gallery", 2);
+        tab_changed(&mut gallery, &mut state, "gallery");
+        assert_eq!(state.chosen, 2);
+        assert_eq!(
+            read(&gallery, &state).def,
+            Some(looks(Tab::Numbered).remove(1).def)
+        );
+        tab_changed(&mut gallery, &mut state, "outline");
+        assert_eq!(state.tab, Tab::Outline);
+        assert!(read(&gallery, &state).whole);
+
+        let (mut editor, mut state) = customize(&view).unwrap();
+        assert!(crate::mac_dialog::supported(&editor));
+        editor.set_field("start", "8");
+        customize_changed(&mut editor, &mut state, "start");
+        assert!(editor.item("preview_1").unwrap().label.starts_with("8."));
+    }
 
     #[test]
     fn every_look_numbers_as_its_tile_shows() {

@@ -16,7 +16,7 @@ pub fn document(view: &DocView) -> Dialog {
     let p = &view.doc.props;
     // Everything below the paper row sits 30 points lower than it did.
     let dy = 30.0;
-    let mut d = Dialog::new("Document Setup", 501.0, 291.0 + dy);
+    let mut d = Dialog::new("Document Setup", 501.0, 212.0 + dy);
     let at_paper = paper_row(&paper_choices(false), p.page_width, p.page_height);
     let names: Vec<String> = paper_choices(offers_manage())
         .into_iter()
@@ -124,26 +124,6 @@ pub fn document(view: &DocView) -> Dialog {
         67.0,
     );
 
-    // How this document draws its superscripts and subscripts.
-    let sc = p.scripts;
-    d.group("Superscript and Subscript", 10.0, 182.0 + dy, 359.0, 64.0);
-    d.text("Superscript: up", 15.0, 202.0 + dy);
-    d.field("raise", &sc.raise.to_string(), 125.0, 199.0 + dy, 40.0);
-    d.text("%, at", 169.0, 202.0 + dy);
-    d.field(
-        "supsize",
-        &sc.super_size.to_string(),
-        210.0,
-        199.0 + dy,
-        40.0,
-    );
-    d.text("% of the size", 254.0, 202.0 + dy);
-    d.text("Subscript: down", 15.0, 226.0 + dy);
-    d.field("drop", &sc.drop.to_string(), 125.0, 223.0 + dy, 40.0);
-    d.text("%, at", 169.0, 226.0 + dy);
-    d.field("subsize", &sc.sub_size.to_string(), 210.0, 223.0 + dy, 40.0);
-    d.text("% of the size", 254.0, 226.0 + dy);
-
     d.button("usedefault", "Use As Default", 382.0, 16.0, 101.0, false);
     d.button("fileseries", "File Series…", 382.0, 90.0, 101.0, false);
     d.disable("fileseries");
@@ -197,23 +177,6 @@ fn read_document(d: &Dialog, base: &DocumentProps) -> Option<DocumentProps> {
         .filter(|&n| n > 0)?;
     p.even_odd_headers = d.is_on("evenodd");
     p.default_tab = len("deftab", base.default_tab)?;
-    // A percentage left as shown keeps its value; one out of range is
-    // brought within it.
-    let pct = |id: &str| -> Option<u16> {
-        d.field_text(id)
-            .trim()
-            .trim_end_matches('%')
-            .trim()
-            .parse()
-            .ok()
-    };
-    p.scripts = quill_core::ScriptSizes {
-        raise: pct("raise")?,
-        super_size: pct("supsize")?,
-        drop: pct("drop")?,
-        sub_size: pct("subsize")?,
-    }
-    .clamped();
     // Text needs some room between the margins.
     if p.default_tab <= 0 || p.text_width() < 720 {
         return None;
@@ -571,7 +534,7 @@ const FORMATS: [(&str, PageNumberFormat); 5] = [
 
 pub fn section(view: &DocView) -> Dialog {
     let s = view.current_section();
-    let mut d = Dialog::new("Section", 492.0, 217.0);
+    let mut d = Dialog::new("Section", 492.0, 321.0);
     d.text("Start:", 11.0, 8.0);
     let names: Vec<&str> = STARTS.iter().map(|x| x.0).collect();
     let at = STARTS.iter().position(|x| x.1 == s.start).unwrap_or(0);
@@ -624,7 +587,7 @@ pub fn section(view: &DocView) -> Dialog {
     d.popup("format", &names, at, 265.0, 45.0, 80.0);
     d.check(
         "restart",
-        "Restart at 1",
+        &format!("Restart at {}", s.page_number_start),
         192.0,
         70.0,
         s.restart_page_numbers,
@@ -654,6 +617,40 @@ pub fn section(view: &DocView) -> Dialog {
     );
     margin_numbers_changed(&mut d);
 
+    let m = s.effective_margins(&view.doc.props);
+    d.group("Margins", 10.0, 180.0, 467.0, 95.0);
+    d.check(
+        "section_margins",
+        "Use section margins",
+        17.0,
+        193.0,
+        s.margins.is_some(),
+    );
+    let labels = if view.doc.props.mirror_margins {
+        ["Inside:", "Outside:"]
+    } else {
+        ["Left:", "Right:"]
+    };
+    for (id, label, value, x, y) in [
+        ("section_left", labels[0], m.left, 17.0, 218.0),
+        ("section_right", labels[1], m.right, 17.0, 245.0),
+        ("section_top", "Top:", m.top.saturating_abs(), 165.0, 218.0),
+        (
+            "section_bottom",
+            "Bottom:",
+            m.bottom.saturating_abs(),
+            165.0,
+            245.0,
+        ),
+        ("section_gutter", "Gutter:", m.gutter, 343.0, 218.0),
+    ] {
+        d.text(label, x, y + 3.0);
+        d.field(id, &units::length(value), x + 59.0, y, 65.0);
+    }
+    d.check("section_top_exact", "Exact", 292.0, 221.0, m.top < 0);
+    d.check("section_bottom_exact", "Exact", 292.0, 248.0, m.bottom < 0);
+    section_margins_changed(&mut d);
+
     d.button("usedefault", "Use As Default", 367.0, 40.0, 110.0, false);
     d.button("linenumbers", "Line Numbers…", 367.0, 142.0, 110.0, false);
     d.action_buttons(&[
@@ -671,6 +668,53 @@ pub fn margin_numbers_changed(d: &mut Dialog) {
     for id in ["pn_top_label", "pn_top", "pn_right_label", "pn_right"] {
         d.enable(id, on);
     }
+}
+
+pub fn section_margins_changed(d: &mut Dialog) {
+    let on = d.is_on("section_margins");
+    for id in [
+        "section_left",
+        "section_right",
+        "section_top",
+        "section_bottom",
+        "section_gutter",
+        "section_top_exact",
+        "section_bottom_exact",
+    ] {
+        d.enable(id, on);
+    }
+}
+
+fn read_section_margins(
+    d: &Dialog,
+    base: &SectionProps,
+    doc: &DocumentProps,
+) -> Option<Option<quill_core::SectionMargins>> {
+    if !d.is_on("section_margins") {
+        return Some(None);
+    }
+    let old = base.effective_margins(doc);
+    let len = |id, old| units::parse_length_from(&d.field_text(id), old);
+    let vertical = |id, check, old: i32| {
+        let value = len(id, old.saturating_abs())?;
+        (value >= 0).then_some(if d.is_on(check) { -value } else { value })
+    };
+    let m = quill_core::SectionMargins {
+        left: len("section_left", old.left)?,
+        right: len("section_right", old.right)?,
+        top: vertical("section_top", "section_top_exact", old.top)?,
+        bottom: vertical("section_bottom", "section_bottom_exact", old.bottom)?,
+        gutter: len("section_gutter", old.gutter)?,
+    };
+    let mut checked = SectionProps {
+        margins: Some(m),
+        ..SectionProps::default()
+    };
+    checked.keep_in_bounds();
+    (checked.margins == Some(m)
+        && m.text_width(doc.page_width) >= 720
+        && doc.page_height as i64 - i64::from(m.top).abs() - i64::from(m.bottom).abs() >= 720)
+        .then_some(Some(m))
 }
 
 fn read_section(d: &Dialog, base: &SectionProps) -> Option<SectionProps> {
@@ -698,9 +742,13 @@ fn read_section(d: &Dialog, base: &SectionProps) -> Option<SectionProps> {
 /// OK or Apply in the Section dialog.
 pub fn apply_section(d: &Dialog, view: &mut DocView) -> bool {
     let base = view.current_section().clone();
-    let Some(s) = read_section(d, &base) else {
+    let Some(mut s) = read_section(d, &base) else {
         return false;
     };
+    let Some(margins) = read_section_margins(d, &base, &view.doc.props) else {
+        return false;
+    };
+    s.margins = margins;
     // Only what was changed goes to every selected section, so sections
     // that differ keep their other settings.
     view.format_sections(|p| {
@@ -715,6 +763,7 @@ pub fn apply_section(d: &Dialog, view: &mut DocView) -> bool {
             start,
             columns,
             column_spacing,
+            margins,
             header_from_top,
             footer_from_bottom,
             different_first_page,
@@ -729,7 +778,9 @@ pub fn apply_section(d: &Dialog, view: &mut DocView) -> bool {
 }
 
 pub fn section_defaults(d: &Dialog, view: &DocView) -> Option<SectionProps> {
-    read_section(d, view.current_section())
+    let mut section = read_section(d, view.current_section())?;
+    section.margins = None;
+    Some(section)
 }
 
 #[cfg(test)]
@@ -818,23 +869,6 @@ mod tests {
         let d = document(&v);
         assert_eq!(d.field_text("left"), "1.5 in");
         assert_eq!(read_document(&d, &v.doc.props), Some(v.doc.props.clone()));
-    }
-
-    #[test]
-    fn document_dialog_sets_the_document_s_superscript_sizes() {
-        let mut v = view();
-        let mut d = document(&v);
-        assert_eq!(d.field_text("supsize"), "67");
-        d.set_field("supsize", "100%");
-        d.set_field("raise", "500");
-        assert!(apply_document(&d, &mut v));
-        let sc = v.doc.props.scripts;
-        assert_eq!(
-            (sc.raise, sc.super_size, sc.drop, sc.sub_size),
-            (100, 100, 17, 67)
-        );
-        d.set_field("drop", "lots");
-        assert!(!apply_document(&d, &mut v));
     }
 
     #[test]
@@ -973,6 +1007,31 @@ mod tests {
         assert!(!apply_section(&d, &mut v));
         v.doc.undo();
         assert_eq!(v.doc.section.columns, 1);
+    }
+
+    #[test]
+    fn section_margins_override_and_reset_the_document_default() {
+        let mut v = view();
+        v.type_text("one");
+        v.exec(Cmd::SectionBreak, false, &mut Clipboard::new());
+        v.type_text("two");
+        v.set_selection(Selection::caret(Position::new(0, 0)));
+        let default = v.doc.props.margins();
+        let mut d = section(&v);
+        assert!(!d.is_enabled("section_left"));
+        d.set_on("section_margins", true);
+        section_margins_changed(&mut d);
+        d.set_field("section_left", "1.50 in");
+        assert!(apply_section(&d, &mut v));
+        assert_eq!(v.doc.nth_section(0).margins.unwrap().left, 2160);
+        assert_eq!(
+            v.doc.nth_section(1).effective_margins(&v.doc.props),
+            default
+        );
+        let mut d = section(&v);
+        d.set_on("section_margins", false);
+        assert!(apply_section(&d, &mut v));
+        assert!(v.doc.nth_section(0).margins.is_none());
     }
 
     #[test]

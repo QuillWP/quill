@@ -8,6 +8,7 @@ use super::{Part, Reader, XmlParts, has_unkept_changes, inline_notes, load_image
 use crate::report as notes;
 use crate::report::ImportReport;
 use crate::xml::Element;
+use quill_core::APP_NAME;
 use quill_core::document::FootnotePosition;
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::CharProps;
@@ -94,6 +95,35 @@ impl Reader<'_, '_> {
         Ok(())
     }
 
+    pub(super) fn read_font_alternates(
+        &mut self,
+        parts: &mut XmlParts,
+        rels: Option<&Arc<Element>>,
+        dir: &str,
+    ) -> Result<(), String> {
+        let path = target_of_type(rels, "/fontTable").map_or_else(
+            || format!("{dir}fontTable.xml"),
+            |target| part_path(dir, &target),
+        );
+        if let Some(table) = parts.get(&path)? {
+            for font in table.children_named("font").take(4096) {
+                if let (Some(name), Some(alternate)) = (
+                    font.attr("name"),
+                    font.child("altName").and_then(|node| node.attr("val")),
+                ) && !name.is_empty()
+                    && !alternate.is_empty()
+                    && name.len() <= 255
+                    && alternate.len() <= 255
+                {
+                    self.doc
+                        .font_alternates
+                        .insert(name.to_lowercase(), alternate.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The main text, with the last section's settings.
     pub(super) fn read_body(&mut self, body: &Element) -> Result<(), String> {
         if has_unkept_changes(body) {
@@ -102,18 +132,33 @@ impl Reader<'_, '_> {
         let mut paras = Vec::new();
         self.read_block(body, &mut paras, false);
         if let Some(why) = self.budget.too_large() {
-            return Err(format!("the document is too large for Quill: {why}"));
+            return Err(format!("the document is too large for {APP_NAME}: {why}"));
         }
         if let Some(sect) = body.child("sectPr") {
-            // A section with another page size or margins than the last one.
+            // A section with another page size than the last one.
             let last = page_setup(sect);
             if self.page_sizes.iter().any(|p| *p != last) {
-                self.report.note(notes::PAGE_STYLES);
+                self.report.note(notes::PAGE_SIZES);
             }
             self.read_section(sect);
             // The last section's headers and footers, after the earlier
             // sections' (gathered as their breaks were read).
             self.section_refs.push(header_refs(sect));
+        }
+        let defaults = self.doc.props.margins();
+        for (section, [left, right, top, bottom, gutter]) in paras
+            .iter_mut()
+            .filter_map(|p| p.section.as_mut())
+            .zip(self.section_margin_fields.drain(..))
+        {
+            let margins = quill_core::SectionMargins {
+                left: left.unwrap_or(defaults.left),
+                right: right.unwrap_or(defaults.right),
+                top: top.unwrap_or(defaults.top),
+                bottom: bottom.unwrap_or(defaults.bottom),
+                gutter: gutter.unwrap_or(defaults.gutter),
+            };
+            section.margins = (margins != defaults).then_some(margins);
         }
         if paras.is_empty() {
             let n = self.doc.styles.get(0);
@@ -218,6 +263,9 @@ impl Reader<'_, '_> {
                 let Some(&id) = self.note_ids.get(&key) else {
                     continue;
                 };
+                if matches!(note.attr("suppressRef"), Some("1" | "true" | "on")) {
+                    self.report.note(notes::SUPPRESSED_NOTE_MARKS);
+                }
                 self.reading_note = id;
                 let mut paras = Vec::new();
                 self.read_block(note, &mut paras, false);
@@ -421,7 +469,7 @@ impl Reader<'_, '_> {
         self.doc.move_picture_links();
         self.doc.forget_history();
         if let Some(why) = self.budget.too_large() {
-            return Err(format!("the document is too large for Quill: {why}"));
+            return Err(format!("the document is too large for {APP_NAME}: {why}"));
         }
         Ok((self.doc, self.report))
     }

@@ -1,6 +1,7 @@
 //! Edit > Missing Fonts > Replace Missing Fonts…: one row for each font the document uses
 //! that is not installed, with an installed font to use from now on.
 
+use crate::build_info::{APP_NAME, app_text};
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_layout::FontFamilyInfo;
@@ -21,7 +22,7 @@ pub enum FontChoice {
 pub fn ask_missing_fonts(text: String, other: &str) -> FontChoice {
     let answer = crate::app::message_box(
         rfd::MessageLevel::Warning,
-        "Quill",
+        APP_NAME,
         text,
         rfd::MessageButtons::YesNoCancelCustom(
             "Replace Fonts…".into(),
@@ -236,7 +237,7 @@ pub fn follow_link(st: &ReplaceState, id: &str) {
             &format!("This will take you to a third-party website ({FONT_SITE})."),
             &format!(
                 "{free} is a free font with the same widths. Install it, then choose it \
-                 here. Quill does not download fonts itself."
+                 here. {APP_NAME} does not download fonts itself."
             ),
             "OK",
         );
@@ -249,7 +250,7 @@ pub fn follow_link(st: &ReplaceState, id: &str) {
     }
     if !crate::docview::follow(&font_page(free)) {
         crate::app::warn(
-            "Quill couldn't open the link.",
+            app_text!("", " couldn't open the link."),
             &format!("The page is {}.", font_page(free)),
         );
     }

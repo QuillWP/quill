@@ -1,5 +1,6 @@
 //! Message boxes: errors, warnings and questions.
 
+use crate::build_info::APP_NAME;
 // These message boxes, and every rfd file dialog, run modally inside winit's
 // event handler. On the Mac that only works because of the patched winit in
 // vendor/winit: unpatched, a click while one is up crashes Quill. See
@@ -32,7 +33,7 @@ pub(crate) fn message_box(
 pub(crate) fn ask(message: &str, detail: &str, yes: &str) -> bool {
     let answer = message_box(
         rfd::MessageLevel::Warning,
-        "Quill",
+        APP_NAME,
         format!("{message}\n\n{detail}"),
         rfd::MessageButtons::OkCancelCustom(yes.into(), "Cancel".into()),
     );
@@ -46,7 +47,7 @@ pub(crate) fn ask(message: &str, detail: &str, yes: &str) -> bool {
 pub(crate) fn ask_include(message: &str, detail: &str, yes: &str, no: &str) -> Option<bool> {
     let answer = message_box(
         rfd::MessageLevel::Info,
-        "Quill",
+        APP_NAME,
         format!("{message}\n\n{detail}"),
         rfd::MessageButtons::YesNoCancelCustom(yes.into(), no.into(), "Cancel".into()),
     );
@@ -62,7 +63,7 @@ pub(crate) fn ask_include(message: &str, detail: &str, yes: &str, no: &str) -> O
 pub(crate) fn alert(message: &str, detail: &str) {
     message_box(
         rfd::MessageLevel::Error,
-        "Quill",
+        APP_NAME,
         format!("{message}\n\n{detail}"),
         rfd::MessageButtons::Ok,
     );
@@ -86,7 +87,7 @@ pub(crate) fn confirm_once(message: &str, detail: &str, ok: &str) -> (bool, bool
 pub(crate) fn warn(message: &str, detail: &str) {
     message_box(
         rfd::MessageLevel::Warning,
-        "Quill",
+        APP_NAME,
         format!("{message}\n\n{detail}"),
         rfd::MessageButtons::Ok,
     );

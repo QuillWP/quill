@@ -3,8 +3,8 @@
 use super::drawing::{Painter, draw_border_box, paint_paragraph};
 use super::sections::PageSections;
 use super::{
-    Block, DocView, MAIN, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT, comment_cards, drawing,
-    fields, next_generation, notes,
+    Block, DocView, MAIN, MergedDiagonals, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT,
+    comment_cards, drawing, fields, next_generation, notes,
 };
 use quill_core::document::StoryId;
 use quill_core::para::{Mark, Paragraph, chars};
@@ -21,10 +21,21 @@ pub(super) struct HfBasis {
     default_tab: u32,
     show_hidden: bool,
     show_changes: bool,
-    scripts: quill_core::ScriptSizes,
+    /// What the page count field shows.
+    pages: u32,
 }
 
 impl DocView {
+    fn refresh_sections(&mut self) -> bool {
+        let sections = self.section_list();
+        if sections == self.pagination.secs {
+            return false;
+        }
+        self.pagination.secs = sections;
+        self.story_layout.notes_dirty = true;
+        true
+    }
+
     pub(super) fn options(&self) -> LayoutOptions {
         let p = &self.doc.props;
         LayoutOptions {
@@ -64,7 +75,6 @@ impl DocView {
                     .collect(),
             ),
             comment_scale: self.comment_scale,
-            scripts: p.scripts,
             ..fields(1)
         }
     }
@@ -83,7 +93,15 @@ impl DocView {
         } else {
             10.0
         };
-        let name = self.doc.font_name(chp.font).to_string();
+        let name = crate::settings::with(|settings| {
+            crate::font_names::display_name(
+                &self.doc,
+                self.doc.font_name(chp.font),
+                fonts,
+                &settings.font,
+            )
+            .to_owned()
+        });
         let look = drawing::CaptionLook {
             face: Some(fonts.resolve(&name, chp.bold, chp.italic)),
             size,
@@ -211,7 +229,20 @@ impl DocView {
         self.update_note_labels();
         self.update_list_labels();
         let opts = self.options();
-        if self.layout_cache.layouts.len() != n
+        let fonts_table = crate::font_names::display_table(&self.doc, fonts);
+        let fonts_changed = self
+            .layout_cache
+            .display_fonts
+            .iter()
+            .zip(&fonts_table)
+            .any(|(old, new)| old != new);
+        if fonts_changed {
+            self.story_layout.hf_dirty = true;
+            self.story_layout.notes_dirty = true;
+        }
+        self.layout_cache.display_fonts.clone_from(&fonts_table);
+        if fonts_changed
+            || self.layout_cache.layouts.len() != n
             || (opts.width - self.layout_cache.laid_out_width).abs() > 0.01
             || opts.show_hidden != self.layout_cache.laid_out_hidden
             || opts.show_changes != self.layout_cache.laid_out_changes
@@ -224,15 +255,10 @@ impl DocView {
             self.layout_cache.laid_out_changes = opts.show_changes;
             self.text_generation = next_generation();
         }
-        let fonts_table = self.doc.fonts.clone();
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         let mut changed = self.layout_cache.tops.len() != n + 1
             || std::mem::take(&mut self.outline_state.outline_dirty);
-        let secs = self.section_list();
-        if secs != self.pagination.secs {
-            self.pagination.secs = secs;
-            changed = true;
-        }
+        changed |= self.refresh_sections();
         // Paragraphs are as wide as their section's columns, and cells
         // are laid out at their own width.
         let mut want: Vec<f32> = (0..n).map(|i| self.column_twips(i) as f32 / 20.0).collect();
@@ -385,25 +411,26 @@ impl DocView {
 
     /// The layout key for a header or footer on page `k`: which section's
     /// it is, and the page when it shows the page number.
-    pub(super) fn hf_key(&self, story: StoryId, k: usize) -> (StoryId, usize, u32) {
+    pub(super) fn hf_key(&self, story: StoryId, k: usize) -> (StoryId, usize, u32, i32) {
         let source = self.doc.header_source(self.page_section_index(k));
         (
             story,
             source,
             hf_page_key(&self.page_header(story, k).paras, k),
+            self.section_text_width(self.page_section(k)),
         )
     }
 
     /// Lay out the headers and footers the pages need.
     pub(super) fn layout_headers(&mut self, fonts: &mut Fonts, opts: &LayoutOptions) {
         // A header's layout depends on the text width, the tab stops, what
-        // is shown and how scripts are drawn, as well as on its text.
+        // is shown, as well as on its text.
         let basis = HfBasis {
             width: opts.width.to_bits(),
             default_tab: opts.default_tab.to_bits(),
             show_hidden: opts.show_hidden,
             show_changes: opts.show_changes,
-            scripts: opts.scripts,
+            pages: self.pagination.pages.len() as u32,
         };
         if self.story_layout.hf_dirty || self.story_layout.hf_basis != Some(basis) {
             self.story_layout.hf.clear();
@@ -411,7 +438,7 @@ impl DocView {
             self.story_layout.hf_basis = Some(basis);
             self.story_layout.hf_dirty = false;
         }
-        let fonts_table = self.doc.fonts.clone();
+        let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         let pages = self.page_sections();
         let sets = self.doc.header_sets();
@@ -422,7 +449,8 @@ impl DocView {
             for story in [h, f] {
                 let paras = &set[story.header_index()].paras;
                 let empty = paras.len() == 1 && paras[0].text.is_empty();
-                let key = (story, source, hf_page_key(paras, k));
+                let width = self.section_text_width(self.page_section(k));
+                let key = (story, source, hf_page_key(paras, k), width);
                 let (number, format) = pages.number[k];
                 // The page number only matters to a header that shows it.
                 let shown = if key.2 != 0 {
@@ -437,13 +465,26 @@ impl DocView {
                     continue;
                 }
                 let o = LayoutOptions {
+                    width: width as f32 / 20.0,
                     page_number: number,
+                    page_count: basis.pages,
                     page_format: format,
                     ..opts.clone()
                 };
                 let ls = paras
                     .iter()
-                    .map(|p| layout_paragraph_joined(p, &name, fonts, &o, Joins::default()))
+                    .map(|p| {
+                        if let Some(width) = p.pap.frame.filter(|f| f.overlay).and_then(|f| f.width)
+                        {
+                            let frame_opts = LayoutOptions {
+                                width: width as f32 / 20.0,
+                                ..o.clone()
+                            };
+                            layout_paragraph_joined(p, &name, fonts, &frame_opts, Joins::default())
+                        } else {
+                            layout_paragraph_joined(p, &name, fonts, &o, Joins::default())
+                        }
+                    })
                     .collect();
                 self.story_layout.hf.insert(key, ls);
                 self.story_layout.hf_numbers.insert(key, shown);
@@ -456,8 +497,6 @@ impl DocView {
     /// dialog; At Least margins grow just enough to avoid it.
     fn wanted_page_body_extra(&self) -> Vec<(f32, f32)> {
         let p = &self.doc.props;
-        let (margin_top, margin_bottom) =
-            (p.margin_top as f32 / 20.0, p.margin_bottom as f32 / 20.0);
         let pages = self.page_sections();
         let sets = self.doc.header_sets();
         (0..self.pagination.pages.len())
@@ -467,32 +506,65 @@ impl DocView {
                     .secs
                     .get(pages.section[k])
                     .map_or(&self.doc.section, |(_, s)| s);
+                let margins = sec.effective_margins(p);
+                let margin_top = margins.top.unsigned_abs() as f32 / 20.0;
+                let margin_bottom = margins.bottom.unsigned_abs() as f32 / 20.0;
+                let width = self.section_text_width(sec);
                 let (header, footer) = page_header_stories(&pages, p.even_odd_headers, k);
                 let (source, set) = sets[pages.section[k].min(sets.len() - 1)];
-                let height = |story: StoryId| {
-                    let key = (
-                        story,
-                        source,
-                        hf_page_key(&set[story.header_index()].paras, k),
-                    );
-                    self.story_layout
-                        .hf
-                        .get(&key)
-                        .map(|layouts| layouts.iter().map(|layout| layout.height).sum::<f32>())
+                let depth = |story: StoryId| {
+                    let paras = &set[story.header_index()].paras;
+                    let key = (story, source, hf_page_key(paras, k), width);
+                    let Some(layouts) = self.story_layout.hf.get(&key) else {
+                        return 0.0;
+                    };
+                    let (pw, ph) = self.page_size();
+                    let (left, right) = self.page_horizontal_margins(k);
+                    let text_width = pw - (left + right) as f32 / 20.0;
+                    let flow_height = header_flow_height(paras, layouts);
+                    let mut depth = if story.is_footer() {
+                        sec.footer_from_bottom as f32 / 20.0 + flow_height
+                    } else {
+                        sec.header_from_top as f32 / 20.0 + flow_height
+                    };
+                    if paras
+                        .iter()
+                        .any(|p| p.pap.frame.is_some_and(|f| f.avoid_body))
+                    {
+                        self.visit_header_positions(k, story, paras, layouts, |p, l, x, y, w| {
+                            if p.pap.frame.is_some_and(|f| f.avoid_body)
+                                && x < text_width
+                                && x + w > 0.0
+                            {
+                                // Picture ink ends at the baseline. Its line descent
+                                // belongs to the layout, not to the floating logo.
+                                let picture = l.lines.first().and_then(|line| {
+                                    let pic = self.doc.picture(p.chp_of_char(0).object)?;
+                                    (p.text.chars().eq([chars::OBJECT])).then(|| {
+                                        let base = line.top + line.baseline;
+                                        (base - pic.size.1 as f32 / 20.0, base)
+                                    })
+                                });
+                                let (above, below) = picture.unwrap_or((0.0, l.height));
+                                depth = depth.max(if story.is_footer() {
+                                    ph - y - above
+                                } else {
+                                    y + below
+                                });
+                            }
+                        });
+                    }
+                    depth
                 };
-                let top = if p.top_exact {
+                let top = if sec.margins.map_or(p.top_exact, |m| m.top < 0) {
                     0.0
                 } else {
-                    height(header).map_or(0.0, |h| {
-                        (sec.header_from_top as f32 / 20.0 + h - margin_top).max(0.0)
-                    })
+                    (depth(header) - margin_top).max(0.0)
                 };
-                let bottom = if p.bottom_exact {
+                let bottom = if sec.margins.map_or(p.bottom_exact, |m| m.bottom < 0) {
                     0.0
                 } else {
-                    height(footer).map_or(0.0, |h| {
-                        (sec.footer_from_bottom as f32 / 20.0 + h - margin_bottom).max(0.0)
-                    })
+                    (depth(footer) - margin_bottom).max(0.0)
                 };
                 (top, bottom)
             })
@@ -500,7 +572,11 @@ impl DocView {
     }
 
     pub(super) fn page_body_top(&self, k: usize) -> f32 {
-        self.doc.props.margin_top as f32 / 20.0
+        self.page_section(k)
+            .effective_margins(&self.doc.props)
+            .top
+            .unsigned_abs() as f32
+            / 20.0
             + self
                 .pagination
                 .page_body_extra
@@ -509,7 +585,11 @@ impl DocView {
     }
 
     pub(super) fn page_body_bottom_margin(&self, k: usize) -> f32 {
-        self.doc.props.margin_bottom as f32 / 20.0
+        self.page_section(k)
+            .effective_margins(&self.doc.props)
+            .bottom
+            .unsigned_abs() as f32
+            / 20.0
             + self
                 .pagination
                 .page_body_extra
@@ -548,26 +628,92 @@ impl DocView {
 
     /// Draw page `k`'s header and footer, with the page's top at `top`.
     pub(super) fn draw_headers(&self, paint: &mut Painter, k: usize, ox: f32, top: f32) {
-        let (_, ph) = self.page_size();
         let (h, f) = self.headers_for_page(k);
-        let sec = self.page_section(k);
         for story in [h, f] {
-            let Some(ls) = self.story_layout.hf.get(&self.hf_key(story, k)) else {
+            let Some(layouts) = self.story_layout.hf.get(&self.hf_key(story, k)) else {
                 continue;
             };
-            let total: f32 = ls.iter().map(|l| l.height).sum();
-            let mut y = if story.is_footer() {
-                top + ph - sec.footer_from_bottom as f32 / 20.0 - total
-            } else {
-                top + sec.header_from_top as f32 / 20.0
-            };
-            for (p, l) in self.page_header(story, k).paras.iter().zip(ls) {
+            let paras = &self.page_header(story, k).paras;
+            self.visit_header_positions(k, story, paras, layouts, |p, l, x, y, _| {
                 if let Some(b) = &l.border {
-                    draw_border_box(paint.c, b, ox, y);
+                    draw_border_box(paint.c, b, ox + x, top + y);
                 }
-                paint_paragraph(paint, p, l, ox, y, &self.para_look(false));
-                y += l.height;
+                paint_paragraph(paint, p, l, ox + x, top + y, &self.para_look(false));
+            });
+        }
+    }
+
+    /// Positions measured from the page top and left body margin.
+    fn visit_header_positions(
+        &self,
+        k: usize,
+        story: StoryId,
+        paras: &[Paragraph],
+        layouts: &[ParaLayout],
+        mut visit: impl FnMut(&Paragraph, &ParaLayout, f32, f32, f32),
+    ) {
+        use quill_core::{FrameRel, FrameV};
+        let (pw, ph) = self.page_size();
+        let sec = self.page_section(k);
+        let margins = sec.effective_margins(&self.doc.props);
+        let mt = margins.top.unsigned_abs() as f32 / 20.0;
+        let mb = margins.bottom.unsigned_abs() as f32 / 20.0;
+        let (left, right) = self.page_horizontal_margins(k);
+        let body_width = pw - (left + right) as f32 / 20.0;
+        let total = header_flow_height(paras, layouts);
+        let mut y = if story.is_footer() {
+            ph - sec.footer_from_bottom as f32 / 20.0 - total
+        } else {
+            sec.header_from_top as f32 / 20.0
+        };
+        let n = paras.len().min(layouts.len());
+        let mut i = 0;
+        while i < n {
+            let Some(frame) = paras[i].pap.frame.filter(|f| f.overlay) else {
+                visit(&paras[i], &layouts[i], 0.0, y, body_width);
+                y += layouts[i].height;
+                i += 1;
+                continue;
+            };
+            let end = i
+                + 1
+                + paras[i + 1..n]
+                    .iter()
+                    .take_while(|p| p.pap.frame == Some(frame))
+                    .count();
+            let group = &layouts[i..end];
+            let height = group.iter().map(|l| l.height).sum();
+            let w = frame.width.map_or_else(
+                || {
+                    group
+                        .iter()
+                        .flat_map(|l| &l.lines)
+                        .map(|line| line.end_x)
+                        .fold(0.0, f32::max)
+                },
+                |w| w as f32 / 20.0,
+            );
+            let (lo, width) = if frame.h_rel == FrameRel::Page {
+                (-(left as f32) / 20.0, pw)
+            } else {
+                (0.0, body_width)
+            };
+            let x = super::frames::frame_left(&frame, lo, width, w, k);
+            let (origin, region_height) = match frame.v_rel {
+                FrameRel::Column => (y, total),
+                FrameRel::Margin => (mt, ph - mt - mb),
+                FrameRel::Page => (0.0, ph),
+            };
+            let offset = match frame.v {
+                FrameV::At(t) => t as f32 / 20.0,
+                _ => super::frames::frame_top(&frame, height, region_height, ph, 0.0),
+            };
+            let mut py = origin + offset;
+            for (p, l) in paras[i..end].iter().zip(group) {
+                visit(p, l, x, py, w);
+                py += l.height;
             }
+            i = end;
         }
     }
 
@@ -659,7 +805,9 @@ impl DocView {
                 if !self.pagination.pages.is_empty() && self.on_page(f.y).2 <= 0.0 {
                     clear.top = clear.top.max(f.y);
                 }
-                clears.push(clear);
+                if !paras[i].pap.frame.is_some_and(|f| f.overlay) {
+                    clears.push(clear);
+                }
                 i = f.last + 1;
                 frames.push(f);
                 continue;
@@ -751,6 +899,7 @@ impl DocView {
         self.story_layout.endnotes = endnotes;
         self.layout_cache.tops = tops;
         self.layout_cache.xs = xs;
+        place_merged_diagonals(&mut blocks);
         self.layout_cache.blocks = blocks;
         self.pagination.frames = frames;
         self.pagination.want_wrap = want_wrap;
@@ -899,6 +1048,7 @@ impl DocView {
                 nested,
                 joined_below,
                 joined_above,
+                merged_diagonals: Vec::new(),
             }),
         });
         *y += h;
@@ -986,24 +1136,63 @@ impl DocView {
                 first: k == 0,
                 last: k + 1 == n,
                 hard_break: false,
+                column_break: false,
                 notes: 0.0,
             })
             .collect()
     }
 
+    /// Only consecutive rows at the start of a table repeat.
+    fn repeated_table_headers(&self, keeps: &mut [Keeps]) -> Vec<Option<paginate::RepeatedHeader>> {
+        let mut headers = Vec::new();
+        let mut blocks = self.layout_cache.blocks.iter().peekable();
+        while let Some(first) = blocks.next() {
+            if first
+                .row
+                .as_ref()
+                .is_none_or(|row| !row.props.repeat_header)
+            {
+                // A flag later in this table does not start a new header.
+                while first.row.is_some() && blocks.peek().is_some_and(|b| b.row.is_some()) {
+                    blocks.next();
+                }
+                continue;
+            }
+            let mut last = first;
+            while blocks.peek().is_some_and(|block| {
+                block
+                    .row
+                    .as_ref()
+                    .is_some_and(|row| row.props.repeat_header)
+            }) {
+                last = blocks.next().unwrap();
+            }
+            let Some(body) = blocks.peek().filter(|b| b.row.is_some()) else {
+                continue;
+            };
+            let header = paginate::RepeatedHeader {
+                from: self.unpad(first.top),
+                to: self.unpad(body.top),
+                first_para: first.first,
+                end_para: last.last + 1,
+            };
+            for keep in &mut keeps[first.first..=last.last] {
+                keep.keep_together = true;
+                keep.keep_with_next = true;
+            }
+            if headers.is_empty() {
+                headers.resize(keeps.len(), None);
+            }
+            while let Some(body) = blocks.next_if(|b| b.row.is_some()) {
+                headers[body.first] = Some(header);
+            }
+        }
+        headers
+    }
+
     pub(super) fn repaginate(&mut self) {
         self.geometry_generation = next_generation();
         let p = &self.doc.props;
-        let base_height = (p.page_height - p.margin_top - p.margin_bottom).max(720) as f32 / 20.0;
-        let mut page_heights: Vec<f32> = self
-            .pagination
-            .page_body_extra
-            .iter()
-            .map(|(top, bottom)| (base_height - top - bottom).max(36.0))
-            .collect();
-        if page_heights.is_empty() {
-            page_heights.push(base_height);
-        }
         // Lines of paragraphs, and table rows in slices that can go on
         // different pages.
         let mut units = Vec::new();
@@ -1031,7 +1220,7 @@ impl DocView {
             units.insert(k, u);
         }
         self.note_room(&mut units);
-        let keeps: Vec<Keeps> = self
+        let mut keeps: Vec<Keeps> = self
             .doc
             .main
             .paras
@@ -1040,10 +1229,10 @@ impl DocView {
                 page_break_before: p.pap.page_break_before,
                 keep_with_next: p.pap.keep_with_next,
                 keep_together: p.pap.keep_together,
+                blank_section_break: p.mark == Mark::SectionBreak && p.is_empty(),
                 widow_control: p.pap.widow_control,
             })
             .collect();
-        let text_width = p.text_width();
         let sections: Vec<paginate::SectionLayout> = self
             .pagination
             .secs
@@ -1052,12 +1241,57 @@ impl DocView {
                 first_para: *first,
                 start: s.start,
                 columns: s.columns.max(1) as usize,
-                column_width: s.column_width(text_width) as f32 / 20.0,
+                column_width: s.column_width(self.section_text_width(s)) as f32 / 20.0,
                 spacing: s.column_spacing as f32 / 20.0,
             })
             .collect();
-        self.pagination.bands =
-            paginate::paginate_sections(&units, &keeps, &sections, &page_heights, notes::NOTE_SEP);
+        let headers = self.repeated_table_headers(&mut keeps);
+        let mut bands = paginate::paginate_with_section_heights(
+            &units,
+            &keeps,
+            &sections,
+            notes::NOTE_SEP,
+            &headers,
+            |page, section| {
+                let sec = self
+                    .pagination
+                    .secs
+                    .get(section)
+                    .map_or(&self.doc.section, |(_, s)| s);
+                let margins = sec.effective_margins(p);
+                let (top, bottom) = self
+                    .pagination
+                    .page_body_extra
+                    .get(page)
+                    .copied()
+                    .unwrap_or_default();
+                (p.page_height as f32
+                    - margins.top.unsigned_abs() as f32
+                    - margins.bottom.unsigned_abs() as f32)
+                    / 20.0
+                    - top
+                    - bottom
+            },
+        );
+        let left_margin = |section, page| {
+            self.pagination
+                .secs
+                .get(section)
+                .map_or(&self.doc.section, |(_, s)| s)
+                .effective_margins(p)
+                .page_margins(p.mirror_margins, page)
+                .0
+        };
+        let (mut page, mut left) = (usize::MAX, 0);
+        for band in &mut bands {
+            let band_left = left_margin(band.section, band.page);
+            if page != band.page {
+                page = band.page;
+                left = band_left;
+            }
+            band.x += (band_left - left) as f32 / 20.0;
+        }
+        self.pagination.bands = bands;
         self.pagination.pages = paginate::page_starts(&self.pagination.bands);
         self.pagination.laid_out_page = (p.page_height, p.margin_top, p.margin_bottom);
     }
@@ -1211,6 +1445,7 @@ fn place_cell(
                         nested: Vec::new(),
                         joined_below: Vec::new(),
                         joined_above: Vec::new(),
+                        merged_diagonals: Vec::new(),
                     },
                 },
             );
@@ -1264,6 +1499,57 @@ struct RowOut<'a> {
     spans: &'a mut Vec<MergeSpan>,
 }
 
+/// Use the restart cell's diagonals across the full height of the merge,
+/// clipping them to each row so later cell shading cannot cover them.
+fn place_merged_diagonals(blocks: &mut [Block]) {
+    for first in 0..blocks.len() {
+        let (head, rest) = blocks[first..].split_first_mut().unwrap();
+        let Some(row) = &mut head.row else {
+            continue;
+        };
+        for (cell, props) in row.props.cells.iter().enumerate() {
+            if !row.joined_below[cell]
+                || row.joined_above[cell]
+                || (props.diagonal_down.is_none() && props.diagonal_up.is_none())
+            {
+                continue;
+            }
+            let left = row.cells[cell].2;
+            let mut continued = Vec::new();
+            let mut bottom = head.top + head.height;
+            for b in rest.iter_mut() {
+                let Some(next) = &mut b.row else {
+                    break;
+                };
+                let Some(k) = next
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .position(|(k, c)| next.joined_above[k] && (c.2 - left).abs() < 1.0)
+                else {
+                    break;
+                };
+                bottom = b.top + b.height;
+                continued.push((&mut next.merged_diagonals, k));
+                if !next.joined_below[k] {
+                    break;
+                }
+            }
+            let line = MergedDiagonals {
+                cell,
+                top: head.top,
+                bottom,
+                down: props.diagonal_down,
+                up: props.diagonal_up,
+            };
+            row.merged_diagonals.push(line);
+            for (diagonals, cell) in continued {
+                diagonals.push(MergedDiagonals { cell, ..line });
+            }
+        }
+    }
+}
+
 struct MergeSpan {
     left: f32,
     cell: usize,
@@ -1283,6 +1569,16 @@ fn page_header_stories(pages: &PageSections, even_odd: bool, k: usize) -> (Story
     } else {
         (StoryId::Header, StoryId::Footer)
     }
+}
+
+/// The height of header content that can extend the body margin.
+fn header_flow_height(paras: &[Paragraph], layouts: &[quill_layout::ParaLayout]) -> f32 {
+    paras
+        .iter()
+        .zip(layouts)
+        .filter(|(p, _)| !p.pap.frame.is_some_and(|frame| frame.overlay))
+        .map(|(_, layout)| layout.height)
+        .sum()
 }
 
 /// The page part of a header's layout key: the page when it shows the page

@@ -4,6 +4,7 @@
 //! for the folder in an Open panel, remembers the answer in the settings and
 //! keeps a bookmark, so it never asks about that folder again.
 
+use crate::build_info::{APP_NAME, app_text};
 use std::path::Path;
 
 /// True when this copy of Quill runs in the App Sandbox. The system sets
@@ -32,7 +33,7 @@ pub fn ask_for_folder_of(document: &Path, purpose: &str) -> bool {
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let message = format!(
-        "Quill needs your permission to {purpose} \u{201c}{name}\u{201d} in this folder. \
+        "{APP_NAME} needs your permission to {purpose} \u{201c}{name}\u{201d} in this folder. \
          Click Allow to let it use the folder from now on."
     );
     #[cfg(target_os = "macos")]
@@ -53,7 +54,10 @@ pub fn ask_for_folder_of(document: &Path, purpose: &str) -> bool {
     if !holds(&chosen) {
         crate::app::warn(
             &format!("That folder does not hold \u{201c}{name}\u{201d}."),
-            "Quill asks only for the folder the document is in, or one that holds it.",
+            app_text!(
+                "",
+                " asks only for the folder the document is in, or one that holds it."
+            ),
         );
         return false;
     }

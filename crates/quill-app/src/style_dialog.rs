@@ -9,6 +9,7 @@
 use crate::canvas::Rect;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
+use crate::styles_palette::{self as palette, Entry, Tab};
 use quill_core::props::{
     Align, BorderStyle, CharProps, LineSpacing, ParaProps, StyleId, TabAlign, Underline,
     WORD_COLORS,
@@ -22,6 +23,7 @@ pub struct StyleState {
     pub selected: usize,
     /// Formatting being edited; the document changes only on Define or Apply.
     pub pap: ParaProps,
+    pub numbering: Option<crate::list_dialog::StyleList>,
     pub chp: CharProps,
     pub fonts: Vec<String>,
     /// The character style the paragraph style takes, numbered from one;
@@ -30,7 +32,25 @@ pub struct StyleState {
     /// Styles in the Based On and Next Style popups, after a blank first
     /// choice (no style; for Next Style, the style itself).
     pub choices: Vec<StyleId>,
+    /// Fonts the Character controls offer.
+    pub families: Vec<quill_layout::FontFamilyInfo>,
+    /// The Character Formatting menu is on Character Style, not Manual
+    /// Formatting.
+    pub style_mode: bool,
+    /// The character styles the picker lists (Normal is not one), numbered
+    /// from one.
+    pub style_ids: Vec<u16>,
+    /// Dialog items of the manual Character controls.
+    pub manual: std::ops::Range<usize>,
+    /// A manual Character control was changed: read them before saving.
+    pub touched: bool,
+    /// Undo steps Apply has made in the document; Cancel takes them back.
+    pub preview_steps: usize,
 }
+
+/// Where the manual Character controls, or the character style picker,
+/// start in the editor.
+const CHARACTER_TOP: f32 = 262.0;
 
 /// Styles sorted by name, the way the list and popups show them.
 fn sorted(doc: &Document, ids: impl Iterator<Item = StyleId>) -> Vec<StyleId> {
@@ -38,15 +58,6 @@ fn sorted(doc: &Document, ids: impl Iterator<Item = StyleId>) -> Vec<StyleId> {
     v.sort_by_key(|&id| doc.styles.get(id).name.to_lowercase());
     v.dedup();
     v
-}
-
-/// The shared "This Document" paragraph styles, sorted for this dialog.
-fn document_styles(view: &DocView) -> Vec<StyleId> {
-    sorted(
-        &view.doc,
-        crate::document_styles::paragraph_styles(&view.doc, Some(view.current_pap().style))
-            .into_iter(),
-    )
 }
 
 /// Every style the editor can be on: a new one, then all the styles.
@@ -60,78 +71,99 @@ fn entries(view: &DocView) -> Vec<Option<StyleId>> {
         .collect()
 }
 
-// ----- the Paragraph Styles list -----
+// ----- the Stylesheets list -----
 
-/// What the Paragraph Styles list shows: the document's styles or all of
-/// them, and the style of each row.
-#[derive(Clone, Debug, Default)]
+/// What the Stylesheets list shows: which kind of style, the styles in use
+/// or all of them, and what each row is. The rows are the Style Sheets
+/// palette's own (`styles_palette::entries`), less its fixed "No Style" and
+/// "Clear Formatting" rows, which the buttons below the list stand in for.
+#[derive(Clone, Debug)]
 pub struct ListState {
+    pub tab: Tab,
     pub all: bool,
-    pub ids: Vec<StyleId>,
+    pub rows: Vec<Entry>,
 }
 
 /// Format > Stylesheets: the list, on the current paragraph's style.
 pub fn list(view: &DocView) -> (Dialog, ListState) {
-    // The same layout as the Character Styles list, with the two radio
-    // buttons above the list.
-    let mut d = Dialog::new("Paragraph Styles", 460.0, 348.0);
-    d.radio("docstyles", "This Document", 12.0, 12.0, 1, true);
-    d.radio("allstyles", "All Styles", 140.0, 12.0, 1, false);
+    let mut d = Dialog::new("Stylesheets", 460.0, 380.0);
+    let kinds = Tab::ALL.map(|tab| tab.name().to_string()).to_vec();
+    let kinds = kinds.into_iter().enumerate().map(|(i, name)| {
+        if i == 0 {
+            "All Styles".to_string()
+        } else {
+            name
+        }
+    });
+    d.segmented("kinds", kinds.collect(), 0, 12.0, 10.0, 256.0);
     let mut st = ListState {
+        tab: Tab::All,
         all: false,
-        ids: document_styles(view),
+        rows: Vec::new(),
     };
-    let rows = list_names(view, &st.ids);
     d.list(
         "list",
-        rows,
+        Vec::new(),
         0,
-        Rect::new(12.0, 36.0, 256.0, 176.0),
+        Rect::new(12.0, 42.0, 256.0, 170.0),
         Some("edit"),
     );
-    d.button("new", "+", 12.0, 218.0, 30.0, false);
-    d.button("delete", "\u{2212}", 46.0, 218.0, 30.0, false);
-    d.button("edit", "Edit\u{2026}", 84.0, 218.0, 84.0, false);
-    d.button("duplicate", "Duplicate", 174.0, 218.0, 94.0, false);
-    d.button("apply", "Apply", 282.0, 36.0, 166.0, false);
-    d.button("remove", "Remove Style", 282.0, 66.0, 166.0, false);
-    d.button("update", "Update to Selection", 282.0, 96.0, 166.0, false);
-    d.button("clear", "Clear Formatting", 282.0, 136.0, 166.0, false);
-    d.note("description", "", 12.0, 252.0, 436.0);
-    d.note("description2", "", 12.0, 268.0, 436.0);
-    d.note("status", "", 12.0, 288.0, 436.0);
+    d.radio("docstyles", "Styles in Use", 12.0, 220.0, 1, true);
+    d.radio("allstyles", "All Styles", 140.0, 220.0, 1, false);
+    d.button("new", "+", 12.0, 248.0, 30.0, false);
+    d.button("delete", "\u{2212}", 46.0, 248.0, 30.0, false);
+    d.button("edit", "Edit\u{2026}", 84.0, 248.0, 84.0, false);
+    d.button("duplicate", "Duplicate", 174.0, 248.0, 94.0, false);
+    d.button("apply", "Apply", 282.0, 42.0, 166.0, false);
+    d.button("remove", "Remove Style", 282.0, 72.0, 166.0, false);
+    d.button("update", "Update to Selection", 282.0, 102.0, 166.0, false);
+    d.button("clear", "Clear Formatting", 282.0, 142.0, 166.0, false);
+    d.note("description", "", 12.0, 284.0, 436.0);
+    d.note("description2", "", 12.0, 300.0, 436.0);
+    d.note("status", "", 12.0, 320.0, 436.0);
     d.action_buttons(&[("ok", "Close", 100.0, true)]);
-    refresh_list(&mut st, &mut d, view, Some(view.current_pap().style));
+    let current = Entry::Paragraph(view.current_pap().style);
+    refresh_list(&mut st, &mut d, view, Some(current));
     (d, st)
 }
 
-fn list_names(view: &DocView, ids: &[StyleId]) -> Vec<String> {
-    ids.iter()
-        .map(|&id| view.doc.styles.get(id).display_name())
+/// A row's text: the symbol that marks a paragraph or a character style
+/// (the palette's), then its name.
+fn row_text(doc: &Document, e: Entry) -> String {
+    let mark = match e {
+        Entry::Character(_) | Entry::ClearCharacter => "A",
+        _ => "\u{b6}",
+    };
+    format!("{mark}  {}", palette::name(doc, e))
+}
+
+/// The palette's rows for the chosen kind and scope, the styles only.
+fn list_rows(view: &DocView, st: &ListState) -> Vec<Entry> {
+    let keep = Some(view.current_pap().style);
+    palette::entries_keeping(&view.doc, st.tab, st.all, keep)
+        .into_iter()
+        .filter(|e| matches!(e, Entry::Paragraph(_) | Entry::Character(1..)))
         .collect()
 }
 
 /// The style chosen in the list.
-pub fn list_selected(st: &ListState, d: &Dialog) -> Option<StyleId> {
+pub fn list_selected(st: &ListState, d: &Dialog) -> Option<Entry> {
     d.list_selected("list")
-        .and_then(|row| st.ids.get(row).copied())
+        .and_then(|row| st.rows.get(row).copied())
 }
 
 /// List the styles again, on style `keep` when it is there.
-pub fn refresh_list(st: &mut ListState, d: &mut Dialog, view: &DocView, keep: Option<StyleId>) {
+pub fn refresh_list(st: &mut ListState, d: &mut Dialog, view: &DocView, keep: Option<Entry>) {
     let keep = keep.or_else(|| list_selected(st, d));
-    st.ids = if st.all {
-        sorted(&view.doc, 0..view.doc.styles.styles.len() as StyleId)
-    } else {
-        document_styles(view)
-    };
+    st.rows = list_rows(view, st);
     // A style that was deleted from the list leaves the row it had chosen.
     let row = keep
-        .and_then(|k| st.ids.iter().position(|&id| id == k))
+        .and_then(|k| st.rows.iter().position(|&e| e == k))
         .or_else(|| d.list_selected("list"))
         .unwrap_or(0)
-        .min(st.ids.len().saturating_sub(1));
-    d.set_rows("list", list_names(view, &st.ids), row);
+        .min(st.rows.len().saturating_sub(1));
+    let names = st.rows.iter().map(|&e| row_text(&view.doc, e)).collect();
+    d.set_rows("list", names, row);
     show_chosen(st, d, view);
 }
 
@@ -139,7 +171,7 @@ pub fn refresh_list(st: &mut ListState, d: &mut Dialog, view: &DocView, keep: Op
 fn show_chosen(st: &ListState, d: &mut Dialog, view: &DocView) {
     let chosen = list_selected(st, d);
     let (text, uses) = match chosen {
-        Some(id) => {
+        Some(Entry::Paragraph(id)) => {
             let s = view.doc.styles.get(id);
             let uses = match view.doc.style_uses(id) {
                 0 => "Not used in this document.".to_string(),
@@ -148,66 +180,129 @@ fn show_chosen(st: &ListState, d: &mut Dialog, view: &DocView) {
             };
             (describe(&view.doc, s.based_on, &s.pap, &s.own()), uses)
         }
-        None => (String::new(), String::new()),
+        Some(Entry::Character(id)) => {
+            let text = view
+                .doc
+                .styles
+                .character(id)
+                .map(|s| crate::character_style_dialog::summary(&view.doc, s.format))
+                .unwrap_or_default();
+            (text, String::new())
+        }
+        _ => (String::new(), String::new()),
     };
     show_lines(d, &["description", "description2"], &text, false);
     d.set_label("status", &uses);
     for id in ["edit", "duplicate", "apply", "remove", "update"] {
-        d.enable(id, chosen.is_some());
+        d.enable(id, palette::can_edit(chosen));
     }
-    d.enable(
-        "delete",
-        chosen.is_some_and(|id| id != 0 && !view.doc.styles.get(id).builtin),
-    );
+    d.enable("delete", palette::can_delete(&view.doc, chosen));
 }
 
-/// A control in the list changed: the row, or which styles it shows.
+/// A control in the list changed: the row, the kind of style, or which
+/// styles it shows.
 pub fn list_changed(st: &mut ListState, d: &mut Dialog, view: &DocView, id: &str) {
-    if id == "docstyles" || id == "allstyles" {
-        st.all = id == "allstyles";
-        refresh_list(st, d, view, None);
-    } else {
-        show_chosen(st, d, view);
+    match id {
+        "docstyles" | "allstyles" => {
+            st.all = id == "allstyles";
+            refresh_list(st, d, view, None);
+        }
+        "kinds" => {
+            st.tab = Tab::from_index(d.selected("kinds") as u8);
+            refresh_list(st, d, view, None);
+        }
+        _ => show_chosen(st, d, view),
     }
 }
 
-/// The list's own buttons: Apply, Remove Style, Update to Selection and
-/// Duplicate. The ones that open other windows (+, Edit, Import, Close)
-/// are handled by the window.
+/// The list's own buttons: Apply, Remove Style, Update to Selection,
+/// Duplicate and Clear Formatting, on a paragraph or a character style
+/// as the chosen row is. The ones that open other windows (+, Edit, Close)
+/// and Delete, which may ask a question first, are handled by the window.
 pub fn list_button(st: &mut ListState, d: &mut Dialog, view: &mut DocView, action: &str) {
+    let chosen = list_selected(st, d);
     if action == "clear" {
-        let keep = list_selected(st, d);
-        view.clear_formatting();
-        refresh_list(st, d, view, keep);
-        d.set_label("status", "Formatting cleared. Changes can be undone.");
+        if matches!(chosen, Some(Entry::Character(_))) {
+            view.clear_character_formatting();
+            refresh_list(st, d, view, chosen);
+            d.set_label(
+                "status",
+                "Formatting cleared from the selection or the next text you type.",
+            );
+        } else {
+            view.clear_formatting();
+            refresh_list(st, d, view, chosen);
+            d.set_label("status", "Formatting cleared. Changes can be undone.");
+        }
         return;
     }
-    let Some(id) = list_selected(st, d) else {
-        return;
-    };
-    let saved = "Style saved in this document. Changes can be undone.";
-    let (keep, message) = match action {
-        "apply" => {
-            view.set_style(id);
-            (id, "Applied to the selected paragraphs.")
-        }
-        "remove" => {
-            view.set_style(0);
-            (id, "The selected paragraphs are back to Normal.")
-        }
-        "update" => {
-            if !update(view, id) {
-                d.set_label("status", "No changes: the selection already matches.");
+    let (keep, message) = match chosen {
+        Some(Entry::Paragraph(id)) => match paragraph_button(view, id, action) {
+            Ok(done) => done,
+            Err(message) => {
+                d.set_label("status", message);
                 return;
             }
-            view.set_style(id);
-            (id, saved)
-        }
-        "duplicate" => (duplicate(view, id), saved),
+        },
+        Some(Entry::Character(id)) => match character_button(view, id, action) {
+            Ok(done) => done,
+            Err(message) => {
+                d.set_label("status", message);
+                return;
+            }
+        },
         _ => return,
     };
     refresh_list(st, d, view, Some(keep));
     d.set_label("status", message);
+}
+
+type Done = Result<(Entry, &'static str), &'static str>;
+
+fn paragraph_button(view: &mut DocView, id: StyleId, action: &str) -> Done {
+    let saved = "Style saved in this document. Changes can be undone.";
+    let keep = Entry::Paragraph(id);
+    match action {
+        "apply" => {
+            view.set_style(id);
+            Ok((keep, "Applied to the selected paragraphs."))
+        }
+        "remove" => {
+            view.set_style(0);
+            Ok((keep, "The selected paragraphs are back to Normal."))
+        }
+        "update" => {
+            if !update(view, id) {
+                return Err("No changes: the selection already matches.");
+            }
+            view.set_style(id);
+            Ok((keep, saved))
+        }
+        "duplicate" => Ok((Entry::Paragraph(duplicate(view, id)), saved)),
+        _ => Err(""),
+    }
+}
+
+fn character_button(view: &mut DocView, id: u16, action: &str) -> Done {
+    let saved = "Style saved in this document. Changes can be undone.";
+    match action {
+        "apply" | "remove" => {
+            view.set_character_style(if action == "remove" { 0 } else { id });
+            Ok((
+                Entry::Character(id),
+                "Applied to the selection or to the next text you type.",
+            ))
+        }
+        "update" => {
+            let id = crate::character_style_dialog::update(view, id).ok_or("No changes.")?;
+            view.set_character_style(id);
+            Ok((Entry::Character(id), saved))
+        }
+        "duplicate" => crate::character_style_dialog::duplicate(view, id)
+            .map(|copy| (Entry::Character(copy), saved))
+            .ok_or("No changes."),
+        _ => Err(""),
+    }
 }
 
 /// Redefine style `id` from the selection's paragraph and character
@@ -280,7 +375,11 @@ pub fn delete_question_ok(id: StyleId, choices: &[StyleId], d: &Dialog, view: &m
 
 /// The style editor on style `id`, or on a new style made from the
 /// selection's formatting when `id` is None.
-pub fn editor(view: &DocView, id: Option<StyleId>) -> (Dialog, StyleState) {
+pub fn editor(
+    view: &DocView,
+    families: &[quill_layout::FontFamilyInfo],
+    id: Option<StyleId>,
+) -> (Dialog, StyleState) {
     let title = match id {
         Some(id) => format!(
             "Paragraph Style: {}",
@@ -288,12 +387,19 @@ pub fn editor(view: &DocView, id: Option<StyleId>) -> (Dialog, StyleState) {
         ),
         None => "New Paragraph Style".to_string(),
     };
-    let mut d = Dialog::new(&title, 484.0, 404.0);
+    let mut d = Dialog::new(&title, 514.0, 644.0);
     d.close_box = true;
     d.button("paragraph", "Paragraph…", 350.0, 92.0, 120.0, false);
-    d.button("character", "Character…", 350.0, 118.0, 120.0, false);
     d.text("Style:", 15.0, 12.0);
     d.field("name", "", 14.0, 28.0, 320.0);
+    d.button(
+        "numbering",
+        "Bullets and Numbering…",
+        350.0,
+        118.0,
+        150.0,
+        false,
+    );
     d.button("usedefault", "Use As Default", 350.0, 144.0, 120.0, false);
     d.disable("usedefault");
     d.group("Paragraph Formatting", 14.0, 56.0, 320.0, 92.0);
@@ -305,39 +411,14 @@ pub fn editor(view: &DocView, id: Option<StyleId>) -> (Dialog, StyleState) {
     ] {
         d.note(id, "", 21.0, y, 305.0);
     }
-    d.group("Manual Character Formatting", 14.0, 156.0, 320.0, 74.0);
-    for (id, y) in [("char0", 172.0), ("char1", 190.0), ("char2", 208.0)] {
-        d.note(id, "", 21.0, y, 305.0);
-    }
-    d.text("Based On:", 15.0, 240.0);
-    d.text("Next Style:", 15.0, 266.0);
-    let choices = sorted(&view.doc, 0..view.doc.styles.styles.len() as StyleId);
-    let names = choice_names(view, &choices);
-    d.popup_owned("basedon", names.clone(), 0, 116.0, 237.0, 218.0);
-    d.popup_owned("next", names, 0, 116.0, 263.0, 218.0);
-    d.text("Character Style:", 15.0, 292.0);
-    d.popup_owned(
-        "character_style",
-        character_choices(view),
-        0,
-        116.0,
-        289.0,
-        218.0,
-    );
-    d.note("character_status", "", 15.0, 319.0, 454.0);
-    d.note(
-        "actions_help",
-        "OK saves the style. Apply also gives it to the selected paragraphs.",
-        15.0,
-        339.0,
-        454.0,
-    );
+    let (choices, style_ids, manual) = add_lower_half(&mut d, view, families);
     d.action_buttons(&[
         ("cancel", "Cancel", 100.0, false),
         ("apply", "Apply", 100.0, false),
         ("ok", "OK", 100.0, true),
     ]);
     let mut st = StyleState {
+        numbering: None,
         entries: entries(view),
         selected: 0,
         pap: view.current_pap().clone(),
@@ -345,11 +426,70 @@ pub fn editor(view: &DocView, id: Option<StyleId>) -> (Dialog, StyleState) {
         fonts: view.doc.fonts.clone(),
         character: 0,
         choices,
+        families: families.to_vec(),
+        style_mode: false,
+        style_ids,
+        manual,
+        touched: false,
+        preview_steps: 0,
     };
     let i = st.entries.iter().position(|e| *e == id).unwrap_or(0);
     select(&mut st, &mut d, view, i);
     (d, st)
 }
+
+/// The editor's Based On and Next Style popups, the Character Formatting
+/// menu, the sample and the character controls. Returns the styles the
+/// popups list, the picker's character styles and the manual controls'
+/// items.
+fn add_lower_half(
+    d: &mut Dialog,
+    view: &DocView,
+    families: &[quill_layout::FontFamilyInfo],
+) -> (Vec<StyleId>, Vec<u16>, std::ops::Range<usize>) {
+    let choices = sorted(&view.doc, 0..view.doc.styles.styles.len() as StyleId);
+    let names = choice_names(view, &choices);
+    d.text("Character:", 15.0, 162.0);
+    d.popup(
+        "charmode",
+        &["Manual Formatting", "Character Style"],
+        0,
+        90.0,
+        159.0,
+        184.0,
+    );
+    d.group("Sample", 14.0, 190.0, 486.0, 62.0);
+    d.sample("sample", SAMPLE_TEXT, 24.0, 208.0, 466.0, 38.0);
+    // One of these shows, by the menu: the manual formatting's controls,
+    // the Character dialog's, or a picker of character styles.
+    let start = d.items.len();
+    crate::format_dialogs::add_character_controls(d, view, families, 14.0, CHARACTER_TOP);
+    let manual = start..d.items.len();
+    d.text_as(
+        "character_text",
+        "Character Style:",
+        15.0,
+        CHARACTER_TOP + 6.0,
+    );
+    let style_ids = character_style_ids(view);
+    d.popup_owned(
+        "character_style",
+        character_choices(view, &style_ids),
+        0,
+        116.0,
+        CHARACTER_TOP + 3.0,
+        218.0,
+    );
+    d.note("character_status", "", 15.0, CHARACTER_TOP + 34.0, 486.0);
+    d.text("Based On:", 15.0, 536.0);
+    d.text("Next Style:", 15.0, 562.0);
+    d.popup_owned("basedon", names.clone(), 0, 116.0, 533.0, 218.0);
+    d.popup_owned("next", names, 0, 116.0, 559.0, 218.0);
+    (choices, style_ids, manual)
+}
+
+/// The sample's words: capitals, lower case and a run of text.
+const SAMPLE_TEXT: &str = "AaBbYyZz  The quick brown fox jumps over the lazy dog";
 
 /// OK in the editor: save the style. False when there is nothing to save
 /// yet (a new style with no name), so the editor stays open.
@@ -362,33 +502,97 @@ pub fn editing(st: &StyleState) -> Option<StyleId> {
     st.entries.get(st.selected).copied().flatten()
 }
 
-/// The Character Style popup: the document's character styles,
-/// and a last choice that makes a new one.
-fn character_choices(view: &DocView) -> Vec<String> {
-    view.doc
-        .styles
-        .characters
-        .iter()
+/// The character styles the picker offers: all but Normal, whose
+/// formatting is the manual formatting.
+fn character_style_ids(view: &DocView) -> Vec<u16> {
+    let normal = view.doc.styles.normal_character();
+    (1..=view.doc.styles.characters.len() as u16)
+        .filter(|&id| id != normal)
+        .collect()
+}
+
+/// The picker's rows: those styles, and a last choice that makes a new one.
+fn character_choices(view: &DocView, ids: &[u16]) -> Vec<String> {
+    ids.iter()
+        .filter_map(|&id| view.doc.styles.character(id))
         .map(|s| s.name.clone())
         .chain(std::iter::once("New Character Style\u{2026}".to_string()))
         .collect()
 }
 
-/// A character style was made from the popup's New Character Style: list it
-/// and link the style being edited to it.
+/// A character style was made from the picker's New Character Style: list
+/// it and link the style being edited to it.
 pub fn character_saved(st: &mut StyleState, d: &mut Dialog, view: &DocView, id: u16) {
+    st.style_mode = true;
     st.character = id;
+    refresh_picker(st, d, view);
+    show_mode(st, d);
+    update_description(st, d, view);
+}
+
+/// List the character styles again, with the linked one chosen.
+fn refresh_picker(st: &mut StyleState, d: &mut Dialog, view: &DocView) {
+    st.style_ids = character_style_ids(view);
+    let at = st.style_ids.iter().position(|&id| id == st.character);
     d.set_options(
         "character_style",
-        character_choices(view),
-        id.saturating_sub(1) as usize,
+        character_choices(view, &st.style_ids),
+        at.unwrap_or(0),
     );
-    update_description(st, d, view);
+}
+
+/// Show the manual Character controls or the style picker, as the menu
+/// says.
+fn show_mode(st: &StyleState, d: &mut Dialog) {
+    d.set_selected("charmode", usize::from(st.style_mode));
+    for i in st.manual.clone() {
+        d.items[i].hidden = st.style_mode;
+    }
+    for id in ["character_text", "character_style", "character_status"] {
+        d.set_hidden(id, !st.style_mode);
+    }
+}
+
+/// Fill the manual Character controls from the pending formatting.
+fn reload_manual(st: &StyleState, d: &mut Dialog) {
+    let pending = character_view(st);
+    let mut fresh = Dialog::new("", 0.0, 0.0);
+    crate::format_dialogs::add_character_controls(
+        &mut fresh,
+        &pending,
+        &st.families,
+        14.0,
+        CHARACTER_TOP,
+    );
+    for (slot, item) in d.items[st.manual.clone()].iter_mut().zip(fresh.items) {
+        *slot = item;
+    }
+}
+
+/// Read the manual Character controls into the pending formatting. False
+/// when one holds something that is not a value yet.
+fn read_manual(st: &mut StyleState, d: &Dialog) -> bool {
+    let mut pending = character_view(st);
+    let Some(chp) = crate::format_dialogs::read_character(d, &st.chp, &mut pending) else {
+        return false;
+    };
+    st.chp = chp;
+    st.fonts = pending.doc.fonts;
+    true
+}
+
+/// A manual Character control changed, perhaps through its color pop-out.
+pub fn manual_edited(st: &mut StyleState, d: &mut Dialog, view: &DocView) {
+    st.touched = true;
+    if read_manual(st, d) {
+        update_description(st, d, view);
+    }
 }
 
 /// Show entry `i` in the fields.
 fn select(st: &mut StyleState, d: &mut Dialog, view: &DocView, i: usize) {
     st.selected = i.min(st.entries.len() - 1);
+    st.numbering = None;
     let at = |id: Option<StyleId>| {
         id.and_then(|id| st.choices.iter().position(|&c| c == id))
             .map_or(0, |k| k + 1)
@@ -396,6 +600,7 @@ fn select(st: &mut StyleState, d: &mut Dialog, view: &DocView, i: usize) {
     match st.entries[st.selected] {
         None => {
             st.pap = view.current_pap().clone();
+            st.pap.list = view.doc.styles.get(st.pap.style).pap.list;
             st.chp = view.current_chp();
             st.character = view.doc.styles.normal_character();
             d.set_field("name", "");
@@ -412,7 +617,15 @@ fn select(st: &mut StyleState, d: &mut Dialog, view: &DocView, i: usize) {
             d.set_selected("next", if s.next == id { 0 } else { at(Some(s.next)) });
         }
     }
-    d.set_selected("character_style", st.character.saturating_sub(1) as usize);
+    st.touched = false;
+    st.style_mode = view
+        .doc
+        .styles
+        .character(st.character)
+        .is_some_and(|c| !c.is_normal());
+    refresh_picker(st, d, view);
+    reload_manual(st, d);
+    show_mode(st, d);
     update_description(st, d, view);
     d.focus("name");
 }
@@ -463,32 +676,62 @@ pub fn update_description(st: &StyleState, d: &mut Dialog, view: &DocView) {
     let mut doc = Document::new();
     doc.fonts = st.fonts.clone();
     doc.styles = view.doc.styles.clone();
-    let paragraph = describe_component(&doc, base, &st.pap, &st.chp, false, true);
-    let characters = describe_component(&doc, None, &st.pap, &st.chp, true, false);
+    let mut paragraph = describe_component(&doc, base, &st.pap, &st.chp, false, true);
+    use crate::list_dialog::{StyleList, Tab};
+    let list = match st.numbering {
+        Some(StyleList::Clear) => None,
+        Some(StyleList::Preset(tab, _, level)) => Some((tab == Tab::Bulleted, level)),
+        Some(StyleList::Existing(list)) => Some((doc.is_bulleted(list), list.level)),
+        None => st.pap.list.map(|list| (doc.is_bulleted(list), list.level)),
+    };
+    if let Some((bullets, level)) = list {
+        let kind = if bullets { "Bulleted" } else { "Numbered" };
+        paragraph = format!("{kind}, level {}. {paragraph}", level + 1);
+    }
     show_lines(d, &["desc0", "desc1", "desc2", "desc3"], &paragraph, false);
     let linked = view
         .doc
         .styles
         .character(st.character)
-        .filter(|style| !style.is_normal());
-    show_lines(
-        d,
-        &["char0", "char1", "char2"],
-        &characters,
-        linked.is_some(),
-    );
+        .filter(|style| st.style_mode && !style.is_normal());
     let status = match linked {
         Some(c) => {
             let summary = crate::character_style_dialog::summary(&view.doc, c.format);
             let sets = summary.strip_prefix("Sets: ").unwrap_or("nothing yet");
-            format!(
-                "Linked to {} ({sets}). Choose Normal to use the paragraph style's own formatting.",
-                c.name
-            )
+            format!("{} sets {sets}.", c.name)
         }
-        None => "Uses Normal with the paragraph style's own formatting.".to_string(),
+        None => String::new(),
     };
     d.set_label("character_status", &status);
+    show_sample(st, d, linked.map(|c| c.format));
+}
+
+/// The sample text in the character formatting the style gives: the manual
+/// formatting, or a character style over the paragraph's own.
+fn show_sample(
+    st: &StyleState,
+    d: &mut Dialog,
+    style: Option<quill_core::character_styles::CharacterFormat>,
+) {
+    let chp = style.map_or(st.chp, |format| format.resolved(st.chp));
+    let text = if chp.all_caps {
+        SAMPLE_TEXT.to_uppercase()
+    } else {
+        SAMPLE_TEXT.to_string()
+    };
+    d.set_label("sample", &text);
+    d.set_sample(
+        "sample",
+        crate::dialog::Sample {
+            font: st.fonts.get(chp.font as usize).cloned().unwrap_or_default(),
+            size: chp.size as f32 / 2.0,
+            bold: chp.bold,
+            italic: chp.italic,
+            underline: chp.underline,
+            strike: chp.strike,
+            color: chp.color.0,
+        },
+    );
 }
 
 /// A private document holds pending font names without changing the real one.
@@ -507,16 +750,80 @@ fn chosen(st: &StyleState, d: &Dialog, id: &str) -> Option<StyleId> {
 }
 
 pub fn changed(st: &mut StyleState, d: &mut Dialog, view: &DocView, id: &str) {
-    if id == "character_style" {
-        st.character = d.selected("character_style") as u16 + 1;
-        update_description(st, d, view);
+    let normal = view.doc.styles.normal_character();
+    match id {
+        "charmode" => {
+            st.style_mode = d.selected("charmode") == 1;
+            st.character = if st.style_mode {
+                let at = d.selected("character_style");
+                st.style_ids.get(at).copied().unwrap_or(normal)
+            } else {
+                normal
+            };
+            show_mode(st, d);
+            update_description(st, d, view);
+        }
+        "character_style" => {
+            if let Some(&style) = st.style_ids.get(d.selected("character_style")) {
+                st.character = style;
+                update_description(st, d, view);
+            }
+        }
+        _ if d.items[st.manual.clone()].iter().any(|i| i.id == id) => {
+            crate::format_dialogs::character_changed(d, id);
+            manual_edited(st, d, view);
+        }
+        _ => {}
     }
+}
+
+fn numbering_format(
+    st: &StyleState,
+    doc: &mut Document,
+    style: StyleId,
+    based: Option<StyleId>,
+) -> ParaProps {
+    use crate::list_dialog::StyleList;
+
+    let mut pap = st.pap.clone();
+    let Some(choice) = st.numbering else {
+        return pap;
+    };
+    let list = match choice {
+        StyleList::Clear => None,
+        StyleList::Existing(list) => Some(list),
+        StyleList::Preset(_, _, level) => choice
+            .definition()
+            .and_then(|def| doc.add_style_list(def, style, level)),
+    };
+    if list == pap.list {
+        return pap;
+    }
+    if let Some(level) = list.and_then(|list| doc.list_level(list)) {
+        pap.left = level.left;
+        pap.first = -level.hanging;
+    } else if let Some(old) = pap.list.and_then(|list| doc.list_level(list)) {
+        let base = doc.styles.get(based.unwrap_or(0));
+        if pap.left == old.left {
+            pap.left = base.pap.left;
+        }
+        if pap.first == -old.hanging {
+            pap.first = base.pap.first;
+        }
+    }
+    pap.list = list;
+    pap
 }
 
 /// Define: make a new style from the selection, or change the chosen
 /// style's name, formatting, Based On and Next Style. Returns the style, or None if
 /// there is nothing to define (New Style with no name).
 pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option<StyleId> {
+    // Controls changed by hand and not yet read, say a size still being
+    // typed. A value that is not one yet keeps what was last read.
+    if st.touched {
+        read_manual(st, d);
+    }
     let name = d.field_text("name").trim().to_string();
     let based = chosen(st, d, "basedon");
     let next = chosen(st, d, "next");
@@ -525,6 +832,15 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
     }
     if let Some(id) = st.entries[st.selected]
         && view.doc.styles.find(&name).is_some_and(|other| other != id)
+    {
+        return None;
+    }
+    if matches!(
+        st.numbering,
+        Some(crate::list_dialog::StyleList::Preset(..))
+    ) && (view.doc.styles.numbering.definitions.len()
+        >= quill_core::limits::MAX_LIST_DEFINITIONS
+        || view.doc.styles.numbering.lists.len() >= quill_core::limits::MAX_LISTS)
     {
         return None;
     }
@@ -544,6 +860,7 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
                     .doc
                     .add_style(&name, based.unwrap_or(0), next, pap.clone(), chp),
             };
+            let pap = numbering_format(st, &mut view.doc, id, based);
             view.doc.redefine_style_linked(id, pap, chp, st.character);
             view.doc.commit(view.sel);
             id
@@ -568,9 +885,9 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
             let formatting_changed =
                 s.pap != st.pap || s.own() != chp || s.character != st.character;
             view.doc.begin("Define Style", view.sel);
-            if formatting_changed {
-                view.doc
-                    .redefine_style_linked(id, st.pap.clone(), chp, st.character);
+            if formatting_changed || st.numbering.is_some() {
+                let pap = numbering_format(st, &mut view.doc, id, based);
+                view.doc.redefine_style_linked(id, pap, chp, st.character);
             }
             view.doc
                 .rename_style(id, &new_name, based, next.unwrap_or(id));
@@ -599,6 +916,23 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
 /// Apply (and OK): define what is pending, then give the selected
 /// paragraphs the style.
 pub fn apply(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> bool {
+    let before = view.doc.undo_depth();
+    let done = apply_style(st, d, view);
+    st.preview_steps += view.doc.undo_depth().saturating_sub(before);
+    done
+}
+
+/// Cancel: take back what Apply showed in the document.
+pub fn discard_preview(st: &mut StyleState, view: &mut DocView) {
+    for _ in 0..std::mem::take(&mut st.preview_steps) {
+        if let Some(sel) = view.doc.undo() {
+            view.sel = sel;
+        }
+    }
+    view.invalidate_layout();
+}
+
+fn apply_style(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> bool {
     let id = match st.entries[st.selected] {
         None => match define(st, d, view) {
             Some(id) => id,
@@ -783,8 +1117,6 @@ fn describe_component(
         );
     }
     flag(&mut parts, chp.strike, bc.strike, "Strikethru");
-    flag(&mut parts, chp.outline, bc.outline, "Outline");
-    flag(&mut parts, chp.shadow, bc.shadow, "Shadow");
     flag(&mut parts, chp.small_caps, bc.small_caps, "Small Caps");
     flag(&mut parts, chp.all_caps, bc.all_caps, "All Caps");
     flag(&mut parts, chp.hidden, bc.hidden, "Hidden");
@@ -1078,19 +1410,15 @@ mod tests {
         doc.apply_style(StoryId::FirstHeader, 0, 0, header);
         let view = DocView::new(doc, "Untitled1".into());
 
-        let mut dialog = document_styles(&view);
-        dialog.sort_unstable();
-        let mut palette: Vec<_> =
-            crate::styles_palette::entries(&view.doc, crate::styles_palette::Tab::Paragraph, false)
-                .into_iter()
-                .filter_map(|entry| match entry {
-                    crate::styles_palette::Entry::Paragraph(id) => Some(id),
-                    _ => None,
-                })
-                .collect();
-        palette.sort_unstable();
+        let (_, mut st) = list(&view);
+        st.tab = Tab::Paragraph;
+        let dialog = list_rows(&view, &st);
+        let palette: Vec<_> = palette::entries(&view.doc, Tab::Paragraph, false)
+            .into_iter()
+            .filter(|entry| matches!(entry, Entry::Paragraph(_)))
+            .collect();
 
-        assert!(dialog.contains(&header));
+        assert!(dialog.contains(&Entry::Paragraph(header)));
         assert_eq!(dialog, palette);
     }
 
@@ -1119,20 +1447,20 @@ mod tests {
         v.type_text("Hello");
         let (mut d, mut st) = list(&v);
         let loud = v.doc.styles.find("Loud").unwrap();
-        refresh_list(&mut st, &mut d, &v, Some(loud));
+        refresh_list(&mut st, &mut d, &v, Some(Entry::Paragraph(loud)));
         list_button(&mut st, &mut d, &mut v, "apply");
         assert_eq!(v.current_pap().style, loud);
         list_button(&mut st, &mut d, &mut v, "remove");
         assert_eq!(v.current_pap().style, 0);
         list_button(&mut st, &mut d, &mut v, "duplicate");
         let copy = v.doc.styles.find("Loud copy").expect("the copy");
-        assert_eq!(list_selected(&st, &d), Some(copy));
+        assert_eq!(list_selected(&st, &d), Some(Entry::Paragraph(copy)));
     }
 
     #[test]
     fn the_editor_opens_on_the_style_it_was_given() {
         let v = view();
-        let (d, st) = editor(&v, Some(0));
+        let (d, st) = editor(&v, &[], Some(0));
         assert!(
             !d.items
                 .iter()
@@ -1156,7 +1484,7 @@ mod tests {
     fn defines_and_applies_a_new_style_from_the_selection() {
         let mut v = view();
         v.format_chars("Bold", |c| c.bold = true);
-        let (mut d, mut st) = editor(&v, None);
+        let (mut d, mut st) = editor(&v, &[], None);
         assert_eq!(d.title, "New Paragraph Style");
         // A new style needs a name before OK can save it.
         assert!(!save(&mut st, &mut d, &mut v));
@@ -1176,17 +1504,57 @@ mod tests {
     fn the_list_shows_the_documents_styles_or_all_of_them() {
         let v = view();
         let (mut d, mut st) = list(&v);
-        assert_eq!(d.title, "Paragraph Styles");
-        let few = st.ids.len();
-        assert_eq!(list_selected(&st, &d), Some(0), "on Normal");
+        assert_eq!(d.title, "Stylesheets");
+        let few = st.rows.len();
+        assert_eq!(
+            list_selected(&st, &d),
+            Some(Entry::Paragraph(0)),
+            "on Normal"
+        );
         // Normal cannot be deleted, but can be edited.
         assert!(d.is_enabled("edit"));
         assert!(!d.is_enabled("delete"));
         d.set_on("allstyles", true);
         d.set_on("docstyles", false);
         list_changed(&mut st, &mut d, &v, "allstyles");
-        assert!(st.ids.len() > few + 20);
-        assert_eq!(list_selected(&st, &d), Some(0), "still on Normal");
+        assert!(st.rows.len() > few + 20);
+        assert_eq!(
+            list_selected(&st, &d),
+            Some(Entry::Paragraph(0)),
+            "still on Normal"
+        );
+    }
+
+    #[test]
+    fn the_list_shows_paragraph_and_character_styles_with_their_symbols() {
+        let mut v = view();
+        let (mut d, mut st) = list(&v);
+        assert!(st.rows.iter().any(|e| matches!(e, Entry::Paragraph(_))));
+        assert!(st.rows.iter().any(|e| matches!(e, Entry::Character(1..))));
+        let names: Vec<&str> = match d.items.iter().find(|i| i.id == "list").map(|i| &i.kind) {
+            Some(crate::dialog::Kind::List { rows, .. }) => {
+                rows.iter().map(String::as_str).collect()
+            }
+            _ => Vec::new(),
+        };
+        assert!(names.iter().any(|n| n.starts_with("\u{b6}  ")));
+        assert!(names.iter().any(|n| n.starts_with("A  ")));
+        // The kind selector narrows the list to one kind.
+        d.set_selected("kinds", 2);
+        list_changed(&mut st, &mut d, &v, "kinds");
+        assert!(st.rows.iter().all(|e| matches!(e, Entry::Character(_))));
+        d.set_selected("kinds", 1);
+        list_changed(&mut st, &mut d, &v, "kinds");
+        assert!(st.rows.iter().all(|e| matches!(e, Entry::Paragraph(_))));
+        // A character style can be applied from the list.
+        d.set_selected("kinds", 2);
+        list_changed(&mut st, &mut d, &v, "kinds");
+        let first = st.rows[0];
+        let Entry::Character(id) = first else {
+            panic!()
+        };
+        list_button(&mut st, &mut d, &mut v, "apply");
+        assert_eq!(v.current_chp().character_style, id);
     }
 
     #[test]

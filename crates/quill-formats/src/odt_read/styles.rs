@@ -114,8 +114,6 @@ pub(super) fn stated(e: &Element) -> u16 {
         (3, &["font-style"][..]),
         (4, &["text-underline-style"][..]),
         (5, &["text-line-through-style"][..]),
-        (6, &["text-outline"][..]),
-        (7, &["text-shadow"][..]),
         (8, &["font-variant"][..]),
         (9, &["text-transform"][..]),
         (10, &["display"][..]),
@@ -183,6 +181,8 @@ pub(super) struct ParaStyle {
     pub(super) master: Option<String>,
     pub(super) list_style: Option<String>,
     pub(super) break_after: bool,
+    /// The style starts its paragraph in a new column.
+    pub(super) break_column: bool,
 }
 
 /// Undo the `_20_` escapes in a style's internal name.
@@ -439,8 +439,6 @@ impl<'a> Reader<'a> {
             (2, c.bold),
             (3, c.italic),
             (5, c.strike),
-            (6, c.outline),
-            (7, c.shadow),
             (8, c.small_caps),
             (9, c.all_caps),
             (10, c.hidden),
@@ -467,10 +465,14 @@ impl<'a> Reader<'a> {
             master: None,
             list_style: None,
             break_after: false,
+            break_column: false,
         };
         for s in &chain {
             if let Some(p) = s.child("paragraph-properties") {
                 self.apply_para(p, &mut pap);
+                if let Some(v) = p.attr("break-before") {
+                    out.break_column = v == "column";
+                }
                 if let Some(v) = p.attr("break-after") {
                     out.break_after = v == "page";
                 }

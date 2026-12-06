@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod app_name;
+pub use app_name::APP_NAME;
+
 pub mod bibstyle;
 mod bibstyle_chicago;
 mod bibstyle_ieee;
@@ -33,8 +36,8 @@ pub mod tools;
 pub mod tracking;
 
 pub use document::{
-    Change, Document, DocumentProps, Fragment, LineNumbering, PageNumberFormat, SectionProps,
-    SectionStart, StoryId, SummaryInfo, default_font,
+    Change, Document, DocumentProps, Fragment, LineNumbering, PageNumberFormat, SectionMargins,
+    SectionProps, SectionStart, StoryId, SummaryInfo, default_font,
 };
 pub use link::Link;
 pub use para::{Mark, Paragraph, Run};

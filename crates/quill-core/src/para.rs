@@ -11,6 +11,9 @@ pub mod chars {
     pub const LINE_BREAK: char = '\u{000B}';
     /// Shift+Enter: a manual page break. Character 12, as in the original.
     pub const PAGE_BREAK: char = '\u{000C}';
+    /// Ctrl+Shift+Enter: a manual column break. Character 14, as Word stores
+    /// it. The text after it starts at the top of the next column.
+    pub const COLUMN_BREAK: char = '\u{000E}';
     pub const NONBREAKING_SPACE: char = '\u{00A0}';
     pub const OPTIONAL_HYPHEN: char = '\u{00AD}';
     pub const NONBREAKING_HYPHEN: char = '\u{2011}';
@@ -33,6 +36,9 @@ pub mod chars {
     /// the document's citation style give. The run's `CharProps::object`
     /// is the citation's id in `Document::citations`.
     pub const CITATION: char = '\u{E005}';
+    /// The number of pages in the document (a header or footer field, like
+    /// `FIELD_PAGE`).
+    pub const FIELD_PAGES: char = '\u{E006}';
 }
 
 /// What ends a paragraph.
@@ -67,6 +73,8 @@ pub struct Paragraph {
     pub runs: Vec<Run>,
     pub pap: ParaProps,
     pub mark: Mark,
+    /// An entry in the generated bibliography, independent of its style.
+    pub bibliography_entry: bool,
     /// Format of the paragraph mark itself. Typing into an empty paragraph
     /// uses it, and the original's character count includes the mark.
     pub mark_chp: CharProps,
@@ -84,6 +92,7 @@ impl Paragraph {
             runs: Vec::new(),
             pap,
             mark: Mark::Paragraph,
+            bibliography_entry: false,
             row: None,
             section: None,
             mark_chp,
@@ -240,7 +249,10 @@ impl Paragraph {
     /// mark format, as Return does in the original. The mark kind moves to the
     /// second half (the first half ends in an ordinary ¶).
     pub fn split_off(&mut self, offset: usize) -> Paragraph {
-        let tail = self.slice(offset, self.len());
+        let mut tail = self.slice(offset, self.len());
+        if offset == 0 {
+            tail.bibliography_entry = std::mem::take(&mut self.bibliography_entry);
+        }
         self.remove(offset, self.len());
         self.mark = Mark::Paragraph;
         self.row = None;

@@ -1,6 +1,7 @@
 //! Main-thread routing for macOS's titled print and page setup panels.
 
 use super::{App, alert};
+use crate::build_info::app_text;
 use winit::window::WindowId;
 
 impl App {
@@ -19,7 +20,7 @@ impl App {
         );
         match result {
             Ok(()) => self.native_print_window = Some(self.windows[i].0),
-            Err(e) => alert("Quill could not open Page Setup.", &e),
+            Err(e) => alert(app_text!("", " could not open Page Setup."), &e),
         }
     }
 
@@ -32,7 +33,7 @@ impl App {
             Ok(Some(size)) => size,
             Ok(None) => return,
             Err(e) => {
-                alert("Quill could not apply Page Setup.", &e);
+                alert(app_text!("", " could not apply Page Setup."), &e);
                 return;
             }
         };

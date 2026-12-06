@@ -4,6 +4,7 @@
 
 use super::clipboard::Clipboard;
 use super::{DocView, MAIN};
+use crate::build_info::APP_NAME;
 use quill_core::document::Fragment;
 use quill_core::find::{Pattern, Replacement};
 use quill_core::para::Mark;
@@ -186,8 +187,9 @@ impl DocView {
                 self.sel = saved;
                 self.clamp_selection();
             }
-            let message =
-                format!("Quill didn't change anything: the document would be too large ({why}).");
+            let message = format!(
+                "{APP_NAME} didn't change anything: the document would be too large ({why})."
+            );
             self.status = Some(message.clone());
             return Err(message);
         }
@@ -245,7 +247,8 @@ impl DocView {
             self.doc.abandon();
             self.sel = saved;
             self.clamp_selection();
-            let message = format!("Quill didn't replace: the document would be too large ({why}).");
+            let message =
+                format!("{APP_NAME} didn't replace: the document would be too large ({why}).");
             self.status = Some(message.clone());
             return Err(message);
         }

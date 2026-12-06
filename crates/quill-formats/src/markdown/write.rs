@@ -710,7 +710,9 @@ impl Writer<'_> {
                         }
                     }
                     chars::PAGE_BREAK
+                    | chars::COLUMN_BREAK
                     | chars::FIELD_PAGE
+                    | chars::FIELD_PAGES
                     | chars::FIELD_DATE
                     | chars::FIELD_TIME
                     | chars::FOOTNOTE

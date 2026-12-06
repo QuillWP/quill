@@ -213,6 +213,8 @@ impl App {
                 }
             }
             (Action::About, _) => about(),
+            #[cfg(any(target_os = "macos", windows))]
+            (Action::CheckForUpdates, _) => self.check_for_updates(),
             (Action::Licenses, _) => licenses(),
             #[cfg(target_os = "macos")]
             (Action::ReadAloud, Some(id)) => {
@@ -258,6 +260,7 @@ impl App {
                 self.new_window(el, crate::settings::get().new_document(), None);
             }
             (Action::Cmd(Cmd::Open), None) => self.open_dialog(el, None),
+            (Action::Cmd(Cmd::Close), None) if self.startup.is_some() => self.close_startup(el),
             (Action::Cmd(Cmd::Quit), None) => {
                 crate::settings::update(|s| {
                     s.last_session.clear();

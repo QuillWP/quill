@@ -46,6 +46,7 @@ commands! {
     Find,
     Replace,
     FindAgain,
+    FindPrevious,
     GoTo,
     Grep,
     RegexSearch,
@@ -86,6 +87,10 @@ commands! {
     // Insert
     InsertDate,
     InsertTime,
+    /// The page number and page count fields: in a header or footer they
+    /// go at the insertion point; from the text they open the footer.
+    InsertPageNumber,
+    InsertPageCount,
     Bullet,
     /// Insert > Numbered List.
     NumberedList,
@@ -127,7 +132,6 @@ commands! {
     RepaginateNow,
     // Dialogs
     CharacterDialog,
-    FontSizeDialog,
     ParagraphDialog,
     SectionDialog,
     DocumentDialog,
@@ -166,8 +170,6 @@ commands! {
     DoubleUnderline,
     DottedUnderline,
     Strikethru,
-    Outline,
-    Shadow,
     SmallCaps,
     AllCaps,
     Hidden,
@@ -215,6 +217,7 @@ commands! {
     NewParagraph,
     LineBreak,
     PageBreak,
+    ColumnBreak,
     SectionBreak,
     SectionBreakNextPage,
     SectionBreakContinuous,
@@ -315,8 +318,6 @@ impl Cmd {
                 | DoubleUnderline
                 | DottedUnderline
                 | Strikethru
-                | Outline
-                | Shadow
                 | SmallCaps
                 | AllCaps
                 | Hidden
@@ -325,7 +326,6 @@ impl Cmd {
                 | PlainText
                 | FontSizeUp
                 | FontSizeDown
-                | FontSizeDialog
                 | LargerFontSize
                 | SmallerFontSize
                 | AlignLeft
@@ -362,11 +362,10 @@ impl Cmd {
             Print => "Print…",
             SavePdf => "Save as PDF…",
             CharacterDialog => "Character…",
-            FontSizeDialog => "Other Font Size…",
             ParagraphDialog => "Paragraph…",
             SectionDialog => "Section…",
             DocumentDialog => "Document Setup…",
-            BorderDialog => "Border…",
+            BorderDialog => "Borders and Shading…",
             BorderCells => "Borders and Shading…",
             InsertTable => "Table…",
             TableCells => "Table Cells…",
@@ -405,6 +404,7 @@ impl Cmd {
             Find => "Find…",
             Replace => "Replace…",
             FindAgain => "Find Again",
+            FindPrevious => "Find Previous",
             GoTo => "Go To…",
             Grep => "Grep…",
             RegexSearch => "Regex Search…",
@@ -415,6 +415,8 @@ impl Cmd {
             ShowClipboard => "Show Clipboard",
             InsertDate => "Date",
             InsertTime => "Time",
+            InsertPageNumber => "Page Number",
+            InsertPageCount => "Page Count",
             Bullet => "Bullet",
             NumberedList => "Numbered List",
             ListToNumbered => "Change to Numbered List",
@@ -486,8 +488,6 @@ impl Cmd {
             DoubleUnderline => "Double Underline",
             DottedUnderline => "Dotted Underline",
             Strikethru => "Strikethru",
-            Outline => "Outline (Format)",
-            Shadow => "Shadow",
             SmallCaps => "Small Caps",
             AllCaps => "All Caps",
             Hidden => "Hidden Text",
@@ -532,6 +532,7 @@ impl Cmd {
             NewParagraph => "New Paragraph",
             LineBreak => "Line Break",
             PageBreak => "Page Break",
+            ColumnBreak => "Column Break",
             SectionBreak => "Section Break",
             SectionBreakNextPage => "Section Break (Next Page)",
             SectionBreakContinuous => "Section Break (Continuous)",
@@ -639,6 +640,19 @@ pub enum K {
     Named(NamedKey),
 }
 
+#[cfg(target_os = "macos")]
+fn mac_control_shortcut(key: K, mods: Mods) -> Option<Cmd> {
+    use Cmd::*;
+    match (key, mods.cmd, mods.shift, mods.opt) {
+        (K::Ch('d'), true, false, false) => Some(LookUp),
+        (K::Ch('-'), true, false, false) => Some(NonbreakingHyphen),
+        (K::Ch('/'), true, false, false) => Some(Strikethru),
+        (K::Ch('p'), true, false, false) => Some(NormalParagraph),
+        (K::Ch('t'), true, false, false) => Some(StyleDialog),
+        _ => None,
+    }
+}
+
 /// Find the command bound to a key press. Shift is part of the binding for
 /// non-movement commands; for movement it means "extend".
 pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd> {
@@ -655,6 +669,12 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         _ => return None,
     };
     let (cmd, shift, opt) = (mods.cmd, mods.shift, mods.opt);
+    #[cfg(target_os = "macos")]
+    if mods.ctrl {
+        return mac_control_shortcut(k, mods);
+    }
+    const MAC: bool = cfg!(target_os = "macos");
+    const WINDOWS: bool = cfg!(target_os = "windows");
     let found = match (k, cmd, shift, opt) {
         // Movement: Shift is ignored here and extends instead.
         (K::Named(N::ArrowLeft), false, _, false) => Left,
@@ -664,15 +684,18 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         // Decided 2026-10-27 (Lucas): ⌘←/→ move by word, as in the original, and
         // ⌘⇧←/→ go to the start or end of the line (selecting, as Shift always
         // extends). This differs from other Mac apps on purpose; do not change it.
-        (K::Named(N::ArrowLeft), true, true, false) => LineStart,
-        (K::Named(N::ArrowRight), true, true, false) => LineEnd,
+        (K::Named(N::ArrowLeft), true, true, false) if !WINDOWS => LineStart,
+        (K::Named(N::ArrowRight), true, true, false) if !WINDOWS => LineEnd,
         // The original moves by word with ⌘; Option and (off the Mac) Control do
         // the same, as modern systems expect.
-        (K::Named(N::ArrowLeft), true, false, false) | (K::Named(N::ArrowLeft), false, _, true) => {
+        (K::Named(N::ArrowLeft), true, _, false) | (K::Named(N::ArrowLeft), false, _, true) => {
             WordLeft
         }
-        (K::Named(N::ArrowRight), true, false, false)
-        | (K::Named(N::ArrowRight), false, _, true) => WordRight,
+        (K::Named(N::ArrowRight), true, _, false) | (K::Named(N::ArrowRight), false, _, true) => {
+            WordRight
+        }
+        // Preserve the same deliberate Command-arrow behavior vertically:
+        // Command-Up/Down move by paragraph, and Shift extends the selection.
         (K::Named(N::ArrowUp), true, _, _) | (K::Named(N::ArrowUp), false, _, true) => ParaUp,
         (K::Named(N::ArrowDown), true, _, _) | (K::Named(N::ArrowDown), false, _, true) => ParaDown,
         (K::Named(N::Home), false, _, _) => LineStart,
@@ -682,20 +705,24 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Named(N::PageUp), _, _, _) => PageUp,
         (K::Named(N::PageDown), _, _, _) => PageDown,
 
+        (K::Named(N::Backspace), true, false, false) if WINDOWS => DeletePrevWord,
+        (K::Named(N::Delete), true, false, false) if WINDOWS => DeleteNextWord,
         (K::Named(N::Backspace), true, false, true)
         | (K::Named(N::Backspace), false, false, true) => DeletePrevWord,
         (K::Named(N::Backspace), _, _, _) => Backspace,
         (K::Named(N::Delete), false, _, true) => DeleteNextWord,
         (K::Named(N::Delete), _, _, _) => DeleteForward,
         (K::Named(N::Enter), false, true, false) => LineBreak,
+        (K::Named(N::Enter), true, true, false) => ColumnBreak,
         (K::Named(N::Enter), _, _, _) => NewParagraph,
-        (K::Named(N::Tab), false, false, true) => TabChar,
+        (K::Named(N::Tab), true, false, false) if WINDOWS => TabChar,
+        (K::Named(N::Tab), false, false, true) if !WINDOWS => TabChar,
         (K::Named(N::Tab), false, false, false) => Tab,
         (K::Named(N::Tab), false, true, false) => PrevCell,
-        (K::Named(N::Space), true, false, false) | (K::Named(N::Space), false, false, true) => {
-            NonbreakingSpace
-        }
+        (K::Named(N::Space), false, false, true) if !WINDOWS => NonbreakingSpace,
+        (K::Named(N::Space), true, false, false) if !MAC && !WINDOWS => NonbreakingSpace,
         (K::Named(N::Space), true, true, false) => RevertToStyle,
+        (K::Named(N::F3), false, false, false) if WINDOWS => FindAgain,
         (K::Named(N::F3), false, true, false) => CycleCase,
 
         (K::Ch('n'), true, false, false) => New,
@@ -707,30 +734,30 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('s'), true, true, false) => SaveAs,
         (K::Ch('q'), true, false, false) => Quit,
         (K::Ch('z'), true, false, false) => Undo,
-        (K::Ch('y'), true, false, false) => Repeat,
+        (K::Ch('y'), true, false, false) if !MAC => Repeat,
         (K::Ch('x'), true, false, false) => Cut,
         (K::Ch('c'), true, false, false) => Copy,
         (K::Ch('v'), true, false, false) => Paste,
-        (K::Ch('v'), true, true, false) => PasteText,
+        (K::Ch('v'), true, true, opt) if opt == MAC => PasteText,
         (K::Ch('a'), true, false, false) => SelectAll,
         (K::Ch('f'), true, false, false) => Find,
-        (K::Ch('f'), true, false, true) => FontSizeDialog,
-        (K::Ch('h'), true, false, false) | (K::Ch('f'), true, true, false) => Replace,
-        (K::Ch('g'), true, false, false) => GoTo,
-        (K::Ch('e'), true, false, false) => InsertFootnote,
+        (K::Ch('h'), true, false, false) if !MAC => Replace,
+        (K::Ch('f'), true, true, false) if !WINDOWS => Replace,
+        (K::Ch('g'), true, false, false) if MAC => FindAgain,
+        (K::Ch('g'), true, true, false) if MAC => FindPrevious,
+        (K::Ch('g'), true, false, opt) if opt == MAC => GoTo,
+        (K::Ch('e'), true, false, opt) if !WINDOWS && opt == MAC => InsertFootnote,
         (K::Ch('e'), true, true, false) => TrackChanges,
-        (K::Ch('l'), true, false, false) => Spelling,
-        #[cfg(target_os = "macos")]
-        (K::Ch('g'), true, true, false) => Grammar,
+        (K::Ch('l'), true, false, opt) if opt == (MAC || WINDOWS) => Spelling,
         (K::Ch('s'), true, true, true) => ViewFootnotes,
-        (K::Ch('a'), true, false, true) => FindAgain,
+        (K::Ch('a'), true, false, true) if !MAC && !WINDOWS => FindAgain,
         (K::Ch('z'), true, false, true) => GoBack,
         (K::Ch('k'), true, false, true) => Hyperlink,
         (K::Ch('c'), true, false, true) => InsertCitation,
         (K::Ch('s'), true, false, true) => SplitWindow,
         (K::Ch('='), true, false, false) => ZoomIn,
         (K::Ch('0'), true, false, false) => Zoom100,
-        (K::Ch('j'), true, false, false) => ShowMarks,
+        (K::Ch('j'), true, false, opt) if opt == (MAC || WINDOWS) => ShowMarks,
         (K::Ch('n'), true, false, true) => NormalView,
         (K::Ch('i'), true, false, true) => PrintPreview,
         (K::Ch('p'), true, false, false) => Print,
@@ -738,8 +765,8 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('o'), true, false, true) => OutlineView,
         (K::Ch('t'), true, false, true) => OutlinePrefix,
         (K::Ch('d'), true, false, false) => CharacterDialog,
-        (K::Ch('m'), true, false, false) => ParagraphDialog,
-        (K::Ch('t'), true, false, false) => StyleDialog,
+        (K::Ch('m'), true, false, opt) if opt == (MAC || WINDOWS) => ParagraphDialog,
+        (K::Ch('t'), true, false, false) if !MAC => StyleDialog,
         (K::Ch(','), true, false, false) => Preferences,
         (K::Ch('b'), true, _, false) => Bold,
         (K::Ch('i'), true, _, false) => Italic,
@@ -747,15 +774,13 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch(']'), true, false, false) => FontSizeUp,
         (K::Ch('['), true, false, false) => FontSizeDown,
         (K::Ch('-'), true, false, false) => ZoomOut,
-        (K::Ch('`'), true, false, false) => NonbreakingHyphen,
+        (K::Ch('`'), true, false, false) if !MAC => NonbreakingHyphen,
 
         (K::Ch('z'), true, true, false) => Redo,
         (K::Ch(']'), true, true, false) => WordUnderline,
         (K::Ch('['), true, true, false) => DoubleUnderline,
         (K::Ch('\\'), true, true, false) => DottedUnderline,
-        (K::Ch('/'), true, true, false) => Strikethru,
-        (K::Ch('d'), true, true, false) => Outline,
-        (K::Ch('w'), true, true, false) => Shadow,
+        (K::Ch('/'), true, true, false) if !MAC => Strikethru,
         (K::Ch('h'), true, true, false) => SmallCaps,
         (K::Ch('k'), true, true, false) => AllCaps,
         (K::Ch('x'), true, true, false) => Hidden,
@@ -763,13 +788,17 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('-'), true, true, false) => Subscript,
         (K::Ch('.'), true, true, false) | (K::Ch('>'), true, true, false) => LargerFontSize,
         (K::Ch(','), true, true, false) | (K::Ch('<'), true, true, false) => SmallerFontSize,
-        (K::Ch('l'), true, true, false) => AlignLeft,
-        (K::Ch('c'), true, true, false) => AlignCenter,
-        (K::Ch('r'), true, true, false) => AlignRight,
-        (K::Ch('j'), true, true, false) => Justify,
+        (K::Ch('l'), true, false, false) if WINDOWS => AlignLeft,
+        (K::Ch('e'), true, false, false) if WINDOWS => AlignCenter,
+        (K::Ch('r'), true, false, false) if WINDOWS => AlignRight,
+        (K::Ch('j'), true, false, false) if WINDOWS => Justify,
+        (K::Ch('l'), true, true, false) if !WINDOWS => AlignLeft,
+        (K::Ch('c'), true, true, false) if !WINDOWS => AlignCenter,
+        (K::Ch('r'), true, true, false) if !WINDOWS => AlignRight,
+        (K::Ch('j'), true, true, false) if !WINDOWS => Justify,
         (K::Ch('y'), true, true, false) => DoubleSpace,
         (K::Ch('o'), true, true, false) => SpaceBefore12,
-        (K::Ch('p'), true, true, false) => NormalParagraph,
+        (K::Ch('p'), true, true, false) if !MAC => NormalParagraph,
         (K::Ch('t'), true, true, false) => HangingIndent,
         (K::Ch('n'), true, true, false) => Nest,
         (K::Ch('m'), true, true, false) => Unnest,
@@ -866,28 +895,44 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         Quit => "⌘Q",
         Undo => "⌘Z",
         Redo => "⌘⇧Z",
-        Repeat => "⌘Y",
+        Repeat if !cfg!(target_os = "macos") => "⌘Y",
         Cut => "⌘X",
         Copy => "⌘C",
         Paste => "⌘V",
+        PasteText if cfg!(target_os = "macos") => "⌥⇧⌘V",
         PasteText => "⌘⇧V",
         SelectAll => "⌘A",
         Find => "⌘F",
+        Replace if cfg!(target_os = "windows") => "⌘H",
         Replace => "⌘⇧F",
+        FindAgain if cfg!(target_os = "macos") => "⌘G",
+        FindAgain if cfg!(target_os = "windows") => "F3",
+        FindAgain => "⌘⌥A",
+        FindPrevious if cfg!(target_os = "macos") => "⇧⌘G",
+        GoTo if cfg!(target_os = "macos") => "⌥⌘G",
         GoTo => "⌘G",
+        InsertFootnote if cfg!(target_os = "macos") => "⌥⌘E",
+        InsertFootnote if !cfg!(target_os = "windows") => "⌘E",
+        Spelling if cfg!(any(target_os = "macos", target_os = "windows")) => "⌥⌘L",
+        Spelling => "⌘L",
+        Thesaurus if cfg!(target_os = "macos") => "⌃⌘D",
         Hyperlink => "⌘⌥K",
         ZoomIn => "⌘=",
         ZoomOut => "⌘-",
         Zoom100 => "⌘0",
+        ShowMarks if cfg!(any(target_os = "macos", target_os = "windows")) => "⌥⌘J",
         ShowMarks => "⌘J",
         TrackChanges => "⌘⇧E",
         NormalView => "⌘⌥N",
+        SplitWindow => "⌘⌥S",
         PrintPreview => "⌘⌥I",
         Print => "⌘P",
         PageLayoutView => "⌘⌥P",
         OutlineView => "⌘⌥O",
         CharacterDialog => "⌘D",
+        ParagraphDialog if cfg!(any(target_os = "macos", target_os = "windows")) => "⌥⌘M",
         ParagraphDialog => "⌘M",
+        StyleDialog if cfg!(target_os = "macos") => "⌃⌘T",
         StyleDialog => "⌘T",
         Bold => "⌘B",
         Italic => "⌘I",
@@ -895,10 +940,16 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         AllCaps => "⌘⇧K",
         SmallCaps => "⌘⇧H",
         RevertToStyle => "⌘⇧␣",
+        NonbreakingSpace if cfg!(target_os = "macos") => "⌥␣",
+        NonbreakingHyphen if cfg!(target_os = "macos") => "⌃⌘-",
+        NonbreakingHyphen => "⌘`",
+        AlignLeft if cfg!(target_os = "windows") => "⌘L",
+        AlignCenter if cfg!(target_os = "windows") => "⌘E",
+        AlignRight if cfg!(target_os = "windows") => "⌘R",
+        Justify if cfg!(target_os = "windows") => "⌘J",
         CycleCase => "⇧F3",
         LargerFontSize => "⌘⇧>",
         SmallerFontSize => "⌘⇧<",
-        FontSizeDialog => "⌘⌥F",
         FontSizeUp => "⌘]",
         FontSizeDown => "⌘[",
         _ => "",
@@ -950,11 +1001,15 @@ mod tests {
     #[test]
     fn default_shortcuts() {
         assert_eq!(lookup(&ch("f"), None, cmd()), Some(Cmd::Find));
+        let (replace_key, replace_mods) = if cfg!(target_os = "windows") {
+            ("h", cmd())
+        } else {
+            ("f", cmd_shift())
+        };
         assert_eq!(
-            lookup(&ch("ƒ"), Some('f'), Mods { opt: true, ..cmd() }),
-            Some(Cmd::FontSizeDialog)
+            lookup(&ch(replace_key), None, replace_mods),
+            Some(Cmd::Replace)
         );
-        assert_eq!(lookup(&ch("F"), Some('f'), cmd_shift()), Some(Cmd::Replace));
         assert_eq!(lookup(&ch("b"), None, cmd()), Some(Cmd::Bold));
         // Command-Shift-Z is Redo, as on every other Mac app, and no longer
         // strips formatting from the selection.
@@ -962,13 +1017,99 @@ mod tests {
         assert_eq!(lookup(&ch("z"), None, cmd()), Some(Cmd::Undo));
         assert_eq!(lookup(&ch("s"), None, cmd()), Some(Cmd::Save));
         assert_eq!(lookup(&ch("S"), Some('s'), cmd_shift()), Some(Cmd::SaveAs));
-        assert_eq!(lookup(&ch("J"), Some('j'), cmd_shift()), Some(Cmd::Justify));
-        assert_eq!(lookup(&ch("j"), None, cmd()), Some(Cmd::ShowMarks));
+        let justify = if cfg!(target_os = "windows") {
+            cmd()
+        } else {
+            cmd_shift()
+        };
+        assert_eq!(lookup(&ch("j"), None, justify), Some(Cmd::Justify));
+        let show_marks = Mods {
+            opt: cfg!(any(target_os = "macos", target_os = "windows")),
+            ..cmd()
+        };
+        assert_eq!(lookup(&ch("j"), None, show_marks), Some(Cmd::ShowMarks));
         assert_eq!(lookup(&ch("]"), None, cmd()), Some(Cmd::FontSizeUp));
         assert_eq!(
             lookup(&ch(">"), Some('.'), cmd_shift()),
             Some(Cmd::LargerFontSize)
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_shortcuts_use_exact_modifiers() {
+        let option = Mods { opt: true, ..cmd() };
+        let control = Mods {
+            ctrl: true,
+            ..cmd()
+        };
+        for (key, mods, expected) in [
+            ("g", cmd(), Some(Cmd::FindAgain)),
+            ("g", cmd_shift(), Some(Cmd::FindPrevious)),
+            ("g", option, Some(Cmd::GoTo)),
+            ("d", cmd(), Some(Cmd::CharacterDialog)),
+            ("d", control, Some(Cmd::LookUp)),
+            ("-", control, Some(Cmd::NonbreakingHyphen)),
+            ("/", control, Some(Cmd::Strikethru)),
+            ("p", control, Some(Cmd::NormalParagraph)),
+            ("t", control, Some(Cmd::StyleDialog)),
+            ("m", option, Some(Cmd::ParagraphDialog)),
+            ("m", cmd(), None),
+            ("g", control, None),
+            (
+                "v",
+                Mods {
+                    opt: true,
+                    ..cmd_shift()
+                },
+                Some(Cmd::PasteText),
+            ),
+            ("v", cmd_shift(), None),
+            ("h", cmd(), None),
+            ("e", cmd(), None),
+            ("`", cmd(), None),
+            ("/", cmd_shift(), None),
+        ] {
+            assert_eq!(lookup(&ch(key), None, mods), expected, "{key} {mods:?}");
+        }
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(lookup(&space, None, cmd()), None);
+        assert_eq!(
+            lookup(
+                &space,
+                None,
+                Mods {
+                    opt: true,
+                    ..Mods::default()
+                }
+            ),
+            Some(Cmd::NonbreakingSpace)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcuts_preserve_the_commands_with_colliding_proposals() {
+        let option = Mods { opt: true, ..cmd() };
+        for (key, mods, expected) in [
+            (Key::Named(NamedKey::F3), Mods::default(), Cmd::FindAgain),
+            (
+                Key::Named(NamedKey::F3),
+                Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+                Cmd::CycleCase,
+            ),
+            (Key::Named(NamedKey::Space), cmd_shift(), Cmd::RevertToStyle),
+            (Key::Named(NamedKey::Tab), cmd(), Cmd::TabChar),
+            (Key::Named(NamedKey::Backspace), cmd(), Cmd::DeletePrevWord),
+            (Key::Named(NamedKey::Delete), cmd(), Cmd::DeleteNextWord),
+            (ch("t"), option, Cmd::OutlinePrefix),
+            (ch("r"), cmd(), Cmd::AlignRight),
+        ] {
+            assert_eq!(lookup(&key, None, mods), Some(expected), "{key:?} {mods:?}");
+        }
     }
 
     #[test]
@@ -1017,7 +1158,12 @@ mod tests {
         let right = Key::Named(NamedKey::ArrowRight);
         assert_eq!(lookup(&left, None, cmd), Some(Cmd::WordLeft));
         assert_eq!(lookup(&right, None, cmd), Some(Cmd::WordRight));
-        assert_eq!(lookup(&left, None, cmd_shift), Some(Cmd::LineStart));
-        assert_eq!(lookup(&right, None, cmd_shift), Some(Cmd::LineEnd));
+        let (left_selection, right_selection) = if cfg!(target_os = "windows") {
+            (Cmd::WordLeft, Cmd::WordRight)
+        } else {
+            (Cmd::LineStart, Cmd::LineEnd)
+        };
+        assert_eq!(lookup(&left, None, cmd_shift), Some(left_selection));
+        assert_eq!(lookup(&right, None, cmd_shift), Some(right_selection));
     }
 }

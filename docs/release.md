@@ -62,6 +62,10 @@ currently built and published by hand from the maintainer's Mac.
       Without those variables it produces a completely ad-hoc-signed local
       build, suitable for testing but not for distribution through Gatekeeper.
 
+## Notes for the next release
+
+None yet.
+
 ## Each package
 
 - [ ] macOS (.dmg): double-clicking a .docx in the Finder opens it in
@@ -73,8 +77,7 @@ currently built and published by hand from the maintainer's Mac.
       not; its settings are in `~/Library/Preferences`): `codesign -d --entitlements -
       Quill.app` shows `com.apple.security.app-sandbox`, and its settings
       appear under `~/Library/Containers/com.quillwp.Quill`. Saving makes a
-      `.qwp-backup` beside the document when backups are on, and a Markdown
-      file with pictures asks once for its folder. Confirm `codesign --verify --deep --strict Quill.app`,
+      `.qwp-backup` beside the document when backups are on. Confirm `codesign --verify --deep --strict Quill.app`,
       `spctl --assess --type execute Quill.app`, and `xcrun stapler validate`
       all succeed for the public package.
 - [ ] Windows (.zip): unzip anywhere, run quill.exe, Spelling works, Open
@@ -118,3 +121,5 @@ were set) and which are debug.
 
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
+
+None yet.
