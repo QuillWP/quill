@@ -43,7 +43,6 @@ impl App {
         match effect {
             Effect::None => {}
             Effect::About => about(),
-            #[cfg(any(target_os = "macos", windows))]
             Effect::CheckForUpdates => self.check_for_updates(),
             Effect::Licenses => licenses(),
             Effect::ReplaceFonts => self.replace_missing_fonts(id),

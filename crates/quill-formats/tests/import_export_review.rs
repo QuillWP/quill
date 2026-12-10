@@ -156,7 +156,7 @@ fn html_export_writes_each_cells_borders_and_shading() {
     assert_eq!(cells.len(), 2);
     let first = cells[0].split('"').next().unwrap();
     let second = cells[1].split('"').next().unwrap();
-    assert!(first.contains("border:1.5pt solid"), "{first}");
+    assert!(first.contains("border:2pt solid"), "{first}");
     assert!(first.contains("background-color:#808080"), "{first}");
     // The page style gives every td a gray border; a borderless cell must say so.
     assert!(second.contains("border:none"), "{second}");

@@ -165,3 +165,24 @@ path = "fuzz_targets/print_merge.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "citation_paste"
+path = "fuzz_targets/citation_paste.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "list_limits"
+path = "fuzz_targets/list_limits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "table_spacing"
+path = "fuzz_targets/table_spacing.rs"
+test = false
+doc = false
+bench = false

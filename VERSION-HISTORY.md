@@ -6,6 +6,126 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.35.0 - 2026-12-09
+
+This beta rebuilds tables and borders: a Table Properties dialog, tables
+that float with text around them, border lines with their own thickness and
+a dashed shape, and many fixes to merged and nested cells. It also hardens
+the readers against damaged files, keeps copied citations working in another
+document, and makes .docx wrap and break pages more like Word. Intel builds
+are made but have not been run on an Intel Mac.
+
+### Tables
+
+- Format > Table Properties, also on a table's right-click menu, has Table,
+  Row, Column, Cell and Alt Text tabs: table, column and cell widths in a
+  length or a percentage, alignment and indent, row height, header rows,
+  rows that may not break across pages, default and per-cell margins, and a
+  title and description. Format > Table Cells is gone; Table Properties does
+  its work, and Insert Table's Format... button opens it (Cancel there
+  inserts no table).
+- Tables can float with text flowing around them (Table Properties > Text
+  Wrapping and Positioning), placed in Page Layout and printing and moved by
+  the table's handle. Kept in QWP, DOCX and RTF; ODT and HTML keep it for
+  Quill only. A floating table does not break across pages. A copied
+  floating table pastes into Word still floating.
+- A column can be as narrow as its cell margins and 1 pt of text, in place
+  of a fixed 0.17 in. On the Mac, the length fields in Table Properties and
+  its Options and Positioning dialogs have up and down arrows. The
+  right-click Insert menu starts with Table....
+- Table and border dialogs refuse a length past what a file can hold (22
+  inches; a table indent, 15 inches either way) with a message that names
+  the limit in the unit typed, instead of quietly shortening it. Insert
+  Table refuses a column wider than 22 inches. A Custom line width outside
+  1/8 to 12 pt is refused too.
+- Fixed: shaded rows painted over the text of a cell merged down into them;
+  a merged cell is now shaded all over, can be centered or set at the
+  bottom of its rows, merges inside a table in a cell, and breaks between
+  pages. Insert Row or Column, Split Cell and merging down beside a nested
+  table no longer damage it, and deleting the top row of a merged cell no
+  longer joins the rest to the row above.
+
+### Borders and shading
+
+- Border lines keep their own thickness, in eighths of a point. Cell borders
+  are drawn at it, centered on the cell's edges, and the text and rows
+  around a thick border keep clear of it. .docx, RTF, ODT, HTML and .qwp
+  save and read it. A hairline is now a quarter point, as the files already
+  said; HTML and copied text give each line the thickness Quill draws.
+- Borders and Shading has Solid, Dotted, Dashed and Double shapes and widths
+  of 1/4 to 8 pt, or up to 12 pt with Custom, and previews in the document
+  before OK. Dashed is new in every format (before, it imported as dotted).
+- For a block of cells or a whole table the dialog has Inside Horizontal and
+  Inside Vertical lines and an All preset, and Top, Bottom, Left and Right
+  are the block's outer lines (before, they went on every cell). Lines that
+  differ show as a dash in their box, and as Mixed in the shape and width
+  lists.
+
+### Files and other programs
+
+- Helvetica, Times and Courier have the line spacing Word gives them, and
+  justified text squeezes its spaces by up to a quarter to fit one more
+  word, so a .docx wraps and breaks pages more nearly as in Word. Documents
+  in those fonts are longer than before.
+- Saving DOCX no longer marks every table row as unbreakable. A DOCX Quill
+  saved before still carries the mark; Table Properties turns it off.
+- RTF keeps repeating header rows, Word's own cell padding and "no space
+  between paragraphs of the same style", so lists saved as RTF are no
+  longer spread out in Word. ODT saves column widths, row heights, header
+  rows, alignment, indent and the room around a table; tables with merged
+  cells from other programs open at the right widths.
+- Copied plain text has list numbers and bullets written into it. Pasting
+  into Word no longer turns a few words into a paragraph of their own, and
+  keeps blank lines and cell alignment. Copying from a table into the text
+  after it keeps that text. Pictures in copied footnotes and annotations
+  paste with them.
+- Copied citations bring their sources into the other document, under a
+  new tag if that tag is taken, and are citations of their own. Source tags
+  can no longer contain spaces, quotes or backslashes, and a tag that
+  already has a space is quoted in .docx.
+- The built-in character style is now Normal Character, so Word no longer
+  warns about a name collision in a Quill RTF.
+- On macOS, saving a PDF from the Print dialog keeps the document's page
+  placement on a printer with margins.
+
+### Damaged and hostile files
+
+- Importing a .bib file can no longer use gigabytes of memory or stall:
+  each entry keeps only the fields Quill reads, and macros and entries
+  together have limits. A .bib title with a tilde or a double hyphen comes
+  back unchanged.
+- A .docx row keeps at most 255 cells (the rest of the text joins the last
+  cell), and a document holds at most 250,000 table cells, so a huge or
+  damaged .docx or .qwp stops with the "too large" message instead of
+  running out of memory. A table row with no cells is left out instead of
+  crashing the table dialogs, and a row too wide to measure saves without
+  garbled cell positions.
+- An RTF file or paste with a damaged list table no longer saves as a .qwp
+  that will not open. A document can no longer get more lists than Quill
+  can open again (32,768), and saving drops lists nothing uses, so a
+  document with thousands of them saves as .docx again. Saving an ODT again
+  no longer changes a paragraph that begins with a column break.
+- When one of two identical pictures was linked, opening a .docx, RTF or
+  HTML file no longer gives the link to both.
+
+### Interface
+
+- The ribbon's Strikethrough, Bullets, Numbers, Footnotes and Split buttons
+  show pressed while on, and ribbon text is 10% smaller. With the ribbon
+  on, the View menu offers Ribbon in place of Standard Toolbar.
+- The Font Color palette previews each color on the selected text (OK keeps
+  it, Cancel puts it back). Deleting a color the text uses asks whether to
+  Keep or Replace... it. The Mac palette's empty boxes are faint in dark
+  mode, and the style editor's sample is readable there.
+- A Page Count field in the body or a footnote shows the real page count.
+  The paragraph style editor says why it cannot save a style, and Cancel
+  after a preview also restores undo and redo. Update Bibliography is
+  unavailable when there is no bibliography.
+- Linux gets Help > Check for Updates, and the manual check says what to do
+  if curl is missing on every platform. The Linux Styles palette build is
+  fixed (not built or tried here). The explanation under Capitalize First
+  Letter of Sentences is no longer cut off.
+
 ## 0.34.0 - 2026-12-06
 
 This beta moves document windows to a ribbon, makes the paragraph style editor

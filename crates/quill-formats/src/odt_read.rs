@@ -567,6 +567,22 @@ mod tests {
     }
 
     #[test]
+    fn solid_lines_are_named_as_the_docx_reader_names_them() {
+        use quill_core::props::BorderStyle::{Hairline, Single, Thick};
+        // (.docx w:sz in eighths, what the reader there names it)
+        for (text, style, eighths) in [
+            ("0.25pt solid", Hairline, 2),
+            ("1pt solid", Single, 8),
+            ("1.5pt solid", Single, 12),
+            ("2pt solid", Thick, 16),
+            ("3pt solid", Single, 24),
+        ] {
+            let line = border(Some(text), None);
+            assert_eq!((line.style, line.eighths()), (style, eighths), "{text}");
+        }
+    }
+
+    #[test]
     fn border_colors_take_exactly_six_digits() {
         assert_eq!(
             border(Some("0.5pt solid #ff000000"), None).color,
@@ -753,6 +769,58 @@ mod tests {
         assert_eq!(rows[1].cells.len(), 2);
         assert_eq!(doc.main.paras[0].text, "wide");
         assert!(!doc.main.paras.last().unwrap().pap.in_table);
+    }
+
+    /// The cell widths of each row.
+    fn widths(doc: &Document) -> Vec<Vec<i32>> {
+        doc.main
+            .paras
+            .iter()
+            .filter_map(|p| p.row.as_ref())
+            .map(|r| r.cells.iter().map(|c| c.width).collect())
+            .collect()
+    }
+
+    const THREE_COLUMNS: &str = r#"<style:style style:name="A" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style><style:style style:name="B" style:family="table-column"><style:table-column-properties style:column-width="2in"/></style:style><style:style style:name="C" style:family="table-column"><style:table-column-properties style:column-width="3in"/></style:style>"#;
+
+    #[test]
+    fn the_columns_covered_by_a_wide_cell_are_counted_once() {
+        // A cell two columns wide and two rows tall, as LibreOffice writes
+        // it: each covered column an element of its own.
+        let body = r#"<table:table><table:table-column table:style-name="A"/><table:table-column table:style-name="B"/><table:table-column table:style-name="C"/><table:table-row><table:table-cell table:number-columns-spanned="2" table:number-rows-spanned="2"><text:p>wide</text:p></table:table-cell><table:covered-table-cell/><table:table-cell><text:p>c</text:p></table:table-cell></table:table-row><table:table-row><table:covered-table-cell/><table:covered-table-cell/><table:table-cell><text:p>f</text:p></table:table-cell></table:table-row></table:table>"#;
+        let doc = read_content(body, THREE_COLUMNS);
+        assert_eq!(widths(&doc), [[4320, 4320], [4320, 4320]]);
+    }
+
+    #[test]
+    fn a_filler_cell_someone_typed_in_is_kept() {
+        let body = r#"<table:table><table:table-column table:style-name="A"/><table:table-column table:style-name="B"/><table:table-row><table:table-cell xmlns:quill="urn:quill:character-styles:1" quill:filler="true"><text:p/></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell quill:filler="true"><text:p>typed</text:p></table:table-cell><table:table-cell><text:p>d</text:p></table:table-cell></table:table-row></table:table>"#;
+        let doc = read_content(body, THREE_COLUMNS);
+        assert_eq!(widths(&doc), [vec![2880], vec![1440, 2880]]);
+        assert!(doc.main.paras.iter().any(|p| p.text == "typed"));
+    }
+
+    /// The room above and below each table, one pair a row.
+    fn table_room(doc: &Document) -> Vec<(i32, i32)> {
+        doc.main
+            .paras
+            .iter()
+            .filter_map(|p| p.row.as_ref())
+            .map(|r| (r.spacing.before, r.spacing.after))
+            .collect()
+    }
+
+    #[test]
+    fn the_room_above_and_below_a_table_survives_a_save() {
+        // A table of three rows, a nested one in its middle row, then a
+        // table of one row with room of its own.
+        let body = r#"<table:table table:style-name="T"><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><table:table table:style-name="U"><table:table-row><table:table-cell><text:p>in</text:p></table:table-cell></table:table-row></table:table><text:p/></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>c</text:p></table:table-cell></table:table-row></table:table><text:p/><table:table table:style-name="U"><table:table-row><table:table-cell><text:p>one</text:p></table:table-cell></table:table-row></table:table>"#;
+        let auto = r#"<style:style style:name="T" style:family="table"><style:table-properties fo:margin-top="18pt" fo:margin-bottom="36pt"/></style:style><style:style style:name="U" style:family="table"><style:table-properties fo:margin="5pt"/></style:style>"#;
+        let doc = read_content(body, auto);
+        let expected = [(360, 0), (100, 100), (0, 0), (0, 720), (100, 100)];
+        assert_eq!(table_room(&doc), expected);
+        let back = read(&crate::odt::write(&doc, 0)).unwrap();
+        assert_eq!(table_room(&back), expected);
     }
 
     #[test]

@@ -257,8 +257,8 @@ pub fn draw_preview_control(c: &mut Canvas, label: &mut Label, r: Rect, hit: Hit
         tab_type: TabAlign::Left,
         columns: 0,
     };
-    if !draw_formatting_control(c, label, r, hit, &formatting, false) {
-        draw_paragraph_control(c, label, r, hit, &paragraph, false);
+    if !draw_formatting_control(c, label, r, hit, &formatting, false, 1.0) {
+        draw_paragraph_control(c, label, r, hit, &paragraph, false, 1.0);
     }
 }
 
@@ -437,9 +437,11 @@ fn popup_field(
     r: Rect,
     text: &str,
     hot: bool,
+    text_scale: f32,
     edit: Option<&FieldEdit<'_>>,
 ) {
-    popup_field_font(c, label, r, text, hot, UI, edit);
+    let font = LabelFont::new(UI, 13.0 * text_scale / zoom(), false);
+    popup_field_font(c, label, r, text, hot, font, edit);
 }
 
 fn popup_field_font(
@@ -448,7 +450,7 @@ fn popup_field_font(
     r: Rect,
     text: &str,
     hot: bool,
-    font: &str,
+    font: LabelFont<'_>,
     edit: Option<&FieldEdit<'_>>,
 ) {
     // The box is outlined in `line_color`, a shade darker under the pointer.
@@ -463,29 +465,21 @@ fn popup_field_font(
     canvas::round_rect(c, r, 3.0, edge);
     canvas::round_rect(c, r.inset(1.0), 2.0, color::WHITE);
     let clip = c.set_clip(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 17.0, r.h - 2.0));
-    // Undo the zoom the box is drawn at; the baseline centers capitals in the box.
-    let size = 13.0 / zoom();
-    let base = r.y + r.h / 2.0 + size * 0.36;
+    // The baseline centers capitals in the box.
+    let base = r.y + r.h / 2.0 + font.size * 0.36;
     let text = edit.map_or(text, |edit| edit.text);
     if let Some(edit) = edit {
         let (a, b) = (edit.anchor.min(edit.caret), edit.anchor.max(edit.caret));
-        let start = label.width(font, size, false, &text[..a]);
-        let end = label.width(font, size, false, &text[..b]);
+        let start = label.width(font.family, font.size, false, &text[..a]);
+        let end = label.width(font.family, font.size, false, &text[..b]);
         c.fill(
             Rect::new(r.x + 5.0 + start, r.y + 3.0, end - start, r.h - 6.0),
             0xC5DFFF,
         );
-        let caret = label.width(font, size, false, &text[..edit.caret]);
+        let caret = label.width(font.family, font.size, false, &text[..edit.caret]);
         c.vline(r.x + 5.0 + caret, r.y + 3.0, r.bottom() - 3.0, icon::INK);
     }
-    label.draw(
-        c,
-        LabelFont::new(font, size, false),
-        r.x + 5.0,
-        base,
-        text,
-        icon::INK,
-    );
+    label.draw(c, font, r.x + 5.0, base, text, icon::INK);
     c.restore_clip(clip);
     let n = c.scale;
     let im = icon::cached(CHEVRON, 9, 6, n);
@@ -633,7 +627,7 @@ pub fn draw_formatting_toolbar(
         }
         let r = at(r);
         let hot = hover == Some(hit);
-        draw_formatting_control(c, label, r, hit, s, hot);
+        draw_formatting_control(c, label, r, hit, s, hot, 1.0);
     }
     if let Some(r) = overflow_for(&items, top, width) {
         draw_overflow_button(c, label, r, hover == Some(Hit::FormattingOverflow));
@@ -649,21 +643,23 @@ pub fn draw_formatting_control(
     hit: Hit,
     s: &FormattingToolbarState,
     hot: bool,
+    text_scale: f32,
 ) -> bool {
     match hit {
         Hit::FontPopup => {
             let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
-            popup_field_font(c, label, r, s.font, hot, s.font, edit);
+            let font = LabelFont::new(s.font, 13.0 * text_scale / zoom(), false);
+            popup_field_font(c, label, r, s.font, hot, font, edit);
             return true;
         }
         Hit::SizePopup => {
             let edit = s.edit.as_ref().filter(|edit| edit.hit == hit);
-            popup_field(c, label, r, &format_size(s.chp.size), hot, edit);
+            popup_field(c, label, r, &format_size(s.chp.size), hot, text_scale, edit);
             return true;
         }
         Hit::ColorPopup => {
             // A swatch of the selection's color in place of a name.
-            popup_field(c, label, r, "", hot, None);
+            popup_field(c, label, r, "", hot, text_scale, None);
             let swatch = Rect::new(r.x + 5.0, r.y + 4.0, r.w - 22.0, r.h - 8.0);
             c.fill(swatch, darker(line_color()));
             c.fill(swatch.inset(1.0), s.chp.color.0);
@@ -746,7 +742,7 @@ pub fn draw_paragraph_toolbar(
         }
         let r = at(r);
         let hot = hover == Some(hit);
-        draw_paragraph_control(c, label, r, hit, s, hot);
+        draw_paragraph_control(c, label, r, hit, s, hot, 1.0);
     }
     if let Some(r) = overflow_for(&items, ztop, zwidth) {
         draw_overflow_button(c, label, r, hover == Some(Hit::ParagraphOverflow));
@@ -762,10 +758,11 @@ pub fn draw_paragraph_control(
     hit: Hit,
     s: &ParagraphToolbarState,
     hot: bool,
+    text_scale: f32,
 ) -> bool {
     match hit {
         Hit::StylePopup => {
-            popup_field(c, label, r, &s.style, hot, None);
+            popup_field(c, label, r, &s.style, hot, text_scale, None);
             return true;
         }
         Hit::Tool(name) => {

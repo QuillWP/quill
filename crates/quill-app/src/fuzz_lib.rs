@@ -21,6 +21,11 @@ pub mod app {
     pub fn alert(_message: &str, _detail: &str) {}
 }
 
+/// The app's name, as the binary's build_info gives it to settings.rs.
+pub mod build_info {
+    pub use quill_core::{APP_NAME, app_text};
+}
+
 #[path = "docview/clipboard_rich.rs"]
 pub mod clipboard_rich;
 pub mod image;

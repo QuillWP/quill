@@ -25,6 +25,9 @@ pub struct FrameBox {
     pub from_text: f32,
     /// A drop cap: the text below it starts straight after its lines.
     pub drop: bool,
+    /// A floating table rather than framed paragraphs: which of
+    /// `floats` has its rows.
+    pub table: Option<usize>,
 }
 
 impl FrameBox {
@@ -238,17 +241,15 @@ impl DocView {
         self.page_view || self.headers_wanted || self.printing
     }
 
-    /// Whether any frame other than a drop cap is placed, so placing it
-    /// needs the pages: one placed by the page, or one in the text that
-    /// must not hang over a page break.
+    /// Whether any floating table or frame other than a drop cap is
+    /// placed, so placing it needs the pages: one placed by the page, or
+    /// one in the text that must not hang over a page break.
     pub(super) fn has_page_frames(&self) -> bool {
         self.frames_on()
-            && self
-                .doc
-                .main
-                .paras
-                .iter()
-                .any(|p| p.pap.frame.is_some_and(|f| f.drop_lines == 0))
+            && self.doc.main.paras.iter().any(|p| {
+                p.pap.frame.is_some_and(|f| f.drop_lines == 0)
+                    || p.row.as_ref().is_some_and(|r| r.float.is_some())
+            })
     }
 
     /// Place the frame that starts at paragraph `i`, with the text column
@@ -286,7 +287,6 @@ impl DocView {
             h
         };
         let pt = |t: i32| t as f32 / 20.0;
-        let props = &self.doc.props;
         let column = pt(self.column_twips(i));
         // Auto width: as wide as the widest line, so a picture or a drop
         // cap gets a frame its own size.
@@ -305,6 +305,33 @@ impl DocView {
                     .clamp(1.0, column),
             }
         };
+        let (x, fy) = self.position_box(&f, (w, h), y, column, paras[i].pap.page_break_before);
+        Some(FrameBox {
+            first: i,
+            last,
+            x,
+            y: fy,
+            w,
+            h,
+            from_text: pt(f.from_text),
+            drop: f.drop_lines > 0,
+            table: None,
+        })
+    }
+
+    /// Where a box `w` by `h` placed as `f` says goes, when it comes at
+    /// `y` in a text column `column` wide: its left from the left margin
+    /// and its top down the column, in points.
+    pub(super) fn position_box(
+        &self,
+        f: &Frame,
+        (w, h): (f32, f32),
+        y: f32,
+        column: f32,
+        page_break: bool,
+    ) -> (f32, f32) {
+        let pt = |t: i32| t as f32 / 20.0;
+        let props = &self.doc.props;
         let page = if self.pagination.pages.is_empty() {
             0
         } else {
@@ -322,14 +349,14 @@ impl DocView {
             if f.overlay {
                 y + down
             } else {
-                self.frame_on_one_page(y + down, h, paras[i].pap.page_break_before)
+                self.frame_on_one_page(y + down, h, page_break)
             }
         } else if self.pagination.pages.is_empty() {
             y
         } else {
             let text_h = self.page_body_height(page);
             let local = frame_top(
-                &f,
+                f,
                 h,
                 text_h,
                 pt(props.page_height),
@@ -350,18 +377,9 @@ impl DocView {
         let x = if f.drop_lines > 0 && f.in_margin {
             -w - pt(f.from_text)
         } else {
-            frame_left(&f, lo, hi - lo, w, page)
+            frame_left(f, lo, hi - lo, w, page)
         };
-        Some(FrameBox {
-            first: i,
-            last,
-            x,
-            y: fy,
-            w,
-            h,
-            from_text: pt(f.from_text),
-            drop: f.drop_lines > 0,
-        })
+        (x, fy)
     }
 
     /// Where a frame `h` points tall that would start at document `y`
@@ -432,6 +450,7 @@ impl DocView {
             .frames
             .iter()
             .enumerate()
+            .filter(|(_, f)| f.table.is_none())
             .filter_map(|(i, f)| {
                 let (page, x, local) = self.on_page(f.y);
                 (page == k).then(|| {
@@ -506,6 +525,10 @@ impl DocView {
             .frames
             .iter()
             .find(|f| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h)?;
+        if let Some(rows) = f.table.and_then(|k| self.layout_cache.floats.get(k)) {
+            let row = rows.iter().rposition(|b| b.top <= y).unwrap_or(0);
+            return Some(self.para_in_block(rows, row, x, y));
+        }
         (f.first..=f.last)
             .rev()
             .find(|&p| self.layout_cache.tops[p] <= y)
@@ -552,6 +575,11 @@ impl DocView {
 
     /// Draw frame `f` with document (0, 0) at (`ox`, `oy`).
     fn draw_frame(&self, paint: &mut Painter, focused: bool, f: &FrameBox, ox: f32, oy: f32) {
+        if let Some(rows) = f.table.and_then(|k| self.layout_cache.floats.get(k)) {
+            let whole = (f32::MIN, f32::MAX);
+            self.draw_blocks(paint, focused, (ox, oy), rows, whole, false);
+            return;
+        }
         let (s, e) = self.sel.range();
         for para in f.first..=f.last {
             let l = self.layout(para);

@@ -809,8 +809,7 @@ mod tests {
         let frag = Fragment {
             paras: vec![Paragraph::with_text("clip", chp, ParaProps::default())],
             ends_with_mark: false,
-            objects: Vec::new(),
-            notes: Vec::new(),
+            ..Default::default()
         };
         let rep = Replacement::new("<^c>");
         replace_all(

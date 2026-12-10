@@ -230,9 +230,9 @@ impl WinState {
                 let (d, st) = crate::table_dialogs::insert_table(&self.view);
                 (d, Which::InsertTable(st))
             }
-            DialogId::TableCells => {
-                let d = crate::table_dialogs::table_cells(&self.view)?;
-                (d, Which::TableCells(None))
+            DialogId::TableProperties => {
+                let (d, st) = crate::table_properties::table_properties(&self.view)?;
+                (d, Which::TableProperties(st))
             }
             DialogId::TableLayout => {
                 let d = crate::table_dialogs::table_layout(&self.view)?;
@@ -427,6 +427,7 @@ impl WinState {
             Which::Alert(_) => self.alert_outcome(o),
             // colors.rs
             Which::EditColor(_) => self.edit_color_outcome(o),
+            Which::ReplaceColor { .. } => self.replacement_color_outcome(o),
             Which::SavedColor(_) => self.saved_color_outcome(o),
             // forms.rs
             Which::Character(_) => self.character_outcome(o),
@@ -437,7 +438,8 @@ impl WinState {
             Which::Document => self.document_outcome(o),
             Which::Section => self.section_outcome(o),
             Which::InsertTable(_) => self.insert_table_outcome(o),
-            Which::TableCells(_) => self.table_cells_outcome(o),
+            Which::TableProperties(_) => self.table_properties_outcome(o),
+            Which::TableOptions(_) => self.table_options_outcome(o),
             Which::TableLayout => self.table_layout_outcome(o),
             Which::ReplaceFonts(_) => self.replace_fonts_outcome(o),
             Which::Print => self.print_outcome(o),
@@ -518,7 +520,7 @@ impl WinState {
                         self.after_search(r, &s);
                     }
                     format_dialogs::Alert::DeleteColor(c, anchor) => {
-                        self.delete_color(c, quill_core::props::Rgb::BLACK, anchor);
+                        self.keep_color(c, anchor);
                     }
                     format_dialogs::Alert::DropDescription(at, new) => {
                         // Picture Metadata is under the alert.
@@ -533,8 +535,7 @@ impl WinState {
             Outcome::Button("choose") => {
                 if let format_dialogs::Alert::DeleteColor(c, anchor) = *alert {
                     self.dialogs.pop();
-                    let target = crate::palette::Target::Instead(c, anchor);
-                    self.edit_color(quill_core::props::Rgb::BLACK, target);
+                    self.open_replacement_color(c, anchor);
                 }
             }
             Outcome::Cancel => {

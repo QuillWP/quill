@@ -44,8 +44,8 @@ pub struct StyleState {
     pub manual: std::ops::Range<usize>,
     /// A manual Character control was changed: read them before saving.
     pub touched: bool,
-    /// Undo steps Apply has made in the document; Cancel takes them back.
-    pub preview_steps: usize,
+    /// Document and selection before the first preview, including edit history.
+    preview: Option<(Box<Document>, quill_core::Selection)>,
 }
 
 /// Where the manual Character controls, or the character style picker,
@@ -431,7 +431,7 @@ pub fn editor(
         style_ids,
         manual,
         touched: false,
-        preview_steps: 0,
+        preview: None,
     };
     let i = st.entries.iter().position(|e| *e == id).unwrap_or(0);
     select(&mut st, &mut d, view, i);
@@ -485,6 +485,7 @@ fn add_lower_half(
     d.text("Next Style:", 15.0, 562.0);
     d.popup_owned("basedon", names.clone(), 0, 116.0, 533.0, 218.0);
     d.popup_owned("next", names, 0, 116.0, 559.0, 218.0);
+    d.note("validation", "", 15.0, 590.0, 486.0);
     (choices, style_ids, manual)
 }
 
@@ -494,7 +495,7 @@ const SAMPLE_TEXT: &str = "AaBbYyZz  The quick brown fox jumps over the lazy dog
 /// OK in the editor: save the style. False when there is nothing to save
 /// yet (a new style with no name), so the editor stays open.
 pub fn save(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> bool {
-    define(st, d, view).is_some() || st.entries[st.selected].is_some()
+    define(st, d, view).is_some()
 }
 
 /// The style the editor is on, once it has one.
@@ -819,6 +820,7 @@ fn numbering_format(
 /// style's name, formatting, Based On and Next Style. Returns the style, or None if
 /// there is nothing to define (New Style with no name).
 pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option<StyleId> {
+    d.set_label("validation", "");
     // Controls changed by hand and not yet read, say a size still being
     // typed. A value that is not one yet keeps what was last read.
     if st.touched {
@@ -828,11 +830,16 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
     let based = chosen(st, d, "basedon");
     let next = chosen(st, d, "next");
     if st.entries[st.selected].is_none() && name.is_empty() {
+        d.set_label("validation", "Enter a name for the paragraph style.");
         return None;
     }
     if let Some(id) = st.entries[st.selected]
         && view.doc.styles.find(&name).is_some_and(|other| other != id)
     {
+        d.set_label(
+            "validation",
+            "A paragraph style with this name already exists.",
+        );
         return None;
     }
     if matches!(
@@ -842,6 +849,7 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
         >= quill_core::limits::MAX_LIST_DEFINITIONS
         || view.doc.styles.numbering.lists.len() >= quill_core::limits::MAX_LISTS)
     {
+        d.set_label("validation", "This document has reached its list limit.");
         return None;
     }
     let mut chp = st.chp;
@@ -849,7 +857,6 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
         chp.font = view.doc.font_id(font);
     }
     let id = match st.entries[st.selected] {
-        None if name.is_empty() => return None,
         None => {
             let pap = st.pap.clone();
             view.doc.begin("Define Style", view.sel);
@@ -874,14 +881,6 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
             } else {
                 name
             };
-            let taken = view
-                .doc
-                .styles
-                .find(&new_name)
-                .is_some_and(|other| other != id);
-            if taken {
-                return Some(id);
-            }
             let formatting_changed =
                 s.pap != st.pap || s.own() != chp || s.character != st.character;
             view.doc.begin("Define Style", view.sel);
@@ -913,35 +912,33 @@ pub fn define(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> Option
     Some(id)
 }
 
-/// Apply (and OK): define what is pending, then give the selected
-/// paragraphs the style.
+/// Apply shows the pending style on the selected paragraphs.
 pub fn apply(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> bool {
-    let before = view.doc.undo_depth();
-    let done = apply_style(st, d, view);
-    st.preview_steps += view.doc.undo_depth().saturating_sub(before);
-    done
+    let before = st
+        .preview
+        .is_none()
+        .then(|| (Box::new(view.doc.clone()), view.sel));
+    if !apply_style(st, d, view) {
+        return false;
+    }
+    if let Some(before) = before {
+        st.preview = Some(before);
+    }
+    true
 }
 
-/// Cancel: take back what Apply showed in the document.
+/// Cancel restores the document and its original undo and redo history.
 pub fn discard_preview(st: &mut StyleState, view: &mut DocView) {
-    for _ in 0..std::mem::take(&mut st.preview_steps) {
-        if let Some(sel) = view.doc.undo() {
-            view.sel = sel;
-        }
+    if let Some((doc, selection)) = st.preview.take() {
+        view.doc = *doc;
+        view.sel = selection;
+        view.invalidate_layout();
     }
-    view.invalidate_layout();
 }
 
 fn apply_style(st: &mut StyleState, d: &mut Dialog, view: &mut DocView) -> bool {
-    let id = match st.entries[st.selected] {
-        None => match define(st, d, view) {
-            Some(id) => id,
-            None => return true,
-        },
-        Some(id) => {
-            define(st, d, view);
-            id
-        }
+    let Some(id) = define(st, d, view) else {
+        return false;
     };
     view.set_style(id);
     true

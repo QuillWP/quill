@@ -18,9 +18,12 @@ pub use cells::CELL_ALIGNMENTS;
 mod clipboard;
 mod compose;
 mod contents;
+mod draft;
 mod drawing;
+pub(crate) use draft::Draft;
 pub use drawing::Painter;
 mod editing;
+mod floating_tables;
 mod frames;
 mod language;
 mod layout_engine;
@@ -88,7 +91,6 @@ pub enum Effect {
     SaveAs,
     Quit,
     About,
-    #[cfg(any(target_os = "macos", windows))]
     CheckForUpdates,
     /// Help > Licenses…: every license Quill carries.
     Licenses,
@@ -171,7 +173,7 @@ pub enum DialogId {
     CitationSource,
     Sources,
     Bibliography,
-    TableCells,
+    TableProperties,
     TableLayout,
     PageSetup,
     Print,
@@ -395,6 +397,7 @@ pub struct DocView {
 }
 
 /// Main-story layouts and the geometry and settings that make them current.
+#[derive(Clone)]
 struct ParagraphCache {
     layouts: Vec<Option<ParaLayout>>,
     /// The paragraphs last drawn, first and past the last: a few ranges,
@@ -408,12 +411,15 @@ struct ParagraphCache {
     widths: Vec<f32>,
     /// Paragraphs and table rows down the column, for finding and drawing.
     blocks: Vec<Block>,
+    /// The rows of each floating table, which are not in the column.
+    floats: Vec<Vec<Block>>,
     laid_out_width: f32,
     display_fonts: Vec<String>,
     /// Whether hidden text was laid out, so a change re-lays everything.
     laid_out_hidden: bool,
     /// The same for tracked changes.
     laid_out_changes: bool,
+    laid_out_page_count: u32,
     /// The view the paragraphs were last placed for: Normal view leaves
     /// room for section marks, Page Layout does not.
     placed_page_view: bool,
@@ -425,6 +431,7 @@ struct ParagraphCache {
 }
 
 /// Page and column placement, section settings and frame wrapping.
+#[derive(Clone)]
 struct PaginationState {
     /// Where each page starts, from the last repagination.
     pub pages: Vec<PageStart>,
@@ -450,6 +457,7 @@ struct PaginationState {
 }
 
 /// Layout and labels for notes, annotations, headers and footers.
+#[derive(Clone)]
 struct StoryLayout {
     /// The footnotes' paragraphs laid out, the width of each, and which
     /// paragraphs each note has.
@@ -579,10 +587,12 @@ impl DocView {
                 xs: Vec::new(),
                 widths: Vec::new(),
                 blocks: Vec::new(),
+                floats: Vec::new(),
                 laid_out_width: 0.0,
                 display_fonts: Vec::new(),
                 laid_out_hidden: false,
                 laid_out_changes: true,
+                laid_out_page_count: 1,
                 placed_page_view: false,
                 section_pads: Vec::new(),
                 keep_all: false,
@@ -705,7 +715,7 @@ impl DocView {
                 if p.pap.nest != 0 {
                     continue;
                 }
-                let right = row.indent + row.cells.iter().map(|c| c.width).sum::<i32>();
+                let right = row.indent.saturating_add(row.width());
                 if right <= column + s.column_spacing {
                     continue;
                 }
@@ -1070,21 +1080,11 @@ impl DocView {
         self.hit_doc(x, y)
     }
 
-    /// The text position at document point (x, y).
-    fn hit_doc(&self, x: f32, y: f32) -> (Position, bool) {
-        if y < 0.0 {
-            return (Position::new(0, 0), false);
-        }
-        let n = self.layout_cache.layouts.len();
-        if let Some(para) = self.frame_at(x, y) {
-            let l = self.layout(para);
-            let li = l.line_at_y(y - self.layout_cache.tops[para]);
-            let (offset, upstream) = l.hit(li, x - self.layout_cache.xs[para]);
-            return (Position::new(para, offset), upstream);
-        }
-        let bi = self.block_at(y);
-        let b = &self.layout_cache.blocks[bi];
-        let para = match &b.row {
+    /// The paragraph of block `bi` at document point (x, y): in a table
+    /// row, the one in the cell under the point.
+    fn para_in_block(&self, blocks: &[Block], bi: usize, x: f32, y: f32) -> usize {
+        let b = &blocks[bi];
+        match &b.row {
             None => b.first,
             Some(row) => {
                 // The cell under x (or the nearest), then its paragraph.
@@ -1098,7 +1098,7 @@ impl DocView {
                 // holds the text.
                 if row.joined_above.get(k).copied().unwrap_or(false) {
                     let left = row.cells[k].2;
-                    for above in self.layout_cache.blocks[..bi].iter().rev() {
+                    for above in blocks[..bi].iter().rev() {
                         let Some(r) = &above.row else {
                             break;
                         };
@@ -1134,7 +1134,23 @@ impl DocView {
                     .find(|&p| self.layout_cache.tops[p] <= y)
                     .unwrap_or(a)
             }
-        };
+        }
+    }
+
+    /// The text position at document point (x, y).
+    fn hit_doc(&self, x: f32, y: f32) -> (Position, bool) {
+        if y < 0.0 {
+            return (Position::new(0, 0), false);
+        }
+        let n = self.layout_cache.layouts.len();
+        if let Some(para) = self.frame_at(x, y) {
+            let l = self.layout(para);
+            let li = l.line_at_y(y - self.layout_cache.tops[para]);
+            let (offset, upstream) = l.hit(li, x - self.layout_cache.xs[para]);
+            return (Position::new(para, offset), upstream);
+        }
+        let bi = self.block_at(y);
+        let para = self.para_in_block(&self.layout_cache.blocks, bi, x, y);
         let l = self.layout(para);
         let ly = y - self.layout_cache.tops[para];
         if ly > l.height && para == n - 1 {

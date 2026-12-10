@@ -575,7 +575,7 @@ mod tests {
             .iter()
             .map(|c| c.name.clone())
             .collect();
-        assert_eq!(names, ["Normal", "Strong", "Strong copy"]);
+        assert_eq!(names, ["Normal Character", "Strong", "Strong copy"]);
         assert_eq!(st.palette.chosen, Some(Entry::Character(3)));
         click(&mut st, Hit::Button(Button::Delete));
         assert_eq!(st.view.doc.styles.characters.len(), 2);

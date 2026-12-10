@@ -140,7 +140,7 @@ commands! {
     /// cell right-click menu).
     BorderCells,
     InsertTable,
-    TableCells,
+    TableProperties,
     TableLayout,
     SelectTable,
     InsertRowAbove,
@@ -291,7 +291,7 @@ impl Cmd {
                 | DocumentDialog
                 | BorderDialog
                 | BorderCells
-                | TableCells
+                | TableProperties
                 | TableLayout
                 | InsertRowAbove
                 | InsertRowBelow
@@ -368,7 +368,7 @@ impl Cmd {
             BorderDialog => "Borders and Shading…",
             BorderCells => "Borders and Shading…",
             InsertTable => "Table…",
-            TableCells => "Table Cells…",
+            TableProperties => "Table Properties…",
             TableLayout => "Table Layout…",
             SelectTable => "Select Table",
             InsertRowAbove => "Insert Row Above",

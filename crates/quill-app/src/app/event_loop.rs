@@ -172,7 +172,6 @@ impl ApplicationHandler<UserEvent> for App {
         let _ = el;
         match event {
             UserEvent::FontsFound => {}
-            #[cfg(any(target_os = "macos", windows))]
             UserEvent::UpdateChecked(result) => self.finish_update_check(result),
             #[cfg(target_os = "macos")]
             UserEvent::DockStylesPalette => {
@@ -843,6 +842,12 @@ impl App {
             .position(|(_, w)| w.st.toolbar.color_palette.is_some())
         {
             let w = &mut self.windows[i].1;
+            // The system color panel dismisses a transient popover. Drop
+            // the old one before opening the panel so it cannot dismiss
+            // the new palette when the color editor returns.
+            if matches!(id, "new_color" | "edit_color") {
+                w.tool_popover = None;
+            }
             w.st.tool_palette_press(id, choice.map(|(_, double, _)| double));
             w.window.request_redraw();
         }

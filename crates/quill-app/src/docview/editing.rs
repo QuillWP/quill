@@ -151,6 +151,7 @@ impl DocView {
             paragraphs: now.paragraphs.saturating_add(extra.paragraphs),
             characters: now.characters.saturating_add(extra.characters),
             runs: now.runs.saturating_add(extra.runs),
+            cells: now.cells.saturating_add(extra.cells),
             pictures: now.pictures.saturating_add(extra.pictures),
             picture_bytes: now.picture_bytes.saturating_add(extra.picture_bytes),
             headers: now.headers.saturating_add(extra.headers),
@@ -423,14 +424,13 @@ impl DocView {
         } else {
             // Across to the next block down the column, under the same x:
             // in a table that is the row above or below.
-            let block = self.block_at(self.layout_cache.tops[p]);
-            let b = &self.layout_cache.blocks[block];
+            let (blocks, block) = self.rows_holding(p);
+            let b = &blocks[block];
             let y = if down {
                 let below = b.top + b.height + 0.5;
                 // A section guide can leave a gap before the next block.
                 // Hit that block instead of landing back in this one.
-                self.layout_cache
-                    .blocks
+                blocks
                     .get(block + 1)
                     .map_or(below, |next| below.max(next.top))
             } else {
@@ -963,7 +963,8 @@ impl DocView {
         if !pap.in_table || pap.nest > 0 || self.layout_cache.blocks.is_empty() {
             return None;
         }
-        let b = &self.layout_cache.blocks[self.block_at(self.layout_cache.tops[p])];
+        let (blocks, k) = self.rows_holding(p);
+        let b = &blocks[k];
         let row = b.row.as_ref()?;
         let k = row
             .cells
@@ -1000,10 +1001,9 @@ impl DocView {
             let mut p = start.clone();
             if edge == 0 {
                 p.indent = start.indent + dx;
-            } else if let Some(c) = p.cells.get_mut(edge - 1) {
-                c.width = (start.cells[edge - 1].width + dx)
-                    .max(quill_core::props::MIN_CELL_WIDTH)
-                    .max(p.gap + quill_core::props::MIN_CELL_TEXT);
+            } else if let Some(width) = start.cells.get(edge - 1).map(|c| c.width) {
+                let least = start.narrowest(edge - 1).min(width);
+                p.cells[edge - 1].width = (width + dx).max(least);
             }
             self.doc.set_row(MAIN, *end, p);
         }

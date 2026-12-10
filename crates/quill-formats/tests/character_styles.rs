@@ -245,6 +245,22 @@ fn older_quill_files_gain_normal_without_renumbering_existing_styles() {
 }
 
 #[test]
+fn renames_the_old_normal_character_style_without_changing_references() {
+    let mut old = quill_core::text::from_plain_text("Text");
+    let id = old.styles.normal_character();
+    let before = old.styles.character(id).unwrap().format;
+    old.styles.characters[usize::from(id) - 1].name = "Normal".into();
+    old.apply_character_style(StoryId::Main, Position::new(0, 0), Position::new(0, 4), id);
+
+    let reopened = native::read(&native::write(&old, 0)).unwrap();
+    assert_eq!(reopened.styles.normal_character(), id);
+    assert_eq!(reopened.styles.find_character("Normal"), None);
+    assert_eq!(reopened.styles.character(id).unwrap().format, before);
+    assert_eq!(reopened.styles.styles, old.styles.styles);
+    assert_eq!(reopened.main, old.main);
+}
+
+#[test]
 fn exchange_formats_keep_the_linked_formatting_without_the_link() {
     let (d, heading) = linked();
     let look = d.styles.get(heading).chp;

@@ -3,7 +3,7 @@
 use super::doc_windows::{WindowSurface, appearance_is_dark, file_name, window_surface};
 use super::{App, Window};
 use crate::app_menus::Action;
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 use crate::build_info::app_text;
 use crate::canvas::{Canvas, Label, LabelFont, Rect, round_rect};
 use crate::commands::{self, Cmd, Mods};
@@ -92,28 +92,24 @@ fn startup_menus() -> (Vec<crate::menu::Menu>, Vec<Action>) {
         .enumerate()
         .map(|(i, (label, cmd))| Item::new(*label, i as u32).key(commands::shortcut_label(*cmd)))
         .collect();
-    let actions: Vec<_> = entries
+    let mut actions: Vec<_> = entries
         .into_iter()
         .map(|(_, cmd)| Action::Cmd(cmd))
         .collect();
-    let menus = vec![Menu {
-        title: "File".into(),
-        items,
-    }];
-    #[cfg(windows)]
-    let (menus, actions) = {
-        let mut menus = menus;
-        let mut actions = actions;
-        menus.push(Menu {
+    let menus = vec![
+        Menu {
+            title: "File".into(),
+            items,
+        },
+        Menu {
             title: "Help".into(),
             items: vec![
                 Item::new(app_text!("About ", "…"), actions.len() as u32),
                 Item::new("Check for Updates…", actions.len() as u32 + 1),
             ],
-        });
-        actions.extend([Action::About, Action::CheckForUpdates]);
-        (menus, actions)
-    };
+        },
+    ];
+    actions.extend([Action::About, Action::CheckForUpdates]);
     (menus, actions)
 }
 

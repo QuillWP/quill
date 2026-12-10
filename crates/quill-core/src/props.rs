@@ -272,6 +272,7 @@ pub enum BorderStyle {
     Single,
     Thick,
     Double,
+    Dashed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -281,11 +282,74 @@ pub struct BorderLine {
     pub space: Twips,
     /// Black also stands for "automatic" in the file formats that have it.
     pub color: Rgb,
+    /// Thickness in eighths of a point, as .docx counts it. Zero takes the
+    /// style's own thickness (`BorderStyle::points`).
+    pub width: u8,
+}
+
+impl BorderStyle {
+    /// The thickness a line of this style has when it names no width, in
+    /// eighths of a point. For a double line it is the thickness of each
+    /// of its two strokes.
+    pub fn default_width(self) -> u8 {
+        match self {
+            BorderStyle::None => 0,
+            BorderStyle::Hairline => 2,
+            BorderStyle::Dotted
+            | BorderStyle::Dashed
+            | BorderStyle::Single
+            | BorderStyle::Double => 8,
+            BorderStyle::Thick => 16,
+        }
+    }
+
+    /// The thickness a line of this style has when it names no width, in
+    /// points.
+    pub fn points(self) -> f32 {
+        BorderLine {
+            style: self,
+            ..Default::default()
+        }
+        .points()
+    }
 }
 
 impl BorderLine {
+    /// The widest line a file can hold: 12 points, the .docx limit.
+    pub const MAX_WIDTH: u8 = 96;
+
     pub fn is_none(&self) -> bool {
         self.style == BorderStyle::None
+    }
+
+    /// The thickness in eighths of a point, the style's own when none is named.
+    pub fn eighths(&self) -> u8 {
+        match self.width {
+            0 => self.style.default_width(),
+            w => w.min(Self::MAX_WIDTH),
+        }
+    }
+
+    /// Name a thickness, in eighths of a point. The style's own thickness
+    /// is kept as no width, so a line that never named one stays equal to it.
+    pub fn set_width(&mut self, eighths: i32) {
+        let w = eighths.clamp(0, i32::from(Self::MAX_WIDTH)) as u8;
+        self.width = if w == self.style.default_width() {
+            0
+        } else {
+            w
+        };
+    }
+
+    /// How thick the line is drawn, in points: a double line is two strokes
+    /// with a stroke's width between them.
+    pub fn points(&self) -> f32 {
+        let stroke = f32::from(self.eighths()) / 8.0;
+        match self.style {
+            BorderStyle::None => 0.0,
+            BorderStyle::Double => stroke * 3.0,
+            _ => stroke,
+        }
     }
 }
 
@@ -354,7 +418,7 @@ pub struct TableSpacing {
 }
 
 /// A cell's padding as it is laid out, in twips.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Padding {
     pub left: Twips,
     pub top: Twips,
@@ -387,7 +451,7 @@ pub enum VMerge {
     Continue,
 }
 
-/// A cell's vertical alignment (Format > Table Cells).
+/// A cell's vertical alignment (Format > Table Properties > Cell).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum VAlign {
     #[default]
@@ -396,7 +460,7 @@ pub enum VAlign {
     Bottom,
 }
 
-/// How tall a table row is (Format > Table Cells > Height).
+/// How tall a table row is (Format > Table Properties > Row).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RowHeight {
     #[default]
@@ -419,17 +483,69 @@ pub struct RowProps {
     /// Left, centered or right between the margins.
     pub align: Align,
     pub spacing: TableSpacing,
+    /// Keep the row on one page instead of carrying it over to the next.
+    pub keep_whole: bool,
+    /// The table's alternative text, kept on its first row: see
+    /// `table::alt_text`.
+    pub alt: Option<std::sync::Arc<TableAlt>>,
+    /// Set when text flows around the table: where the table sits. Every
+    /// row of a table carries the same.
+    pub float: Option<TableFloat>,
+}
+
+/// A table taken out of the text and placed on the page, as a frame is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TableFloat {
+    pub h: FrameH,
+    pub h_rel: FrameRel,
+    pub v: FrameV,
+    /// `Column` measures down from where the table comes in the text.
+    pub v_rel: FrameRel,
+    /// Space kept between the table and the text, on each side.
+    pub from_text: Padding,
+}
+
+impl Default for TableFloat {
+    /// At the left of the column, where it was in the text, 0.13 in from
+    /// the text beside it.
+    fn default() -> Self {
+        TableFloat {
+            h: FrameH::Left,
+            h_rel: FrameRel::Column,
+            v: FrameV::At(0),
+            v_rel: FrameRel::Column,
+            from_text: Padding {
+                left: 180,
+                top: 0,
+                right: 180,
+                bottom: 0,
+            },
+        }
+    }
+}
+
+/// What a table is about, for someone who cannot see it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TableAlt {
+    pub title: String,
+    pub description: String,
+}
+
+impl TableAlt {
+    /// The alternative text of a title and a description, or None when
+    /// both are empty.
+    pub fn new(title: String, description: String) -> Option<std::sync::Arc<TableAlt>> {
+        (!title.is_empty() || !description.is_empty())
+            .then(|| std::sync::Arc::new(TableAlt { title, description }))
+    }
 }
 
 /// The original's Space Between Columns: 0.11 in.
 pub const TABLE_GAP: Twips = 158;
 
-/// The narrowest a table cell can be made: 0.17 in, as narrow as Word
-/// lets a column go with its standard cell margins.
-pub const MIN_CELL_WIDTH: Twips = 245;
-
-/// The least room a cell's padding leaves for its text: 0.05 in.
-pub const MIN_CELL_TEXT: Twips = 72;
+/// The least room a cell's padding leaves for its text: 1 pt, which with
+/// the padding is as narrow as Word lets a column go.
+pub const MIN_CELL_TEXT: Twips = 20;
 
 impl RowProps {
     /// `cols` cells of `width` each, Word's defaults otherwise.
@@ -448,6 +564,9 @@ impl RowProps {
             height: RowHeight::Auto,
             align: Align::Left,
             spacing: TableSpacing::default(),
+            keep_whole: false,
+            alt: None,
+            float: None,
         }
     }
 
@@ -479,6 +598,22 @@ impl RowProps {
         pad
     }
 
+    /// The room round the text of cell `k`: its padding, but never less than
+    /// half the thickness of the line on each side, since lines are centered
+    /// on the cell's edges and must not run over the text.
+    pub fn room(&self, k: usize) -> Padding {
+        let mut pad = self.padding(k);
+        if let Some(cell) = self.cells.get(k) {
+            let half = |line: &BorderLine| (line.points() * 10.0).ceil() as Twips;
+            let b = &cell.borders;
+            pad.left = pad.left.max(half(&b.left));
+            pad.top = pad.top.max(half(&b.top));
+            pad.right = pad.right.max(half(&b.right));
+            pad.bottom = pad.bottom.max(half(&b.bottom));
+        }
+        pad
+    }
+
     /// Whether the left and right padding cell `k` asks for leave its text
     /// at least `MIN_CELL_TEXT`.
     pub fn padding_fits(&self, k: usize) -> bool {
@@ -486,24 +621,40 @@ impl RowProps {
         self.padding_wanted(k).across() <= width - MIN_CELL_TEXT
     }
 
+    /// The narrowest cell `k` can be made: its left and right padding and
+    /// `MIN_CELL_TEXT`.
+    pub fn narrowest(&self, k: usize) -> Twips {
+        self.padding_wanted(k)
+            .across()
+            .max(0)
+            .saturating_add(MIN_CELL_TEXT)
+    }
+
+    /// The cells' widths added up, held at `Twips::MAX` rather than
+    /// wrapping when a row has very many wide cells.
     pub fn width(&self) -> Twips {
-        self.cells.iter().map(|c| c.width).sum()
+        self.cells
+            .iter()
+            .fold(0, |sum: Twips, c| sum.saturating_add(c.width))
     }
 
     /// Each cell's left boundary, from the left margin, for a text column
-    /// `text_width` wide.
+    /// `text_width` wide. A row too wide for `Twips` stops at its largest
+    /// value instead of wrapping round to negative positions.
     pub fn lefts(&self, text_width: Twips) -> Vec<Twips> {
         let start = match self.align {
-            Align::Center => (text_width - self.width()) / 2,
-            Align::Right => text_width - self.width() + self.gap / 2,
-            _ => self.indent - self.gap / 2,
+            Align::Center => text_width.saturating_sub(self.width()) / 2,
+            Align::Right => text_width
+                .saturating_sub(self.width())
+                .saturating_add(self.gap / 2),
+            _ => self.indent.saturating_sub(self.gap / 2),
         };
         let mut x = start;
         self.cells
             .iter()
             .map(|c| {
                 let l = x;
-                x += c.width;
+                x = x.saturating_add(c.width);
                 l
             })
             .collect()
@@ -777,6 +928,36 @@ mod tests {
         assert_eq!(at, [720, 1440, 2880]);
         p.clear_tab(1440);
         assert_eq!(p.tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_border_line_is_as_thick_as_it_says_or_as_its_style() {
+        let line = |style, width| BorderLine {
+            style,
+            width,
+            ..Default::default()
+        };
+        assert_eq!(line(BorderStyle::Single, 0).points(), 1.0);
+        assert_eq!(line(BorderStyle::Thick, 0).points(), 2.0);
+        assert_eq!(line(BorderStyle::Double, 0).points(), 3.0);
+        assert_eq!(line(BorderStyle::Single, 12).points(), 1.5);
+        assert_eq!(line(BorderStyle::Double, 16).points(), 6.0);
+        assert_eq!(line(BorderStyle::None, 12).points(), 0.0);
+        assert_eq!(line(BorderStyle::Single, 200).points(), 12.0, "capped");
+    }
+
+    #[test]
+    fn naming_the_styles_own_width_names_none() {
+        let mut l = BorderLine {
+            style: BorderStyle::Thick,
+            ..Default::default()
+        };
+        l.set_width(16);
+        assert_eq!(l.width, 0);
+        l.set_width(40);
+        assert_eq!(l.width, 40);
+        l.set_width(-5);
+        assert_eq!(l.width, 0);
     }
 
     #[test]

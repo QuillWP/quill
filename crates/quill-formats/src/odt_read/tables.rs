@@ -8,7 +8,9 @@ use quill_core::para::{Mark, Paragraph};
 use quill_core::props::{Align, CellProps, CharProps, RowHeight, RowProps, Twips};
 
 impl<'a> Reader<'a> {
-    fn table_rows(e: &'a Element, out: &mut Vec<&'a Element>) {
+    /// The rows of table `e` in order, each with whether it is a header row,
+    /// which repeats at the top of each page.
+    fn table_rows(e: &'a Element, header: bool, out: &mut Vec<(&'a Element, bool)>) {
         for c in e.elements() {
             match c.name.as_str() {
                 "table-row" => {
@@ -18,11 +20,12 @@ impl<'a> Reader<'a> {
                         .clamp(1, MAX_REPEATED_ROWS as i32);
                     for _ in 0..n {
                         if out.len() < 32_767 {
-                            out.push(c);
+                            out.push((c, header));
                         }
                     }
                 }
-                "table-header-rows" | "table-rows" | "table-row-group" => Self::table_rows(c, out),
+                "table-header-rows" => Self::table_rows(c, true, out),
+                "table-rows" | "table-row-group" => Self::table_rows(c, header, out),
                 _ => {}
             }
         }
@@ -57,12 +60,12 @@ impl<'a> Reader<'a> {
 
     pub(super) fn read_table(&mut self, t: &'a Element, out: &mut Vec<Paragraph>) {
         let mut rows = Vec::new();
-        Self::table_rows(t, &mut rows);
+        Self::table_rows(t, false, &mut rows);
         if self.table_depth >= quill_core::limits::MAX_TABLE_LEVEL {
             self.report.note(notes::NESTED_TABLES);
             // Past the depth Quill keeps, the inner table's text becomes
             // paragraphs of the cell it is in.
-            for row in rows {
+            for (row, _) in rows {
                 for cell in row.children_named("table-cell") {
                     self.read_block(cell, out, true);
                 }
@@ -71,21 +74,87 @@ impl<'a> Reader<'a> {
         }
         self.table_depth += 1;
         let mut table = self.table_state(t);
-        for row in rows {
+        let start = out.len();
+        for (row, header) in rows {
             if !self.budget.note_paragraph_count(out.len()) {
                 break;
             }
+            table.header = header;
             self.read_row(&mut table, row, out);
         }
+        self.space_table(t, &mut out[start..]);
+        self.describe_table(t, &mut out[start..]);
+        self.float_table(t, &mut out[start..]);
         self.table_depth -= 1;
+    }
+
+    /// Puts the room the table's style asks for above it on its first row,
+    /// and the room below it on its last.
+    fn space_table(&self, t: &'a Element, paras: &mut [Paragraph]) {
+        let Some(props) = self.table_properties(t) else {
+            return;
+        };
+        let margin = |side: &str| {
+            props
+                .attr(&format!("margin-{side}"))
+                .or(props.attr("margin"))
+                .and_then(length)
+                .map_or(0, |v| v.max(0))
+        };
+        let depth = self.table_depth;
+        let mut rows = paras
+            .iter_mut()
+            .filter(|p| p.mark == Mark::RowEnd && p.pap.level() == depth)
+            .filter_map(|p| p.row.as_deref_mut());
+        let Some(first) = rows.next() else {
+            return;
+        };
+        first.spacing.before = margin("top");
+        rows.last().unwrap_or(first).spacing.after = margin("bottom");
+    }
+
+    /// Puts the table's title and description on its first row.
+    fn describe_table(&self, t: &Element, paras: &mut [Paragraph]) {
+        let value = |name| t.child(name).map(Element::text).unwrap_or_default();
+        let alt = quill_core::props::TableAlt::new(value("title"), value("desc"));
+        let depth = self.table_depth;
+        let first = paras
+            .iter_mut()
+            .find(|p| p.mark == Mark::RowEnd && p.pap.level() == depth);
+        if let Some(row) = first.and_then(|p| p.row.as_deref_mut()) {
+            row.alt = alt;
+        }
+    }
+
+    /// Puts where a floating table sits on each of its rows.
+    fn float_table(&self, t: &'a Element, paras: &mut [Paragraph]) {
+        let float = self
+            .table_properties(t)
+            .and_then(|p| p.attr("float"))
+            .and_then(crate::table_float::read);
+        if float.is_none() {
+            return;
+        }
+        let depth = self.table_depth;
+        for p in paras {
+            if p.mark == Mark::RowEnd
+                && p.pap.level() == depth
+                && let Some(row) = p.row.as_deref_mut()
+            {
+                row.float = float;
+            }
+        }
+    }
+
+    fn table_properties(&self, t: &'a Element) -> Option<&'a Element> {
+        t.attr("style-name")
+            .and_then(|s| self.style("table", s))
+            .and_then(|s| s.child("table-properties"))
     }
 
     /// The table's own settings and column widths, before any row is read.
     fn table_state(&self, t: &'a Element) -> TableState {
-        let props = t
-            .attr("style-name")
-            .and_then(|s| self.style("table", s))
-            .and_then(|s| s.child("table-properties"));
+        let props = self.table_properties(t);
         let text_width = self.doc.props.text_width();
         let table_width = props
             .and_then(|p| p.attr("width"))
@@ -118,6 +187,7 @@ impl<'a> Reader<'a> {
             margin_left,
             align,
             widths,
+            header: false,
             gap: None,
             pad_tb: None,
             down: Vec::new(),
@@ -130,6 +200,8 @@ impl<'a> Reader<'a> {
             cells: Vec::new(),
             chp: self.doc.styles.get(0).chp,
             col: 0,
+            covered: 0,
+            indent: 0,
         };
         for cell in row.elements() {
             let covered = match cell.name.as_str() {
@@ -143,6 +215,8 @@ impl<'a> Reader<'a> {
                 .clamp(1, MAX_COLUMNS as i32) as usize;
             if covered {
                 self.read_covered_cells(table, &mut r, repeat, out);
+            } else if is_filler(cell) {
+                skip_filler(table, &mut r, cell);
             } else {
                 self.read_cell(table, &mut r, cell, repeat, out);
             }
@@ -160,8 +234,12 @@ impl<'a> Reader<'a> {
         repeat: usize,
         out: &mut Vec<Paragraph>,
     ) {
-        let mut c = 0;
-        while c < repeat {
+        for _ in 0..repeat {
+            // A column of a cell spanning several, already passed over.
+            if r.covered > 0 {
+                r.covered -= 1;
+                continue;
+            }
             match table.down.get(r.col).cloned().flatten() {
                 Some((left, cols, props)) => {
                     let n = self.doc.styles.get(0);
@@ -177,12 +255,9 @@ impl<'a> Reader<'a> {
                     });
                     table.down[r.col] = (left > 1).then_some((left - 1, cols, props));
                     r.col += cols;
-                    c += cols;
+                    r.covered = cols.saturating_sub(1);
                 }
-                None => {
-                    r.col += 1;
-                    c += 1;
-                }
+                None => r.col += 1,
             }
         }
     }
@@ -280,6 +355,7 @@ impl<'a> Reader<'a> {
             let width: Twips = table.widths.iter().skip(r.col).take(span).sum();
             let at = r.col;
             r.col += span;
+            r.covered = span - 1;
             if full {
                 continue;
             }
@@ -322,7 +398,12 @@ impl<'a> Reader<'a> {
         r: RowState,
         out: &mut Vec<Paragraph>,
     ) {
-        let RowState { mut cells, chp, .. } = r;
+        let RowState {
+            mut cells,
+            chp,
+            indent: further,
+            ..
+        } = r;
         if cells.is_empty() {
             return;
         }
@@ -343,17 +424,18 @@ impl<'a> Reader<'a> {
         } else {
             RowHeight::Auto
         };
+        let keep_whole = rp.and_then(|p| p.attr("keep-together")) == Some("always");
         let gap = table.gap.unwrap_or(114);
         let n = self.doc.styles.get(0);
         let mut row_end = Paragraph::new(n.pap.clone(), chp);
         row_end.pap.set_level(self.table_depth);
         row_end.mark = Mark::RowEnd;
         row_end.row = Some(Box::new(RowProps {
-            repeat_header: false,
+            repeat_header: table.header,
             cells,
             gap,
             indent: if table.align == Align::Left {
-                table.margin_left + gap / 2
+                table.margin_left + further + gap / 2
             } else {
                 gap / 2
             },
@@ -364,6 +446,9 @@ impl<'a> Reader<'a> {
                 pad_bottom: table.pad_tb.map_or(0, |p| p.1),
                 ..Default::default()
             },
+            keep_whole,
+            alt: None,
+            float: None,
         }));
         self.budget.add_paragraph(&row_end);
         out.push(row_end);
@@ -377,6 +462,8 @@ struct TableState {
     align: Align,
     /// The width of each grid column.
     widths: Vec<Twips>,
+    /// Whether the row being read is a header row.
+    header: bool,
     /// The space between cells, taken from the first cell read.
     gap: Option<Twips>,
     /// The table's own padding above and below, from its first cell.
@@ -387,11 +474,40 @@ struct TableState {
     down: Vec<Option<(usize, usize, CellProps)>>,
 }
 
+/// Whether `cell` is one of the empty cells Quill writes where a row has
+/// none. One that has been typed in since is a cell like any other.
+fn is_filler(cell: &Element) -> bool {
+    let mut inside = cell.elements();
+    cell.attr("filler") == Some("true")
+        && inside
+            .next()
+            .is_none_or(|p| p.name == "p" && p.children.is_empty())
+        && inside.next().is_none()
+}
+
+/// Passes over a filler's columns. Those before the row's first cell move
+/// the row in.
+fn skip_filler(table: &TableState, r: &mut RowState, cell: &Element) {
+    let span = cell
+        .int("number-columns-spanned")
+        .unwrap_or(1)
+        .clamp(1, MAX_COLUMNS as i32) as usize;
+    if r.cells.is_empty() {
+        let width: Twips = table.widths.iter().skip(r.col).take(span).sum();
+        r.indent = r.indent.saturating_add(width);
+    }
+    r.col += span;
+    r.covered = span - 1;
+}
+
 /// The row being read: its cells so far, the character look of the last
-/// cell's end mark (which the row end takes), and the grid column the next
-/// cell starts in.
+/// cell's end mark (which the row end takes), the grid column the next cell
+/// starts in, the covered columns still to come after the last cell, and how
+/// far past the table's edge the first cell starts.
 struct RowState {
     cells: Vec<CellProps>,
     chp: CharProps,
     col: usize,
+    covered: usize,
+    indent: Twips,
 }

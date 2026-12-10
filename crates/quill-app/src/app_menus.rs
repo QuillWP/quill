@@ -50,7 +50,6 @@ pub enum Action {
     ToggleHidden,
     ToggleFullScreen,
     About,
-    #[cfg(any(target_os = "macos", windows))]
     CheckForUpdates,
     Licenses,
     #[cfg(target_os = "macos")]
@@ -321,7 +320,6 @@ fn app_menu(b: &mut Builder, mac: bool) -> Menu {
         // (The Mac's menu bar leaves out an item titled just "Licenses…".)
         b.item(app_text!("", " Licenses…"), Action::Licenses),
     ];
-    #[cfg(any(target_os = "macos", windows))]
     app_items.push(b.item("Check for Updates…", Action::CheckForUpdates));
     if mac {
         // Mac apps keep their settings here too, under ⌘,.
@@ -527,13 +525,22 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             // No View > Markdown (Source and WYSIWYG) while Markdown is on
             // hold: see Format::SAVE_AS. The commands still exist.
             sep(),
-            b.item("Standard Toolbar", Action::ToggleToolbar)
-                .checked(crate::settings::with(|s| s.view_toolbar)),
+            b.item(
+                if crate::settings::ribbon_enabled() {
+                    "Ribbon"
+                } else {
+                    "Standard Toolbar"
+                },
+                Action::ToggleToolbar,
+            )
+            .checked(crate::settings::with(|s| s.view_toolbar)),
             b.item("Formatting Toolbar", Action::ToggleFormattingToolbar)
                 .key("⌘⌥R")
-                .checked(cx.show_formatting_toolbar),
+                .enabled(!crate::settings::ribbon_enabled())
+                .checked(!crate::settings::ribbon_enabled() && cx.show_formatting_toolbar),
             b.item("Paragraph Toolbar", Action::ToggleParagraphToolbar)
-                .checked(cx.show_paragraph_toolbar),
+                .enabled(!crate::settings::ribbon_enabled())
+                .checked(!crate::settings::ribbon_enabled() && cx.show_paragraph_toolbar),
             b.item("Stylesheets", Action::ToggleStylesPalette)
                 .checked(crate::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
@@ -617,7 +624,7 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Manage Sources…", Cmd::ManageSources),
             b.cmd("Bibliography…", Cmd::InsertBibliography),
             b.cmd("Update Bibliography", Cmd::UpdateBibliography)
-                .enabled(v.doc.existing_bibliography().is_some()),
+                .enabled(v.can_update_bibliography()),
             b.cmd("Convert Citations to Text", Cmd::ConvertCitationsToText)
                 .enabled(v.doc.has_citations()),
             sep(),
@@ -646,7 +653,8 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Section…", Cmd::SectionDialog),
             b.cmd("Borders and Shading…", Cmd::BorderDialog),
             sep(),
-            b.cmd("Table Cells…", Cmd::TableCells).enabled(in_table),
+            b.cmd("Table Properties…", Cmd::TableProperties)
+                .enabled(in_table),
             b.cmd("Table Layout…", Cmd::TableLayout).enabled(in_table),
             b.cmd("Select Table", Cmd::SelectTable).enabled(in_table),
             table_insert_menu(b).enabled(in_table),
@@ -776,6 +784,8 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     let insert = Menu {
         title: "Insert".into(),
         items: vec![
+            b.cmd("Table\u{2026}", Cmd::InsertTable),
+            Item::separator(),
             b.cmd("Picture\u{2026}", Cmd::InsertPicture),
             Item::separator(),
             b.cmd("Page Break", Cmd::PageBreak),
@@ -859,6 +869,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         }
         toc_items.push(b.cmd("Split Cell", Cmd::SplitCell));
         toc_items.push(b.cmd("Borders and Shading\u{2026}", Cmd::BorderCells));
+        toc_items.push(b.cmd("Table Properties\u{2026}", Cmd::TableProperties));
         toc_items.push(Item::separator());
         let now = view.cell_alignment();
         let items = crate::docview::CELL_ALIGNMENTS
@@ -1348,28 +1359,21 @@ mod tests {
             .submenu
             .as_ref()
             .unwrap();
-        // Picture first, then a divider, Page Break, Column Break, a divider and
-        // the section breaks.
+        // Table first, then a divider, Picture, a divider, Page Break, Column
+        // Break, a divider and the section breaks.
         let labels: Vec<&str> = insert.items.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels[0], "Picture\u{2026}");
-        assert!(insert.items[1].separator);
-        assert_eq!(
-            actions[insert.items[0].id as usize],
-            Action::Cmd(Cmd::InsertPicture)
-        );
-        assert_eq!(
-            actions[insert.items[2].id as usize],
-            Action::Cmd(Cmd::PageBreak)
-        );
-        assert_eq!(
-            actions[insert.items[3].id as usize],
-            Action::Cmd(Cmd::ColumnBreak)
-        );
-        assert!(insert.items[4].separator);
-        assert_eq!(
-            actions[insert.items[5].id as usize],
-            Action::Cmd(Cmd::SectionBreakNextPage)
-        );
+        assert_eq!(labels[0], "Table\u{2026}");
+        assert_eq!(labels[2], "Picture\u{2026}");
+        assert!([1, 3, 6].iter().all(|&i| insert.items[i].separator));
+        for (at, cmd) in [
+            (0, Cmd::InsertTable),
+            (2, Cmd::InsertPicture),
+            (4, Cmd::PageBreak),
+            (5, Cmd::ColumnBreak),
+            (7, Cmd::SectionBreakNextPage),
+        ] {
+            assert_eq!(actions[insert.items[at].id as usize], Action::Cmd(cmd));
+        }
         assert!(
             menu.items
                 .iter()

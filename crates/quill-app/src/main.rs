@@ -91,6 +91,7 @@ mod pdf;
 mod pdf_font;
 mod picture_dialog;
 mod system_paper;
+mod table_properties;
 use quill_formats::png;
 mod app_menus;
 mod format_dialogs;
@@ -130,7 +131,7 @@ use winit::event_loop::EventLoop;
 /// Native host services are unavailable in CI and in the coding agent's
 /// restricted process sandbox. Integration tests for them still run from an
 /// ordinary developer shell and in the release checks that exercise the app.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn unrestricted_host_services() -> bool {
     std::env::var_os("CI").is_none() && std::env::var_os("CODEX_CI").is_none()
 }

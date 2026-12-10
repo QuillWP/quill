@@ -198,6 +198,8 @@ fn paste_grid(content: Clip, doc: &mut Document) -> Vec<Vec<Piece>> {
                             ends_with_mark: false,
                             objects: fragment.objects.clone(),
                             notes,
+                            citations: fragment.citations.clone(),
+                            sources: fragment.sources.clone(),
                         };
                         rows.last_mut().expect("a row").push(Piece::Rich(piece));
                     }
@@ -376,12 +378,11 @@ mod tests {
         let fragment = Fragment {
             paras,
             ends_with_mark: true,
-            objects: Vec::new(),
-            notes: Vec::new(),
+            ..Default::default()
         };
         let rich = crate::docview::clipboard::RichContent::new(&doc, fragment);
         let mut target = Document::new();
-        let grid = paste_grid(Clip::Rich(rich), &mut target);
+        let grid = paste_grid(Clip::Rich(Box::new(rich)), &mut target);
         assert_eq!(grid.len(), 1);
         let sizes: Vec<usize> = grid[0]
             .iter()
@@ -408,12 +409,11 @@ mod tests {
         let fragment = Fragment {
             paras,
             ends_with_mark: true,
-            objects: Vec::new(),
-            notes: Vec::new(),
+            ..Default::default()
         };
         let rich = crate::docview::clipboard::RichContent::new(&doc, fragment);
         let mut target = Document::new();
-        let grid = paste_grid(Clip::Rich(rich), &mut target);
+        let grid = paste_grid(Clip::Rich(Box::new(rich)), &mut target);
         assert_eq!(grid.len(), 1, "one row, as copied");
         let sizes: Vec<usize> = grid[0]
             .iter()

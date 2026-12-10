@@ -343,6 +343,11 @@ impl WinState {
         }
         // The ribbon's controls are square.
         let square = self.ribbon_height() > 0.0;
+        let size = if square {
+            12.0 * crate::ribbon::TEXT_SCALE
+        } else {
+            12.0
+        };
         let shape = |c: &mut Canvas, r: Rect, radius: f32, color: u32| {
             if square {
                 c.fill(r, color);
@@ -374,18 +379,18 @@ impl WinState {
         );
         if let Some(e) = &self.zoom.edit {
             let (a, b) = (e.anchor.min(e.caret), e.anchor.max(e.caret));
-            let start = label.width(font, 12.0, false, &text[..a]);
-            let end = label.width(font, 12.0, false, &text[..b]);
+            let start = label.width(font, size, false, &text[..a]);
+            let end = label.width(font, size, false, &text[..b]);
             c.fill(
                 Rect::new(r.x + 6.0 + start, r.y + 3.0, end - start, r.h - 6.0),
                 0xC5DFFF,
             );
-            let caret = label.width(font, 12.0, false, &text[..e.caret]);
+            let caret = label.width(font, size, false, &text[..e.caret]);
             c.vline(r.x + 6.0 + caret, r.y + 3.0, r.bottom() - 3.0, 0x333333);
         }
         label.draw(
             c,
-            LabelFont::new(font, 12.0, false),
+            LabelFont::new(font, size, false),
             r.x + 6.0,
             r.y + 15.0,
             &text,

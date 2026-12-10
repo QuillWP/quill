@@ -491,18 +491,18 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
 }
 
 fn border(out: &mut String, tag: &str, b: &BorderLine, shadow: bool) {
-    let (val, sz) = match b.style {
+    let val = match b.style {
         // Said outright, so the side doesn't come from the style.
         BorderStyle::None => {
             let _ = write!(out, r#"<w:{tag} w:val="nil"/>"#);
             return;
         }
-        BorderStyle::Dotted => ("dotted", 4),
-        BorderStyle::Hairline => ("single", 2),
-        BorderStyle::Single => ("single", 4),
-        BorderStyle::Thick => ("single", 12),
-        BorderStyle::Double => ("double", 4),
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "single",
+        BorderStyle::Double => "double",
     };
+    let sz = b.eighths();
     let shadow = if shadow { r#" w:shadow="1""# } else { "" };
     let color = if b.color == Rgb::BLACK {
         "auto".to_string()
@@ -534,9 +534,66 @@ fn fill_attr(color: Option<quill_core::props::Rgb>) -> String {
 
 /// Paragraph properties that differ from `base`, as the inside of pPr
 /// (without pStyle and rPr, which callers add).
+/// What a position is measured from, as `framePr` and `tblpPr` name it.
+fn anchor(r: quill_core::FrameRel) -> &'static str {
+    match r {
+        quill_core::FrameRel::Column => "text",
+        quill_core::FrameRel::Margin => "margin",
+        quill_core::FrameRel::Page => "page",
+    }
+}
+
+/// The name of a position across that is not a distance.
+fn x_align(h: quill_core::FrameH) -> &'static str {
+    use quill_core::FrameH;
+    match h {
+        FrameH::Center => "center",
+        FrameH::Right => "right",
+        FrameH::Inside => "inside",
+        FrameH::Outside => "outside",
+        _ => "left",
+    }
+}
+
+/// The name of a position down that is not a distance.
+fn y_align(v: quill_core::FrameV) -> &'static str {
+    use quill_core::FrameV;
+    match v {
+        FrameV::Center => "center",
+        FrameV::Bottom => "bottom",
+        FrameV::InLine => "inline",
+        _ => "top",
+    }
+}
+
+/// A floating table's place as `w:tblpPr`.
+fn float_pr(o: &mut String, f: &quill_core::props::TableFloat) {
+    use quill_core::{FrameH, FrameV};
+    let from = f.from_text;
+    let _ = write!(
+        o,
+        r#"<w:tblpPr w:leftFromText="{}" w:rightFromText="{}" w:topFromText="{}" w:bottomFromText="{}" w:horzAnchor="{}" w:vertAnchor="{}""#,
+        from.left,
+        from.right,
+        from.top,
+        from.bottom,
+        anchor(f.h_rel),
+        anchor(f.v_rel)
+    );
+    let _ = match f.h {
+        FrameH::At(t) => write!(o, r#" w:tblpX="{t}""#),
+        h => write!(o, r#" w:tblpXSpec="{}""#, x_align(h)),
+    };
+    let _ = match f.v {
+        FrameV::At(t) => write!(o, r#" w:tblpY="{t}""#),
+        v => write!(o, r#" w:tblpYSpec="{}""#, y_align(v)),
+    };
+    o.push_str("/>");
+}
+
 /// A frame as `w:framePr`.
 fn frame_pr(o: &mut String, f: &quill_core::Frame) {
-    use quill_core::{FrameH, FrameRel, FrameV};
+    use quill_core::{FrameH, FrameV};
     o.push_str("<w:framePr");
     if f.overlay {
         o.push_str(r#" quill:overlay="1""#);
@@ -556,11 +613,6 @@ fn frame_pr(o: &mut String, f: &quill_core::Frame) {
         r#" w:hSpace="{0}" w:vSpace="{0}" w:wrap="around""#,
         f.from_text
     );
-    let anchor = |r: FrameRel| match r {
-        FrameRel::Column => "text",
-        FrameRel::Margin => "margin",
-        FrameRel::Page => "page",
-    };
     let v_anchor = if f.v == FrameV::InLine {
         "text"
     } else {
@@ -573,30 +625,12 @@ fn frame_pr(o: &mut String, f: &quill_core::Frame) {
     );
     let _ = match f.h {
         FrameH::At(t) => write!(o, r#" w:x="{t}""#),
-        h => write!(
-            o,
-            r#" w:xAlign="{}""#,
-            match h {
-                FrameH::Center => "center",
-                FrameH::Right => "right",
-                FrameH::Inside => "inside",
-                FrameH::Outside => "outside",
-                _ => "left",
-            }
-        ),
+        h => write!(o, r#" w:xAlign="{}""#, x_align(h)),
     };
     let _ = match f.v {
         FrameV::At(t) => write!(o, r#" w:y="{t}""#),
         FrameV::InLine => Ok(()),
-        v => write!(
-            o,
-            r#" w:yAlign="{}""#,
-            match v {
-                FrameV::Center => "center",
-                FrameV::Bottom => "bottom",
-                _ => "top",
-            }
-        ),
+        v => write!(o, r#" w:yAlign="{}""#, y_align(v)),
     };
     o.push_str("/>");
 }
@@ -1959,7 +1993,7 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
     for (_, props) in &rows {
         let lefts = props.lefts(text_width);
         edges.extend(&lefts);
-        edges.push(lefts[0] + props.width());
+        edges.push(lefts[0].saturating_add(props.width()));
     }
     edges.sort_unstable();
     edges.dedup();
@@ -1981,9 +2015,24 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
     if space_after > 0 {
         let _ = write!(space, r#" quill:spaceAfter="{space_after}""#);
     }
+    let mut alt = String::new();
+    if let Some(text) = rows.iter().find_map(|(_, p)| p.alt.as_ref()) {
+        for (name, value) in [
+            ("tblCaption", &text.title),
+            ("tblDescription", &text.description),
+        ] {
+            if !value.is_empty() {
+                let _ = write!(alt, r#"<w:{name} w:val="{}"/>"#, escape_attr(value));
+            }
+        }
+    }
+    let mut float = String::new();
+    if let Some(f) = &first.float {
+        float_pr(&mut float, f);
+    }
     let _ = write!(
         out,
-        r#"<w:tbl><w:tblPr{space}><w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>"#,
+        r#"<w:tbl><w:tblPr{space}>{float}<w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>{alt}</w:tblPr><w:tblGrid>"#,
         edges[0],
         first.spacing.pad_top,
         first.gap / 2,
@@ -1991,7 +2040,7 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         first.gap - first.gap / 2
     );
     for w in edges.windows(2) {
-        let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, w[1] - w[0]);
+        let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, w[1].saturating_sub(w[0]));
     }
     out.push_str("</w:tblGrid>");
     let all: Vec<_> = rows.iter().map(|(_, p)| p.clone()).collect();
@@ -2026,7 +2075,10 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         if !own.is_empty() {
             let _ = write!(out, "<w:tblPrEx>{own}</w:tblPrEx>");
         }
-        out.push_str("<w:trPr><w:cantSplit/>");
+        out.push_str("<w:trPr>");
+        if props.keep_whole {
+            out.push_str("<w:cantSplit/>");
+        }
         // A row that starts further in than the table skips grid columns.
         let before = edges.iter().filter(|&&e| e < lefts[0]).count();
         if before > 0 {
@@ -2058,8 +2110,8 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         for (k, &(a, b)) in row.cells.iter().enumerate() {
             let cell = &props.cells[k];
             let l = lefts[k];
-            let r = l + cell.width;
-            let span = edges.iter().filter(|&&e| e > l && e <= r).count().max(1);
+            let r = l.saturating_add(cell.width);
+            let span = crate::odt::edges_between(&edges, l, r).max(1);
             let _ = write!(
                 out,
                 r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,

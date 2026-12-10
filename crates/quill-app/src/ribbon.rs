@@ -14,7 +14,6 @@ use crate::commands::Cmd;
 use crate::icon::{self, Image};
 use crate::ribbon_icons;
 use crate::ribbon_tabs;
-use crate::toolbar::{self, ToolState};
 
 const FONT: &str = quill_layout::fonts::UI_FONT;
 const INK: u32 = icon::INK;
@@ -24,7 +23,9 @@ const INK: u32 = icon::INK;
 const DIM: u32 = 0xB3B7BE;
 const ACCENT: u32 = 0x2F6FD0;
 const STRIP: u32 = 0xE4E7EB;
-const TAB_TEXT: f32 = 12.0;
+pub(crate) const TEXT_SCALE: f32 = 0.9;
+const TAB_TEXT: f32 = 12.0 * TEXT_SCALE;
+const GROUP_TEXT: f32 = 11.0 * TEXT_SCALE;
 
 /// The tab strip's height.
 pub const TAB_H: f32 = 28.0;
@@ -330,7 +331,7 @@ fn place_group(
         x += place_col(out, col, x, measure) + COL_GAP;
     }
     x += GROUP_PAD - COL_GAP;
-    let name_w = measure(11.0, group.name);
+    let name_w = measure(GROUP_TEXT, group.name);
     let (left, right) = (start + GROUP_PAD, x - GROUP_PAD);
     let name_x = left + ((right - left) - name_w).max(0.0) / 2.0;
     out.names.push((
@@ -472,7 +473,7 @@ fn caption_lines(label: &str) -> (&str, Option<&str>) {
 pub struct Look<'a> {
     pub formatting: &'a FormattingToolbarState<'a>,
     pub paragraph: &'a ParagraphToolbarState<'a>,
-    pub tool: &'a ToolState,
+    pub enabled: &'a dyn Fn(Cmd) -> bool,
     pub pointer: (f32, f32),
     /// Whether a command's setting is on, for the ones that toggle.
     pub on: &'a dyn Fn(Cmd) -> bool,
@@ -609,7 +610,7 @@ pub fn draw(
         c.vline(x, panel + 8.0, panel + PANEL_H - 6.0, bars::line_color());
     }
     for &(name, r) in &layout.names {
-        text(c, label, 11.0, r.x, r.y + 11.0, name, 0x7B8492);
+        text(c, label, GROUP_TEXT, r.x, r.y + 11.0, name, 0x7B8492);
     }
     for item in &layout.items {
         draw_item(c, label, item, look);
@@ -662,7 +663,7 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
         return;
     }
     let live = match item.target {
-        Target::Cmd(cmd) => toolbar::enabled(Some(cmd), look.tool),
+        Target::Cmd(cmd) => (look.enabled)(cmd),
         _ => true,
     };
     let on = match item.target {
@@ -725,8 +726,8 @@ fn draw_field(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look, hot
         return;
     };
     let clip = c.set_clip(item.rect);
-    if !bars::draw_formatting_control(c, label, item.rect, hit, look.formatting, hot) {
-        bars::draw_paragraph_control(c, label, item.rect, hit, look.paragraph, hot);
+    if !bars::draw_formatting_control(c, label, item.rect, hit, look.formatting, hot, TEXT_SCALE) {
+        bars::draw_paragraph_control(c, label, item.rect, hit, look.paragraph, hot, TEXT_SCALE);
     }
     c.restore_clip(clip);
 }

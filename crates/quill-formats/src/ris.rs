@@ -3,22 +3,7 @@
 
 use crate::Imported;
 use quill_core::limits;
-use quill_core::sources::{Name, Source, SourceKind};
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+use quill_core::sources::{MONTHS, Name, Source, SourceKind, person_from_parts};
 
 fn kind_from(ty: &str) -> SourceKind {
     match ty {
@@ -38,17 +23,7 @@ fn name(text: &str) -> Name {
     let t = text.trim();
     match t.split_once(',') {
         // "Last, First" and "Last, Jr., First".
-        Some((last, rest)) => {
-            let rest = rest.rsplit(',').next().unwrap_or(rest).trim();
-            let mut words = rest.split_whitespace();
-            let first = words.next().unwrap_or("").to_string();
-            let middle = words.collect::<Vec<_>>().join(" ");
-            Name::Person {
-                last: last.trim().to_string(),
-                first,
-                middle,
-            }
-        }
+        Some((last, rest)) => person_from_parts(last, rest),
         None => Name::Org(t.to_string()),
     }
 }
@@ -70,6 +45,12 @@ fn date(text: &str) -> (String, String, String) {
         .unwrap_or_default();
     (year, month, day)
 }
+
+/// The longest value kept from continuation lines, in bytes. A source's
+/// fields are cut far shorter (`limits::MAX_SOURCE_FIELD` characters); this
+/// only stops a file of endless continuation lines from growing one value.
+/// It is checked in bytes so each line costs no more than its own length.
+const MAX_VALUE_BYTES: usize = 64 * 1024;
 
 /// One record's tags and values, in order.
 type Record = Vec<(String, String)>;
@@ -103,7 +84,10 @@ fn source_from(record: &Record) -> Source {
         .collect();
     // A chapter's A2 is the book's editors; for other kinds it is not.
     if kind != SourceKind::BookChapter {
-        s.editors = all(record, &["ED"]).map(name).collect();
+        s.editors = all(record, &["ED"])
+            .map(name)
+            .take(limits::MAX_SOURCE_NAMES)
+            .collect();
     }
     s.title = first(record, &["TI", "T1"]);
     if s.title.is_empty() && kind == SourceKind::Book {
@@ -144,12 +128,7 @@ fn source_from(record: &Record) -> Source {
     s.edition = first(record, &["ET"]);
     s.url = first(record, &["UR", "L1", "L2"]);
     let doi = first(record, &["DO"]);
-    s.doi = doi
-        .trim_start_matches("https://doi.org/")
-        .trim_start_matches("http://dx.doi.org/")
-        .trim_start_matches("doi:")
-        .trim()
-        .to_string();
+    s.doi = quill_core::sources::bare_doi(&doi).to_string();
     s.keep_in_bounds();
     s
 }
@@ -186,7 +165,7 @@ pub fn parse(text: &str) -> Imported {
             // A value that goes on to the next line.
             if let Some((_, v)) = record.last_mut()
                 && !line.trim().is_empty()
-                && v.chars().count() < 64 * 1024
+                && v.len() < MAX_VALUE_BYTES
             {
                 v.push(' ');
                 v.push_str(line.trim());
@@ -338,5 +317,17 @@ ER  -
             .collect();
         let got = parse(&text);
         assert_eq!((got.sources.len(), got.skipped), (limits::MAX_SOURCES, 3));
+    }
+
+    #[test]
+    fn endless_continuation_lines_stop_growing_a_value() {
+        let mut text = format!("TY  - BOOK\nTI  - {}\n", "é".repeat(40_000));
+        for _ in 0..20_000 {
+            text += "more words\n";
+        }
+        text += "ER  - \n";
+        let got = parse(&text);
+        assert_eq!(got.sources.len(), 1);
+        assert!(got.sources[0].title.chars().count() <= limits::MAX_SOURCE_FIELD);
     }
 }

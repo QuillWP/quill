@@ -7,6 +7,7 @@ use crate::commands::Cmd;
 use crate::docview::{Clipboard, Effect};
 use crate::ribbon::{self, Target};
 use crate::{app_menus::Action, toolbar};
+use quill_core::StoryId;
 use quill_layout::fonts::UI_FONT;
 
 impl WinState {
@@ -51,27 +52,41 @@ impl WinState {
         let (formatting, paragraph) = self.bar_states();
         let tool = self.tool_state();
         let view = &self.view;
-        let marks = view.show_marks;
-        let changes = view.doc.props.track_changes;
-        let (page, outline) = (self.main_view().page_view, self.main_view().outline);
-        let on = |cmd: Cmd| match cmd {
-            Cmd::ShowMarks => marks,
-            Cmd::TrackChanges => changes,
-            Cmd::ShowChanges => view.show_changes,
-            Cmd::NormalView => !page && !outline,
-            Cmd::PageLayoutView => page,
-            Cmd::OutlineView => outline,
-            _ => false,
-        };
+        let enabled = |cmd| ribbon_command_enabled(cmd, view, &tool);
+        let on = |cmd| self.ribbon_command_on(cmd);
         let look = ribbon::Look {
             formatting: &formatting,
             paragraph: &paragraph,
-            tool: &tool,
+            enabled: &enabled,
             pointer: self.pointer,
             on: &on,
         };
         ribbon::draw(c, label, &layout, (tab, state.folded, self.width), &look);
         state.set_layout(layout);
+    }
+
+    /// Whether a button's command is something that is on now, so the
+    /// button shows pressed.
+    pub(super) fn ribbon_command_on(&self, cmd: Cmd) -> bool {
+        let view = &self.view;
+        let main = self.main_view();
+        match cmd {
+            Cmd::Strikethru => view.current_chp().strike,
+            Cmd::Bullet => view.in_bulleted_list(),
+            Cmd::NumberedList => view.in_numbered_list(),
+            Cmd::ShowMarks => view.show_marks,
+            Cmd::TrackChanges => view.doc.props.track_changes,
+            Cmd::ShowChanges => view.show_changes,
+            Cmd::ViewFootnotes => self
+                .pane
+                .as_ref()
+                .is_some_and(|p| p.story == StoryId::Notes),
+            Cmd::SplitWindow => self.split.panes.is_some(),
+            Cmd::NormalView => !main.page_view && !main.outline,
+            Cmd::PageLayoutView => main.page_view,
+            Cmd::OutlineView => main.outline,
+            _ => false,
+        }
     }
 
     /// The ribbon button under a point, as an index, for hover and tips.
@@ -106,7 +121,7 @@ impl WinState {
                 self.toolbar.ribbon.folded = !self.toolbar.ribbon.folded;
                 Effect::None
             }
-            Target::Cmd(cmd) if toolbar::enabled(Some(cmd), &self.tool_state()) => {
+            Target::Cmd(cmd) if ribbon_command_enabled(cmd, &self.view, &self.tool_state()) => {
                 self.act(Action::Cmd(cmd), clip)
             }
             Target::Cmd(_) => Effect::None,
@@ -123,8 +138,13 @@ impl WinState {
     }
 }
 
-/// Whether the ribbon is in use for new windows: it is the default, and
-/// Windows keeps the classic toolbars for now.
-pub(super) fn wanted() -> bool {
-    cfg!(not(windows)) && crate::settings::with(|s| s.ribbon)
+fn ribbon_command_enabled(
+    cmd: Cmd,
+    view: &crate::docview::DocView,
+    tool: &toolbar::ToolState,
+) -> bool {
+    match cmd {
+        Cmd::UpdateBibliography => view.can_update_bibliography(),
+        _ => toolbar::enabled(Some(cmd), tool),
+    }
 }

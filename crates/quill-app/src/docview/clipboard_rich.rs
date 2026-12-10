@@ -1,6 +1,6 @@
 //! A selection plus the font/style tables its numeric references belong to.
 
-use quill_core::para::Paragraph;
+use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::CharProps;
 use quill_core::styles::StyleSheet;
 use quill_core::{Document, Fragment, Position, StoryId};
@@ -98,13 +98,27 @@ impl RichContent {
             Position::new(0, 0),
             Position::new(last, doc.main.paras[last].len()),
         );
+        // Word makes a line break of an empty cell pasted from HTML, and
+        // copies it out again. Such a cell is empty.
+        let broken = chars::LINE_BREAK.to_string();
+        for p in &mut frag.paras {
+            if p.mark == Mark::CellEnd && p.text == broken {
+                p.remove(0, p.len());
+            }
+        }
         frag.ends_with_mark = plain.is_some_and(|text| text.ends_with(['\n', '\r']));
         if let Some(plain) = plain {
             let plain = plain.replace("\r\n", "\n").replace('\r', "\n");
             if frag.paras.len() > 1 && frag.paras.last().is_some_and(Paragraph::is_empty) {
                 let mut trimmed = frag.clone();
                 trimmed.paras.pop();
-                if trimmed.plain_text() == plain {
+                // Plain text has list numbers written in, which the
+                // paragraphs do not, so for a list the lines are counted.
+                let text = trimmed.plain_text();
+                let listed = trimmed.paras.iter().any(|p| p.pap.list.is_some());
+                if text == plain
+                    || (listed && text.matches('\n').count() == plain.matches('\n').count())
+                {
                     frag = trimmed;
                 }
             }
@@ -128,9 +142,13 @@ impl RichContent {
             doc.main.paras[0] = Paragraph::new(first.pap.clone(), first.mark_chp);
         }
         doc.insert_fragment(StoryId::Main, Position::new(0, 0), &self.fragment);
-        // The paragraph a table needs after it is not part of the copy.
+        // The paragraph a table needs after it is not part of the copy,
+        // unless the copy ran on into it.
         let trailing = if table {
-            doc.main.paras.last().is_some_and(|p| !p.pap.in_table)
+            doc.main
+                .paras
+                .last()
+                .is_some_and(|p| !p.pap.in_table && p.is_empty())
         } else {
             self.fragment.ends_with_mark
         };
@@ -272,6 +290,46 @@ mod tests {
     use super::*;
     use quill_core::Selection;
     use quill_core::character_styles::CharacterFormat;
+
+    #[test]
+    fn an_empty_cell_pasted_from_another_program_has_no_line_break() {
+        let rtf =
+            br"{\rtf1 \trowd\cellx2000\cellx4000 \pard\intbl\line\cell a\line\cell\row \pard\par}";
+        let doc = quill_formats::rtf::read(rtf).unwrap();
+        let paras = RichContent::from_document(doc, None).fragment.paras;
+        assert_eq!(paras[0].text, "");
+        // A break after text stays.
+        assert_eq!(paras[1].text.chars().count(), 2);
+    }
+
+    #[test]
+    fn words_from_a_table_cell_are_published_as_words() {
+        let rtf = br"{\rtf1 \trowd\cellx3000 \pard\intbl some words\cell\row \pard After\par}";
+        let source = quill_formats::rtf::read(rtf).unwrap();
+        let end = Position::new(0, 4);
+        let content = RichContent::new(
+            &source,
+            source.copy(StoryId::Main, Position::new(0, 0), end),
+        );
+        let doc = content.document();
+        let html = quill_formats::html::write_clipboard(&doc, content.fragment.ends_with_mark);
+        assert!(!html.contains("<p") && !html.contains("<table"), "{html}");
+    }
+
+    #[test]
+    fn a_copy_from_a_table_into_the_text_after_it_keeps_that_text() {
+        let rtf = br"{\rtf1 \trowd\cellx3000 \pard\intbl a\cell\row \pard After\par}";
+        let source = quill_formats::rtf::read(rtf).unwrap();
+        let published = |end: Position| {
+            let fragment = source.copy(StoryId::Main, Position::new(0, 0), end);
+            let doc = RichContent::new(&source, fragment).document();
+            let text = doc.main.paras.iter().map(|p| p.text.clone());
+            text.collect::<Vec<_>>()
+        };
+        assert_eq!(published(Position::new(2, 3)), ["a", "", "Aft"]);
+        // The table alone brings no paragraph after it.
+        assert_eq!(published(Position::new(2, 0)), ["a", ""]);
+    }
 
     #[test]
     fn character_style_name_conflicts_preserve_both_definitions_and_reuse_pasted_styles() {
@@ -622,7 +680,7 @@ mod tests {
         );
         assert_eq!(frag.plain_text(), "a\tb\nc\t\n");
         let doc = RichContent::new(&d, frag).document();
-        let html = quill_formats::html::write_clipboard(&doc);
+        let html = quill_formats::html::write_clipboard(&doc, false);
         assert_eq!(html.matches("<tr>").count(), 2);
         assert_eq!(html.matches("<td").count(), 4);
         let rtf =

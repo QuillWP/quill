@@ -1253,6 +1253,9 @@ pub struct LoadedFace {
     /// Distance below the baseline, in font units (positive).
     pub descent: f32,
     pub line_gap: f32,
+    /// The ascent and descent a line is given, in ems, where they are not
+    /// the font's own; see `word_line`.
+    line_em: Option<(f32, f32)>,
     /// For a symbol font, the glyph for each one-byte code: Wingdings'
     /// pictures, or Zapf Dingbats' and Symbol's in their old Mac table.
     /// Word stores a symbol as the letter it is typed with ("J" in
@@ -1418,6 +1421,19 @@ fn draws_name(path: &std::path::Path, index: u32, name: &str) -> bool {
             .filter(|t| t.is_unicode())
             .any(|t| t.glyph_index(c as u32).is_some_and(|g| g.0 != 0))
     })
+}
+
+/// The line Word gives three Mac fonts whose own measurements leave none of
+/// the usual room between lines: Helvetica gets 1.2 times its size, and
+/// Times and Courier the lines of their Windows namesakes. Measured in
+/// Word, which agrees with the other fonts' own measurements.
+fn word_line(path: &std::path::Path) -> Option<(f32, f32)> {
+    match path.file_name()?.to_str()? {
+        "Helvetica.ttc" => Some((0.95, 0.25)),
+        "Times.ttc" => Some((0.90, 0.25)),
+        "Courier.ttc" => Some((0.833, 0.30)),
+        _ => None,
+    }
 }
 
 /// Vertical metrics of a face at a size, in points.
@@ -1735,6 +1751,7 @@ impl Fonts {
             ascent: font.ascent_unscaled(),
             descent: -font.descent_unscaled(),
             line_gap: font.line_gap_unscaled(),
+            line_em: word_line(&src.path),
             units_per_em,
             symbols: symbol_codes(data, src.index),
             standard_ligatures: standard_ligatures(data, src.index),
@@ -1925,6 +1942,13 @@ impl Fonts {
 
     pub fn vmetrics(&self, key: FaceKey, size: f32) -> VMetrics {
         let face = &self.faces[key.face as usize];
+        if let Some((ascent, descent)) = face.line_em {
+            return VMetrics {
+                ascent: ascent * size,
+                descent: descent * size,
+                line_gap: 0.0,
+            };
+        }
         let s = size / face.units_per_em;
         VMetrics {
             ascent: face.ascent * s,
@@ -1975,6 +1999,22 @@ mod tests {
 
     fn system() -> Fonts {
         Fonts::new(Catalog::scan_system())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_old_mac_fonts_have_word_line_heights() {
+        let mut fonts = system();
+        let mut line = |name: &str| {
+            let face = fonts.resolve(name, false, false);
+            let m = fonts.vmetrics(face, 20.0);
+            m.ascent + m.descent + m.line_gap
+        };
+        assert!((line("Helvetica") - 24.0).abs() < 0.05);
+        assert!((line("Times") - 23.0).abs() < 0.05);
+        assert!((line("Courier") - 22.66).abs() < 0.05);
+        // Others keep their own.
+        assert!((line("Arial") - 23.0).abs() < 0.05);
     }
 
     #[test]

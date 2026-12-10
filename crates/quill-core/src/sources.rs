@@ -19,6 +19,9 @@ use crate::para::{Mark, Paragraph, chars};
 use crate::props::{Align, CharProps, ParaProps};
 use crate::story::Position;
 
+mod paste;
+pub use paste::CitationCopy;
+
 /// What kind of work a source is. This decides which fields a style uses
 /// and how it lays them out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -267,6 +270,92 @@ pub struct ImportOutcome {
     pub refused: usize,
 }
 
+/// The months in English, as sources keep them ("March", not "3" or
+/// "Mar.") and the date fields show them.
+pub const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// A name written "Last, First Middle", from the text before its first
+/// comma and the text after it. In "Last, Jr, First" (BibTeX and RIS write
+/// suffixes there) the given names are the part after the last comma.
+pub fn person_from_parts(last: &str, rest: &str) -> Name {
+    let given = rest.rsplit(',').next().unwrap_or(rest);
+    let mut words = given.split_whitespace();
+    let first = words.next().unwrap_or_default().to_string();
+    Name::Person {
+        last: last.trim().to_string(),
+        first,
+        middle: words.collect::<Vec<_>>().join(" "),
+    }
+}
+
+/// A DOI as itself ("10.1000/xyz"), without the doi.org address or "doi:"
+/// that reference managers and people put in front of it. Anything else is
+/// returned trimmed.
+pub fn bare_doi(doi: &str) -> &str {
+    let doi = doi.trim();
+    for prefix in [
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi:",
+    ] {
+        if doi.len() >= prefix.len()
+            && doi.is_char_boundary(prefix.len())
+            && doi[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            return doi[prefix.len()..].trim();
+        }
+    }
+    doi
+}
+
+/// A DOI as the address that resolves it, "https://doi.org/10.1000/xyz".
+/// A web address of another kind is kept as it is, and no DOI is "".
+pub fn doi_link(doi: &str) -> String {
+    let bare = bare_doi(doi);
+    if bare.is_empty() || bare.to_ascii_lowercase().starts_with("http") {
+        bare.to_string()
+    } else {
+        format!("https://doi.org/{bare}")
+    }
+}
+
+/// Whether `tag` can name a source in every format Quill writes: it has no
+/// white space, quotation marks or backslashes, which a Word citation field
+/// reads as the end of the tag or the start of a switch.
+pub fn is_valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && !tag.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\\'))
+}
+
+/// `tag` made valid (`is_valid_tag`): each character a field cannot hold
+/// becomes `_`.
+pub fn clean_tag(tag: &str) -> String {
+    tag.trim()
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || matches!(c, '"' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Whether two sources are the same work, whatever their tags.
 fn same_work(a: &Source, b: &Source) -> bool {
     Source {
@@ -340,6 +429,7 @@ impl Document {
         let mut out = ImportOutcome::default();
         for mut s in list {
             s.keep_in_bounds();
+            s.tag = clean_tag(&s.tag);
             if self.sources.iter().any(|x| same_work(x, &s)) {
                 out.duplicates += 1;
                 continue;
@@ -530,26 +620,9 @@ impl Document {
         let mut out = self.clone();
         for story in [&mut out.main, &mut out.notes] {
             for p in &mut story.paras {
-                if !p.text.contains(chars::CITATION) {
-                    continue;
-                }
-                // From the end, so earlier offsets stay right.
-                let marks: Vec<usize> = p
-                    .text
-                    .char_indices()
-                    .filter(|&(_, c)| c == chars::CITATION)
-                    .map(|(at, _)| at)
-                    .collect();
-                for at in marks.into_iter().rev() {
-                    let chp = CharProps {
-                        object: 0,
-                        ..p.chp_of_char(at)
-                    };
-                    let id = p.chp_of_char(at).object;
-                    let shown = labels.get(&id).cloned().unwrap_or_else(|| "(?)".into());
-                    p.remove(at, at + chars::CITATION.len_utf8());
-                    p.insert(at, &shown, chp);
-                }
+                paste::marks_to_text(p, |id| {
+                    Some(labels.get(&id).cloned().unwrap_or_else(|| "(?)".into()))
+                });
             }
         }
         out.citations.clear();
@@ -826,14 +899,7 @@ pub fn parse_names(text: &str) -> Vec<Name> {
         if let Some(org) = entry.strip_prefix('{').and_then(|e| e.strip_suffix('}')) {
             out.push(Name::Org(org.trim().to_string()));
         } else if let Some((last, rest)) = entry.split_once(',') {
-            let mut words = rest.split_whitespace();
-            let first = words.next().unwrap_or("").to_string();
-            let middle = words.collect::<Vec<_>>().join(" ");
-            out.push(Name::Person {
-                last: last.trim().to_string(),
-                first,
-                middle,
-            });
+            out.push(person_from_parts(last, rest));
         } else {
             out.push(Name::Org(entry.to_string()));
         }
@@ -1318,6 +1384,49 @@ mod tests {
         d.undo();
         assert!(d.props.bibliography.is_none());
         assert_eq!(d.main.paras.len(), n);
+    }
+
+    #[test]
+    fn a_suffix_before_the_given_names_is_not_a_given_name() {
+        assert_eq!(
+            parse_names("Doe, Jr, John Paul"),
+            vec![Name::Person {
+                last: "Doe".into(),
+                first: "John".into(),
+                middle: "Paul".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn dois_are_read_however_they_are_written() {
+        for written in [
+            "10.1000/xyz",
+            " https://doi.org/10.1000/xyz",
+            "HTTP://DX.DOI.ORG/10.1000/xyz",
+            "doi: 10.1000/xyz",
+        ] {
+            assert_eq!(bare_doi(written), "10.1000/xyz", "{written}");
+            assert_eq!(doi_link(written), "https://doi.org/10.1000/xyz");
+        }
+        assert_eq!(
+            doi_link("https://example.org/paper"),
+            "https://example.org/paper"
+        );
+        assert_eq!(doi_link("  "), "");
+        assert_eq!(bare_doi("é"), "é");
+    }
+
+    #[test]
+    fn imported_tags_lose_what_a_citation_field_cannot_hold() {
+        assert!(is_valid_tag("smith2020") && !is_valid_tag("a b") && !is_valid_tag(""));
+        let mut d = Document::new();
+        let mut s = smith();
+        s.tag = " Smith 2020\"x\\y ".into();
+        d.begin("Import", crate::story::Selection::default());
+        d.import_sources(vec![s]);
+        d.commit(crate::story::Selection::default());
+        assert_eq!(d.sources[0].tag, "Smith_2020_x_y");
     }
 
     #[test]

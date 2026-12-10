@@ -51,7 +51,9 @@ impl DocView {
 
     /// The row geometry of the row whose first paragraph is `first`.
     fn row_geom(&self, first: usize) -> Option<&RowGeom> {
-        let b = &self.layout_cache.blocks[self.block_at(*self.layout_cache.tops.get(first)?)];
+        self.layout_cache.tops.get(first)?;
+        let (blocks, k) = self.rows_holding(first);
+        let b = &blocks[k];
         let row = b.row.as_ref()?;
         if b.first == first {
             return Some(row);
@@ -69,10 +71,10 @@ impl DocView {
         }
         let from = self.block_at(y - GRAB);
         let mut found: Vec<(u8, usize, &RowGeom, f32, f32)> = Vec::new();
-        for b in self.layout_cache.blocks[from..]
+        let column = self.layout_cache.blocks[from..]
             .iter()
-            .take_while(|b| b.top - GRAB <= y)
-        {
+            .take_while(|b| b.top - GRAB <= y);
+        for b in column.chain(self.layout_cache.floats.iter().flatten()) {
             let Some(row) = &b.row else {
                 continue;
             };
@@ -196,16 +198,19 @@ impl DocView {
                 // However far, no cell goes under its padding and a little.
                 let (mut lo, mut hi) = (i32::MIN, i32::MAX);
                 for (_, p, edge) in &d.rows {
-                    let min = (p.gap + MIN_TEXT).max(quill_core::props::MIN_CELL_WIDTH);
                     let n = p.cells.len();
+                    // A cell a file made narrower than that stays as it is
+                    // rather than widening under the drag.
                     if *edge > 0 {
-                        lo = lo.max(min - p.cells[edge - 1].width);
+                        let spare = p.cells[edge - 1].width - p.narrowest(edge - 1);
+                        lo = lo.max(-spare.max(0));
                     }
                     if *edge > 0 && *edge < n {
-                        hi = hi.min(p.cells[*edge].width - min);
+                        let spare = p.cells[*edge].width - p.narrowest(*edge);
+                        hi = hi.min(spare.max(0));
                     }
                 }
-                let dx = if lo > hi { 0 } else { dx.clamp(lo, hi) };
+                let dx = dx.clamp(lo, hi);
                 for (end, start, edge) in &d.rows {
                     let mut p = start.clone();
                     let n = p.cells.len();

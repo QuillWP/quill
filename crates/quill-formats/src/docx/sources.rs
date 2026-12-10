@@ -387,7 +387,9 @@ pub fn citation_instruction(c: &Citation) -> String {
     let Some(first) = c.entries.first() else {
         return " CITATION ".into();
     };
-    let mut s = format!(" CITATION {}", first.tag);
+    // A tag with a space (allowed before tags were checked) is quoted, so
+    // it reads back as one word.
+    let mut s = format!(" CITATION {}", quoted(&first.tag));
     if !first.pages.is_empty() {
         s.push_str(&format!(" \\p {}", quoted(&first.pages)));
     }
@@ -411,7 +413,7 @@ pub fn citation_instruction(c: &Citation) -> String {
         s.push_str(" \\m");
         for e in &c.entries[1..] {
             s.push(' ');
-            s.push_str(&e.tag);
+            s.push_str(&quoted(&e.tag));
         }
     }
     s.push_str(" \\l 1033 ");
@@ -466,6 +468,19 @@ mod tests {
         assert!(xml.contains("<b:Corporate>World Health Organization</b:Corporate>"));
         assert!(xml.contains("&lt;writing&gt; &amp; reading"));
         assert!(xml.contains("<b:RefOrder>3</b:RefOrder>"));
+    }
+
+    #[test]
+    fn a_tag_with_a_space_reads_back_whole() {
+        let c = Citation {
+            entries: vec![
+                CitationEntry::new("Smith 2020"),
+                CitationEntry::new("Lee 2019"),
+            ],
+        };
+        let back = parse_citation(&citation_instruction(&c)).unwrap();
+        let tags: Vec<&str> = back.entries.iter().map(|e| e.tag.as_str()).collect();
+        assert_eq!(tags, ["Smith 2020", "Lee 2019"]);
     }
 
     #[test]

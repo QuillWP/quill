@@ -121,5 +121,3 @@ were set) and which are debug.
 
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
-
-None yet.

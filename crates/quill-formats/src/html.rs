@@ -172,17 +172,19 @@ fn paragraph_css(p: &ParaProps) -> String {
 }
 
 fn border_css(line: &BorderLine) -> String {
-    let kind = match line.style {
+    let style = match line.style {
         BorderStyle::None => return "none".to_string(),
-        BorderStyle::Dotted => "0.5pt dotted",
-        BorderStyle::Hairline => "0.25pt solid",
-        BorderStyle::Single => "0.5pt solid",
-        BorderStyle::Thick => "1.5pt solid",
-        // A browser needs 3 pixels to draw a double line as two.
-        BorderStyle::Double => "2.25pt double",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
+        BorderStyle::Double => "double",
     };
+    // As thick as Quill draws it: its own width, or its style's. A double
+    // line's is the whole of it, two strokes and the gap.
+    let points = (line.points() * 100.0).round() / 100.0;
+    let kind = format!("{points}pt {style}");
     if line.color == Rgb::BLACK {
-        kind.to_string()
+        kind
     } else {
         format!("{kind} #{:06x}", line.color.0 & 0xFF_FFFF)
     }
@@ -194,9 +196,14 @@ fn border_css(line: &BorderLine) -> String {
 fn cell_css(cell: &quill_core::props::CellProps) -> String {
     let b = &cell.borders;
     let mut out = String::new();
-    if b.top.style == b.bottom.style && b.top.style == b.left.style && b.top.style == b.right.style
+    // One rule for all four only when they are the same line: each edge
+    // can have its own width and color.
+    let top = border_css(&b.top);
+    if [b.bottom, b.left, b.right]
+        .iter()
+        .all(|l| border_css(l) == top)
     {
-        let _ = write!(out, ";border:{}", border_css(&b.top));
+        let _ = write!(out, ";border:{top}");
     } else {
         for (edge, line) in [
             ("top", b.top),
@@ -260,11 +267,18 @@ impl Writer<'_> {
         } else {
             0
         };
-        let css = if !self.inline && p.pap == style.pap {
+        let mut css = if !self.inline && p.pap == style.pap {
             String::new()
         } else {
             paragraph_css(&p.pap)
         };
+        // A copied blank line is a bare break, its type on the paragraph:
+        // Word keeps any other form as a line break in the text. Not in a
+        // table: Word flattens a row whose cells have nothing in them.
+        let blank = self.inline && p.text.is_empty() && label.is_none() && !p.pap.in_table;
+        if blank {
+            css.push_str(&character(self.doc, &p.mark_chp, None));
+        }
         let _ = write!(
             out,
             "<p class=\"s{id}\" data-quill-style=\"{}\" style=\"{}\">",
@@ -284,6 +298,17 @@ impl Writer<'_> {
                 escape(&label.text)
             );
         }
+        if blank {
+            out.push_str("<br class=\"Apple-interchange-newline\">");
+        } else {
+            self.runs(p, out, note);
+        }
+        out.push_str("</p>\n");
+    }
+
+    /// A paragraph's text, without the paragraph around it.
+    fn runs(&self, p: &Paragraph, out: &mut String, note: bool) {
+        let style = self.doc.styles.get(p.pap.style);
         let mut start = 0;
         for run in &p.runs {
             // A link whose address a browser would run as script or open as
@@ -409,7 +434,6 @@ impl Writer<'_> {
                 escape(&css)
             );
         }
-        out.push_str("</p>\n");
     }
 
     fn story(&self, paras: &[Paragraph], out: &mut String, note: bool) {
@@ -449,22 +473,20 @@ impl Writer<'_> {
                 }
                 Block::Table(rows) => {
                     open.close(out);
-                    if self.inline {
-                        // Clipboard HTML has no page stylesheet. Keep borders
-                        // joined and prevent the receiving app's cell spacing.
-                        out.push_str("<table cellspacing=\"0\" style=\"border-collapse:collapse;border-spacing:0;\"><tbody>\n");
-                    } else {
-                        out.push_str("<table><tbody>\n");
-                    }
                     let text_width = self.doc.props.text_width();
                     let all: Vec<_> = rows
                         .iter()
                         .map(|r| quill_core::table::row_props(paras, r, text_width))
                         .collect();
+                    open_table(out, self.inline, &all);
                     let merged = quill_core::table::merges(&all, text_width);
                     for (r, row) in rows.into_iter().enumerate() {
                         let props = &all[r];
-                        out.push_str("<tr>");
+                        out.push_str(if props.keep_whole {
+                            "<tr style=\"break-inside:avoid\">"
+                        } else {
+                            "<tr>"
+                        });
                         for (i, (a, b)) in row.cells.iter().copied().enumerate() {
                             // The top of a vertical merge spans the rows; the
                             // cells under it are not written.
@@ -473,7 +495,12 @@ impl Writer<'_> {
                                 quill_core::table::Merged::Top(n) => format!(" rowspan=\"{n}\""),
                                 quill_core::table::Merged::No => String::new(),
                             };
+                            // A page's style sheet says top; pasted HTML
+                            // has none, and cells are centered without it.
                             let valign = match props.cells[i].valign {
+                                quill_core::props::VAlign::Top if self.inline => {
+                                    ";vertical-align:top"
+                                }
                                 quill_core::props::VAlign::Top => "",
                                 quill_core::props::VAlign::Center => ";vertical-align:middle",
                                 quill_core::props::VAlign::Bottom => ";vertical-align:bottom",
@@ -763,23 +790,118 @@ pub fn write(doc: &Document) -> Vec<u8> {
 
 /// A clipboard fragment needs inline properties: receiving apps may discard
 /// the document head and its stylesheet when inserting the selection.
-pub fn write_clipboard(doc: &Document) -> String {
-    let mut out = String::from("<div>");
+/// Text from within one paragraph (no `ends_with_mark`) goes without a
+/// paragraph around it, so pasting it does not start a new line.
+pub fn write_clipboard(doc: &Document, ends_with_mark: bool) -> String {
+    let words = match doc.main.paras.as_slice() {
+        [p] if !ends_with_mark && !p.is_empty() && !p.pap.in_table => Some(p),
+        _ => None,
+    };
+    let tag = if words.is_some() { "span" } else { "div" };
+    let mut out = format!("<{tag}>");
     character_style_metadata(doc, &mut out);
-    Writer {
+    let writer = Writer {
         doc,
         inline: true,
         links: Default::default(),
+    };
+    match words {
+        Some(p) => writer.runs(p, &mut out, false),
+        None => writer.story(&doc.main.paras, &mut out, false),
     }
-    .story(&doc.main.paras, &mut out, false);
-    out.push_str("</div>");
+    let _ = write!(out, "</{tag}>");
     out
+}
+
+/// A table's opening tags, with its alternative text where screen readers
+/// look for it. Clipboard HTML (`inline`) has no page stylesheet, so it
+/// keeps borders joined and prevents the receiving app's cell spacing.
+fn open_table(out: &mut String, inline: bool, rows: &[quill_core::RowProps]) {
+    out.push_str("<table");
+    let mut style = String::new();
+    if inline {
+        out.push_str(" cellspacing=\"0\"");
+        style.push_str("border-collapse:collapse;border-spacing:0;");
+    }
+    if let Some(float) = rows.first().and_then(|r| r.float.as_ref()) {
+        let _ = write!(
+            out,
+            " data-quill-float=\"{}\"",
+            crate::table_float::write(float)
+        );
+        // The nearest a browser has to it.
+        match float.h {
+            quill_core::FrameH::Left => style.push_str("float:left;"),
+            quill_core::FrameH::Right => style.push_str("float:right;"),
+            _ => {}
+        }
+        if inline {
+            style.push_str(&crate::table_float::word_css(float));
+        }
+    }
+    if !style.is_empty() {
+        let _ = write!(out, " style=\"{style}\"");
+    }
+    if let Some(alt) = quill_core::table::alt_text(rows) {
+        for (name, value) in [
+            ("aria-label", &alt.title),
+            ("aria-description", &alt.description),
+        ] {
+            if !value.is_empty() {
+                let _ = write!(out, " {name}=\"{}\"", escape(value));
+            }
+        }
+    }
+    out.push_str("><tbody>\n");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::numbered_paragraphs;
+
+    #[test]
+    fn border_lines_are_as_thick_as_quill_draws_them() {
+        let line = |style, width| BorderLine {
+            style,
+            width,
+            ..Default::default()
+        };
+        for (l, css) in [
+            (line(BorderStyle::Hairline, 0), "0.25pt solid"),
+            (line(BorderStyle::Single, 0), "1pt solid"),
+            (line(BorderStyle::Thick, 0), "2pt solid"),
+            (line(BorderStyle::Dotted, 0), "1pt dotted"),
+            (line(BorderStyle::Dashed, 0), "1pt dashed"),
+            (line(BorderStyle::Double, 0), "3pt double"),
+            (line(BorderStyle::Single, 12), "1.5pt solid"),
+            (line(BorderStyle::Double, 6), "2.25pt double"),
+        ] {
+            assert_eq!(l.points(), css.split("pt").next().unwrap().parse().unwrap());
+            assert_eq!(border_css(&l), css);
+        }
+        assert_eq!(border_css(&line(BorderStyle::None, 12)), "none");
+    }
+
+    #[test]
+    fn a_cells_edges_of_one_style_keep_their_own_widths() {
+        let mut cell = quill_core::props::CellProps::default();
+        let b = &mut cell.borders;
+        for (l, width) in [
+            (&mut b.top, 0),
+            (&mut b.right, 0),
+            (&mut b.bottom, 24),
+            (&mut b.left, 0),
+        ] {
+            l.style = BorderStyle::Single;
+            l.set_width(width);
+        }
+        let css = cell_css(&cell);
+        assert!(css.contains(";border-bottom:3pt solid"), "{css}");
+        assert!(css.contains(";border-top:1pt solid"), "{css}");
+        cell.borders.bottom.set_width(8);
+        assert!(cell_css(&cell).starts_with(";border:1pt solid"));
+    }
 
     #[test]
     fn lists_go_as_ol_and_ul_and_come_back_the_same() {
@@ -813,7 +935,7 @@ mod tests {
         );
         for html in [
             String::from_utf8(write(&doc)).unwrap(),
-            write_clipboard(&doc),
+            write_clipboard(&doc, true),
         ] {
             assert!(html.contains("<ol"), "{html}");
             assert!(html.contains("<ul"), "{html}");
@@ -854,7 +976,7 @@ mod tests {
         let doc = read_file(page.as_bytes()).unwrap().0;
         (
             String::from_utf8(write(&doc)).unwrap(),
-            write_clipboard(&doc),
+            write_clipboard(&doc, true),
         )
     }
 

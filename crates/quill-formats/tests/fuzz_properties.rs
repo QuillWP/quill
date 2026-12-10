@@ -1,6 +1,8 @@
 #[path = "../../../fuzz/support/editing.rs"]
 mod editing;
 use editing::round_trip;
+#[path = "../../../fuzz/support/table_spacing.rs"]
+mod table_spacing;
 
 #[test]
 fn generated_editing_programs_preserve_documents_and_history() {
@@ -69,6 +71,26 @@ fn generated_list_editing_programs_keep_labels_styles_and_history() {
         assert!(
             result.is_ok(),
             "list editing seed {seed}, program {program:?}"
+        );
+    }
+}
+
+#[test]
+fn generated_tables_keep_their_spacing_and_padding_in_every_format() {
+    for seed in 1..=256u64 {
+        let mut state = seed;
+        let program: Vec<u8> = (0..256)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        let result = std::panic::catch_unwind(|| table_spacing::exercise(&program));
+        assert!(
+            result.is_ok(),
+            "table spacing seed {seed}, program {program:?}"
         );
     }
 }

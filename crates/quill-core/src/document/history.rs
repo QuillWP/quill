@@ -29,6 +29,25 @@ pub(super) struct Record {
     pub(super) hf_section: usize,
 }
 
+impl Record {
+    /// A record of `story` that keeps nothing yet; each kind of change
+    /// fills in its own field.
+    pub(super) fn about(story: StoryId) -> Record {
+        Record {
+            story,
+            first: 0,
+            old: Vec::new(),
+            new_len: 0,
+            sheet: None,
+            section: None,
+            props: None,
+            summary: None,
+            refs: None,
+            hf_section: 0,
+        }
+    }
+}
+
 /// What a step changed about the sources and citations, to put back on
 /// Undo: the whole source list, and the citations it touched.
 #[derive(Clone, Debug, Default)]
@@ -482,80 +501,40 @@ impl Document {
             if let Some(sheet) = r.sheet {
                 let now = std::mem::replace(&mut self.styles, *sheet);
                 records.push(Record {
-                    story: r.story,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
                     sheet: Some(Box::new(now)),
-                    section: None,
-                    props: None,
-                    summary: None,
-                    refs: None,
-                    hf_section: 0,
+                    ..Record::about(r.story)
                 });
                 continue;
             }
             if let Some(sec) = r.section {
                 let now = std::mem::replace(&mut self.section, *sec);
                 records.push(Record {
-                    story: r.story,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
-                    sheet: None,
                     section: Some(Box::new(now)),
-                    props: None,
-                    summary: None,
-                    refs: None,
-                    hf_section: 0,
+                    ..Record::about(r.story)
                 });
                 continue;
             }
             if let Some(props) = r.props {
                 let now = std::mem::replace(&mut self.props, *props);
                 records.push(Record {
-                    story: r.story,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
-                    sheet: None,
-                    section: None,
                     props: Some(Box::new(now)),
-                    summary: None,
-                    refs: None,
-                    hf_section: 0,
+                    ..Record::about(r.story)
                 });
                 continue;
             }
             if let Some(refs) = r.refs {
                 let now = self.swap_refs(*refs);
                 records.push(Record {
-                    story: r.story,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
-                    sheet: None,
-                    section: None,
-                    props: None,
-                    summary: None,
                     refs: Some(Box::new(now)),
-                    hf_section: 0,
+                    ..Record::about(r.story)
                 });
                 continue;
             }
             if let Some(summary) = r.summary {
                 let now = std::mem::replace(&mut self.summary, *summary);
                 records.push(Record {
-                    story: r.story,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
-                    sheet: None,
-                    section: None,
-                    props: None,
                     summary: Some(Box::new(now)),
-                    refs: None,
-                    hf_section: 0,
+                    ..Record::about(r.story)
                 });
                 continue;
             }
@@ -669,16 +648,8 @@ impl Document {
             Some(at) => at,
             None => {
                 step.records.push(Record {
-                    story: StoryId::Main,
-                    first: 0,
-                    old: Vec::new(),
-                    new_len: 0,
-                    sheet: None,
-                    section: None,
-                    props: None,
-                    summary: None,
                     refs: Some(Box::default()),
-                    hf_section: 0,
+                    ..Record::about(StoryId::Main)
                 });
                 step.records.len() - 1
             }
@@ -716,16 +687,8 @@ impl Document {
             return;
         }
         step.records.push(Record {
-            story: StoryId::Main,
-            first: 0,
-            old: Vec::new(),
-            new_len: 0,
-            sheet: None,
             section: Some(sec),
-            props: None,
-            summary: None,
-            refs: None,
-            hf_section: 0,
+            ..Record::about(StoryId::Main)
         });
     }
 
@@ -762,16 +725,8 @@ impl Document {
         let sheet = Box::new(self.styles.clone());
         let step = self.history.open.as_mut().unwrap();
         step.records.push(Record {
-            story: StoryId::Main,
-            first: 0,
-            old: Vec::new(),
-            new_len: 0,
             sheet: Some(sheet),
-            section: None,
-            props: None,
-            summary: None,
-            refs: None,
-            hf_section: 0,
+            ..Record::about(StoryId::Main)
         });
     }
 }

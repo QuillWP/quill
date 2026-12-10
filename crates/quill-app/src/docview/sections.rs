@@ -20,6 +20,18 @@ pub(super) struct PageSections {
     pub number: Vec<(u32, PageNumberFormat)>,
 }
 
+fn starts_on_page(page: usize, first_band_page: Option<usize>) -> bool {
+    page == 0 || first_band_page.is_some_and(|first| first >= page)
+}
+
+fn next_page_number(previous: u32, section: &SectionProps, starts: bool) -> u32 {
+    if section.restart_page_numbers && starts {
+        section.page_number_start
+    } else {
+        previous.saturating_add(1)
+    }
+}
+
 impl DocView {
     /// Each section's first paragraph and settings.
     pub(super) fn section_list(&self) -> Vec<(usize, SectionProps)> {
@@ -81,13 +93,8 @@ impl DocView {
     /// Whether page `k` is the first page of its section.
     pub(super) fn starts_section(&self, k: usize) -> bool {
         let s = self.page_section_index(k);
-        k == 0
-            || self
-                .pagination
-                .bands
-                .iter()
-                .find(|b| b.section == s)
-                .is_some_and(|b| b.page >= k)
+        let first = self.pagination.bands.iter().find(|b| b.section == s);
+        starts_on_page(k, first.map(|b| b.page))
     }
 
     /// Whether page `k` gets its section's first page header.
@@ -96,16 +103,12 @@ impl DocView {
     }
 
     /// The number printed on page `k` and how it is written. Numbering
-    /// starts again at 1 in a section set to restart.
+    /// restarts at the section’s configured starting number.
     pub fn page_number(&self, k: usize) -> (u32, PageNumberFormat) {
         let mut n = 0u32;
         for page in 0..=k {
             let section = self.page_section(page);
-            n = if section.restart_page_numbers && self.starts_section(page) {
-                section.page_number_start
-            } else {
-                n.saturating_add(1)
-            };
+            n = next_page_number(n, section, self.starts_section(page));
         }
         (n, self.page_section(k).page_number_format)
     }
@@ -121,13 +124,9 @@ impl DocView {
             .map(|b| b.section + 1)
             .max()
             .unwrap_or(0);
-        let mut first_band = vec![usize::MAX; sections];
+        let mut first_band = vec![None; sections];
         for b in &self.pagination.bands {
-            if let Some(slot) = first_band.get_mut(b.section)
-                && *slot == usize::MAX
-            {
-                *slot = b.page;
-            }
+            first_band[b.section].get_or_insert(b.page);
         }
         let mut out = PageSections {
             section: Vec::with_capacity(pages),
@@ -146,15 +145,8 @@ impl DocView {
                 .secs
                 .get(s)
                 .map_or(&self.doc.section, |(_, p)| p);
-            let starts = k == 0
-                || first_band
-                    .get(s)
-                    .is_some_and(|&p| p != usize::MAX && p >= k);
-            n = if props.restart_page_numbers && starts {
-                props.page_number_start
-            } else {
-                n.saturating_add(1)
-            };
+            let starts = starts_on_page(k, first_band.get(s).copied().flatten());
+            n = next_page_number(n, props, starts);
             out.section.push(s);
             out.first_page.push(props.different_first_page && starts);
             out.number.push((n, props.page_number_format));

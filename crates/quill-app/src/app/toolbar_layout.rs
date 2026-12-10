@@ -215,8 +215,18 @@ impl WinState {
                             );
                         }
                         _ => {
-                            if !bars::draw_formatting_control(c, label, r, hit, &formatting, hot) {
-                                bars::draw_paragraph_control(c, label, r, hit, &paragraph, hot);
+                            if !bars::draw_formatting_control(
+                                c,
+                                label,
+                                r,
+                                hit,
+                                &formatting,
+                                hot,
+                                1.0,
+                            ) {
+                                bars::draw_paragraph_control(
+                                    c, label, r, hit, &paragraph, hot, 1.0,
+                                );
                             }
                         }
                     }

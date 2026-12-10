@@ -387,6 +387,12 @@ pub fn read_source(st: &SourceEdit, d: &Dialog, view: &DocView) -> Result<Source
             s.tag = view.doc.suggest_tag(&s);
         }
     } else if tag != s.tag {
+        if !sources::is_valid_tag(tag) {
+            return Err(
+                "A tag can't contain spaces, quotation marks or backslashes. Use a hyphen or an underscore instead."
+                    .into(),
+            );
+        }
         s.tag = tag.to_string();
     }
     let old = st.original.as_ref().map(|o| o.tag.as_str());
@@ -712,6 +718,22 @@ mod tests {
             publisher: "Penguin".into(),
             ..Source::default()
         }
+    }
+
+    #[test]
+    fn a_tag_with_a_space_or_quote_is_refused() {
+        let mut v = view();
+        for bad in ["Smith 2020", "a\"b", r"a\b"] {
+            let (mut d, st) = source_editor(None);
+            d.set_field("title", "Writing");
+            d.set_field("tag", bad);
+            assert!(save_source(&st, &d, &mut v).is_err(), "{bad}");
+        }
+        assert!(v.doc.sources.is_empty());
+        let (mut d, st) = source_editor(None);
+        d.set_field("title", "Writing");
+        d.set_field("tag", "smith_2020");
+        assert_eq!(save_source(&st, &d, &mut v).unwrap(), "smith_2020");
     }
 
     #[test]

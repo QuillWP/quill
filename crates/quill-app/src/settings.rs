@@ -718,6 +718,11 @@ pub fn with<R>(f: impl FnOnce(&Settings) -> R) -> R {
     CURRENT.with(|c| f(&c.borrow()))
 }
 
+/// Whether new windows use the ribbon. Windows uses the classic toolbars.
+pub fn ribbon_enabled() -> bool {
+    cfg!(not(windows)) && with(|s| s.ribbon)
+}
+
 /// Change the settings and save them.
 pub fn update(f: impl FnOnce(&mut Settings)) {
     let text = CURRENT.with(|c| {

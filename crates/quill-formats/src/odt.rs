@@ -5,8 +5,10 @@ use crate::zip;
 use quill_core::Document;
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, Underline, VAlign,
+    Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, RowHeight,
+    RowProps, Twips, Underline, VAlign,
 };
+use quill_core::table::{Merged, Row};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -173,18 +175,103 @@ fn para_props(p: &ParaProps) -> String {
     )
 }
 
+/// The most columns a table's grid has. The reader takes no more.
+const MAX_GRID: usize = 255;
+
+/// A table's column edges, and where each row's cells lie among them.
+struct Grid {
+    /// Every cell edge of any row, left to right.
+    edges: Vec<Twips>,
+    /// Each row's own edges: each cell's left, then the last one's right.
+    rows: Vec<Vec<Twips>>,
+    /// Whether the edges are lengths. A table with more edges than a grid
+    /// can have counts cells instead, and its columns have no widths.
+    measured: bool,
+}
+
+impl Grid {
+    fn new(rows: &[RowProps], text_width: Twips) -> Grid {
+        let mut own: Vec<Vec<Twips>> = rows
+            .iter()
+            .map(|r| {
+                let left = r.lefts(text_width).first().copied().unwrap_or(0);
+                let mut x = left;
+                let rights = r.cells.iter().map(|c| {
+                    // A cell with no width still takes a column.
+                    x = x.saturating_add(c.width.max(1));
+                    x
+                });
+                std::iter::once(left).chain(rights).collect()
+            })
+            .collect();
+        let mut edges: Vec<Twips> = own.concat();
+        edges.sort_unstable();
+        edges.dedup();
+        let measured = edges.len() <= MAX_GRID + 1;
+        if !measured {
+            own = rows
+                .iter()
+                .map(|r| (0..=r.cells.len() as Twips).collect())
+                .collect();
+            edges = own.concat();
+            edges.sort_unstable();
+            edges.dedup();
+        }
+        Grid {
+            edges,
+            rows: own,
+            measured,
+        }
+    }
+
+    /// How many columns lie from `left` to `right`: the edges after
+    /// `left` up to `right`, found in the sorted edges by halving, since a
+    /// row may have thousands of cells.
+    fn span(&self, left: Twips, right: Twips) -> usize {
+        edges_between(&self.edges, left, right)
+    }
+}
+
+/// How many of the sorted `edges` lie after `left`, up to `right`.
+pub(crate) fn edges_between(edges: &[Twips], left: Twips, right: Twips) -> usize {
+    let after_right = edges.partition_point(|&e| e <= right);
+    let after_left = edges.partition_point(|&e| e <= left);
+    after_right.saturating_sub(after_left)
+}
+
+/// The columns a cell spanning several has beyond its first.
+fn covered(out: &mut String, n: usize) {
+    if n > 0 {
+        let _ = write!(
+            out,
+            r#"<table:covered-table-cell table:number-columns-repeated="{n}"/>"#
+        );
+    }
+}
+
+/// An empty cell across `span` columns where a row has none.
+fn filler(out: &mut String, span: usize) {
+    if span > 0 {
+        let _ = write!(
+            out,
+            r#"<table:table-cell quill:filler="true" table:number-columns-spanned="{span}"><text:p/></table:table-cell>"#
+        );
+        covered(out, span - 1);
+    }
+}
+
 /// A border as `fo:border` writes it. The widths are chosen so the reader
 /// maps each back to the same line style.
 fn border_value(line: &BorderLine) -> String {
     let kind = match line.style {
         BorderStyle::None => return "none".to_string(),
-        BorderStyle::Dotted => "0.5pt dotted",
-        BorderStyle::Hairline => "0.25pt solid",
-        BorderStyle::Single => "0.5pt solid",
-        BorderStyle::Thick => "3pt solid",
-        BorderStyle::Double => "1.5pt double",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
+        BorderStyle::Double => "double",
     };
-    format!("{kind} #{:06x}", line.color.0 & 0xFF_FFFF)
+    let points = (line.points() * 100.0).round() / 100.0;
+    format!("{points}pt {kind} #{:06x}", line.color.0 & 0xFF_FFFF)
 }
 
 struct Writer<'a> {
@@ -342,6 +429,54 @@ impl Writer<'_> {
 
     /// A table-cell style for a cell's borders, shading and vertical
     /// alignment, one per distinct set.
+    /// A style for a table: its width, where it sits between the margins,
+    /// and the room above and below it. Returns the style's name.
+    fn table_style(&mut self, rows: &[RowProps], grid: &Grid) -> String {
+        let name = self.id("tbl");
+        let first = rows.first();
+        let mut props = match first.map(|r| r.align) {
+            Some(Align::Center) => r#" table:align="center""#.to_string(),
+            Some(Align::Right) => r#" table:align="right""#.to_string(),
+            // Where the leftmost cell edge is, from the margin.
+            _ => {
+                let edge = if grid.measured {
+                    grid.edges.first().copied().unwrap_or(0)
+                } else {
+                    first.map_or(0, |r| r.indent - r.gap / 2)
+                };
+                format!(r#" table:align="left" fo:margin-left="{}pt""#, points(edge))
+            }
+        };
+        if grid.measured {
+            let width = grid
+                .edges
+                .last()
+                .unwrap_or(&0)
+                .saturating_sub(*grid.edges.first().unwrap_or(&0));
+            let _ = write!(props, r#" style:width="{}pt""#, points(width));
+        }
+        // The room above the table is kept on its first row, the room
+        // below on its last.
+        let _ = write!(
+            props,
+            r#" fo:margin-top="{}pt" fo:margin-bottom="{}pt""#,
+            points(first.map_or(0, |r| r.spacing.before)),
+            points(rows.last().map_or(0, |r| r.spacing.after))
+        );
+        if let Some(float) = first.and_then(|r| r.float.as_ref()) {
+            let _ = write!(
+                props,
+                r#" quill:float="{}""#,
+                crate::table_float::write(float)
+            );
+        }
+        let _ = write!(
+            self.automatic,
+            r#"<style:style style:name="{name}" style:family="table"><style:table-properties{props}/></style:style>"#
+        );
+        name
+    }
+
     fn cell_style(&mut self, cell: &CellProps, pad: quill_core::props::Padding) -> String {
         let name = self.id("c");
         let b = &cell.borders;
@@ -379,7 +514,13 @@ impl Writer<'_> {
     }
 
     fn paragraph(&mut self, p: &Paragraph, out: &mut String, in_note: bool) {
-        let name = self.paragraph_style(&p.pap);
+        let leading_column_break =
+            p.text.starts_with(chars::COLUMN_BREAK) && !p.pap.page_break_before;
+        let name = if leading_column_break {
+            self.column_style(&p.pap)
+        } else {
+            self.paragraph_style(&p.pap)
+        };
         let _ = write!(out, r#"<text:p text:style-name="{name}">"#);
         let mut start = 0;
         for run in &p.runs {
@@ -445,7 +586,12 @@ impl Writer<'_> {
             }
             let _ = write!(out, r#"<text:span text:style-name="{t}">{a_open}"#);
             let end = start + run.len;
-            for c in p.text[start..end].chars() {
+            let content_start = if start == 0 && leading_column_break {
+                chars::COLUMN_BREAK.len_utf8()
+            } else {
+                start
+            };
+            for c in p.text[content_start..end].chars() {
                 match c {
                     ' ' => out.push_str("<text:s/>"),
                     '\t' => out.push_str("<text:tab/>"),
@@ -694,53 +840,125 @@ impl Writer<'_> {
                 }
                 Block::Table(rows) => {
                     Self::close_list(&mut open, out);
-                    let name = self.id("Table");
-                    let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(1);
-                    let _ = write!(
-                        out,
-                        r#"<table:table table:name="{name}"><table:table-column table:number-columns-repeated="{columns}"/>"#
-                    );
-                    let text_width = self.doc.props.text_width();
-                    let all: Vec<_> = rows
-                        .iter()
-                        .map(|r| quill_core::table::row_props(paras, r, text_width))
-                        .collect();
-                    let merged = quill_core::table::merges(&all, text_width);
-                    for (r, row) in rows.into_iter().enumerate() {
-                        out.push_str("<table:table-row>");
-                        let props = &all[r];
-                        let n = row.cells.len();
-                        for (i, (a, b)) in row.cells.into_iter().enumerate() {
-                            // A cell under the top of a vertical merge is
-                            // covered by it.
-                            let spanned = match merged[r][i] {
-                                quill_core::table::Merged::Under => {
-                                    out.push_str("<table:covered-table-cell/>");
-                                    continue;
-                                }
-                                quill_core::table::Merged::Top(n) => {
-                                    format!(" table:number-rows-spanned=\"{n}\"")
-                                }
-                                quill_core::table::Merged::No => String::new(),
-                            };
-                            let style = self.cell_style(&props.cells[i], props.padding_wanted(i));
-                            let _ = write!(
-                                out,
-                                "<table:table-cell table:style-name=\"{style}\"{spanned} office:value-type=\"string\">"
-                            );
-                            self.story_at(&paras[a..=b], level + 1, out);
-                            out.push_str("</table:table-cell>");
-                        }
-                        for _ in n..columns {
-                            out.push_str("<table:table-cell><text:p/></table:table-cell>");
-                        }
-                        out.push_str("</table:table-row>");
-                    }
-                    out.push_str("</table:table>\n");
+                    self.table(paras, rows, level, out);
                 }
             }
         }
         Self::close_list(&mut open, out);
+    }
+
+    /// A table of the paragraphs of `rows`, in a cell `level` tables deep.
+    /// Its columns lie between every cell edge of any row, so each cell
+    /// spans one or more of them.
+    fn table(&mut self, paras: &[Paragraph], rows: Vec<Row>, level: u8, out: &mut String) {
+        let text_width = self.doc.props.text_width();
+        let all: Vec<_> = rows
+            .iter()
+            .map(|r| quill_core::table::row_props(paras, r, text_width))
+            .collect();
+        let grid = Grid::new(&all, text_width);
+        let name = self.id("Table");
+        let style = self.table_style(&all, &grid);
+        let _ = write!(
+            out,
+            r#"<table:table table:name="{name}" table:style-name="{style}">"#
+        );
+        if let Some(alt) = quill_core::table::alt_text(&all) {
+            for (element, value) in [("title", &alt.title), ("desc", &alt.description)] {
+                if !value.is_empty() {
+                    let _ = write!(out, "<table:{element}>{}</table:{element}>", escape(value));
+                }
+            }
+        }
+        self.columns(&grid, out);
+        let merged = quill_core::table::merges(&all, text_width);
+        // The rows that repeat on each page are the ones at the top.
+        let headers = all.iter().take_while(|r| r.repeat_header).count();
+        if headers > 0 {
+            out.push_str("<table:table-header-rows>");
+        }
+        for (r, row) in rows.into_iter().enumerate() {
+            let props = &all[r];
+            let style = self.row_style(props);
+            let _ = write!(out, "<table:table-row{style}>");
+            let edges = &grid.rows[r];
+            // A row starting further in than the table, or ending short of
+            // it, has empty cells of Quill's own to fill the grid.
+            filler(out, grid.span(grid.edges[0], edges[0]));
+            for (i, (a, b)) in row.cells.into_iter().enumerate() {
+                let span = grid.span(edges[i], edges[i + 1]);
+                // A cell under the top of a vertical merge is covered by it.
+                let mut spanned = match merged[r][i] {
+                    Merged::Under => {
+                        covered(out, span);
+                        continue;
+                    }
+                    Merged::Top(n) => format!(" table:number-rows-spanned=\"{n}\""),
+                    Merged::No => String::new(),
+                };
+                if span > 1 {
+                    let _ = write!(spanned, " table:number-columns-spanned=\"{span}\"");
+                }
+                let style = self.cell_style(&props.cells[i], props.padding_wanted(i));
+                let _ = write!(
+                    out,
+                    "<table:table-cell table:style-name=\"{style}\"{spanned} office:value-type=\"string\">"
+                );
+                self.story_at(&paras[a..=b], level + 1, out);
+                out.push_str("</table:table-cell>");
+                covered(out, span.saturating_sub(1));
+            }
+            let end = edges.last().copied().unwrap_or(0);
+            filler(out, grid.span(end, grid.edges.last().copied().unwrap_or(0)));
+            out.push_str("</table:table-row>");
+            if r + 1 == headers {
+                out.push_str("</table:table-header-rows>");
+            }
+        }
+        out.push_str("</table:table>\n");
+    }
+
+    /// The attribute naming a style that sets a row's height and whether
+    /// it may break across pages. A row with neither needs none.
+    fn row_style(&mut self, row: &RowProps) -> String {
+        let mut props = match row.height {
+            RowHeight::Auto => String::new(),
+            RowHeight::AtLeast(h) => format!(r#"style:min-row-height="{}pt""#, points(h)),
+            RowHeight::Exactly(h) => format!(r#"style:row-height="{}pt""#, points(h)),
+        };
+        if row.keep_whole {
+            props.push_str(r#" fo:keep-together="always""#);
+        }
+        if props.is_empty() {
+            return String::new();
+        }
+        let name = self.id("row");
+        let _ = write!(
+            self.automatic,
+            r#"<style:style style:name="{name}" style:family="table-row"><style:table-row-properties {props}/></style:style>"#
+        );
+        format!(r#" table:style-name="{name}""#)
+    }
+
+    /// The table's columns, each with its width.
+    fn columns(&mut self, grid: &Grid, out: &mut String) {
+        if !grid.measured {
+            let n = grid.edges.len().saturating_sub(1).max(1);
+            let _ = write!(
+                out,
+                r#"<table:table-column table:number-columns-repeated="{n}"/>"#
+            );
+            return;
+        }
+        for pair in grid.edges.windows(2) {
+            let name = self.id("col");
+            let _ = write!(
+                self.automatic,
+                r#"<style:style style:name="{name}" style:family="table-column"><style:table-column-properties style:column-width="{}pt"/></style:style>"#,
+                points(pair[1].saturating_sub(pair[0]))
+            );
+            let _ = write!(out, r#"<table:table-column table:style-name="{name}"/>"#);
+        }
     }
 
     /// A text:list-style for each list definition, and one of its own for

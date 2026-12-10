@@ -81,7 +81,7 @@ pub(super) struct DocWindow {
     pub(super) dialog: Option<crate::mac_dialog::NativeDialog>,
     /// The Font Color palette as the system's popover.
     #[cfg(target_os = "macos")]
-    tool_popover: Option<crate::mac_dialog::ToolPopover>,
+    pub(super) tool_popover: Option<crate::mac_dialog::ToolPopover>,
     #[cfg(windows)]
     pub(super) dialog: Option<crate::win_dialog::NativeDialog>,
     /// Native dialogs under the one showing, as Edit Color over Preferences.

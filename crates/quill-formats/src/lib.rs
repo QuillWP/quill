@@ -24,6 +24,7 @@ pub mod png;
 pub mod report;
 pub mod ris;
 pub mod rtf;
+mod table_float;
 pub mod xml;
 pub mod zip;
 
@@ -70,8 +71,22 @@ impl ReadBudget {
             .characters
             .saturating_add(paragraph.text.chars().count());
         self.size.runs = self.size.runs.saturating_add(paragraph.runs.len());
+        let cells = paragraph.row.as_ref().map_or(0, |r| r.cells.len());
+        self.size.cells = self.size.cells.saturating_add(cells);
         self.full = self.size.too_large().is_some();
         true
+    }
+
+    /// Whether `more` cells, not yet charged, still fit. For a reader that
+    /// builds a row's cells before the paragraph that holds them is added:
+    /// once they would not, the budget is full and reading stops.
+    fn cells_fit(&mut self, more: usize) -> bool {
+        let after = self.size.cells.saturating_add(more);
+        if after > quill_core::limits::MAX_CELLS {
+            self.size.cells = after;
+            self.full = true;
+        }
+        !self.full
     }
 
     /// Notes that a paragraph list now holds `n` paragraphs. For readers that
@@ -395,7 +410,7 @@ fn named_as_package(path: &Path) -> Option<&'static str> {
 /// Text rather than some other kind of file: no zero bytes, and hardly
 /// any control characters besides tabs, line ends and page breaks.
 fn looks_like_text(bytes: &[u8]) -> bool {
-    if utf16(bytes).is_some() || unmarked_utf16(bytes).is_some() {
+    if utf16_form(bytes).is_some() {
         return true;
     }
     let head = &bytes[..bytes.len().min(8192)];
@@ -406,33 +421,34 @@ fn looks_like_text(bytes: &[u8]) -> bool {
     !head.contains(&0) && control * 100 <= head.len()
 }
 
-/// Text in UTF-16 with its byte-order mark, as Windows Notepad saves
-/// "Unicode" text.
-fn utf16(bytes: &[u8]) -> Option<String> {
-    let big = match bytes.get(..2)? {
-        [0xFF, 0xFE] => false,
-        [0xFE, 0xFF] => true,
-        _ => return None,
-    };
-    let units: Vec<u16> = bytes[2..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&b| {
-            if big {
-                u16::from_be_bytes(b)
-            } else {
-                u16::from_le_bytes(b)
-            }
-        })
-        .collect();
-    Some(String::from_utf16_lossy(&units))
+/// How a UTF-16 file is laid out: where its text starts, and whether the
+/// high byte comes first.
+#[derive(Clone, Copy)]
+struct Utf16Form {
+    start: usize,
+    big: bool,
 }
 
-/// Text in UTF-16 without a byte-order mark, as some Windows programs
-/// write it: told by the zero byte beside nearly every letter of English
+/// Whether the bytes are UTF-16: with its byte-order mark, as Windows
+/// Notepad saves "Unicode" text, or without one, as some Windows programs
+/// write it, told by the zero byte beside nearly every letter of English
 /// and other Latin-script text.
-fn unmarked_utf16(bytes: &[u8]) -> Option<String> {
+fn utf16_form(bytes: &[u8]) -> Option<Utf16Form> {
+    match bytes.get(..2)? {
+        [0xFF, 0xFE] => {
+            return Some(Utf16Form {
+                start: 2,
+                big: false,
+            });
+        }
+        [0xFE, 0xFF] => {
+            return Some(Utf16Form {
+                start: 2,
+                big: true,
+            });
+        }
+        _ => {}
+    }
     let head = &bytes[..bytes.len().min(8192) & !1];
     if head.len() < 4 || !bytes.len().is_multiple_of(2) {
         return None;
@@ -447,19 +463,23 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<String> {
     } else {
         return None;
     };
-    let units: Vec<u16> = bytes
+    Some(Utf16Form { start: 0, big })
+}
+
+fn decode_utf16(bytes: &[u8], form: Utf16Form) -> String {
+    let units: Vec<u16> = bytes[form.start..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|&b| {
-            if big {
+            if form.big {
                 u16::from_be_bytes(b)
             } else {
                 u16::from_le_bytes(b)
             }
         })
         .collect();
-    Some(String::from_utf16_lossy(&units))
+    String::from_utf16_lossy(&units)
 }
 
 fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadError> {
@@ -476,8 +496,8 @@ fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadErro
 /// encoding.
 fn decode_text(bytes: Vec<u8>) -> String {
     // UTF-16 first: its zero bytes can pass for UTF-8.
-    let text = match utf16(&bytes).or_else(|| unmarked_utf16(&bytes)) {
-        Some(text) => Ok(text),
+    let text = match utf16_form(&bytes) {
+        Some(form) => Ok(decode_utf16(&bytes, form)),
         None => String::from_utf8(bytes),
     };
     match text {
@@ -776,6 +796,16 @@ fn save_reading_back(
             "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
         )));
     }
+    // Every format saves what a .qwp keeps (whose writer compacts for
+    // itself): no unused pictures or lists. Thousands of lists left over
+    // from editing would otherwise make a .docx too large to open again.
+    let compacted;
+    let doc = if format == Format::Quill {
+        doc
+    } else {
+        compacted = doc.compact_for_save();
+        &compacted
+    };
     // The exports and plain text carry no tracked changes: they get the
     // text with every change accepted.
     let accepted;
@@ -785,7 +815,7 @@ fn save_reading_back(
     ) && doc.has_changes()
     {
         accepted = {
-            let mut d = doc.compact_for_save();
+            let mut d = doc.clone();
             d.resolve_all_changes(true);
             d
         };

@@ -1342,21 +1342,15 @@ impl<'a> Reader<'a> {
         padding: Option<i32>,
         quill: Option<&Element>,
     ) {
-        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
+        use quill_core::limits::MAX_LISTS;
         use quill_core::numbering::{LEVELS, LevelAlign, ListDefinition, ListLevel};
         let numbering = &mut self.doc.styles.numbering;
         if depth == 0 {
             self.html_list = None;
-            if numbering.definitions.len() < MAX_LIST_DEFINITIONS
-                && numbering.lists.len() < MAX_LISTS
-            {
-                numbering
-                    .definitions
-                    .push(ListDefinition::standard(!ordered));
-                let def = numbering.definitions.len() as u32 - 1;
+            if let Some(list) = numbering.add_with_definition(ListDefinition::standard(!ordered)) {
                 self.html_list = Some(HtmlList {
-                    list: numbering.add_list(def),
-                    def,
+                    list,
+                    def: numbering.definitions.len() as u32 - 1,
                     set: [false; LEVELS],
                 });
             }
@@ -1770,6 +1764,12 @@ impl<'a> Reader<'a> {
             self.element(c, f, out);
             self.flush(out);
         }
+        let value = |name| e.attr(name).unwrap_or_default().to_string();
+        let mut alt =
+            quill_core::props::TableAlt::new(value("aria-label"), value("aria-description"));
+        let float = e
+            .attr("data-quill-float")
+            .and_then(crate::table_float::read);
         let cells_of =
             |row: &'a Element| row.elements().filter(|c| c.name == "td" || c.name == "th");
         if self.tables >= quill_core::limits::MAX_TABLE_LEVEL as u32 {
@@ -1872,12 +1872,14 @@ impl<'a> Reader<'a> {
                 if full {
                     continue;
                 }
-                let width = match cf.width {
-                    Some(Size::Twips(t)) => t,
-                    Some(Size::Percent(p)) => (table_width as f64 * p / 100.) as i32,
-                    None => table_width * span(cell) as i32 / columns as i32,
-                }
-                .clamp(144, 31_680);
+                // A width the page states can be as narrow as a column goes;
+                // one worked out here keeps room to read the text.
+                let (width, least) = match cf.width {
+                    Some(Size::Twips(t)) => (t, quill_core::props::MIN_CELL_TEXT),
+                    Some(Size::Percent(p)) => ((table_width as f64 * p / 100.) as i32, 144),
+                    None => (table_width * span(cell) as i32 / columns as i32, 144),
+                };
+                let width = width.clamp(least, 31_680);
                 let edge = if ruled || cf.border {
                     line
                 } else {
@@ -1938,6 +1940,10 @@ impl<'a> Reader<'a> {
                 height: RowHeight::Auto,
                 align,
                 spacing: Default::default(),
+                keep_whole: row.attr("style").is_some_and(keeps_whole),
+                // On the first row only.
+                alt: alt.take(),
+                float,
             }));
             out.push(end);
         }
@@ -2233,6 +2239,15 @@ fn decode(bytes: &[u8], report: &mut ImportReport) -> String {
             Err(_) => latin(&cp1252),
         },
     }
+}
+
+/// Whether a row's style asks for it not to be broken across pages.
+fn keeps_whole(style: &str) -> bool {
+    style.split(';').any(|part| {
+        part.split_once(':').is_some_and(|(name, value)| {
+            matches!(name.trim(), "break-inside" | "page-break-inside") && value.trim() == "avoid"
+        })
+    })
 }
 
 #[cfg(test)]

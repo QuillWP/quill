@@ -13,6 +13,7 @@ use crate::app_menus::Action;
 use crate::app_menus::MenuContext;
 use crate::commands::{Cmd, Mods};
 use crate::docview::{Clipboard, DialogId, Effect};
+#[cfg(any(target_os = "macos", windows))]
 use crate::menu::Menu;
 use winit::event_loop::ActiveEventLoop;
 #[cfg(windows)]
@@ -213,7 +214,6 @@ impl App {
                 }
             }
             (Action::About, _) => about(),
-            #[cfg(any(target_os = "macos", windows))]
             (Action::CheckForUpdates, _) => self.check_for_updates(),
             (Action::Licenses, _) => licenses(),
             #[cfg(target_os = "macos")]

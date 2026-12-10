@@ -65,7 +65,7 @@ impl DocView {
             BorderDialog => Effect::Dialog(DialogId::Border),
             BorderCells => Effect::Dialog(DialogId::BorderCells),
             InsertTable => Effect::Dialog(DialogId::InsertTable),
-            TableCells => Effect::Dialog(DialogId::TableCells),
+            TableProperties => Effect::Dialog(DialogId::TableProperties),
             TableLayout => Effect::Dialog(DialogId::TableLayout),
             ZoomIn => Effect::Zoom(1),
             LookUp => Effect::LookUp,
@@ -549,17 +549,7 @@ impl DocView {
                     return Some(Effect::None);
                 }
                 let (s, e) = self.sel.range();
-                let block = self
-                    .cell_block()
-                    .filter(|b| !b.whole_table(&self.doc.main.paras));
-                let frag = match &block {
-                    Some(b) => {
-                        let tw = self.column_twips(s.para);
-                        self.doc.copy_cells(MAIN, &b.rows, b.from, b.to, tw)
-                    }
-                    None => self.doc.copy(MAIN, s, e),
-                };
-                clip.put(&self.doc, frag);
+                let block = self.copy_selection(clip);
                 if cmd == Cut {
                     self.doc.begin("Cut", self.sel);
                     let at = match &block {

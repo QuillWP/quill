@@ -9,7 +9,8 @@ mod common;
 pub fn check_imported(doc: &Document) {
     let native = quill_formats::native::read(&quill_formats::native::write(doc, 0))
         .expect("Quill must reopen its own native save");
-    assert_same_named(doc, &native, "native");
+    // A save writes the compacted document: no unused pictures or lists.
+    assert_same_named(&doc.compact_for_save(), &native, "native");
     let docx = quill_formats::docx::read(&quill_formats::docx::write(doc, 0))
         .expect("Quill must reopen its own DOCX export");
     let rtf = quill_formats::rtf::read(&quill_formats::rtf::write(doc))
@@ -86,16 +87,19 @@ pub fn check_supported(doc: &Document) {
     check_imported(doc);
     // A .qwp save checks that it reads back unchanged, so edits must never
     // leave a document it cannot keep exactly.
+    // What is saved is the compacted document (unused pictures and lists
+    // dropped and the rest renumbered), and that must come back exactly.
     let qwp = quill_formats::native::read(&quill_formats::native::write(doc, 0)).unwrap();
-    assert!(qwp.main == doc.main, "QWP main text changed");
-    assert!(qwp.notes == doc.notes, "QWP footnotes changed");
-    assert!(qwp.headers == doc.headers, "QWP headers changed");
-    assert!(qwp.annotations == doc.annotations, "QWP comments changed");
-    assert!(qwp.styles == doc.styles, "QWP styles changed");
-    assert!(qwp.props == doc.props, "QWP settings changed");
-    assert!(qwp.section == doc.section, "QWP section changed");
-    assert!(qwp.objects == doc.objects, "QWP pictures changed");
-    assert!(qwp.fonts == doc.fonts, "QWP fonts changed");
+    let saved = doc.compact_for_save();
+    assert!(qwp.main == saved.main, "QWP main text changed");
+    assert!(qwp.notes == saved.notes, "QWP footnotes changed");
+    assert!(qwp.headers == saved.headers, "QWP headers changed");
+    assert!(qwp.annotations == saved.annotations, "QWP comments changed");
+    assert!(qwp.styles == saved.styles, "QWP styles changed");
+    assert!(qwp.props == saved.props, "QWP settings changed");
+    assert!(qwp.section == saved.section, "QWP section changed");
+    assert!(qwp.objects == saved.objects, "QWP pictures changed");
+    assert!(qwp.fonts == saved.fonts, "QWP fonts changed");
     // Quill exports each comment as a continuous first-to-last range. Edits
     // can leave gaps in its internal per-character tags; that representation
     // is lossless in native saves but not an exchange-format feature.

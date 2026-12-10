@@ -298,7 +298,7 @@ pub(crate) fn curly(s: &str) -> String {
 /// The DOI as an address, or the address, with its "https://" left off
 /// when `strip_scheme` (a DOI keeps its).
 pub(crate) fn link_text(s: &Source, strip_scheme: bool) -> String {
-    let doi = apa_link_doi(s);
+    let doi = crate::sources::doi_link(&s.doi);
     if !doi.is_empty() {
         return doi;
     }
@@ -309,18 +309,6 @@ pub(crate) fn link_text(s: &Source, strip_scheme: bool) -> String {
             .to_string()
     } else {
         url.to_string()
-    }
-}
-
-fn apa_link_doi(s: &Source) -> String {
-    let doi = s.doi.trim();
-    if doi.is_empty() {
-        return String::new();
-    }
-    if doi.to_lowercase().starts_with("http") {
-        doi.to_string()
-    } else {
-        format!("https://doi.org/{}", doi.trim_start_matches("doi:").trim())
     }
 }
 
@@ -616,20 +604,6 @@ fn apa_date(ctx: &Context, s: &Source) -> String {
     format!("({d}).")
 }
 
-/// The DOI as an address, or the address.
-fn apa_link(s: &Source) -> String {
-    let doi = s.doi.trim();
-    if !doi.is_empty() {
-        let lower = doi.to_lowercase();
-        return if lower.starts_with("http") {
-            doi.to_string()
-        } else {
-            format!("https://doi.org/{}", doi.trim_start_matches("doi:").trim())
-        };
-    }
-    s.url.trim().to_string()
-}
-
 /// Sentences laid end to end with a space between: each one is pieces that
 /// already end the way it should.
 #[derive(Default)]
@@ -794,7 +768,7 @@ fn apa_entry(ctx: &Context, s: &Source) -> Vec<Piece> {
             }
         }
     }
-    let link = apa_link(s);
+    let link = link_text(s, false);
     if !link.is_empty() {
         e.plain(&link);
     } else {

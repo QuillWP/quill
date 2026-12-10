@@ -1733,7 +1733,7 @@ fn pop_item(state: &WinState, id: &str) -> crate::dialog::PopItem {
 }
 
 #[test]
-fn deleting_a_color_the_document_uses_asks_and_makes_its_text_black() {
+fn deleting_a_color_the_document_uses_asks_and_can_keep_the_text() {
     let mut state = blue_words();
     let mut clip = Clipboard::without_system();
     let blue = |s: &WinState| s.view.doc.main.paras[0].chp_of_char(0).color;
@@ -1770,16 +1770,14 @@ fn deleting_a_color_the_document_uses_asks_and_makes_its_text_black() {
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     pick(&mut state, "cus0");
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
+    // Keep: the text stays as it was and the palette comes back without
+    // the color.
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
-    assert_eq!(blue(&state), Rgb::BLACK);
-    assert_eq!(state.view.doc.undo_label(), Some("Delete Color"));
-    // The palette is back, without the color; the dialog shows black.
-    assert_eq!(pop_item(&state, "cus0").rgb, None);
-    assert_eq!(state.dialogs[0].1.swatch_rgb("color"), Some(0));
-    assert_eq!(state.dialogs[0].1.item_label("color_hex"), "#000000");
-    state.view.doc.undo();
     assert_eq!(blue(&state), Rgb(0x336699));
+    assert!(!state.view.doc.is_modified());
+    assert_eq!(pop_item(&state, "cus0").rgb, None);
+    assert_eq!(state.dialogs[0].1.swatch_rgb("color"), Some(0x336699));
 }
 
 #[test]
@@ -1796,9 +1794,19 @@ fn deleting_a_color_can_choose_its_replacement() {
     );
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
     state.dialog_outcome(Outcome::Button("choose"), &mut clip);
-    assert!(matches!(state.dialogs[1].0, Which::EditColor(_)));
-    state.dialogs[1].1.set_field("hex", "#AA2200");
+    assert!(matches!(state.dialogs[1].0, Which::ReplaceColor { .. }));
+    // The color being deleted is not one of the choices.
+    assert_eq!(state.dialogs[1].1.swatch_rgb("cus0"), None);
+    state.dialog_outcome(Outcome::Button("std5"), &mut clip);
+    assert_eq!(state.dialogs[1].1.swatch_rgb("replacement"), Some(0xFF0000));
+    assert!(!state.view.doc.is_modified());
+    state.dialog_outcome(Outcome::Button("new_color"), &mut clip);
+    assert!(matches!(state.dialogs[2].0, Which::EditColor(_)));
+    state.dialogs[2].1.set_field("hex", "#AA2200");
     state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs[1].1.swatch_rgb("replacement"), Some(0xAA2200));
+    assert!(!state.view.doc.is_modified());
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
     assert_eq!(
@@ -1810,6 +1818,116 @@ fn deleting_a_color_can_choose_its_replacement() {
         Rgb::BLACK
     );
     assert_eq!(pop_item(&state, "cus0").rgb, Some(0xAA2200));
+}
+
+#[test]
+fn the_background_palette_marks_no_box_without_a_background() {
+    let doc = quill_core::text::from_plain_text("No background");
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    let mut clip = Clipboard::without_system();
+    let (d, st) = crate::border_dialog::border(&state.view);
+    state.dialogs.push((Which::Border(st), d));
+    let press = |state: &mut WinState, clip: &mut Clipboard, id| {
+        state.dialog_outcome(Outcome::Button(id), clip);
+    };
+    let marked = |state: &WinState| {
+        let pop = state.dialogs.last().unwrap().1.popout.clone().expect("out");
+        pop.items.iter().filter(|i| i.selected).count()
+    };
+
+    press(&mut state, &mut clip, "shading_color");
+    assert_eq!(marked(&state), 0);
+
+    // Black chosen on purpose is marked, until No Color puts it away.
+    state.dialog_outcome(
+        Outcome::Swatch {
+            id: "std0",
+            double: false,
+        },
+        &mut clip,
+    );
+    assert!(pop_item(&state, "std0").selected);
+    // No Color puts the palette away too.
+    press(&mut state, &mut clip, "shading_clear");
+    press(&mut state, &mut clip, "shading_color");
+    assert_eq!(marked(&state), 0);
+}
+
+/// Random presses on the color boxes, the palette and No Color. Whatever
+/// came before, an open palette marks at most the one color its box shows,
+/// and nothing when no background is set.
+#[test]
+fn the_border_palette_marks_only_the_color_in_its_box() {
+    const BOXES: [&str; 8] = [
+        "std0", "std1", "std5", "std15", "cus0", "cus1", "cus2", "cus9",
+    ];
+    for seed in 0..200u64 {
+        let mut state = blue_words();
+        state.dialogs.clear();
+        let mut clip = Clipboard::without_system();
+        let (d, st) = crate::border_dialog::border(&state.view);
+        state.dialogs.push((Which::Border(st), d));
+        let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for step in 0..60 {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            let id = BOXES[(random >> 8) as usize % BOXES.len()];
+            let o = match random % 8 {
+                0 | 1 => Outcome::Button("shading_color"),
+                2 => Outcome::Button("line_color"),
+                3 => Outcome::Button("shading_clear"),
+                _ => Outcome::Swatch { id, double: false },
+            };
+            state.dialog_outcome(o, &mut clip);
+
+            let (which, d) = state.dialogs.last().unwrap();
+            let Which::Border(st) = which else {
+                panic!("seed {seed} step {step}: the dialog is gone");
+            };
+            let Some(pop) = &d.popout else {
+                continue;
+            };
+            let marked: Vec<_> = pop.items.iter().filter(|i| i.selected).collect();
+            assert!(marked.len() <= 1, "seed {seed} step {step}: two marks");
+            let shown = crate::border_dialog::color_start(st, pop.anchor).map(|c| c.0);
+            assert_eq!(
+                marked.first().and_then(|i| i.rgb),
+                shown,
+                "seed {seed} step {step}: {}",
+                pop.anchor
+            );
+        }
+    }
+}
+
+#[test]
+fn borders_and_shading_preview_without_editing_until_ok() {
+    let doc = quill_core::text::from_plain_text("Preview this paragraph");
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    let mut clip = Clipboard::without_system();
+    let prepare = |state: &mut WinState| {
+        let (mut d, mut st) = crate::border_dialog::border(&state.view);
+        crate::border_dialog::changed(&mut st, &mut d, "p_box");
+        crate::border_dialog::set_color(&mut st, &mut d, "shading_color", Some(Rgb(0xFF0000)));
+        state.dialogs.push((Which::Border(st), d));
+    };
+
+    prepare(&mut state);
+    let preview = state.preview_document().unwrap();
+    let style = &preview.main.paras[0].pap;
+    assert!(!style.borders.top.is_none());
+    assert_eq!(style.shading_color, Some(Rgb(0xFF0000)));
+    assert!(!state.view.doc.is_modified());
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert!(state.preview_document().is_none());
+    assert!(state.view.doc.main.paras[0].pap.borders.is_none());
+    assert_eq!(state.view.doc.main.paras[0].pap.shading_color, None);
+
+    prepare(&mut state);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(&state.view.doc.main.paras[0].pap, style);
+    assert_eq!(state.view.doc.undo_label(), Some("Borders and Shading"));
 }
 
 #[test]
@@ -1946,8 +2064,8 @@ fn deleting_an_unused_or_saved_color() {
     let mut clip = Clipboard::without_system();
     crate::settings::update(|s| s.named_colors = vec![(0x336699, "Brand".into())]);
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
-    // A color saved in Preferences is for every document. Delete takes it out
-    // of Preferences alone: no question, and the text keeps its color.
+    // A color saved in Preferences that the text uses asks at once. Keep
+    // takes it off both lists and leaves the text alone.
     assert_eq!(pop_item(&state, "cus0").tip.as_deref(), Some("Brand"));
     state.dialog_outcome(
         Outcome::Swatch {
@@ -1958,6 +2076,12 @@ fn deleting_an_unused_or_saved_color() {
     );
     assert!(pop_item(&state, "delete_color").enabled);
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
+    assert_eq!(state.dialogs.len(), 2);
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert!(!crate::settings::with(|s| s.named_colors.is_empty()));
+    state.dialog_outcome(Outcome::Button("color"), &mut clip);
+    state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
     assert!(crate::settings::with(|s| s.named_colors.is_empty()));
     assert_eq!(
@@ -1965,9 +2089,7 @@ fn deleting_an_unused_or_saved_color() {
         Rgb(0x336699)
     );
     assert!(!state.view.doc.is_modified());
-    // The document still uses it, so it is in the row as the document's own.
-    assert_eq!(pop_item(&state, "cus0").rgb, Some(0x336699));
-    assert_ne!(pop_item(&state, "cus0").tip.as_deref(), Some("Brand"));
+    assert_eq!(pop_item(&state, "cus0").rgb, None);
     crate::settings::update(|s| s.named_colors.clear());
 
     // A color made with Edit Color but not used yet goes at once.
@@ -1988,7 +2110,8 @@ fn deleting_an_unused_or_saved_color() {
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
     assert_eq!(state.dialogs.len(), 1);
     assert!(!state.view.doc.is_modified());
-    assert_eq!(pop_item(&state, "cus0").rgb, Some(0x336699));
+    // The color kept above stays off the palette.
+    assert_eq!(pop_item(&state, "cus0").rgb, None);
     crate::palette::drop_edits();
 }
 
@@ -2912,7 +3035,7 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
     // The red box has the color's name for a tooltip.
     assert_eq!(state.tool_palette_item_at(x, y), Some(red.id));
     assert!(red.tip.is_some());
-    // Pressing it only marks it: the palette stays and the text is as it was.
+    // The palette stays open and painting sees a preview.
     state.tool_palette_down(x, y);
     assert!(
         state.toolbar.color_palette.is_some(),
@@ -2922,6 +3045,11 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0x336699)
     );
+    let preview = state
+        .preview_document()
+        .expect("the selected swatch previews");
+    assert_eq!(preview.main.paras[0].chp_of_char(0).color, Rgb(0xFF0000));
+    assert_eq!(preview.main.paras[0].chp_of_char(5).color, Rgb(0x336699));
     // OK colors the text and puts the palette away.
     let t = state.toolbar.color_palette.as_ref().unwrap();
     let ok = t.pop.items.iter().find(|i| i.id == "ok").unwrap();
@@ -2941,6 +3069,7 @@ fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
     state.open_popup(Hit::ColorPopup, &mut label, &env);
     assert!(state.tool_palette_down(2.0, 2.0).is_some());
     assert!(state.toolbar.color_palette.is_none());
+    assert!(state.preview_document().is_none());
 }
 
 #[test]
@@ -2982,6 +3111,8 @@ fn the_toolbar_palette_deletes_a_custom_color_with_the_same_question() {
     assert!(!state.view.doc.is_modified());
     state.open_tool_palette(Rect::new(100.0, 40.0, 30.0, 20.0));
     press(&mut state, "delete_color");
+    // Replace starts on black.
+    state.dialog_outcome(Outcome::Button("choose"), &mut clip);
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(8).color,
@@ -3222,7 +3353,7 @@ fn picture_metadata_asks_before_decorative_removes_the_description() {
 }
 
 #[test]
-fn table_cells_says_why_it_refuses_a_column_too_narrow() {
+fn table_properties_says_why_it_refuses_a_column_too_narrow() {
     let mut doc = quill_core::text::from_plain_text("");
     doc.begin("t", Default::default());
     doc.insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
@@ -3237,19 +3368,85 @@ fn table_cells_says_why_it_refuses_a_column_too_narrow() {
         windows: &[],
     };
     let mut clip = Clipboard::without_system();
-    state.open_dialog(DialogId::TableCells, &env);
-    assert!(matches!(state.dialogs[0].0, Which::TableCells(_)));
+    state.open_dialog(DialogId::TableProperties, &env);
+    assert!(matches!(state.dialogs[0].0, Which::TableProperties(_)));
+    // The Column tab.
+    state.dialogs[0].1.set_selected("tab", 2);
+    state.dialog_outcome(Outcome::Changed("tab"), &mut clip);
     state.dialogs[0].1.set_field("width", "0.1 in");
-    for (name, outcome) in [("OK", Outcome::Ok), ("Apply", Outcome::Apply)] {
-        state.dialog_outcome(outcome, &mut clip);
-        assert_eq!(state.dialogs.len(), 2, "{name}");
-        assert!(matches!(
-            state.dialogs[1].0,
-            Which::Alert(format_dialogs::Alert::Info)
-        ));
-        state.dialog_outcome(Outcome::Ok, &mut clip);
-        assert_eq!(state.dialogs.len(), 1);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 2);
+    assert!(matches!(
+        state.dialogs[1].0,
+        Which::Alert(format_dialogs::Alert::Info)
+    ));
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert_eq!(state.dialogs.len(), 1);
+}
+
+#[test]
+fn cancelling_table_properties_after_insert_table_format_inserts_nothing() {
+    let doc = quill_core::text::from_plain_text("Body text");
+    let mut state = WinState::new(DocView::new(doc, "Table".into()));
+    let original = quill_formats::native::write(&state.view.doc, 0);
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut clip = Clipboard::without_system();
+    // Borders and Shading changes the table at once; Cancel takes that
+    // back too.
+    for borders_first in [false, true] {
+        state.open_dialog(DialogId::InsertTable, &env);
+        state.dialog_outcome(Outcome::Button("format"), &mut clip);
+        assert!(matches!(state.dialogs[0].0, Which::TableProperties(_)));
+        if borders_first {
+            state.dialog_outcome(Outcome::Button("border"), &mut clip);
+            state.dialogs[1].1.set_on("p_none", true);
+            state.dialog_outcome(Outcome::Changed("p_none"), &mut clip);
+            state.dialog_outcome(Outcome::Ok, &mut clip);
+        }
+        state.dialog_outcome(Outcome::Cancel, &mut clip);
+        assert!(state.dialogs.is_empty());
+        assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
+        assert!(!state.view.doc.is_modified());
+        assert_eq!(state.view.doc.undo_label(), None);
     }
+    state.open_dialog(DialogId::InsertTable, &env);
+    state.dialog_outcome(Outcome::Button("format"), &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(state.view.current_pap().in_table, "OK keeps the table");
+}
+
+#[test]
+fn borders_in_a_table_open_on_cells_and_can_go_to_the_paragraph() {
+    let mut doc = quill_core::text::from_plain_text("");
+    doc.begin("t", Default::default());
+    doc.insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+    doc.commit(Default::default());
+    let mut view = DocView::new(doc, "Table".into());
+    view.sel = Selection::caret(Position::new(0, 0));
+    let mut state = WinState::new(view);
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut clip = Clipboard::without_system();
+    state.open_dialog(DialogId::Border, &env);
+    assert_eq!(state.dialogs[0].1.selected("applyto"), 1, "Cells");
+    state.dialogs[0].1.set_selected("applyto", 0);
+    state.dialog_outcome(Outcome::Changed("applyto"), &mut clip);
+    state.dialogs[0].1.set_on("top", true);
+    state.dialog_outcome(Outcome::Changed("top"), &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(state.dialogs.is_empty());
+    let paras = &state.view.doc.main.paras;
+    assert!(!paras[0].pap.borders.top.is_none(), "the caret's paragraph");
+    assert!(paras[1].pap.borders.top.is_none(), "and no other");
 }
 
 #[test]
@@ -3422,21 +3619,29 @@ fn view_commands_in_a_pane_change_the_main_text() {
 
 #[test]
 fn formatting_an_annotation_stays_with_its_text_when_the_pane_closes() {
+    use quill_core::props::{Rgb, Underline};
+
     let mut doc = quill_core::text::from_plain_text("Body text");
     let id = doc.insert_annotation(Position::new(0, 4), Default::default(), Default::default());
     let mut state = WinState::new(DocView::new(doc, "Test".into()));
     state.open_note_in(quill_core::StoryId::Annotations, id);
-    state
-        .view
-        .exec(Cmd::Bold, false, &mut Clipboard::without_system());
-    state.view.type_text("Bold remark");
+    let mut clipboard = Clipboard::without_system();
+    for cmd in [Cmd::Bold, Cmd::Italic, Cmd::Underline, Cmd::Strikethru] {
+        state.view.exec(cmd, false, &mut clipboard);
+    }
+    let color = Rgb(0x275AB5);
+    state.view.set_color(color);
+    state.view.type_text("Formatted remark");
     state.close_pane();
 
     let doc = &state.main_view().doc;
     let at = doc.annotation_text_start(id).unwrap();
-    assert!(doc.annotations.paras[at.para].chp_of_char(at.offset).bold);
+    let format = doc.annotations.paras[at.para].chp_of_char(at.offset);
+    assert!(format.bold && format.italic && format.strike);
+    assert_eq!(format.underline, Underline::Single);
+    assert_eq!(format.color, color);
     assert!(!doc.main.paras[0].chp_of_char(0).bold);
-    assert_eq!(doc.annotation_text(id), "Bold remark");
+    assert_eq!(doc.annotation_text(id), "Formatted remark");
 }
 
 #[test]
@@ -3571,6 +3776,32 @@ fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
     click(&mut state, bold.x + bold.w / 2.0, bold.y + bold.h / 2.0);
     assert!(state.view.current_chp().bold);
 
+    // Buttons for things that can be on show whether they are.
+    for cmd in [
+        Cmd::Strikethru,
+        Cmd::Bullet,
+        Cmd::NumberedList,
+        Cmd::SplitWindow,
+        Cmd::ViewFootnotes,
+    ] {
+        assert!(!state.ribbon_command_on(cmd), "{cmd:?}");
+    }
+    let mut private = Clipboard::without_system();
+    state.view.exec(Cmd::Strikethru, false, &mut private);
+    assert!(state.ribbon_command_on(Cmd::Strikethru));
+    state.view.exec(Cmd::Bullet, false, &mut private);
+    assert!(state.ribbon_command_on(Cmd::Bullet));
+    assert!(!state.ribbon_command_on(Cmd::NumberedList));
+    state.view.exec(Cmd::NumberedList, false, &mut private);
+    assert!(state.ribbon_command_on(Cmd::NumberedList));
+    assert!(!state.ribbon_command_on(Cmd::Bullet));
+    state.toggle_split();
+    assert!(state.ribbon_command_on(Cmd::SplitWindow));
+    state.toggle_split();
+    state.open_pane(quill_core::StoryId::Notes);
+    assert!(state.ribbon_command_on(Cmd::ViewFootnotes));
+    state.close_pane();
+
     // Folding leaves the tabs and gives the room back.
     let fold = state
         .toolbar
@@ -3584,7 +3815,19 @@ fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
 
 #[test]
 fn style_editor_apply_previews_and_cancel_takes_it_back() {
-    let doc = quill_core::text::from_plain_text("Body text");
+    let mut doc = quill_core::text::from_plain_text("Body text");
+    let selection = quill_core::Selection::caret(quill_core::Position::new(0, 0));
+    for _ in 0..100 {
+        doc.begin("Edit", selection);
+        doc.insert_text(
+            quill_core::StoryId::Main,
+            selection.focus,
+            "x",
+            doc.main.paras[0].mark_chp,
+        );
+        doc.commit(selection);
+    }
+    let undo_depth = doc.undo_depth();
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
     let original = quill_formats::native::write(&state.view.doc, 0);
     let (d, st) = crate::style_dialog::editor(&state.view, &[], None);
@@ -3601,6 +3844,8 @@ fn style_editor_apply_previews_and_cancel_takes_it_back() {
     assert_eq!(state.view.doc.main.paras[0].pap.style, id, "Apply shows it");
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert!(state.dialogs.is_empty());
+    assert_eq!(state.view.doc.undo_depth(), undo_depth);
+    assert_eq!(state.view.doc.redo_label(), None);
     assert_eq!(state.view.doc.styles.find("Preview me"), None);
     assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
 }
@@ -3648,4 +3893,46 @@ fn style_editor_ok_closes_over_the_stylesheets_list() {
     state.dialog_outcome(Outcome::Changed("bold"), &mut clip);
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1, "back at the list");
+}
+
+#[test]
+fn painting_a_preview_leaves_the_real_text_and_its_layout_alone() {
+    use quill_core::props::Rgb;
+    let doc = quill_core::text::from_plain_text("Some text\nMore text");
+    let mut state = WinState::new(DocView::new(doc, "Doc".into()));
+    (state.width, state.height) = (900.0, 700.0);
+    state.view.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut cache = GlyphCache::new();
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut pixels = vec![0; 900 * 700];
+    let mut paint = |state: &mut WinState| {
+        let mut canvas = Canvas::new(&mut pixels, 900, 700, 1.0);
+        state.paint(&mut canvas, &mut fonts, &mut cache, &env, true);
+        pixels.iter().any(|p| p & 0xFF_FFFF == 0xFF0000)
+    };
+    assert!(!paint(&mut state));
+    state.open_tool_palette(Rect::default());
+    state.tool_palette_press("std5", Some(false));
+    // Painted twice: the second paint reuses the draft.
+    paint(&mut state);
+    paint(&mut state);
+    assert!(state.preview.is_some());
+    assert_eq!(
+        state.view.doc.main.paras[0].chp_of_char(0).color,
+        Rgb::BLACK
+    );
+    assert!(!state.view.doc.is_modified());
+    // Clicking in the text reads the real layout between paints.
+    state.view.caret_in_window();
+    state.tool_palette_press("cancel", None);
+    assert!(!paint(&mut state), "Cancel puts the old color back");
+    assert!(state.preview.is_none());
 }

@@ -55,11 +55,14 @@ impl WinState {
         focused: bool,
     ) {
         let layout = self.lay_out_window(c);
+        // Only painting sees formatting being tried.
+        let preview = self.show_preview(fonts);
         let editor_active = self.draw_documents(c, fonts, cache, &layout, focused);
         let old = c.zoom(layout.k);
         self.draw_scroll_bars(c, &layout);
         let status = self.status_text();
         self.draw_panes(c, fonts, cache, &layout, focused, editor_active);
+        self.hide_preview(preview);
         let mut label = Label { fonts, cache };
         self.draw_status_bar(c, &mut label, &layout, &status);
         self.draw_bars(c, &mut label, env, layout.w);
@@ -90,7 +93,7 @@ impl WinState {
         }
         self.sync_pane();
         if self.toolbar.edit.is_none() {
-            self.toolbar.ribbon_on = super::ribbon_ui::wanted();
+            self.toolbar.ribbon_on = crate::settings::ribbon_enabled();
             // The ribbon takes the place of every classic row, so the rows
             // are empty while it is showing.
             self.toolbar.rows = if self.toolbar.ribbon_on {

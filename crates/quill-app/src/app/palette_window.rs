@@ -12,6 +12,8 @@ use crate::docview::Clipboard;
 use crate::styles_palette::{self as sp, Palette};
 use std::num::NonZeroU32;
 use std::rc::Rc;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;

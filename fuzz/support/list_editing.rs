@@ -58,9 +58,11 @@ fn inspect(doc: &Document) {
 fn check_save(doc: &Document, exchange: bool) {
     let back = quill_formats::native::read(&quill_formats::native::write(doc, 0))
         .expect("native save reopens");
+    // Saving drops lists nothing uses and renumbers the rest
+    // (`prune_lists`), so the file holds the compacted document's lists.
     assert_eq!(
         snapshot(&back),
-        snapshot(doc),
+        snapshot(&doc.compact_for_save()),
         "native save keeps list state"
     );
     assert_eq!(label_text(&back), label_text(doc));

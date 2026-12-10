@@ -18,7 +18,7 @@ const MAX_CLIP_HTML: usize = 8 << 20;
 #[cfg_attr(test, derive(Clone))]
 pub enum Clip {
     /// Copied inside Quill, with formatting.
-    Rich(RichContent),
+    Rich(Box<RichContent>),
     /// Text from another application.
     Plain(String),
     /// A picture another application copied (PNG, JPEG, TIFF and so on),
@@ -103,7 +103,7 @@ impl Clipboard {
     #[cfg(test)]
     pub fn with_test_external_text(doc: Document) -> Self {
         Self {
-            test_clip: Some(Clip::Rich(RichContent::from_document(doc, None))),
+            test_clip: Some(Clip::Rich(Box::new(RichContent::from_document(doc, None)))),
             ..Self::without_system()
         }
     }
@@ -128,8 +128,7 @@ impl Clipboard {
                 Some(Fragment {
                     paras,
                     ends_with_mark,
-                    objects: Vec::new(),
-                    notes: Vec::new(),
+                    ..Default::default()
                 })
             }
         }
@@ -166,6 +165,13 @@ impl Clipboard {
     }
 
     pub fn put(&mut self, source: &Document, frag: Fragment) {
+        let text = frag.plain_text();
+        self.put_with_text(source, frag, text);
+    }
+
+    /// Like `put`, with `text` for programs that take plain text only: it
+    /// can say more than the copied text, such as list numbers.
+    pub fn put_with_text(&mut self, source: &Document, frag: Fragment, mut text: String) {
         #[cfg(test)]
         {
             self.test_clip = None;
@@ -177,7 +183,6 @@ impl Clipboard {
             paras: quill_core::tracking::accepted(&frag.paras),
             ..frag
         };
-        let mut text = frag.plain_text();
         if cfg!(windows) {
             text = text.replace('\n', "\r\n");
         }
@@ -189,7 +194,7 @@ impl Clipboard {
         }
         let content = RichContent::new(source, frag);
         let doc = content.document();
-        let mut html = quill_formats::html::write_clipboard(&doc);
+        let mut html = quill_formats::html::write_clipboard(&doc, content.fragment.ends_with_mark);
         // An ownership marker distinguishes a new external copy containing
         // exactly the same visible text on platforms without a sequence API.
         static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -219,6 +224,12 @@ impl Clipboard {
         });
     }
 
+    /// The plain text the last copy offered other programs.
+    #[cfg(test)]
+    pub fn plain_text_copied(&self) -> Option<String> {
+        self.rich.as_ref().map(|c| c.text.clone())
+    }
+
     /// Our own fragment if the system clipboard still holds what we put
     /// there, otherwise whatever text another application copied.
     pub fn get(&mut self) -> Option<Clip> {
@@ -230,7 +241,7 @@ impl Clipboard {
             return self
                 .rich
                 .as_ref()
-                .map(|c| Clip::Rich(c.content.clone()))
+                .map(|c| Clip::Rich(Box::new(c.content.clone())))
                 .or_else(|| self.local_text.clone().map(Clip::Plain));
         }
         // The clipboard provider has already built these strings, so the
@@ -249,7 +260,7 @@ impl Clipboard {
         if let Some(cached) = &self.rich
             && cached.owns(text.as_deref(), html.as_deref(), sequence)
         {
-            return Some(Clip::Rich(cached.content.clone()));
+            return Some(Clip::Rich(Box::new(cached.content.clone())));
         }
         // Another application's formatting, with its measurements kept
         // within range like a file's.
@@ -258,7 +269,10 @@ impl Clipboard {
         {
             doc.keep_in_bounds();
             crate::font_names::use_family_names(&mut doc);
-            return Some(Clip::Rich(RichContent::from_document(doc, text.as_deref())));
+            return Some(Clip::Rich(Box::new(RichContent::from_document(
+                doc,
+                text.as_deref(),
+            ))));
         }
         if let Some(html) = html
             && let Ok(mut doc) = quill_formats::html::read_clipboard(&html)
@@ -266,7 +280,10 @@ impl Clipboard {
         {
             doc.keep_in_bounds();
             crate::font_names::use_family_names(&mut doc);
-            return Some(Clip::Rich(RichContent::from_document(doc, text.as_deref())));
+            return Some(Clip::Rich(Box::new(RichContent::from_document(
+                doc,
+                text.as_deref(),
+            ))));
         }
         if picture_wins(text.as_deref())
             && let Some(bytes) = crate::paste_special::clipboard_image()

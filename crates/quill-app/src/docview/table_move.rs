@@ -1,10 +1,13 @@
 //! The table move handle: a small box at a table's top left corner while
 //! the insertion point is in it. Click it to select the whole table; drag
-//! it to another paragraph to move the table there.
+//! it to another paragraph to move the table there. A floating table is
+//! dragged to another place on its page instead.
 
+use super::frames::FrameBox;
 use super::{DocView, MAIN};
 use crate::canvas::{Canvas, Rect, color};
-use quill_core::{Position, Selection};
+use quill_core::table;
+use quill_core::{FrameH, FrameRel, FrameV, Position, Selection};
 
 /// The handle is this many points square, just outside the table.
 const SIZE: f32 = 11.0;
@@ -18,6 +21,8 @@ pub struct TableDrag {
     /// Where the pointer is now, and whether it has moved off the handle.
     pub to: (f32, f32),
     pub moved: bool,
+    /// Where the handle was pressed.
+    from: (f32, f32),
     /// The table was already selected when the handle was pressed.
     pub was_selected: bool,
 }
@@ -30,7 +35,9 @@ impl DocView {
             return None;
         }
         let (first, last) = self.table_around(self.sel.start().para)?;
-        let b = self.layout_cache.blocks.iter().find(|b| b.first == first)?;
+        self.layout_cache.tops.get(first)?;
+        let (blocks, k) = self.rows_holding(first);
+        let b = blocks.get(k).filter(|b| b.first == first)?;
         let left = b.row.as_ref()?.cells.first()?.2;
         let (x, y) = self.to_window(left, b.top);
         // In Normal view the table can start at the window's edge.
@@ -105,6 +112,7 @@ impl DocView {
             first,
             last,
             to: (wx, wy),
+            from: (wx, wy),
             moved: false,
             was_selected: before == self.sel,
         });
@@ -130,6 +138,12 @@ impl DocView {
         if !d.moved && d.was_selected {
             self.border_for_table = true;
         }
+        if let Some(float) = self.floating_table_at(d.first) {
+            if d.moved {
+                self.move_floating_table(&d, float);
+            }
+            return true;
+        }
         let Some(to) = d.moved.then(|| self.table_drop(&d)).flatten() else {
             return true;
         };
@@ -147,6 +161,43 @@ impl DocView {
         let after = self.doc.insert_fragment(MAIN, Position::new(to, 0), &table);
         self.finish_edit(Selection::new(Position::new(to, 0), after));
         true
+    }
+
+    /// The placed box of the floating table that starts at `first`.
+    fn floating_table_at(&self, first: usize) -> Option<FrameBox> {
+        self.pagination
+            .frames
+            .iter()
+            .find(|f| f.table.is_some() && f.first == first)
+            .copied()
+    }
+
+    /// Put a floating table as far from where it was as the handle was
+    /// dragged, measured from the page, as a dragged frame is.
+    fn move_floating_table(&mut self, d: &TableDrag, float: FrameBox) {
+        let (from, to) = (self.doc_at(d.from.0, d.from.1), self.doc_at(d.to.0, d.to.1));
+        let (page, column_x, local) = self.on_page(float.y);
+        let left = self.page_horizontal_margins(page).0 as f32 / 20.0 + column_x;
+        let x = left + float.x + to.0 - from.0;
+        let y = self.page_body_top(page) + local + to.1 - from.1;
+        let t = |v: f32| (v.max(0.0) * 20.0).round() as i32;
+        let width = self.column_twips(d.first);
+        let sel = self.sel;
+        self.doc.begin("Move Table", sel);
+        let mut i = d.first;
+        while i <= d.last {
+            let Some(row) = table::row_at_level(&self.doc.main.paras, i, 1) else {
+                break;
+            };
+            let mut props = table::row_props(&self.doc.main.paras, &row, width);
+            if let Some(f) = &mut props.float {
+                (f.h, f.h_rel) = (FrameH::At(t(x)), FrameRel::Page);
+                (f.v, f.v_rel) = (FrameV::At(t(y)), FrameRel::Page);
+            }
+            self.doc.set_row(MAIN, row.end, props);
+            i = row.end + 1;
+        }
+        self.finish_edit(sel);
     }
 
     /// The handle, and while it is dragged, a line where the table would go.
@@ -183,6 +234,7 @@ impl DocView {
         }
         if let Some(d) = &self.table_drag
             && d.moved
+            && self.floating_table_at(d.first).is_none()
             && let Some(p) = self.table_drop(d)
         {
             let (x, y) = self.to_window(self.layout_cache.xs[p], self.layout_cache.tops[p]);

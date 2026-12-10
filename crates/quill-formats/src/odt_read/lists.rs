@@ -330,10 +330,7 @@ impl<'a> Reader<'a> {
                         let def = self.definition_for(name)?;
                         let numbering = &mut self.doc.styles.numbering;
                         let used = numbering.lists.iter().any(|l| l.definition == def);
-                        if numbering.lists.len() >= quill_core::limits::MAX_LISTS {
-                            return None;
-                        }
-                        let list = numbering.add_list(def);
+                        let list = numbering.add_list(def)?;
                         if used {
                             let first = numbering.definitions[def as usize].levels[0].start;
                             numbering.lists[list as usize - 1].overrides.push(
@@ -388,14 +385,7 @@ impl<'a> Reader<'a> {
 
     /// A new list on a definition of its own, or None past the limits.
     fn add_list_on(&mut self, def: quill_core::numbering::ListDefinition) -> Option<u32> {
-        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
-        let numbering = &mut self.doc.styles.numbering;
-        if numbering.definitions.len() >= MAX_LIST_DEFINITIONS || numbering.lists.len() >= MAX_LISTS
-        {
-            return None;
-        }
-        numbering.definitions.push(def);
-        Some(numbering.add_list(numbering.definitions.len() as u32 - 1))
+        self.doc.styles.numbering.add_with_definition(def)
     }
 
     /// Quill's list definition for an ODF list (or outline) style: each

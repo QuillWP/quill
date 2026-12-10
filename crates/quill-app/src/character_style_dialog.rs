@@ -270,7 +270,8 @@ pub fn finish_editor(
         .styles
         .find_character(&name)
         .is_some_and(|other| Some(other) != id);
-    if name.is_empty() || name.chars().count() > 255 || taken {
+    if name.is_empty() || name.chars().count() > 255 || taken || name.eq_ignore_ascii_case("Normal")
+    {
         return Err("Choose a name of 1 to 255 characters that no other style has.");
     }
     let Some(spec) = crate::find_dialog::read_character_spec(editor, view) else {

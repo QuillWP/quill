@@ -1558,23 +1558,20 @@ impl Reader {
     /// that deep comes; a later one that starts elsewhere starts the
     /// level again. An outermost one starts a list of its own.
     fn list_level(&mut self, depth: usize, ordered: bool, start: i32, delim: char) {
-        use quill_core::limits::{MAX_LIST_DEFINITIONS, MAX_LISTS};
+        use quill_core::limits::MAX_LISTS;
         use quill_core::numbering::{LEVELS, ListDefinition, ListLevel};
         let numbering = &mut self.doc.styles.numbering;
         if depth == 0 {
             self.list = None;
-            if numbering.definitions.len() < MAX_LIST_DEFINITIONS
-                && numbering.lists.len() < MAX_LISTS
-            {
-                let mut def = ListDefinition::standard(!ordered);
-                // Markdown's lists step in by its own indent.
-                for (k, l) in def.levels.iter_mut().enumerate() {
-                    l.left = LIST_INDENT * (k as i32 + 1);
-                    l.hanging = LIST_INDENT;
-                }
-                numbering.definitions.push(def);
+            let mut def = ListDefinition::standard(!ordered);
+            // Markdown's lists step in by its own indent.
+            for (k, l) in def.levels.iter_mut().enumerate() {
+                l.left = LIST_INDENT * (k as i32 + 1);
+                l.hanging = LIST_INDENT;
+            }
+            if let Some(list) = numbering.add_with_definition(def) {
                 let def = numbering.definitions.len() as u32 - 1;
-                self.list = Some((numbering.add_list(def), def, [false; LEVELS]));
+                self.list = Some((list, def, [false; LEVELS]));
             }
         }
         let Some((list, def, set)) = &mut self.list else {
@@ -1710,6 +1707,9 @@ impl Reader {
                 height: RowHeight::Auto,
                 align: Align::Left,
                 spacing: Default::default(),
+                keep_whole: false,
+                alt: None,
+                float: None,
             }));
             out.push(end);
         }

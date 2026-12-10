@@ -14,6 +14,8 @@ use crate::{Document, Story};
 
 /// 22 inches: Word's largest page, and its largest indent or spacing.
 pub const MAX_LENGTH: Twips = 31_680;
+/// 15 inches: the furthest a table can be indented, either way.
+pub const MAX_TABLE_INDENT: Twips = 21_600;
 /// The smallest page side.
 pub const MIN_PAGE: Twips = 1440;
 /// Margins always leave this much between them for text: half an inch.
@@ -58,6 +60,11 @@ fn clip_name(name: &mut String) {
 pub const MAX_PARAGRAPHS: usize = 250_000;
 pub const MAX_CHARACTERS: usize = 32 << 20;
 pub const MAX_RUNS: usize = 1_000_000;
+/// The most table cells across every row. Each cell ends in a paragraph of
+/// its own, so a document within `MAX_PARAGRAPHS` never has more; a row's
+/// settings can list cells without their paragraphs, though, and each
+/// costs far more memory than the bytes that name it in a file.
+pub const MAX_CELLS: usize = MAX_PARAGRAPHS;
 
 /// The most picture files (each picture's own data, and its preview when it
 /// has one) a document may use. Every one is an entry in a .qwp or .docx
@@ -103,6 +110,8 @@ pub struct Size {
     pub paragraphs: usize,
     pub characters: usize,
     pub runs: usize,
+    /// Cells in the settings of every row.
+    pub cells: usize,
     /// Distinct picture files in use. A picture shown at two sizes uses
     /// one file, and pictures with the same bytes in two separate copies
     /// count twice, so this is never fewer than the files a save writes.
@@ -123,6 +132,7 @@ impl Size {
         over(self.paragraphs, MAX_PARAGRAPHS, "paragraphs")
             .or_else(|| over(self.characters, MAX_CHARACTERS, "characters"))
             .or_else(|| over(self.runs, MAX_RUNS, "changes of formatting"))
+            .or_else(|| over(self.cells, MAX_CELLS, "table cells"))
             .or_else(|| over(self.pictures, MAX_PICTURES, "pictures"))
             .or_else(|| {
                 over(
@@ -149,6 +159,7 @@ impl Size {
             paragraphs: ends + 1,
             characters: text.chars().count(),
             runs: 1,
+            cells: 0,
             pictures: 0,
             picture_bytes: 0,
             headers: 0,
@@ -363,6 +374,33 @@ impl RowProps {
             }
             borders(&mut c.borders);
         }
+        if let Some(float) = &mut self.float {
+            if let FrameH::At(x) = &mut float.h {
+                *x = length(*x);
+            }
+            if let FrameV::At(y) = &mut float.v {
+                *y = length(*y);
+            }
+            let from = &mut float.from_text;
+            for t in [
+                &mut from.left,
+                &mut from.top,
+                &mut from.right,
+                &mut from.bottom,
+            ] {
+                *t = distance(*t);
+            }
+        }
+        if let Some(alt) = &mut self.alt
+            && (alt.title.chars().count() > MAX_NAME
+                || alt.description.chars().count() > MAX_PICTURE_TEXT)
+        {
+            let alt = std::sync::Arc::make_mut(alt);
+            if let Some((at, _)) = alt.title.char_indices().nth(MAX_NAME) {
+                alt.title.truncate(at);
+            }
+            clip_picture_text(&mut alt.description);
+        }
     }
 }
 
@@ -410,6 +448,7 @@ impl Document {
             size.paragraphs += 1;
             size.characters += p.text.chars().count();
             size.runs += p.runs.len();
+            size.cells += p.row.as_ref().map_or(0, |r| r.cells.len());
             for r in p.runs.iter().filter(|r| r.chp.object != 0) {
                 if let Some(pic) = self.picture(r.chp.object) {
                     if files.insert(pic.data.as_ptr() as usize) {
@@ -711,5 +750,16 @@ mod tests {
         assert_eq!(doc.props.page_width, MAX_LENGTH);
         assert_eq!(doc.props.default_tab, 36);
         assert_eq!((doc.section.columns, doc.section.line_count_by), (1, 1));
+    }
+
+    #[test]
+    fn a_table_indent_past_the_dialog_limit_is_still_kept_by_files() {
+        let mut row = RowProps::even(2, 2000);
+        row.indent = 28_800;
+        row.keep_in_bounds();
+        assert_eq!(row.indent, 28_800, "20 in, past the dialog's 15 in");
+        row.indent = -40_000;
+        row.keep_in_bounds();
+        assert_eq!(row.indent, -MAX_LENGTH, "past the file limit of 22 in");
     }
 }

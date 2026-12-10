@@ -2,6 +2,7 @@
 
 use super::{App, UserEvent, message_box};
 use crate::build_info::APP_NAME;
+use std::io::ErrorKind;
 use std::process::Command;
 
 const RELEASES: &str = "https://github.com/quillwp/quill/releases";
@@ -62,6 +63,8 @@ fn update_error(message: String) {
 fn check_latest() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("/usr/bin/curl");
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("curl");
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -91,7 +94,7 @@ fn check_latest() -> Result<Option<String>, String> {
             LATEST,
         ])
         .output()
-        .map_err(|_| "The system's curl command could not be started.".to_string())?;
+        .map_err(|error| curl_start_error(error.kind()).to_string())?;
     if !output.status.success() {
         return Err(format!(
             "{APP_NAME} could not reach GitHub or GitHub did not return a release."
@@ -99,6 +102,14 @@ fn check_latest() -> Result<Option<String>, String> {
     }
     newer_version(CURRENT, String::from_utf8_lossy(&output.stdout).trim())
         .ok_or_else(|| "GitHub did not return a recognized release version.".into())
+}
+
+fn curl_start_error(kind: ErrorKind) -> &'static str {
+    if kind == ErrorKind::NotFound {
+        "curl is required to check for updates. Install or restore curl, then try again."
+    } else {
+        "The system's curl command could not be started."
+    }
 }
 
 fn version_numbers(version: &str) -> Option<[u32; 3]> {
@@ -119,6 +130,12 @@ fn newer_version(current: &str, redirect: &str) -> Option<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_curl_gets_install_guidance() {
+        assert!(curl_start_error(ErrorKind::NotFound).contains("Install or restore curl"));
+        assert!(!curl_start_error(ErrorKind::PermissionDenied).contains("Install"));
+    }
 
     #[test]
     fn compares_public_release_versions_numerically() {

@@ -271,11 +271,16 @@ fn general_panel(p: &mut Rows, s: &settings::Settings) {
     p.toggle(
         "autocaps",
         "Capitalize First Letter of Sentences",
-        &[(
-            "",
-            "Typing the first letter of a paragraph or of a sentence after a period, \
-             exclamation mark or question mark capitalizes it. English only.",
-        )],
+        &[
+            (
+                "",
+                "Typing the first letter of a paragraph or of a sentence after a period,",
+            ),
+            (
+                "",
+                "exclamation mark or question mark capitalizes it. English only.",
+            ),
+        ],
         s.auto_capitalize,
     );
     p.toggle(
@@ -1586,6 +1591,25 @@ mod tests {
         changed(SPELLING_PANEL, &mut d, "add_words");
         assert!(settings::get().words_to_system);
         settings::update(|s| *s = settings::Settings::default());
+    }
+
+    /// A note is one line, so words past its width are cut off.
+    #[test]
+    fn every_note_is_short_enough_for_its_line() {
+        settings::update(|s| *s = settings::Settings::default());
+        for panel in 0..9 {
+            let d = preferences(panel, &[]);
+            for item in &d.items {
+                if matches!(item.kind, crate::dialog::Kind::Note) {
+                    assert!(
+                        item.label.chars().count() as f32 * NOTE_CHAR <= item.rect.w,
+                        "cut off on panel {panel}: {}",
+                        item.label
+                    );
+                }
+                assert!(item.rect.bottom() <= d.height, "panel {panel} overflows");
+            }
+        }
     }
 
     #[test]

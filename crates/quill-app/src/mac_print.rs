@@ -7,7 +7,7 @@ use objc2::declare::ClassBuilder;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{class, msg_send, sel};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 use quill_core::DocumentProps;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -22,6 +22,8 @@ unsafe extern "C" {}
 
 unsafe extern "C" {
     static NSPrintSpoolJob: *mut AnyObject;
+    static NSPrintSaveJob: *mut AnyObject;
+    static NSPrintPreviewJob: *mut AnyObject;
     static NSPrintJobSavingURL: *mut AnyObject;
     static NSPrintCopies: *mut AnyObject;
     static NSPrintAllPages: *mut AnyObject;
@@ -44,7 +46,6 @@ struct Completion {
     _delegate: Retained<AnyObject>,
     _owner: Retained<AnyObject>,
     _info: Retained<AnyObject>,
-    _pdf: Option<Retained<AnyObject>>,
     _parent: Retained<AnyObject>,
 }
 
@@ -432,7 +433,6 @@ pub fn page_setup(
             _delegate: delegate.clone(),
             _owner: panel.clone(),
             _info: info.clone(),
-            _pdf: None,
             _parent: parent.clone(),
         });
         let context = Box::into_raw(context);
@@ -452,6 +452,102 @@ pub fn page_setup(
     })
 }
 
+// The view borrows the PDF for the synchronous print operation. AppKit still
+// handles the panel, page range, paper, scaling and PDF save options.
+fn print_view(pdf: &AnyObject) -> Result<Retained<AnyObject>, String> {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    let class = CLASS.get_or_init(|| {
+        let mut builder = ClassBuilder::new("QuillPrintView", class!(NSView)).unwrap();
+        builder.add_ivar::<*const AnyObject>("quillPDF");
+        // SAFETY: the methods match NSView's printing callbacks.
+        unsafe {
+            builder.add_method(
+                sel!(knowsPageRange:),
+                print_page_range as extern "C" fn(*mut AnyObject, Sel, *mut NSRange) -> Bool,
+            );
+            builder.add_method(
+                sel!(rectForPage:),
+                print_page_rect as extern "C" fn(*mut AnyObject, Sel, isize) -> NSRect,
+            );
+            builder.add_method(
+                sel!(locationOfPrintRect:),
+                print_page_location as extern "C" fn(*mut AnyObject, Sel, NSRect) -> NSPoint,
+            );
+            builder.add_method(
+                sel!(drawRect:),
+                draw_print_page as extern "C" fn(*mut AnyObject, Sel, NSRect),
+            );
+        }
+        builder.register()
+    });
+    // SAFETY: the app thread owns the view, and print() keeps pdf alive
+    // until callbacks finish and clears the borrowed pointer after the run.
+    unsafe {
+        let page: *mut AnyObject = msg_send![pdf, pageAtIndex: 0usize];
+        if page.is_null() {
+            return Err("The print PDF has no pages.".into());
+        }
+        let frame: NSRect = msg_send![page, boundsForBox: 0isize];
+        let raw: *mut AnyObject = msg_send![*class, alloc];
+        let raw: *mut AnyObject = msg_send![raw, initWithFrame: frame];
+        let view = Retained::from_raw(raw).ok_or("Could not create the print view.")?;
+        let ivar = view.class().instance_variable("quillPDF").unwrap();
+        ivar.load_ptr::<*const AnyObject>(&view).write(pdf);
+        Ok(view)
+    }
+}
+
+unsafe fn view_pdf(view: &AnyObject) -> *const AnyObject {
+    let ivar = view.class().instance_variable("quillPDF").unwrap();
+    unsafe { *ivar.load::<*const AnyObject>(view) }
+}
+
+extern "C" fn print_page_range(view: *mut AnyObject, _: Sel, range: *mut NSRange) -> Bool {
+    unsafe {
+        let count: usize = msg_send![view_pdf(&*view), pageCount];
+        range.write(NSRange::new(1, count));
+    }
+    Bool::YES
+}
+
+extern "C" fn print_page_rect(view: *mut AnyObject, _: Sel, page: isize) -> NSRect {
+    unsafe {
+        let page: *mut AnyObject = msg_send![view_pdf(&*view), pageAtIndex: (page - 1) as usize];
+        msg_send![page, boundsForBox: 0isize]
+    }
+}
+
+extern "C" fn print_page_location(view: *mut AnyObject, _: Sel, rect: NSRect) -> NSPoint {
+    unsafe {
+        let operation: *mut AnyObject = msg_send![class!(NSPrintOperation), currentOperation];
+        let info: *mut AnyObject = msg_send![operation, printInfo];
+        let disposition: *mut AnyObject = msg_send![info, jobDisposition];
+        let saving: bool = msg_send![disposition, isEqualToString: NSPrintSaveJob];
+        let previewing: bool = msg_send![disposition, isEqualToString: NSPrintPreviewJob];
+        if saving || previewing {
+            // The PDF page already has the document margins. Anchor it to
+            // the paper edge, so the selected printer's inset is not added.
+            NSPoint::ZERO
+        } else {
+            msg_send![super(view, class!(NSView)), locationOfPrintRect: rect]
+        }
+    }
+}
+
+extern "C" fn draw_print_page(view: *mut AnyObject, _: Sel, _: NSRect) {
+    unsafe {
+        let operation: *mut AnyObject = msg_send![class!(NSPrintOperation), currentOperation];
+        let page: isize = msg_send![operation, currentPage];
+        if page > 0 {
+            let page: *mut AnyObject =
+                msg_send![view_pdf(&*view), pageAtIndex: (page - 1) as usize];
+            // AppKit's preview uses a forwarding graphics context. Let
+            // PDFKit draw into the current print context directly.
+            let _: () = msg_send![page, drawWithBox: 0isize];
+        }
+    }
+}
+
 pub fn print(
     window: &Window,
     bytes: &[u8],
@@ -468,10 +564,9 @@ pub fn print(
         let raw: *mut AnyObject = msg_send![class!(PDFDocument), alloc];
         let raw: *mut AnyObject = msg_send![raw, initWithData: data];
         let pdf = Retained::from_raw(raw).ok_or("Could not read the document's print PDF.")?;
-        // No auto-rotation: respect the chosen orientation. PDFKit implements
-        // page ranges, preview, printer settings, scaling and the system PDF menu.
-        let raw: *mut AnyObject = msg_send![&*pdf,
-            printOperationForPrintInfo: &*info scalingMode: 0isize autoRotate: false];
+        let view = print_view(&pdf)?;
+        let raw: *mut AnyObject = msg_send![class!(NSPrintOperation),
+            printOperationWithView: &*view printInfo: &*info];
         let operation = Retained::retain(raw).ok_or("Could not create a print operation.")?;
         let title = NSString::from_str(title);
         let _: () = msg_send![&*operation, setJobTitle: &*title];
@@ -492,7 +587,6 @@ pub fn print(
             _delegate: delegate.clone(),
             _owner: operation.clone(),
             _info: info,
-            _pdf: Some(pdf),
             _parent: parent.clone(),
         });
         let context = Box::into_raw(context);
@@ -500,6 +594,9 @@ pub fn print(
         // Runs the Print panel modally inside winit's event handler: needs
         // the patched winit in vendor/winit (see vendor/README.md).
         let success: Bool = msg_send![&*operation, runOperation];
+        let ivar = view.class().instance_variable("quillPDF").unwrap();
+        ivar.load_ptr::<*const AnyObject>(&view)
+            .write(std::ptr::null());
         printed(
             std::ptr::null_mut(),
             sel!(printOperationDidRun:success:contextInfo:),

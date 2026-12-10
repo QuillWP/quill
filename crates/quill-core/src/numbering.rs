@@ -261,29 +261,50 @@ impl Numbering {
             .get_mut(reference.level as usize)
     }
 
+    /// Whether one more definition and one more list fit in the limits
+    /// every reader keeps to (`limits::MAX_LIST_DEFINITIONS` and
+    /// `limits::MAX_LISTS`). Every way of adding them asks first, so a
+    /// document that is saved can always be opened again.
+    pub fn has_room(&self) -> bool {
+        self.definitions.len() < crate::limits::MAX_LIST_DEFINITIONS
+            && self.lists.len() < crate::limits::MAX_LISTS
+    }
+
     /// A new list on a new copy of Word's standard numbered (or bulleted)
-    /// definition. Returns its id.
-    pub fn add_standard(&mut self, bullets: bool) -> u32 {
-        self.definitions.push(ListDefinition::standard(bullets));
+    /// definition. Returns its id, or None when the document has no room.
+    pub fn add_standard(&mut self, bullets: bool) -> Option<u32> {
+        self.add_with_definition(ListDefinition::standard(bullets))
+    }
+
+    /// A new list on a new definition `definition`. Returns its id, or
+    /// None when the document has no room for either.
+    pub fn add_with_definition(&mut self, definition: ListDefinition) -> Option<u32> {
+        if !self.has_room() {
+            return None;
+        }
+        self.definitions.push(definition);
         self.add_list(self.definitions.len() as u32 - 1)
     }
 
     /// A new list on definition `definition`, numbering on from any other
-    /// list on it. Returns its id.
-    pub fn add_list(&mut self, definition: u32) -> u32 {
+    /// list on it. Returns its id, or None when the document has no room.
+    pub fn add_list(&mut self, definition: u32) -> Option<u32> {
+        if self.lists.len() >= crate::limits::MAX_LISTS {
+            return None;
+        }
         self.lists.push(ListInstance {
             definition,
             overrides: Vec::new(),
         });
-        self.lists.len() as u32
+        Some(self.lists.len() as u32)
     }
 
     /// A new list on the definition list `id` uses, starting level
     /// `level` again at `start` (Restart Numbering, Set Numbering Value).
-    /// Returns its id, or None when `id` is no list.
+    /// Returns its id, or None when `id` is no list or there is no room.
     pub fn restart(&mut self, id: u32, level: u8, start: i32) -> Option<u32> {
         let definition = self.list(id)?.0.definition;
-        let new = self.add_list(definition);
+        let new = self.add_list(definition)?;
         self.lists[new as usize - 1].overrides.push(LevelOverride {
             level: level.min(LEVELS as u8 - 1),
             start: Some(start.max(0)),
@@ -591,20 +612,14 @@ impl crate::document::Document {
         style: StyleId,
         level: u8,
     ) -> Option<ListRef> {
-        let numbering = &self.styles.numbering;
-        if numbering.definitions.len() >= crate::limits::MAX_LIST_DEFINITIONS
-            || numbering.lists.len() >= crate::limits::MAX_LISTS
-        {
+        if !self.styles.numbering.has_room() {
             return None;
         }
         let level = level.min(LEVELS as u8 - 1);
         definition.levels.get_mut(level as usize)?.style = Some(style);
         self.record_sheet();
-        let numbering = &mut self.styles.numbering;
-        let id = numbering.definitions.len() as u32;
-        numbering.definitions.push(definition);
         Some(ListRef {
-            list: numbering.add_list(id),
+            list: self.styles.numbering.add_with_definition(definition)?,
             level,
         })
     }
@@ -633,8 +648,14 @@ impl crate::document::Document {
         let (list, level) = match above {
             Some(r) => (r.list, r.level),
             None => {
+                if !self.styles.numbering.has_room() {
+                    return;
+                }
                 self.record_sheet();
-                (self.styles.numbering.add_standard(bullets), 0)
+                let Some(list) = self.styles.numbering.add_standard(bullets) else {
+                    return;
+                };
+                (list, 0)
             }
         };
         self.place_in_lists(story, first, last, |r| {
@@ -649,11 +670,13 @@ impl crate::document::Document {
     /// goes into a new list of the other kind, at the same levels.
     pub fn convert_list(&mut self, story: crate::document::StoryId, list: u32, bullets: bool) {
         let n = self.story(story).paras.len();
-        if n == 0 {
+        if n == 0 || !self.styles.numbering.has_room() {
             return;
         }
         self.record_sheet();
-        let new = self.styles.numbering.add_standard(bullets);
+        let Some(new) = self.styles.numbering.add_standard(bullets) else {
+            return;
+        };
         self.place_in_lists(story, 0, n - 1, |r| match r {
             Some(r) if r.list == list => Some(ListRef { list: new, ..r }),
             r => r,
@@ -722,7 +745,6 @@ impl crate::document::Document {
         kind: &TypedList,
     ) {
         use crate::story::Position;
-        self.delete(story, Position::new(para, 0), Position::new(para, typed));
         let looks = |level: &ListLevel| match kind {
             TypedList::Bullet => level.is_bullet(),
             TypedList::Numbered { format, text, .. } => {
@@ -733,14 +755,19 @@ impl crate::document::Document {
             .checked_sub(1)
             .and_then(|i| self.story(story).paras[i].pap.list)
             .filter(|&r| self.list_level(r).is_some_and(|l| looks(&l)));
+        // With no room for a new list, the typed text stays as it is.
+        if above.is_none() && !self.styles.numbering.has_room() {
+            return;
+        }
+        self.delete(story, Position::new(para, 0), Position::new(para, typed));
         let r = match (above, kind) {
             (Some(r), _) => r,
             (None, TypedList::Bullet) => {
                 self.record_sheet();
-                ListRef {
-                    list: self.styles.numbering.add_standard(true),
-                    level: 0,
-                }
+                let Some(list) = self.styles.numbering.add_standard(true) else {
+                    return;
+                };
+                ListRef { list, level: 0 }
             }
             (
                 None,
@@ -755,13 +782,10 @@ impl crate::document::Document {
                 d.levels[0].format = (*format).into();
                 d.levels[0].text = text.clone();
                 d.levels[0].start = *start;
-                let numbering = &mut self.styles.numbering;
-                numbering.definitions.push(d);
-                let def = numbering.definitions.len() as u32 - 1;
-                ListRef {
-                    list: numbering.add_list(def),
-                    level: 0,
-                }
+                let Some(list) = self.styles.numbering.add_with_definition(d) else {
+                    return;
+                };
+                ListRef { list, level: 0 }
             }
         };
         self.place_in_lists(story, para, para, |_| Some(r));
@@ -790,6 +814,10 @@ impl crate::document::Document {
         let here = self.story(story).paras[first..=last]
             .iter()
             .find_map(|p| p.pap.list);
+        let in_list = here.is_some_and(|r| self.styles.numbering.list(r.list).is_some());
+        if !in_list && !self.styles.numbering.has_room() {
+            return;
+        }
         self.record_sheet();
         let numbering = &mut self.styles.numbering;
         let (list, definition) =
@@ -805,9 +833,10 @@ impl crate::document::Document {
                     (list, d)
                 }
                 None => {
-                    numbering.definitions.push(def);
-                    let d = numbering.definitions.len() as u32 - 1;
-                    (numbering.add_list(d), d)
+                    let Some(list) = numbering.add_with_definition(def) else {
+                        return;
+                    };
+                    (list, numbering.definitions.len() as u32 - 1)
                 }
             };
         self.place_in_lists(story, first, last, |r| {
@@ -832,6 +861,9 @@ impl crate::document::Document {
         let Some(definition) = self.styles.numbering.list(list).map(|(l, _)| l.definition) else {
             return;
         };
+        if from.is_some() && !self.styles.numbering.has_room() {
+            return;
+        }
         self.record_sheet();
         let definition = match from {
             None => {
@@ -840,9 +872,10 @@ impl crate::document::Document {
             }
             Some(para) => {
                 let numbering = &mut self.styles.numbering;
-                numbering.definitions.push(def);
+                let Some(new) = numbering.add_with_definition(def) else {
+                    return;
+                };
                 let d = numbering.definitions.len() as u32 - 1;
-                let new = numbering.add_list(d);
                 self.move_rest_of_list(story, para, new);
                 d
             }
@@ -909,6 +942,9 @@ impl crate::document::Document {
         let start = start
             .or_else(|| self.list_level(r).map(|l| l.start))
             .unwrap_or(1);
+        if self.styles.numbering.lists.len() >= crate::limits::MAX_LISTS {
+            return;
+        }
         self.record_sheet();
         let Some(new) = self.styles.numbering.restart(r.list, r.level, start) else {
             return;
@@ -943,20 +979,97 @@ impl crate::document::Document {
 }
 
 impl crate::document::Document {
+    /// Drop the lists no paragraph or style uses and the definitions no
+    /// remaining list uses, renumbering the rest. Saving runs this on its
+    /// copy, so lists left behind by editing (every new list, restart and
+    /// pasted list makes one) do not pile up in the file. Labels do not
+    /// change: a list no paragraph uses numbers nothing.
+    pub(crate) fn prune_lists(&mut self) {
+        let numbering = &self.styles.numbering;
+        if numbering.lists.is_empty() && numbering.definitions.is_empty() {
+            return;
+        }
+        let mut used = vec![false; numbering.lists.len()];
+        let mut mark = |r: Option<ListRef>| {
+            if let Some(slot) = r
+                .and_then(|r| (r.list as usize).checked_sub(1))
+                .and_then(|i| used.get_mut(i))
+            {
+                *slot = true;
+            }
+        };
+        self.each_paragraph(&mut |p| mark(p.pap.list));
+        self.styles.styles.iter().for_each(|s| mark(s.pap.list));
+        // A list on a definition that is not there numbers nothing.
+        for (u, l) in used.iter_mut().zip(&numbering.lists) {
+            *u &= (l.definition as usize) < numbering.definitions.len();
+        }
+        let mut def_used = vec![false; numbering.definitions.len()];
+        for (list, _) in numbering.lists.iter().zip(&used).filter(|(_, u)| **u) {
+            if let Some(slot) = def_used.get_mut(list.definition as usize) {
+                *slot = true;
+            }
+        }
+        if used.iter().chain(&def_used).all(|u| *u) {
+            return;
+        }
+        // New ids: definitions from 0, lists from 1, in their old order.
+        let renumber = |kept: &[bool], first: u32| -> Vec<Option<u32>> {
+            let mut next = first;
+            kept.iter()
+                .map(|&k| {
+                    k.then(|| {
+                        next += 1;
+                        next - 1
+                    })
+                })
+                .collect()
+        };
+        let def_map = renumber(&def_used, 0);
+        let list_map = renumber(&used, 1);
+        let numbering = &mut self.styles.numbering;
+        let definitions = std::mem::take(&mut numbering.definitions);
+        numbering.definitions = definitions
+            .into_iter()
+            .zip(&def_used)
+            .filter_map(|(d, u)| u.then_some(d))
+            .collect();
+        let lists = std::mem::take(&mut numbering.lists);
+        numbering.lists = lists
+            .into_iter()
+            .zip(&used)
+            .filter(|(_, u)| **u)
+            .filter_map(|(mut l, _)| {
+                l.definition = def_map.get(l.definition as usize).copied().flatten()?;
+                Some(l)
+            })
+            .collect();
+        let map = |r: &mut Option<ListRef>| {
+            *r = r.and_then(|r| {
+                let list = list_map.get((r.list as usize).checked_sub(1)?).copied()??;
+                Some(ListRef { list, ..r })
+            });
+        };
+        self.each_paragraph_mut(&mut |p| map(&mut p.pap.list));
+        self.styles
+            .styles
+            .iter_mut()
+            .for_each(|s| map(&mut s.pap.list));
+    }
+
     /// A copy here of list `id` of `source` (another document's lists):
     /// its definition and the list, as a new list numbering on its own.
     /// Returns its id here, or None when `source` has no such list.
     pub fn import_list(&mut self, source: &Numbering, id: u32) -> Option<u32> {
         let (list, definition) = source.list(id)?;
+        if !self.styles.numbering.has_room() {
+            return None;
+        }
         self.record_sheet();
         let numbering = &mut self.styles.numbering;
-        numbering.definitions.push(definition.clone());
-        let definition = numbering.definitions.len() as u32 - 1;
-        numbering.lists.push(ListInstance {
-            definition,
-            overrides: list.overrides.clone(),
-        });
-        Some(numbering.lists.len() as u32)
+        let new = numbering.add_with_definition(definition.clone())?;
+        numbering.lists[new as usize - 1].overrides = list.overrides.clone();
+        Some(new)
     }
 }
 
@@ -1024,9 +1137,63 @@ mod tests {
     }
 
     #[test]
+    fn lists_stop_at_the_limit_and_saving_drops_the_unused_ones() {
+        let mut doc = crate::text::from_plain_text("one\ntwo\nthree");
+        let n = &mut doc.styles.numbering;
+        for _ in 0..crate::limits::MAX_LISTS {
+            assert!(n.add_standard(false).is_some());
+        }
+        assert_eq!(n.add_standard(false), None);
+        assert_eq!(n.restart(1, 0, 1), None);
+        let before = doc.styles.numbering.lists.len();
+        doc.toggle_list(crate::document::StoryId::Main, 0, 0, true);
+        assert_eq!(doc.styles.numbering.lists.len(), before, "no room: no list");
+        assert_eq!(doc.main.paras[0].pap.list, None);
+
+        // Paragraphs on the last two lists; every other list is unused.
+        let last = doc.styles.numbering.lists.len() as u32;
+        doc.main.paras[1].pap.list = Some(ListRef {
+            list: last - 1,
+            level: 0,
+        });
+        doc.main.paras[2].pap.list = Some(ListRef {
+            list: last,
+            level: 1,
+        });
+        let shown = labels(&doc.styles.numbering, &doc.main.paras);
+        let saved = doc.compact_for_save();
+        assert_eq!(saved.styles.numbering.lists.len(), 2);
+        assert_eq!(saved.styles.numbering.definitions.len(), 2);
+        assert_eq!(
+            saved.main.paras[2].pap.list,
+            Some(ListRef { list: 2, level: 1 })
+        );
+        assert_eq!(labels(&saved.styles.numbering, &saved.main.paras), shown);
+    }
+
+    #[test]
+    fn saving_keeps_lists_that_styles_number_with() {
+        let mut doc = crate::text::from_plain_text("plain");
+        let unused = doc.styles.numbering.add_standard(false).unwrap();
+        let style_list = doc.styles.numbering.add_standard(true).unwrap();
+        assert_eq!(unused, 1);
+        doc.styles.styles[0].pap.list = Some(ListRef {
+            list: style_list,
+            level: 0,
+        });
+        let saved = doc.compact_for_save();
+        assert_eq!(saved.styles.numbering.lists.len(), 1);
+        assert_eq!(
+            saved.styles.styles[0].pap.list,
+            Some(ListRef { list: 1, level: 0 })
+        );
+        assert!(saved.is_bulleted(ListRef { list: 1, level: 0 }));
+    }
+
+    #[test]
     fn levels_count_and_restart_as_word_does() {
         let mut n = Numbering::default();
-        let id = n.add_standard(false);
+        let id = n.add_standard(false).unwrap();
         let paras = [
             item(id, 0),
             item(id, 1),
@@ -1046,8 +1213,8 @@ mod tests {
     #[test]
     fn lists_on_one_definition_count_on_and_a_restart_starts_again() {
         let mut n = Numbering::default();
-        let first = n.add_standard(false);
-        let second = n.add_list(0);
+        let first = n.add_standard(false).unwrap();
+        let second = n.add_list(0).unwrap();
         let again = n.restart(first, 0, 1).unwrap();
         let paras = [
             item(first, 0),
@@ -1062,7 +1229,7 @@ mod tests {
     #[test]
     fn outline_legal_and_never_restarting_levels() {
         let mut n = Numbering::default();
-        let id = n.add_standard(false);
+        let id = n.add_standard(false).unwrap();
         let levels = &mut n.definitions[0].levels;
         levels[1].text = "%1.%2".into();
         levels[1].format = "decimal".into();
@@ -1087,7 +1254,7 @@ mod tests {
     #[test]
     fn a_level_above_that_numbered_nothing_shows_its_start() {
         let mut n = Numbering::default();
-        let id = n.add_standard(false);
+        let id = n.add_standard(false).unwrap();
         n.definitions[0].levels[1].text = "%1.%2".into();
         assert_eq!(texts(&n, &[item(id, 1), item(id, 0)]), ["1.a", "2."]);
     }
@@ -1096,7 +1263,7 @@ mod tests {
     fn restart_continue_and_set_value_move_the_rest_of_the_list() {
         use crate::document::StoryId;
         let mut doc = crate::text::from_plain_text("a\nb\nc\nd");
-        let id = doc.styles.numbering.add_standard(false);
+        let id = doc.styles.numbering.add_standard(false).unwrap();
         doc.format_paras(StoryId::Main, 0, 3, |pap| {
             pap.list = Some(ListRef { list: id, level: 0 })
         });
@@ -1114,10 +1281,10 @@ mod tests {
     #[test]
     fn text_naming_a_deeper_level_shows_nothing_and_bullets_show_as_unicode() {
         let mut n = Numbering::default();
-        let id = n.add_standard(false);
+        let id = n.add_standard(false).unwrap();
         n.definitions[0].levels[0].text = "%2.".into();
         assert_eq!(texts(&n, &[item(id, 0)]), [""]);
-        let dots = n.add_standard(true);
+        let dots = n.add_standard(true).unwrap();
         n.definitions[1].levels[0].text = "\u{F0B7}".into();
         assert_eq!(
             texts(&n, &[item(dots, 0), item(dots, 1)]),

@@ -64,6 +64,14 @@ impl WinState {
         t.pop.items.iter().find(|it| it.id == id)?.tip.clone()
     }
 
+    pub(super) fn tool_palette_preview(&self) -> Option<quill_core::Rgb> {
+        self.toolbar
+            .color_palette
+            .as_ref()
+            .filter(|t| t.picked)
+            .map(|t| t.st.current)
+    }
+
     /// A box or button of the palette was pressed. `double` says whether a
     /// box press was a double-click, when the system knows.
     pub(super) fn tool_palette_press(&mut self, id: &'static str, double: Option<bool>) {
@@ -126,6 +134,7 @@ impl WinState {
             palette::select(&mut t.st, color);
             t.picked = true;
             t.pop = palette::tool_popout(&t.st, "");
+            (t.panel.w, t.panel.h) = t.pop.size;
         }
     }
 
@@ -146,7 +155,7 @@ impl WinState {
         }
     }
 
-    /// A press while the palette is open: a box colors the text, Edit
+    /// A press while the palette is open: a box previews the color, Edit
     /// Color… opens the editor, and a press anywhere else puts it away.
     /// None when the palette is not open.
     pub(super) fn tool_palette_down(&mut self, x: f32, y: f32) -> Option<Effect> {

@@ -85,6 +85,26 @@ pub fn draw_switch(c: &mut Canvas, r: Rect, on: bool) {
     );
 }
 
+const STEPPER_W: f32 = 15.0;
+
+/// A stepper in Quill's own dialogs: a box split into an up arrow and a
+/// down arrow.
+fn draw_stepper(c: &mut Canvas, r: Rect, enabled: bool) {
+    let ink = if enabled { 0x303030 } else { 0xA0A0A0 };
+    c.fill(r, color::WHITE);
+    c.frame(r, 0x808080);
+    let middle = r.y + r.h / 2.0;
+    c.hline(r.x, r.right(), middle, 0xC0C0C0);
+    let cx = r.x + r.w / 2.0;
+    for k in 0..3 {
+        let half = k as f32 + 0.5;
+        let up = middle - r.h / 4.0 - 1.5 + k as f32;
+        let down = middle + r.h / 4.0 + 1.5 - k as f32;
+        c.fill(Rect::new(cx - half, up, 2.0 * half, 1.0), ink);
+        c.fill(Rect::new(cx - half, down - 1.0, 2.0 * half, 1.0), ink);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     Button {
@@ -135,6 +155,17 @@ pub enum Kind {
         from: u32,
         to: u32,
     },
+    /// Little up and down arrows beside the length field `field`. A press
+    /// moves its number to the next multiple of the size's step, never
+    /// below zero unless `signed`, and reports the field as changed. While
+    /// the pop-up `percent` is on its second choice, the number is a
+    /// percentage. Windows' own dialogs leave the arrows out.
+    Stepper {
+        field: &'static str,
+        size: StepSize,
+        signed: bool,
+        percent: Option<&'static str>,
+    },
     /// A scrolling list of rows, one chosen. A double-click on a row presses
     /// button `double`, when there is one. A tall list has two lines a row,
     /// the name and then a detail line, split at the row's newline, with the
@@ -168,6 +199,16 @@ pub struct Item {
     pub segmented: bool,
     /// Static text shown in this character formatting: a sample of a style.
     pub sample: Option<Sample>,
+    /// A color box with no color set: drawn empty, whatever its `rgb`.
+    pub unset: bool,
+    /// A pop-up of line widths: the thickness in points of the line drawn
+    /// beside each choice on the Mac, in the order of the choices. Choices
+    /// past the list have none.
+    pub line_widths: Vec<f32>,
+    /// A pop-up whose last choice stands for values that differ. It shows
+    /// when the dialog's owner picks it and the menu does not offer it,
+    /// except on Windows, where the owner ignores it.
+    pub mixed_last: bool,
 }
 
 /// How a sample of text looks: a font by name, a size in points, the
@@ -181,6 +222,15 @@ pub struct Sample {
     pub underline: quill_core::props::Underline,
     pub strike: bool,
     pub color: u32,
+}
+
+/// How far one press of a stepper moves a length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StepSize {
+    /// Sizes and places: a tenth of an inch.
+    Coarse,
+    /// Margins: a hundredth of an inch.
+    Fine,
 }
 
 /// The two heading sizes for static text: a page's title and the title of
@@ -205,6 +255,9 @@ impl Item {
             wrapped: false,
             segmented: false,
             sample: None,
+            unset: false,
+            line_widths: Vec::new(),
+            mixed_last: false,
         }
     }
 
@@ -304,8 +357,11 @@ pub fn draw_popout_panel(c: &mut Canvas, label: &mut Label, panel: Rect, p: &Pop
             None => c.frame(r, 0xC8C8C8),
         }
         if it.selected {
-            c.frame(r.inset(-2.0), 0x0A84FF);
-            c.frame(r.inset(-3.0), 0x0A84FF);
+            c.fill(r, crate::palette::SELECTED_SWATCH);
+            c.fill(r.inset(2.0), 0xFFFFFF);
+            if let Some(rgb) = it.rgb {
+                c.fill(r.inset(3.0), rgb);
+            }
         }
     }
 }
@@ -669,6 +725,22 @@ impl Dialog {
         ));
     }
 
+    /// Have the choices of pop-up `id` show a line `widths[k]` points thick
+    /// beside choice `k` where the platform can draw one.
+    pub fn line_previews(&mut self, id: &str, widths: &[f32]) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.line_widths = widths.to_vec();
+        }
+    }
+
+    /// Make the last choice of pop-up `id` the one it shows for values that
+    /// differ, which nobody can pick.
+    pub fn mixed_choice(&mut self, id: &str) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.mixed_last = true;
+        }
+    }
+
     /// A pop-up shown as a segmented control on the Mac: a few short choices
     /// side by side, such as the kind of style a list shows.
     pub fn segmented(
@@ -814,6 +886,13 @@ impl Dialog {
         }) = self.items.iter_mut().find(|i| i.id == id)
         {
             *rgb = color;
+        }
+    }
+
+    /// Show swatch `id` as having no color set, or not.
+    pub fn set_swatch_unset(&mut self, id: &str, unset: bool) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.unset = unset;
         }
     }
 
@@ -1025,6 +1104,12 @@ impl Dialog {
         })
     }
 
+    /// Whether item `id` is hidden.
+    #[cfg(test)]
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.items.iter().any(|i| i.id == id && i.hidden)
+    }
+
     /// Show or hide an item. A hidden item is not drawn and takes no input.
     pub fn set_hidden(&mut self, id: &str, hidden: bool) {
         if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
@@ -1032,10 +1117,73 @@ impl Dialog {
         }
     }
 
+    /// Turn an item on or off, and a field's stepper with it.
     pub fn enable(&mut self, id: &str, on: bool) {
-        if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
-            i.enabled = on;
+        for i in &mut self.items {
+            let steps = matches!(i.kind, Kind::Stepper { field, .. } if field == id);
+            if i.id == id || steps {
+                i.enabled = on;
+            }
         }
+    }
+
+    /// Put up and down arrows at the right of the field `field`.
+    pub fn stepper(&mut self, id: &'static str, field: &'static str, size: StepSize) {
+        let Some(r) = self.item(field).map(|i| i.rect) else {
+            return;
+        };
+        let rect = Rect::new(r.right() + 1.0, r.y - 1.0, STEPPER_W, r.h + 2.0);
+        let kind = Kind::Stepper {
+            field,
+            size,
+            signed: false,
+            percent: None,
+        };
+        self.items.push(Item::new(id, "", rect, kind));
+    }
+
+    /// Let a stepper go below zero.
+    pub fn step_below_zero(&mut self, id: &str) {
+        if let Some(Kind::Stepper { signed, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
+            *signed = true;
+        }
+    }
+
+    /// Have a stepper count percentages while `popup` is on its second
+    /// choice.
+    pub fn step_percent_with(&mut self, id: &str, popup: &'static str) {
+        if let Some(Kind::Stepper { percent, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
+            *percent = Some(popup);
+        }
+    }
+
+    /// Press a stepper's up or down arrow.
+    pub fn step(&mut self, id: &str, up: bool) -> Outcome {
+        let Some(Item {
+            kind:
+                Kind::Stepper {
+                    field,
+                    size,
+                    signed,
+                    percent,
+                },
+            enabled: true,
+            ..
+        }) = self.item(id)
+        else {
+            return Outcome::None;
+        };
+        let (field, size, signed, percent) = (*field, *size, *signed, *percent);
+        let mut text = self.field_text(field);
+        if percent.is_some_and(|popup| self.selected(popup) == 1) && !text.trim().ends_with('%') {
+            let number = text.trim();
+            text = format!("{}%", if number.is_empty() { "0" } else { number });
+        }
+        let Some(text) = units::stepped(&text, size, up, signed) else {
+            return Outcome::None;
+        };
+        self.set_field(field, &text);
+        Outcome::Changed(field)
     }
 
     pub fn is_enabled(&self, id: &str) -> bool {
@@ -1140,9 +1288,7 @@ impl Dialog {
     }
 
     pub fn disable(&mut self, id: &str) {
-        if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
-            i.enabled = false;
-        }
+        self.enable(id, false);
     }
 
     /// Put keyboard focus in a field.
@@ -1583,7 +1729,7 @@ impl Dialog {
                 state.draw(c, label, r, &rows);
             }
             Kind::Swatch { rgb, button } => {
-                c.fill(r, *rgb);
+                c.fill(r, if it.unset { 0xF4F4F4 } else { *rgb });
                 c.frame(
                     r,
                     if *button && pressed {
@@ -1601,6 +1747,7 @@ impl Dialog {
             } => {
                 draw_slider(c, r, *value, *max, *from, *to);
             }
+            Kind::Stepper { .. } => draw_stepper(c, r, it.enabled),
         }
     }
 
@@ -1684,6 +1831,10 @@ impl Dialog {
                 self.held_slider = Some(i);
                 return self.drag_slider(x);
             }
+            Kind::Stepper { .. } => {
+                let r = self.at(self.items[i].rect);
+                return self.step(self.items[i].id, y < r.y + r.h / 2.0);
+            }
             Kind::List { .. } => {
                 let r = self.at(self.items[i].rect);
                 let id = self.items[i].id;
@@ -1750,8 +1901,12 @@ impl Dialog {
                         })
                         .collect()
                 } else {
+                    let offered = options
+                        .len()
+                        .saturating_sub(usize::from(self.items[i].mixed_last));
                     options
                         .iter()
+                        .take(offered)
                         .enumerate()
                         .map(|(k, o)| {
                             choices.push(PopupChoice {
@@ -2509,6 +2664,58 @@ pub mod units {
         Some(t as Twips)
     }
 
+    /// The number and unit in text typed as a length: "500 pt" is 500 and
+    /// "pt"; "12" and a unit not known are 12 and the one chosen in
+    /// Preferences. None for text that does not start with a number.
+    fn number_and_unit(typed: &str) -> Option<(f64, &'static str)> {
+        let typed = typed.trim().to_ascii_lowercase();
+        let split = typed
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+            .unwrap_or(typed.len());
+        let n: f64 = typed[..split].parse().ok()?;
+        let unit = match typed[split..].trim() {
+            "in" | "\"" | "inch" | "inches" => "in",
+            "pt" | "pts" | "point" | "points" => "pt",
+            "cm" => "cm",
+            "mm" => "mm",
+            "pi" | "p" | "pica" | "picas" => "pi",
+            "li" | "line" | "lines" => "li",
+            "" => crate::settings::with(|s| s.unit).abbrev(),
+            _ => return None,
+        };
+        Some((n, unit))
+    }
+
+    fn twips_per(unit: &str) -> f64 {
+        if unit == "li" { 240.0 } else { per_unit(unit) }
+    }
+
+    /// `t` written in the unit `typed` was typed in ("500 pt" gives pt, "3 cm"
+    /// cm, "12" or an unknown unit the one chosen in Preferences). Rounded
+    /// toward zero, so a limit stated this way is never over the limit.
+    pub fn length_like(typed: &str, t: Twips) -> String {
+        let unit = number_and_unit(typed)
+            .map_or_else(|| crate::settings::with(|s| s.unit).abbrev(), |(_, u)| u);
+        let v = f64::from(t) / twips_per(unit);
+        let v = ((v.abs() * 100.0) + 1e-6).floor() / 100.0 * v.signum();
+        format!("{} {unit}", trim(v))
+    }
+
+    /// The warning for a length typed that is a number but outside
+    /// `lowest..=highest`, with the range in the unit typed. None when the
+    /// text is in range or is not a number at all.
+    pub fn range_warning(what: &str, typed: &str, lowest: Twips, highest: Twips) -> Option<String> {
+        let (n, unit) = number_and_unit(typed)?;
+        let twips = n * twips_per(unit);
+        (!(f64::from(lowest)..=f64::from(highest)).contains(&twips)).then(|| {
+            format!(
+                "{what} must be a distance from {} to {}.",
+                length_like(typed, lowest),
+                length_like(typed, highest)
+            )
+        })
+    }
+
     /// A length in the unit chosen in Preferences: "1.25 in", "3.17 cm".
     pub fn length(t: Twips) -> String {
         length_in(crate::settings::with(|s| s.unit), t)
@@ -2548,6 +2755,101 @@ pub mod units {
         }
     }
 
+    /// A length field's text after one press of its stepper: the next
+    /// multiple of the step above or below it, in the unit it is written in.
+    /// A percentage moves a whole percent. None for text that is not a
+    /// number.
+    pub fn stepped(s: &str, size: super::StepSize, up: bool, signed: bool) -> Option<String> {
+        stepped_in(
+            crate::settings::with(|s| s.unit).abbrev(),
+            s,
+            size,
+            up,
+            signed,
+        )
+    }
+
+    fn stepped_in(
+        default_unit: &str,
+        s: &str,
+        size: super::StepSize,
+        up: bool,
+        signed: bool,
+    ) -> Option<String> {
+        let s = s.trim().to_ascii_lowercase();
+        let percent = s.ends_with('%');
+        let unit = ["in", "\"", "cm", "mm", "pt", "pi"]
+            .into_iter()
+            .find(|u| s.ends_with(u))
+            .map(|u| if u == "\"" { "in" } else { u });
+        let (value, unit) = if s.is_empty() {
+            (0.0, default_unit)
+        } else if percent {
+            (s.trim_end_matches('%').trim().parse().ok()?, "%")
+        } else {
+            let unit = unit.unwrap_or(default_unit);
+            (parse(&s, unit)? as f64 / per_unit(unit), unit)
+        };
+        let fine = size == super::StepSize::Fine;
+        let step = match unit {
+            "%" => 1.0,
+            "cm" => {
+                if fine {
+                    0.01
+                } else {
+                    0.1
+                }
+            }
+            "mm" => {
+                if fine {
+                    0.1
+                } else {
+                    1.0
+                }
+            }
+            "pt" => {
+                if fine {
+                    1.0
+                } else {
+                    6.0
+                }
+            }
+            "pi" => {
+                if fine {
+                    0.1
+                } else {
+                    0.5
+                }
+            }
+            _ => {
+                if fine {
+                    0.01
+                } else {
+                    0.1
+                }
+            }
+        };
+        // Lengths are held in twips, so a value shown as 0.1 can come back
+        // a hair off it; count that as being on the multiple.
+        let at = value / step;
+        let near = 0.05;
+        let next = if up {
+            (at + near).floor() + 1.0
+        } else {
+            (at - near).ceil() - 1.0
+        };
+        let mut next = next * step;
+        if !signed {
+            next = next.max(0.0);
+        }
+        let number = trim(next);
+        Some(if percent {
+            format!("{number}%")
+        } else {
+            format!("{number} {unit}")
+        })
+    }
+
     /// Points the way the original shows them: "12 pt".
     pub fn points(t: Twips) -> String {
         format!("{} pt", trim(t as f64 / 20.0))
@@ -2562,6 +2864,29 @@ pub mod units {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_stepper_goes_to_the_next_multiple_of_its_step() {
+            use crate::dialog::StepSize::{Coarse, Fine};
+            let step = |s, size, up| stepped_in("in", s, size, up, false).unwrap();
+            assert_eq!(step("", Coarse, true), "0.1 in");
+            assert_eq!(step("0.08 in", Coarse, true), "0.1 in");
+            assert_eq!(step("0.1 in", Coarse, true), "0.2 in");
+            assert_eq!(step("0.1 in", Coarse, false), "0 in");
+            assert_eq!(step("0 in", Coarse, false), "0 in");
+            assert_eq!(step("0.08 in", Fine, true), "0.09 in");
+            assert_eq!(step("0.08 in", Fine, false), "0.07 in");
+            assert_eq!(step("1.39\"", Coarse, false), "1.3 in");
+            assert_eq!(step("2.5 cm", Coarse, true), "2.6 cm");
+            assert_eq!(step("12 pt", Coarse, true), "18 pt");
+            assert_eq!(step("33%", Coarse, true), "34%");
+            assert_eq!(step("0.5", Coarse, true), "0.6 in");
+            assert_eq!(
+                stepped_in("in", "0 in", Coarse, false, true).unwrap(),
+                "-0.1 in"
+            );
+            assert_eq!(stepped_in("in", "wide", Coarse, true, false), None);
+        }
 
         #[test]
         fn parses_word_units() {
@@ -2583,6 +2908,30 @@ pub mod units {
             assert_eq!(parse("-0.5 in", "in"), Some(-720));
             assert_eq!(parse("", "in"), Some(0));
             assert_eq!(parse("abc", "in"), None);
+        }
+
+        #[test]
+        fn a_limit_is_stated_in_the_unit_the_person_typed() {
+            assert_eq!(length_like("500 pt", 31680), "1584 pt");
+            assert_eq!(length_like("50000 in", 31680), "22 in");
+            assert_eq!(length_like("9999 CM", 31680), "55.88 cm");
+            assert_eq!(length_like("9999mm", 31680), "558.8 mm");
+            assert_eq!(length_like("200 picas", 31680), "132 pi");
+            assert_eq!(length_like("1e9", 31680), "22 in");
+            assert_eq!(length_like("-1", 31680), "22 in");
+            assert_eq!(length_like("", 31680), "22 in");
+            assert_eq!(length_like("5 pt", -31680), "-1584 pt");
+            assert_eq!(
+                range_warning("Space", "5000 pt", 0, 31680).unwrap(),
+                "Space must be a distance from 0 pt to 1584 pt."
+            );
+            assert_eq!(
+                range_warning("Indent", "-99 cm", -31680, 31680).unwrap(),
+                "Indent must be a distance from -55.88 cm to 55.88 cm."
+            );
+            assert_eq!(range_warning("Space", "5 pt", 0, 31680), None);
+            assert_eq!(range_warning("Space", "abc", 0, 31680), None);
+            assert_eq!(range_warning("Space", "12 parsecs", 0, 31680), None);
         }
 
         #[test]

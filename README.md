@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.34.0.** Beta testers wanted.
+**Status: beta · version 0.35.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -39,16 +39,15 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="A two-column index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.34.0
+## New in 0.35.0
 
-- A ribbon on document windows, with Home, Insert, Layout, Review, Citations
-  and View tabs. The classic toolbars are one setting away.
-- A paragraph style editor with character formatting and a sample, and a
-  Stylesheets list that covers character styles.
-- Superscripts and subscripts drawn the way Word draws them, from each font's
-  own metrics. The Outline and Shadow effects are gone.
-- Column breaks, a page count field, per-section margins and many DOCX layout
-  fixes.
+- Table Properties, with table, row, column and cell settings, alt text and
+  rows that stay on one page.
+- Tables that float with text flowing around them, kept in DOCX and RTF.
+- Border lines with their own thickness, a dashed shape, inside lines for a
+  block of cells and a preview in the document.
+- DOCX that wraps and breaks pages more like Word, citations that keep their
+  sources when copied, and readers hardened against damaged files.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -62,20 +61,17 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
   borders, shading, sections, columns, headers and footers.
 - **Long documents.** Footnotes and endnotes, outline view, tables of contents,
   indexes, hyperlinks and page numbering.
-- **Tables.** Nested tables, merged and split cells, pasting into selected cells
-  and cell borders you can drag.
+- **Tables.** Nested and floating tables, merged and split cells, Table
+  Properties, pasting into selected cells and cell borders you can drag.
 - **Review.** Comments with replies and resolution, and tracked changes with
   accept and reject in one Review pane.
 - **Lists and citations.** Lists that number themselves, as Word's do, and
   sources, citations and a bibliography in four styles.
 - **Writing tools.** Live spelling, custom dictionaries, thesaurus, hyphenation,
   Find and Replace, word count, sorting and print merge.
-- **Markdown.** Open Markdown files. Saving as Markdown and the Source and
-  WYSIWYG views are on hold for now, so no menu offers them; a Markdown file you
-  open still saves as itself.
 - **Fonts without installing them.** Load fonts from files, folders and Mac apps
   you choose without adding them to the system Fonts folder.
-- **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML, Markdown and
+- **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML and
   plain text; save as `.qwp`, DOCX, RTF, ODT, HTML or text; and export PDF. Quill warns when a format cannot
   keep everything.
 - **Indexes and contents that Word can update.** Index and table of contents
@@ -117,11 +113,11 @@ Links open only for web and mail addresses.
 
 On the Mac, the regular build runs in the App Sandbox, Apple's way of limiting
 an app to what you give it. It opens and saves only the documents you choose,
-never uses the network, and remembers what you opened so Open Recent works
-after a restart. (The debug build, and an app you build from source with
-`tools/package.py`, do not run in the sandbox; see Building.) When a Markdown file's pictures or a Print
-Merge data document sit in a folder you did not choose, it asks you once to
-allow that folder.
+uses the network only when you choose Help > Check for Updates (one request to
+GitHub, with no document data), and remembers what you opened so Open Recent
+works after a restart. (The debug build, and an app you build from source with
+`tools/package.py`, do not run in the sandbox; see Building.) When a Print Merge data document sits in a
+folder you did not choose, it asks you once to allow that folder.
 
 Quill is beta software. Keep backups of important documents. The native
 `.qwp` format may still change during the beta.

@@ -113,7 +113,9 @@ fn repair_range(paras: &mut Vec<Paragraph>, a: usize, mut end: usize, level: u8)
             j += 1;
             continue;
         }
-        let row = row_at_level(paras, j, level + 1).filter(|r| r.first == j && r.end < end);
+        // A row mark with no cells before it is no row either.
+        let row = row_at_level(paras, j, level + 1)
+            .filter(|r| r.first == j && r.end < end && !r.cells.is_empty());
         let Some(row) = row else {
             // Not a row that closes: plain text of this level.
             let p = &mut paras[j];
@@ -256,6 +258,11 @@ pub fn row_props(paras: &[Paragraph], row: &Row, text_width: Twips) -> RowProps 
     }
 }
 
+/// A table's alternative text: that of the first of its rows to have any.
+pub fn alt_text(rows: &[RowProps]) -> Option<&std::sync::Arc<crate::props::TableAlt>> {
+    rows.iter().find_map(|r| r.alt.as_ref())
+}
+
 /// The cell of a row whose left boundary is at `left` (twips from the
 /// margin, as `RowProps::lefts` gives it), give or take a point: how a
 /// vertical merge finds its column in the rows above and below, which may
@@ -264,7 +271,7 @@ pub fn cell_at_left(props: &RowProps, left: Twips, text_width: Twips) -> Option<
     props
         .lefts(text_width)
         .iter()
-        .position(|&l| (l - left).abs() <= 20)
+        .position(|&l| l.abs_diff(left) <= 20)
 }
 
 /// Where the vertical merge that cell `k` of `rows[r]` belongs to starts:
@@ -413,6 +420,15 @@ impl Document {
         pap.in_table = true;
         let mut p = Paragraph::new(pap, src.mark_chp);
         p.mark = Mark::CellEnd;
+        p
+    }
+
+    /// An empty cell for the row ending at `end`, formatted like paragraph
+    /// `like`. `like` can be in a table inside its cell, so the depth comes
+    /// from the row.
+    fn cell_for_row(&self, story: StoryId, like: usize, end: usize) -> Paragraph {
+        let mut p = self.empty_cell(story, like);
+        p.pap.set_level(self.story(story).paras[end].pap.level());
         p
     }
 
@@ -610,8 +626,7 @@ impl Document {
         self.with_objects(crate::document::Fragment {
             paras: out,
             ends_with_mark: true,
-            objects: Vec::new(),
-            notes: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -638,6 +653,8 @@ impl Document {
         // vertical merge, which they then carry on: where the row after
         // them continues one.
         let mut props = props.clone();
+        // The table's alternative text stays where it is.
+        props.alt = None;
         let paras = &self.story(story).paras;
         let after = paras
             .get(at)
@@ -661,7 +678,7 @@ impl Document {
         let mut new = Vec::new();
         for _ in 0..count {
             for &(a, _) in &row.cells {
-                new.push(self.empty_cell(story, a));
+                new.push(self.cell_for_row(story, a, row.end));
             }
             new.push(self.row_mark(story, row.end, props.clone()));
         }
@@ -714,7 +731,60 @@ impl Document {
     /// Delete whole rows `first.first..=last.end`. The story keeps its
     /// paragraph after the table.
     pub fn delete_rows(&mut self, story: StoryId, first: &Row, last: &Row) {
+        let gone = first.first..=last.end;
+        // Alternative text on a row that goes moves to a row that stays.
+        let paras = &self.story(story).paras;
+        let rows = rows_around(paras, first);
+        let alt_of = |r: &Row| paras[r.end].row.as_ref().and_then(|p| p.alt.clone());
+        let kept = rows.iter().find(|r| !gone.contains(&r.end));
+        let moved = rows
+            .iter()
+            .find_map(|r| alt_of(r).map(|alt| (r.end, alt)))
+            .filter(|(end, _)| gone.contains(end))
+            .and_then(|(_, alt)| {
+                let end = kept?.end;
+                let mut mark = paras[end].clone();
+                mark.row.as_mut()?.alt = Some(alt);
+                Some((end, mark))
+            });
+        if let Some((end, mark)) = moved {
+            self.splice(story, end, 1, vec![mark]);
+        }
+        self.restart_merges_below(story, first, last);
         self.splice(story, first.first, last.end - first.first + 1, Vec::new());
+    }
+
+    /// Before rows `first..=last` are deleted: a cell merged down out of
+    /// them starts again in the row below, so what is left of it does not
+    /// join whatever is above. A merge that starts above them only gets
+    /// shorter.
+    fn restart_merges_below(&mut self, story: StoryId, first: &Row, last: &Row) {
+        let width = self.props.text_width();
+        let paras = &self.story(story).paras;
+        let rows = rows_around(paras, first);
+        let Some(top) = rows.iter().position(|r| r.end == first.end) else {
+            return;
+        };
+        let Some(r) = rows.iter().position(|r| r.end == last.end) else {
+            return;
+        };
+        let Some(below) = rows.get(r + 1) else {
+            return;
+        };
+        let mut props = row_props(paras, below, width);
+        for k in 0..rows[r].cells.len() {
+            let starts_above = merge_top(paras, &rows, r, k, width).is_some_and(|(up, _)| up < top);
+            if starts_above {
+                continue;
+            }
+            if let Some(j) = merged_below(paras, &rows, r, k, width) {
+                props.cells[j].vmerge = match merged_below(paras, &rows, r + 1, j, width) {
+                    Some(_) => VMerge::Restart,
+                    None => VMerge::None,
+                };
+            }
+        }
+        self.set_row(story, below.end, props);
     }
 
     /// Insert `count` empty cells of `width` before cell `at` of a row (at
@@ -733,7 +803,9 @@ impl Document {
             .get(at)
             .or(row.cells.last())
             .map_or(row.first, |c| c.0);
-        let mut new: Vec<Paragraph> = (0..count).map(|_| self.empty_cell(story, like)).collect();
+        let mut new: Vec<Paragraph> = (0..count)
+            .map(|_| self.cell_for_row(story, like, row.end))
+            .collect();
         let mut props = props.clone();
         let cell = crate::props::CellProps {
             width,
@@ -820,7 +892,7 @@ impl Document {
                     width: second,
                     ..cell.clone()
                 });
-                new.push(self.empty_cell(story, a));
+                new.push(self.cell_for_row(story, a, row.end));
             } else {
                 new_props.cells.push(cell.clone());
             }
@@ -864,7 +936,8 @@ impl Document {
             let mut new: Vec<Paragraph> = Vec::new();
             for (j, &(x, y)) in row.cells.iter().enumerate() {
                 if j == k {
-                    let mut blank = Paragraph::new(paras[a].pap.clone(), paras[b].mark_chp);
+                    // The cell's last paragraph is at the row's depth.
+                    let mut blank = Paragraph::new(paras[b].pap.clone(), paras[b].mark_chp);
                     blank.mark = Mark::CellEnd;
                     new.push(blank);
                 } else {
@@ -984,8 +1057,7 @@ impl Document {
         let mut props = props.clone();
         let width: Twips = props.cells[from..=to.min(props.cells.len() - 1)]
             .iter()
-            .map(|c| c.width)
-            .sum();
+            .fold(0, |sum: Twips, c| sum.saturating_add(c.width));
         props.cells.drain(from + 1..=to.min(props.cells.len() - 1));
         props.cells[from].width = width;
         let mut mark = paras[row.end].clone();
@@ -1015,6 +1087,82 @@ mod tests {
                 format!("{}{m}", p.text)
             })
             .collect()
+    }
+
+    #[test]
+    fn cells_added_beside_a_nested_table_stay_at_their_rows_depth() {
+        let mut doc = Document::new();
+        let story = StoryId::Main;
+        doc.insert_table(story, Position::new(0, 0), 1, 2, 4000);
+        // A table at the top of the first cell.
+        doc.insert_table(story, Position::new(0, 0), 1, 1, 2000);
+        let outer = |doc: &Document| {
+            let end = doc.main.paras.len() - 2;
+            row_at_level(&doc.main.paras, end, 1).unwrap()
+        };
+        let row = outer(&doc);
+        let props = row_props(&doc.main.paras, &row, 8000);
+        doc.insert_rows(story, &row, false, 1, &props);
+        assert!(doc.main.paras[..3].iter().all(|p| p.pap.level() == 1));
+        for change in [Document::split_cells, Document::merge_cells] {
+            let mut doc = doc.clone();
+            let row = outer(&doc);
+            let props = row_props(&doc.main.paras, &row, 8000);
+            change(&mut doc, story, &row, &props, 0, 1);
+            let new = outer(&doc);
+            for &(_, end) in &new.cells {
+                assert_eq!(doc.main.paras[end].pap.level(), 1);
+            }
+        }
+        let row = outer(&doc);
+        let props = row_props(&doc.main.paras, &row, 8000);
+        doc.insert_cells(story, &row, &props, 0, 1, 1000);
+        assert_eq!(doc.main.paras[outer(&doc).first].pap.level(), 1);
+    }
+
+    #[test]
+    fn deleting_the_top_of_a_merged_cell_starts_it_again_below() {
+        let mut doc = Document::new();
+        let story = StoryId::Main;
+        doc.insert_table(story, Position::new(0, 0), 5, 2, 4000);
+        let rows = table_rows(&doc.main.paras, 0);
+        // Two merges, one on top of the other, in the first column.
+        doc.merge_cells_down(story, &rows[..2], &[0, 0], 8000);
+        doc.merge_cells_down(story, &rows[2..], &[0, 0, 0], 8000);
+        let rows = table_rows(&doc.main.paras, 0);
+        doc.delete_rows(story, &rows[2], &rows[2]);
+        let merges: Vec<VMerge> = table_rows(&doc.main.paras, 0)
+            .iter()
+            .map(|r| row_props(&doc.main.paras, r, 8000).cells[0].vmerge)
+            .collect();
+        use VMerge::{Continue, Restart};
+        assert_eq!(merges, [Restart, Continue, Restart, Continue]);
+    }
+
+    #[test]
+    fn deleting_the_middle_of_a_merged_cell_makes_it_shorter() {
+        let mut doc = Document::new();
+        let story = StoryId::Main;
+        doc.insert_table(story, Position::new(0, 0), 4, 2, 4000);
+        let rows = table_rows(&doc.main.paras, 0);
+        doc.merge_cells_down(story, &rows, &[0, 0, 0, 0], 8000);
+        let merges = |doc: &Document| -> Vec<VMerge> {
+            table_rows(&doc.main.paras, 0)
+                .iter()
+                .map(|r| row_props(&doc.main.paras, r, 8000).cells[0].vmerge)
+                .collect()
+        };
+        use VMerge::{Continue, Restart};
+        // One row out of the middle, then the two above the last.
+        let rows = table_rows(&doc.main.paras, 0);
+        doc.delete_rows(story, &rows[1], &rows[1]);
+        assert_eq!(merges(&doc), [Restart, Continue, Continue]);
+        let rows = table_rows(&doc.main.paras, 0);
+        let mut both = doc.clone();
+        doc.delete_rows(story, &rows[1], &rows[1]);
+        assert_eq!(merges(&doc), [Restart, Continue]);
+        both.delete_rows(story, &rows[1], &rows[2]);
+        assert_eq!(merges(&both), [Restart]);
     }
 
     #[test]
@@ -1241,6 +1389,25 @@ mod tests {
         let piece = src.copy(Main, Position::new(0, 0), Position::new(0, 0));
         e.insert_fragment(Main, Position::new(0, 0), &piece);
         assert!(e.main.paras.iter().all(|p| p.pap.level() <= 1));
+    }
+
+    #[test]
+    fn repair_makes_a_row_with_no_cells_text() {
+        let mut v = vec![
+            Paragraph::default(),
+            Paragraph::default(),
+            Paragraph::default(),
+            Paragraph::default(),
+        ];
+        v[0].pap.set_level(1);
+        v[0].mark = Mark::RowEnd;
+        v[1].pap.set_level(1);
+        v[1].mark = Mark::CellEnd;
+        v[2].pap.set_level(1);
+        v[2].mark = Mark::RowEnd;
+        repair(&mut v);
+        assert_eq!((v[0].pap.level(), v[0].mark), (0, Mark::Paragraph));
+        assert_eq!(row_at(&v, 1).unwrap().cells, [(1, 1)]);
     }
 
     #[test]

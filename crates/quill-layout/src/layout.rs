@@ -219,13 +219,7 @@ pub struct BorderBox {
 
 /// How thick a border line is, in points.
 pub fn border_width(style: BorderStyle) -> f32 {
-    match style {
-        BorderStyle::None => 0.0,
-        BorderStyle::Hairline => 0.5,
-        BorderStyle::Dotted | BorderStyle::Single => 1.0,
-        BorderStyle::Thick => 2.0,
-        BorderStyle::Double => 3.0,
-    }
+    style.points()
 }
 
 /// Whether two neighboring paragraphs share a border box.
@@ -451,7 +445,14 @@ pub fn layout_paragraph_joined(
         let (indent, right_edge) =
             beside_frames(&opts.wrap, indent, right_edge, &mut y, last_height);
         let line_start = i;
-        let (end, hyphenated) = break_line(&items, i, indent, (right_edge, opts.width), stops);
+        let (end, hyphenated) = break_line(
+            &items,
+            i,
+            indent,
+            (right_edge, opts.width),
+            stops,
+            pap.align == Align::Justify,
+        );
         let first_glyph = glyphs.len();
         let x = place_glyphs(
             &items,
@@ -696,14 +697,18 @@ fn align_line(line: &mut [Glyph], x: f32, right_edge: f32, align: Align, last_li
         }
     }
     let ends_with_break = line.last().is_some_and(|g| g.kind == Kind::LineBreak);
-    let slack = (right_edge - content_end).max(0.0);
+    // Negative on a justified line whose spaces are squeezed.
+    let room = right_edge - content_end;
+    let slack = room.max(0.0);
     let has_tab = line.iter().any(|g| matches!(g.kind, Kind::Tab(_)));
     let shift = match align {
         Align::Center if !has_tab => slack / 2.0,
         Align::Right if !has_tab => slack,
         _ => 0.0,
     };
-    if align == Align::Justify && !last_line && !ends_with_break && !has_tab {
+    // The last line is not stretched, but it is squeezed like any other.
+    let stretched = !last_line && !ends_with_break;
+    if align == Align::Justify && !has_tab && (stretched || room < 0.0) {
         let inner: Vec<usize> = line
             .iter()
             .enumerate()
@@ -711,7 +716,7 @@ fn align_line(line: &mut [Glyph], x: f32, right_edge: f32, align: Align, last_li
             .map(|(k, _)| k)
             .collect();
         if !inner.is_empty() {
-            let extra = slack / inner.len() as f32;
+            let extra = room / inner.len() as f32;
             let mut add = 0.0;
             for (k, g) in line.iter_mut().enumerate() {
                 g.x += add;
@@ -892,15 +897,21 @@ fn mark_changed_lines(out: &mut ParaLayout, para: &Paragraph) {
 /// the last item on the line and whether it ends at an optional hyphen.
 /// `right` is the right indent's edge and the column's; text may run past
 /// the indent as far as a right, center or decimal tab set beyond it, as
-/// a table of contents' page numbers do.
+/// a table of contents' page numbers do. A `justify` line may take one
+/// more word by squeezing its spaces (see [`squeezed_end`]).
 fn break_line(
     items: &[Item],
     i: usize,
     indent: f32,
     (right, column): (f32, f32),
     stops: TabStops,
+    justify: bool,
 ) -> (usize, bool) {
     let mut x = indent;
+    // Items before this one are on the line however far they run, and a
+    // line with a tab is never squeezed.
+    let mut squeezed = 0;
+    let mut tabbed = false;
     let mut last_break: Option<(usize, bool)> = None;
     // A right, center or decimal tab waiting for its text: the stop, its
     // alignment, where the text started and how wide it is so far.
@@ -935,6 +946,7 @@ fn break_line(
                 continue;
             }
             Kind::Tab(_) => {
+                tabbed = true;
                 if let Some(p) = pending.take() {
                     x = end_of(p);
                 }
@@ -964,8 +976,15 @@ fn break_line(
             Some((stop, _, _, _)) if stop > right => stop.min(column),
             _ => right,
         };
-        if extent > limit + 0.01 && k > i {
+        if extent > limit + 0.01 && k > i && k >= squeezed {
             if let Some(b) = last_break {
+                let fits = (justify && !tabbed)
+                    .then(|| squeezed_end(items, i..k, b, right - indent))
+                    .flatten();
+                if let Some(end) = fits {
+                    squeezed = end;
+                    continue;
+                }
                 return b;
             }
             return (k, false); // one long word: break inside it
@@ -982,6 +1001,89 @@ fn break_line(
         k += 1;
     }
     (items.len(), false)
+}
+
+/// The most a justified line's spaces are squeezed, as a share of their
+/// own width.
+const SQUEEZE_LIMIT: f32 = 0.25;
+
+/// Whether a justified line of `width` takes the whole word that runs past
+/// its end, by squeezing its spaces: gives where the word ends. `line` runs
+/// from the line's first item to the first that does not fit, and `wrap` is
+/// where the line would end without the word, as [`break_line`] gives it.
+/// The spaces give up at most [`SQUEEZE_LIMIT`], and only when each loses
+/// less than half of what each would gain by wrapping the word instead.
+fn squeezed_end(
+    items: &[Item],
+    line: std::ops::Range<usize>,
+    wrap: (usize, bool),
+    width: f32,
+) -> Option<usize> {
+    // The word ends at the next place the line could break.
+    let mut end = line.end;
+    while let Some(item) = items.get(end) {
+        match item.kind {
+            Kind::Space | Kind::Tab(_) | Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak => {
+                break;
+            }
+            _ => end += 1,
+        }
+        if item.break_after
+            || item.kind == Kind::SoftHyphen
+            || matches!(item.ch, '-' | '\u{2014}' | '\u{2013}')
+        {
+            break;
+        }
+    }
+    let with_word = SpacedWidth::of(&items[line.start..end], true);
+    let without = SpacedWidth::of(&items[line.start..wrap.0], wrap.1);
+    let over = with_word.width - width;
+    if over > with_word.space_width * SQUEEZE_LIMIT {
+        return None;
+    }
+    // With no space to stretch, wrapping the word is worse than any squeeze.
+    let squeeze = over / with_word.spaces as f32;
+    let stretch = (width - without.width) / without.spaces as f32;
+    (without.spaces == 0 || squeeze * 2.0 < stretch).then_some(end)
+}
+
+/// How wide a line of text is up to its last character that is not a space,
+/// and the spaces before that, which justifying can change.
+struct SpacedWidth {
+    width: f32,
+    spaces: usize,
+    space_width: f32,
+}
+
+impl SpacedWidth {
+    /// Measures `items`, which hold no tabs. An optional hyphen has width
+    /// only at the end of the line, and there only if `hyphenated`.
+    fn of(items: &[Item], hyphenated: bool) -> SpacedWidth {
+        let mut out = SpacedWidth {
+            width: 0.0,
+            spaces: 0,
+            space_width: 0.0,
+        };
+        let (mut x, mut spaces, mut space_width) = (0.0, 0, 0.0);
+        for (k, item) in items.iter().enumerate() {
+            let hidden_hyphen =
+                item.kind == Kind::SoftHyphen && !(hyphenated && k + 1 == items.len());
+            if !hidden_hyphen {
+                x += item.advance;
+            }
+            if item.kind == Kind::Space {
+                spaces += 1;
+                space_width += item.advance;
+            } else {
+                out = SpacedWidth {
+                    width: x,
+                    spaces,
+                    space_width,
+                };
+            }
+        }
+        out
+    }
 }
 
 /// A paragraph's tab stops: its own `stops`, then default stops every

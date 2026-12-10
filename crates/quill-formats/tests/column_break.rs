@@ -54,8 +54,11 @@ fn html_keeps_a_column_break() {
 
 #[test]
 fn odt_keeps_a_column_break_as_a_paragraph_that_starts_a_column() {
-    let back = odt_read::read(&odt::write(&doc(), 0)).unwrap();
+    let mut back = doc();
     // The break becomes a paragraph property in ODT, so the text splits
     // there and the second paragraph starts with the break.
-    assert_eq!(shown(&back), "Left\n|Right");
+    for _ in 0..3 {
+        back = odt_read::read(&odt::write(&back, 0)).unwrap();
+        assert_eq!(shown(&back), "Left\n|Right");
+    }
 }

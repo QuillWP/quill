@@ -4,7 +4,7 @@ members = ["crates/quill-core", "crates/quill-layout", "crates/quill-formats", "
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.34.0"
+version = "0.35.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 homepage = "https://quillwp.com"
@@ -40,4 +40,4 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
-opt-level = 3
+opt-level = 2

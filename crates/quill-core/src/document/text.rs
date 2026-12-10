@@ -166,8 +166,7 @@ impl Document {
             &Fragment {
                 paras,
                 ends_with_mark,
-                objects: Vec::new(),
-                notes: Vec::new(),
+                ..Default::default()
             },
         )
     }
@@ -263,9 +262,13 @@ impl Document {
     /// Copy `start..end` as a fragment.
     /// Attach the pictures a fragment's paragraphs name.
     pub(crate) fn with_objects(&self, mut frag: Fragment) -> Fragment {
+        frag.notes = self.notes_for(&frag.paras);
+        // Pictures in the copied notes' text come along too.
+        let note_paras = frag.notes.iter().flat_map(|n| &n.paras);
         let mut ids: Vec<u32> = frag
             .paras
             .iter()
+            .chain(note_paras)
             .flat_map(|p| {
                 p.run_bounds()
                     .filter(|(s, e, _)| p.text[*s..*e].contains(chars::OBJECT))
@@ -279,7 +282,7 @@ impl Document {
             .into_iter()
             .filter_map(|id| Some((id, self.object(id)?.clone())))
             .collect();
-        frag.notes = self.notes_for(&frag.paras);
+        (frag.citations, frag.sources) = self.citations_for(&frag.paras, &frag.notes);
         frag
     }
 
@@ -291,8 +294,7 @@ impl Document {
             return self.with_objects(Fragment {
                 paras: vec![p.slice(start.offset, end.offset)],
                 ends_with_mark: false,
-                objects: Vec::new(),
-                notes: Vec::new(),
+                ..Default::default()
             });
         }
         let mut out = vec![paras[start.para].slice(start.offset, paras[start.para].len())];
@@ -312,8 +314,7 @@ impl Document {
         self.with_objects(Fragment {
             paras: out,
             ends_with_mark,
-            objects: Vec::new(),
-            notes: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -331,7 +332,10 @@ impl Document {
         // Pictures join this document's objects, under new ids if need be,
         // and pasted footnotes become new notes.
         let remapped;
-        let frag = if frag.objects.is_empty() && frag.notes.is_empty() {
+        let frag = if frag.objects.is_empty()
+            && frag.notes.is_empty()
+            && !frag.paras.iter().any(|p| p.text.contains(chars::CITATION))
+        {
             frag
         } else {
             let map: Vec<(u32, u32)> = frag
@@ -340,7 +344,8 @@ impl Document {
                 .map(|(id, o)| (*id, self.add_object(o.clone())))
                 .collect();
             let mut f = frag.clone();
-            for p in &mut f.paras {
+            let note_paras = f.notes.iter_mut().flat_map(|n| &mut n.paras);
+            for p in f.paras.iter_mut().chain(note_paras) {
                 let spans: Vec<(usize, usize)> = p
                     .run_bounds()
                     .filter(|(s, e, _)| p.text[*s..*e].contains(chars::OBJECT))
@@ -354,6 +359,12 @@ impl Document {
                     });
                 }
             }
+            // Citations first: their marks are in the notes' text too.
+            let (citations, sources) = (
+                std::mem::take(&mut f.citations),
+                std::mem::take(&mut f.sources),
+            );
+            self.adopt_citations(story, &mut f.paras, &mut f.notes, &citations, &sources);
             if story == StoryId::Main {
                 let notes = std::mem::take(&mut f.notes);
                 self.adopt_notes(&mut f.paras, &notes);
@@ -390,15 +401,7 @@ impl Document {
             out.extend(frag.paras.iter().cloned());
             let mut tail = tail;
             if !frag.ends_with_mark && !frag.paras.last().is_some_and(|p| p.pap.level() > depth) {
-                let mut last = out.pop().unwrap();
-                let offset = last.len();
-                last.append(&tail);
-                last.pap = tail.pap.clone();
-                last.mark = tail.mark;
-                last.row = tail.row.clone();
-                last.section = tail.section.clone();
-                last.mark_chp = tail.mark_chp;
-                out.push(last);
+                let offset = join_tail(&mut out, &tail);
                 let end = Position::new(at.para + out.len() - 1, offset);
                 self.splice(story, at.para, 1, out);
                 return end;
@@ -443,18 +446,25 @@ impl Document {
             end = Position::new(at.para + out.len(), 0);
             out.push(tail);
         } else {
-            let mut last = out.pop().unwrap();
-            let offset = last.len();
-            last.append(&tail);
-            last.pap = tail.pap.clone();
-            last.mark = tail.mark;
-            last.row = tail.row.clone();
-            last.section = tail.section.clone();
-            last.mark_chp = tail.mark_chp;
-            out.push(last);
+            let offset = join_tail(&mut out, &tail);
             end = Position::new(at.para + out.len() - 1, offset);
         }
         self.splice(story, at.para, 1, out);
         end
     }
+}
+
+/// The text after a paste joins the last pasted paragraph, which takes the
+/// mark (and so the format, row and section) of the paragraph the text came
+/// from. Returns where the pasted text ends in that paragraph.
+fn join_tail(out: &mut [Paragraph], tail: &Paragraph) -> usize {
+    let last = out.last_mut().expect("a paste has a paragraph");
+    let offset = last.len();
+    last.append(tail);
+    last.pap = tail.pap.clone();
+    last.mark = tail.mark;
+    last.row = tail.row.clone();
+    last.section = tail.section.clone();
+    last.mark_chp = tail.mark_chp;
+    offset
 }

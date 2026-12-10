@@ -89,20 +89,16 @@ impl WinState {
         self.open_color_editor(start, target);
     }
 
-    /// Delete custom color `c`, chosen in any color palette. A color
-    /// Preferences saves goes from Preferences alone, and documents keep it.
-    /// A color the document's text uses asks what to put in its place first,
-    /// and Cancel changes nothing. Any other just leaves the palette.
+    /// Delete custom color `c`, chosen in any color palette. A color the
+    /// document's text uses asks first whether that text keeps it or takes
+    /// another, and Cancel changes nothing. Any other just leaves the palette.
     pub(in crate::app) fn delete_palette_color(
         &mut self,
         c: quill_core::props::Rgb,
         anchor: &'static str,
     ) -> Deleted {
-        if crate::palette::is_saved(c) {
-            crate::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0));
-            return Deleted::Gone;
-        }
         if !crate::palette::uses(&self.view.doc, c) {
+            unsave_color(c);
             return Deleted::Gone;
         }
         if let Some((_, d)) = self.dialogs.last_mut() {
@@ -110,17 +106,13 @@ impl WinState {
         }
         self.color_pop = None;
         let message = format!(
-            "Some text in this document is in color {}. Deleting the color changes that \
-             text to black, or to a color you choose.",
+            "Some text in this document is in color {}. Keep that text as it is, or \
+             replace its color?",
             crate::palette::hex(c)
         );
         let d = Dialog::alert(
             &message,
-            &[
-                ("ok", "Use Black"),
-                ("choose", "Choose Color…"),
-                ("cancel", "Cancel"),
-            ],
+            &[("ok", "Keep"), ("choose", "Replace…"), ("cancel", "Cancel")],
         );
         self.dialogs.push((
             Which::Alert(format_dialogs::Alert::DeleteColor(c, anchor)),
@@ -157,6 +149,16 @@ impl WinState {
         }
     }
 
+    /// Delete color `c` from the palette; the text in it keeps it.
+    pub(super) fn keep_color(&mut self, c: quill_core::props::Rgb, anchor: &'static str) {
+        unsave_color(c);
+        crate::palette::drop_edits_of(c);
+        if !self.view.doc.palette_hidden.contains(&c) {
+            self.view.doc.palette_hidden.push(c);
+        }
+        self.back_to_popout(anchor);
+    }
+
     /// Delete color `old` the document uses: text in it takes `new`, as one
     /// step to undo, and the dialog shows `new` where it showed `old`.
     pub(super) fn delete_color(
@@ -165,9 +167,14 @@ impl WinState {
         new: quill_core::props::Rgb,
         anchor: &'static str,
     ) {
+        unsave_color(old);
         self.view.replace_color(old, new, "Delete Color");
         self.color_changed_everywhere(old, new);
-        // Back to the pop-out, without the color.
+        self.back_to_popout(anchor);
+    }
+
+    /// Back to a dialog's pop-out, without the deleted color.
+    fn back_to_popout(&mut self, anchor: &'static str) {
         if matches!(
             self.dialogs.last(),
             Some((
@@ -181,6 +188,46 @@ impl WinState {
             ))
         ) {
             self.toggle_color_popout(anchor);
+        }
+    }
+
+    pub(super) fn open_replacement_color(&mut self, old: quill_core::Rgb, anchor: &'static str) {
+        let d = crate::palette::replacement_dialog(&self.view.doc, old);
+        self.dialogs.push((Which::ReplaceColor { old, anchor }, d));
+        self.show_replacement_color(quill_core::Rgb::BLACK);
+    }
+
+    fn show_replacement_color(&mut self, color: quill_core::Rgb) {
+        if let Some((Which::ReplaceColor { old, .. }, d)) = self.dialogs.last_mut() {
+            d.set_swatch("replacement", color.0);
+            d.set_label("replacement_hex", &crate::palette::hex(color));
+            d.enable("ok", *old != color);
+        }
+    }
+
+    pub(super) fn replacement_color_outcome(&mut self, o: &Outcome) {
+        let Some((Which::ReplaceColor { old, anchor }, d)) = self.dialogs.last() else {
+            return;
+        };
+        let current = quill_core::Rgb(d.swatch_rgb("replacement").unwrap_or(0));
+        match *o {
+            Outcome::Button("new_color" | "replacement") => {
+                self.edit_color(current, crate::palette::Target::Replacement);
+            }
+            Outcome::Button(id) => {
+                if let Some(rgb) = d.swatch_rgb(id) {
+                    self.show_replacement_color(quill_core::Rgb(rgb));
+                }
+            }
+            Outcome::Ok if current != *old => {
+                let (old, anchor) = (*old, *anchor);
+                self.dialogs.pop();
+                self.delete_color(old, current, anchor);
+            }
+            Outcome::Cancel => {
+                self.dialogs.pop();
+            }
+            _ => {}
         }
     }
 
@@ -281,8 +328,8 @@ impl WinState {
             });
             return;
         }
-        if let crate::palette::Target::Instead(old, anchor) = target {
-            self.delete_color(old, color, anchor);
+        if target == crate::palette::Target::Replacement {
+            self.show_replacement_color(color);
             return;
         }
         // Modify: the color changes wherever it is used.
@@ -348,6 +395,9 @@ impl WinState {
             }
             Outcome::Cancel => {
                 self.dialogs.pop();
+                if std::mem::take(&mut self.toolbar.return_to_color) {
+                    self.reopen_tool_palette(None);
+                }
             }
             _ => {}
         }
@@ -398,5 +448,12 @@ impl WinState {
             }
             _ => {}
         }
+    }
+}
+
+/// Take `c` out of the colors Preferences saves for every document.
+fn unsave_color(c: quill_core::props::Rgb) {
+    if crate::palette::is_saved(c) {
+        crate::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0));
     }
 }

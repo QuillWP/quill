@@ -143,16 +143,8 @@ impl Document {
         let old = std::mem::replace(&mut self.props, props);
         let (was, now) = (old.text_width(), self.props.text_width());
         self.history.open.as_mut().unwrap().records.push(Record {
-            story: StoryId::Main,
-            first: 0,
-            old: Vec::new(),
-            new_len: 0,
-            sheet: None,
-            section: None,
             props: Some(Box::new(old)),
-            summary: None,
-            refs: None,
-            hf_section: 0,
+            ..Record::about(StoryId::Main)
         });
         self.fit_full_width_tables(was, now);
         self.commit(sel);
@@ -168,16 +160,8 @@ impl Document {
         let old = std::mem::replace(&mut self.props, props);
         if let Some(step) = self.history.open.as_mut() {
             step.records.push(Record {
-                story: StoryId::Main,
-                first: 0,
-                old: Vec::new(),
-                new_len: 0,
-                sheet: None,
-                section: None,
                 props: Some(Box::new(old)),
-                summary: None,
-                refs: None,
-                hf_section: 0,
+                ..Record::about(StoryId::Main)
             });
         }
     }
@@ -191,16 +175,8 @@ impl Document {
         self.begin("Summary Info", sel);
         let old = std::mem::replace(&mut self.summary, summary);
         self.history.open.as_mut().unwrap().records.push(Record {
-            story: StoryId::Main,
-            first: 0,
-            old: Vec::new(),
-            new_len: 0,
-            sheet: None,
-            section: None,
-            props: None,
             summary: Some(Box::new(old)),
-            refs: None,
-            hf_section: 0,
+            ..Record::about(StoryId::Main)
         });
         self.commit(sel);
         true

@@ -9,30 +9,67 @@
 
 use crate::Imported;
 use quill_core::limits;
-use quill_core::sources::{Name, Source, SourceKind};
+use quill_core::sources::{MONTHS, Name, Source, SourceKind, person_from_parts};
 use std::collections::HashMap;
 
 const EN_DASH: char = '\u{2013}';
 const EM_DASH: char = '\u{2014}';
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
 /// The longest value or entry read: a field far past this is damage or
 /// abuse, not a reference.
 const MAX_VALUE_CHARS: usize = 64 * 1024;
+
+/// The most characters all `@string` macros may hold together. Each macro
+/// can expand to `MAX_VALUE_CHARS`, so without a total a few bytes per
+/// `@string` line would cost 64K each. Real files define short journal
+/// and month names, far below this.
+const MAX_MACRO_CHARS: usize = 1024 * 1024;
+
+/// The most `@string` macros kept, however short. Journal abbreviation
+/// files define a few thousand.
+const MAX_MACROS: usize = 65_536;
+
+/// The most characters the fields of all entries may expand to together.
+/// One macro can fill every field of every entry, so without a total a few
+/// bytes per field would still cost 64K each to read, across `MAX_SOURCES`
+/// entries. This is the document's own text limit, far past any real
+/// reference list; past it, values are no longer expanded and the
+/// entries are skipped.
+const MAX_IMPORTED_CHARS: usize = limits::MAX_CHARACTERS;
+
+/// The fields `source_from` reads. An entry keeps only these, and only the
+/// first of each, since a value may be a macro worth `MAX_VALUE_CHARS` and
+/// an entry may name any number of fields.
+const READ_FIELDS: &[&str] = &[
+    "url",
+    "howpublished",
+    "author",
+    "editor",
+    "title",
+    "subtitle",
+    "journal",
+    "journaltitle",
+    "booktitle",
+    "organization",
+    "website",
+    "year",
+    "month",
+    "day",
+    "date",
+    "volume",
+    "number",
+    "issue",
+    "pages",
+    "edition",
+    "publisher",
+    "institution",
+    "school",
+    "address",
+    "location",
+    "doi",
+    "urldate",
+    "accessed",
+];
 
 fn month_from(text: &str) -> String {
     let t = text.trim();
@@ -103,6 +140,7 @@ fn symbol(name: &str) -> Option<&'static str> {
         "textquotedblright" => "\u{201D}",
         "ldots" | "dots" | "textellipsis" => "\u{2026}",
         "textampersand" => "&",
+        "textasciitilde" => "~",
         "copyright" | "textcopyright" => "\u{A9}",
         _ => return None,
     })
@@ -304,22 +342,7 @@ pub fn names(raw: &str) -> Vec<Name> {
         } else if let Some((last, rest)) = part.split_once(',') {
             // "Last, First Middle" and "Last, Jr, First" (the last part).
             let rest = rest.rsplit(',').next().unwrap_or(rest);
-            let mut words = clean(rest);
-            let first = words
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            let middle = words
-                .split_once(' ')
-                .map(|x| x.1.to_string())
-                .unwrap_or_default();
-            words.clear();
-            out.push(Name::Person {
-                last: clean(last),
-                first,
-                middle,
-            });
+            out.push(person_from_parts(&clean(last), &clean(rest)));
         } else {
             out.push(first_last(&clean(part)));
         }
@@ -350,6 +373,7 @@ type Fields = Vec<(String, String)>;
 
 fn field(fields: &Fields, names: &[&str]) -> String {
     for n in names {
+        debug_assert!(READ_FIELDS.contains(n), "{n} is missing from READ_FIELDS");
         if let Some((_, v)) = fields.iter().find(|(k, _)| k == n) {
             let c = clean(v);
             if !c.is_empty() {
@@ -361,6 +385,10 @@ fn field(fields: &Fields, names: &[&str]) -> String {
 }
 
 fn raw_field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+    debug_assert!(
+        READ_FIELDS.contains(&name),
+        "{name} is missing from READ_FIELDS"
+    );
     fields
         .iter()
         .find(|(k, _)| k == name)
@@ -439,13 +467,45 @@ fn source_from(entry_type: &str, key: &str, fields: &Fields) -> Source {
         )
     };
     s.city = field(fields, &["address", "location"]);
-    s.doi = field(fields, &["doi"])
-        .trim_start_matches("https://doi.org/")
-        .trim_start_matches("http://dx.doi.org/")
-        .to_string();
+    s.doi = quill_core::sources::bare_doi(&field(fields, &["doi"])).to_string();
     s.accessed = field(fields, &["urldate", "accessed"]);
     s.keep_in_bounds();
     s
+}
+
+/// Text kept to `limit` characters, counted as they are added so a long
+/// value costs no more than its length to read, and a full one nothing
+/// more to add to.
+struct Capped {
+    text: String,
+    chars: usize,
+    limit: usize,
+}
+
+impl Capped {
+    fn new(limit: usize) -> Capped {
+        Capped {
+            text: String::new(),
+            chars: 0,
+            limit: limit.min(MAX_VALUE_CHARS),
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        if self.chars < self.limit {
+            self.text.push(c);
+            self.chars += 1;
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        for c in s.chars() {
+            if self.chars >= self.limit {
+                return;
+            }
+            self.push(c);
+        }
+    }
 }
 
 struct Scanner {
@@ -466,9 +526,11 @@ impl Scanner {
 
     /// Text up to the `}` or `)` that closes what was opened, with braces
     /// balanced and `\` taking the next character. Moves past the closer.
+    /// Only the first `MAX_VALUE_CHARS` characters are kept, but the rest
+    /// is still read past, so the entries after it are read as entries.
     fn balanced(&mut self, open: char, close: char) -> String {
         let mut depth = 1;
-        let mut out = String::new();
+        let mut out = Capped::new(MAX_VALUE_CHARS);
         while let Some(c) = self.peek() {
             self.at += 1;
             if c == '\\' {
@@ -484,15 +546,12 @@ impl Scanner {
             } else if c == close {
                 depth -= 1;
                 if depth == 0 {
-                    return out;
+                    break;
                 }
             }
             out.push(c);
-            if out.chars().count() > MAX_VALUE_CHARS {
-                break;
-            }
         }
-        out
+        out.text
     }
 
     fn word(&mut self) -> String {
@@ -509,39 +568,23 @@ impl Scanner {
     }
 
     /// A field's value: braced, quoted, a number or a macro, joined by `#`.
-    fn value(&mut self, macros: &HashMap<String, String>) -> String {
-        let mut out = String::new();
+    /// The whole value is kept to `limit`, at most `MAX_VALUE_CHARS`:
+    /// macros that join other macros double with each line, and would
+    /// otherwise grow without end. A value nobody keeps is read with a
+    /// limit of 0, so its macros are not copied at all.
+    fn value(&mut self, macros: &HashMap<String, String>, limit: usize) -> String {
+        let mut out = Capped::new(limit);
         loop {
             self.skip_space();
             match self.peek() {
                 Some('{') => {
                     self.at += 1;
-                    out.push_str(&self.balanced('{', '}'));
+                    let piece = self.balanced('{', '}');
+                    out.push_str(&piece);
                 }
                 Some('"') => {
                     self.at += 1;
-                    let mut depth = 0;
-                    while let Some(c) = self.peek() {
-                        self.at += 1;
-                        match c {
-                            '\\' => {
-                                out.push(c);
-                                if let Some(n) = self.peek() {
-                                    out.push(n);
-                                    self.at += 1;
-                                }
-                                continue;
-                            }
-                            '{' => depth += 1,
-                            '}' => depth = (depth - 1).max(0),
-                            '"' if depth == 0 => break,
-                            _ => {}
-                        }
-                        out.push(c);
-                        if out.chars().count() > MAX_VALUE_CHARS {
-                            break;
-                        }
-                    }
+                    self.quoted(&mut out);
                 }
                 Some(c) if c.is_alphanumeric() => {
                     let w = self.word();
@@ -559,7 +602,31 @@ impl Scanner {
             }
             break;
         }
-        out
+        out.text
+    }
+
+    /// A quoted piece of a value, after its opening quote, up to the quote
+    /// that closes it outside braces. Moves past that quote.
+    fn quoted(&mut self, out: &mut Capped) {
+        let mut depth = 0;
+        while let Some(c) = self.peek() {
+            self.at += 1;
+            match c {
+                '\\' => {
+                    out.push(c);
+                    if let Some(n) = self.peek() {
+                        out.push(n);
+                        self.at += 1;
+                    }
+                    continue;
+                }
+                '{' => depth += 1,
+                '}' => depth = (depth - 1).max(0),
+                '"' if depth == 0 => break,
+                _ => {}
+            }
+            out.push(c);
+        }
     }
 }
 
@@ -572,6 +639,8 @@ pub fn parse(text: &str) -> Imported {
     .zip(MONTHS)
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
+    let mut macro_chars = 0;
+    let mut imported_chars = 0;
     let mut sc = Scanner {
         cs: text.trim_start_matches('\u{feff}').chars().collect(),
         at: 0,
@@ -605,9 +674,21 @@ pub fn parse(text: &str) -> Imported {
                 sc.skip_space();
                 if sc.peek() == Some('=') {
                     sc.at += 1;
-                    let value = sc.value(&macros);
-                    if !name.is_empty() {
-                        macros.insert(name, clean(&value));
+                    // All macros together hold at most MAX_MACRO_CHARS, so
+                    // the ones past that are cut short or left empty. A
+                    // macro defined again gives back what it held.
+                    let old = macros.get(&name).map(|v| v.chars().count());
+                    let room = if old.is_some() || macros.len() < MAX_MACROS {
+                        MAX_MACRO_CHARS - macro_chars + old.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let value = clean(&sc.value(&macros, room));
+                    if !name.is_empty() && room > 0 {
+                        macro_chars = (macro_chars.saturating_sub(old.unwrap_or(0))
+                            + value.chars().count())
+                        .min(MAX_MACRO_CHARS);
+                        macros.insert(name, value);
                     }
                 }
                 // Up to the closing brace.
@@ -633,7 +714,7 @@ pub fn parse(text: &str) -> Imported {
         }
         let mut fields: Fields = Vec::new();
         let mut closed = false;
-        while let Some(c) = sc.peek() {
+        while sc.peek().is_some() {
             sc.skip_space();
             match sc.peek() {
                 Some(',') => sc.at += 1,
@@ -650,12 +731,21 @@ pub fn parse(text: &str) -> Imported {
                         break;
                     }
                     sc.at += 1;
-                    let value = sc.value(&macros);
-                    fields.push((name, value));
+                    let keep = READ_FIELDS.contains(&name.as_str())
+                        && !fields.iter().any(|(k, _)| *k == name);
+                    let room = if keep {
+                        MAX_IMPORTED_CHARS - imported_chars
+                    } else {
+                        0
+                    };
+                    let value = sc.value(&macros, room);
+                    if keep {
+                        imported_chars += value.chars().count();
+                        fields.push((name, value));
+                    }
                 }
                 None => break,
             }
-            let _ = c;
         }
         if !closed && sc.peek().is_none() && fields.is_empty() {
             out.skipped += 1;
@@ -663,6 +753,11 @@ pub fn parse(text: &str) -> Imported {
         }
         let key = key.trim();
         if out.sources.len() >= limits::MAX_SOURCES {
+            out.skipped += 1;
+            continue;
+        }
+        if imported_chars >= MAX_IMPORTED_CHARS {
+            // Its values may have been cut short at the limit.
             out.skipped += 1;
             continue;
         }
@@ -678,14 +773,20 @@ pub fn parse(text: &str) -> Imported {
 
 // ---- writing ----
 
+/// Text as BibTeX reads it back unchanged: special characters escaped, a
+/// tilde (a space to BibTeX) written as a macro, and a dash before a dash
+/// split with braces, since "--" reads as an en dash.
 fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '&' | '%' | '_' | '#' | '$' | '{' | '}' | '\\' => {
                 out.push('\\');
                 out.push(c);
             }
+            '~' => out.push_str("\\textasciitilde{}"),
+            '-' if chars.peek() == Some(&'-') => out.push_str("-{}"),
             c => out.push(c),
         }
     }
@@ -1057,6 +1158,116 @@ mod tests {
         assert_eq!(b.title, s.title);
         assert_eq!(b.authors[0], Name::Org("Smith, Jones & Co".into()));
         assert_eq!(b.pages, "1-2");
+    }
+
+    #[test]
+    fn macros_that_double_stay_within_the_value_limit() {
+        // Each @string doubles the one before: 30 lines would be 16 GB.
+        let mut text = String::from("@string{m0 = {aaaaaaaaaaaaaaaa}}\n");
+        for i in 1..=30 {
+            text += &format!("@string{{m{i} = m{p} # m{p}}}\n", p = i - 1);
+        }
+        text += "@misc{k, title = m30, author = {A}}\n@misc{next, title = {After}}\n";
+        let got = parse(&text);
+        assert_eq!(got.sources.len(), 2);
+        assert!(got.sources[0].title.chars().count() <= MAX_VALUE_CHARS);
+        assert_eq!(got.sources[1].title, "After");
+    }
+
+    #[test]
+    fn many_fields_naming_a_long_macro_keep_only_what_is_read() {
+        // Each "a=m," would otherwise keep another 64K copy of the macro.
+        let long = "x".repeat(MAX_VALUE_CHARS);
+        let mut text = format!("@string{{m = {{{long}}}}}\n@misc{{k, title = {{T}}, ");
+        for _ in 0..10_000 {
+            text += "a=m, title=m, ";
+        }
+        text += "}\n@misc{next, title = {After}}\n";
+        let got = parse(&text);
+        assert_eq!(got.sources.len(), 2);
+        assert_eq!(got.sources[0].title, "T");
+        assert_eq!(got.sources[1].title, "After");
+    }
+
+    #[test]
+    fn macros_together_stay_within_their_limit() {
+        let long = "x".repeat(MAX_VALUE_CHARS);
+        let mut text = format!("@string{{m = {{{long}}}}}\n");
+        let copies = MAX_MACRO_CHARS / MAX_VALUE_CHARS + 5;
+        for i in 0..copies {
+            text += &format!("@string{{c{i} = m}}\n");
+        }
+        for i in 0..copies {
+            text += &format!("@misc{{k{i}, title = c{i}, author = {{A}}}}\n");
+        }
+        let got = parse(&text);
+        assert_eq!(got.sources.len(), copies);
+        let held: usize = got.sources.iter().map(|s| s.title.chars().count()).sum();
+        assert!(held <= MAX_MACRO_CHARS, "{held}");
+        // Past the limit a macro is left undefined, so its name is the text.
+        assert_eq!(got.sources[copies - 1].title, format!("c{}", copies - 1));
+    }
+
+    #[test]
+    fn a_macro_defined_again_gives_back_its_room() {
+        let long = "x".repeat(MAX_VALUE_CHARS);
+        let mut text = format!("@string{{m = {{{long}}}}}\n");
+        // m and these fill the macro limit exactly.
+        for i in 1..MAX_MACRO_CHARS / MAX_VALUE_CHARS {
+            text += &format!("@string{{c{i} = m}}\n");
+        }
+        text += "@string{c1 = {New}}\n@misc{k, title = c1}\n";
+        assert_eq!(parse(&text).sources[0].title, "New");
+    }
+
+    #[test]
+    fn macros_past_the_most_kept_read_as_words() {
+        let mut text = String::new();
+        for i in 0..=MAX_MACROS {
+            text += &format!("@string{{c{i} = {{v}}}}\n");
+        }
+        text += &format!("@misc{{a, title = c0}}\n@misc{{b, title = c{MAX_MACROS}}}\n");
+        let got = parse(&text);
+        assert_eq!(got.sources[0].title, "v");
+        assert_eq!(got.sources[1].title, format!("c{MAX_MACROS}"));
+    }
+
+    #[test]
+    fn entries_stop_at_the_import_limit() {
+        // Each entry costs a few bytes and names 64K characters.
+        let long = "x".repeat(MAX_VALUE_CHARS);
+        let mut text = format!("@string{{m = {{{long}}}}}\n");
+        let entries = MAX_IMPORTED_CHARS / MAX_VALUE_CHARS + 100;
+        for i in 0..entries {
+            text += &format!("@misc{{k{i}, title = m}}\n");
+        }
+        let got = parse(&text);
+        assert_eq!(got.sources.len(), MAX_IMPORTED_CHARS / MAX_VALUE_CHARS - 1);
+        assert_eq!(got.sources.len() + got.skipped, entries);
+    }
+
+    #[test]
+    fn a_value_past_the_limit_is_cut_and_the_next_entry_still_read() {
+        let long = "a".repeat(MAX_VALUE_CHARS + 500);
+        let text = format!(
+            "@misc{{one, title = {{{long}}}}}\n@misc{{two, title = \"{long}\"}}\n@misc{{three, title = {{Last}}}}"
+        );
+        let got = parse(&text);
+        let tags: Vec<&str> = got.sources.iter().map(|s| s.tag.as_str()).collect();
+        assert_eq!(tags, ["one", "two", "three"]);
+        assert_eq!(got.sources[2].title, "Last");
+    }
+
+    #[test]
+    fn tildes_and_dashes_in_titles_come_back_as_written() {
+        let mut s = Source::new("t", SourceKind::Book);
+        s.title = "A--B ~ C---D - E".into();
+        s.pages = "1--2".into();
+        let back = parse(&write(&[s.clone()]));
+        assert_eq!(back.sources[0].title, s.title);
+        assert_eq!(back.sources[0].pages, s.pages);
+        s.pages = "10-12".into();
+        assert_eq!(parse(&write(&[s.clone()])).sources[0].pages, "10-12");
     }
 
     #[test]

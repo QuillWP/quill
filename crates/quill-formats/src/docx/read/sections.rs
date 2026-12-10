@@ -3,9 +3,7 @@
 
 use super::{Reader, twips_or};
 use crate::xml::Element;
-use quill_core::document::{
-    FootnotePosition, PageBorderDisplay, PageBorderLine, PageBorders, SavedView,
-};
+use quill_core::document::{FootnotePosition, SavedView};
 use quill_core::{PageNumberFormat, SectionProps, SectionStart, StoryId};
 
 fn report_page_format(sect: &Element, report: &mut crate::report::ImportReport) {
@@ -17,63 +15,14 @@ fn report_page_format(sect: &Element, report: &mut crate::report::ImportReport) 
     }) {
         report.note(crate::report::PAGE_GRID);
     }
-}
-
-// Enable with controls to add, edit and remove page borders.
-const IMPORT_PAGE_BORDERS: bool = false;
-
-fn page_borders(e: &Element, report: &mut crate::report::ImportReport) -> Option<Box<PageBorders>> {
-    let e = e.child("pgBorders")?;
-    let edges = ["top", "left", "bottom", "right"];
-    if !IMPORT_PAGE_BORDERS {
-        if edges
-            .iter()
-            .filter_map(|side| e.child(side))
+    if sect.child("pgBorders").is_some_and(|borders| {
+        ["top", "left", "bottom", "right"]
+            .into_iter()
+            .filter_map(|side| borders.child(side))
             .any(|side| !matches!(side.attr("val"), Some("nil" | "none")))
-        {
-            report.note(crate::report::PAGE_BORDERS);
-        }
-        return None;
+    }) {
+        report.note(crate::report::PAGE_BORDERS);
     }
-    let sides = edges.map(|name| {
-        let side = e.child(name)?;
-        let style = side.attr("val").unwrap_or("single");
-        if matches!(style, "nil" | "none") {
-            return None;
-        }
-        if !matches!(style, "single" | "thick" | "double" | "dotted" | "dashed") {
-            report.note(crate::report::DECORATIVE_PAGE_BORDERS);
-        }
-        if style.len() > 64 || !style.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return None;
-        }
-        let number = |key: &str, default| {
-            side.attr(key)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
-        Some(PageBorderLine {
-            style: style.to_owned(),
-            size: number("sz", 4),
-            space: number("space", 0),
-            color: side
-                .attr("color")
-                .and_then(quill_core::props::Rgb::from_hex),
-            shadow: side
-                .attr("shadow")
-                .is_some_and(|s| matches!(s, "1" | "true" | "on")),
-        })
-    });
-    Some(Box::new(PageBorders {
-        sides,
-        display: match e.attr("display") {
-            Some("firstPage") => PageBorderDisplay::First,
-            Some("notFirstPage") => PageBorderDisplay::ExceptFirst,
-            _ => PageBorderDisplay::All,
-        },
-        from_page_edge: e.attr("offsetFrom") == Some("page"),
-        behind_text: e.attr("zOrder") == Some("back"),
-    }))
 }
 
 /// Page sizes are still document-wide.
@@ -159,10 +108,7 @@ pub(super) fn section_settings(
     report: &mut crate::report::ImportReport,
 ) -> SectionProps {
     report_page_format(e, report);
-    let mut s = SectionProps {
-        page_borders: page_borders(e, report),
-        ..SectionProps::default()
-    };
+    let mut s = SectionProps::default();
     let sec = &mut s;
     // With no w:type, a section starts on a new page.
     sec.start = match e.child("type").and_then(|t| t.attr("val")) {

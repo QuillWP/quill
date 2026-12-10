@@ -34,9 +34,7 @@ impl WinState {
                         self.dialogs.push((Which::ReplaceFonts(st), d));
                     }
                     self.refresh_style_list(saved.map(crate::styles_palette::Entry::Paragraph));
-                } else if let Which::TableCells(refusal) = which
-                    && let Some(m) = refusal.take()
-                {
+                } else if let Some(m) = refusal_of(which, d) {
                     self.alert(&m, format_dialogs::Alert::Info);
                 } else if matches!(which, Which::Document) {
                     // Say why OK did nothing, as the original does.
@@ -58,16 +56,16 @@ impl WinState {
                         Which::Paragraph(base) => *base = self.view.current_pap().clone(),
                         _ => {}
                     }
-                } else if let Which::TableCells(refusal) = which
-                    && let Some(m) = refusal.take()
-                {
+                } else if let Some(m) = refusal_of(which, d) {
                     self.alert(&m, format_dialogs::Alert::Info);
                 }
             }
             Outcome::Cancel => {
                 crate::palette::drop_edits();
-                if let Which::Style(st) = which {
-                    crate::style_dialog::discard_preview(st, &mut self.view);
+                match which {
+                    Which::Style(st) => crate::style_dialog::discard_preview(st, &mut self.view),
+                    Which::TableProperties(st) => st.discard_insert(&mut self.view),
+                    _ => {}
                 }
                 self.dialogs.pop();
                 // Apply's changes to the document were taken back; the list still refreshes.
@@ -186,15 +184,19 @@ impl WinState {
 
     pub(super) fn insert_table_outcome(&mut self, o: &Outcome) {
         match *o {
-            // Format…: insert the table, then go on to Table Cells.
+            // Format…: insert the table, then go on to Table Properties,
+            // whose Cancel takes the table away again.
             Outcome::Button("format") => {
                 let Some((which, d)) = self.dialogs.last_mut() else {
                     return;
                 };
+                let before = Box::new((self.view.doc.clone(), self.view.sel));
                 if format_dialogs::apply(which, d, &mut self.view) {
                     self.dialogs.pop();
-                    if let Some(d) = crate::table_dialogs::table_cells(&self.view) {
-                        self.dialogs.push((Which::TableCells(None), d));
+                    let next = crate::table_properties::table_properties(&self.view);
+                    if let Some((d, mut st)) = next {
+                        st.before_insert = Some(before);
+                        self.dialogs.push((Which::TableProperties(st), d));
                     }
                 }
             }
@@ -202,11 +204,55 @@ impl WinState {
         }
     }
 
-    pub(super) fn table_cells_outcome(&mut self, o: &Outcome) {
+    /// Format > Table Properties. Its other buttons are placeholders.
+    pub(super) fn table_properties_outcome(&mut self, o: &Outcome) {
+        let Some((Which::TableProperties(st), d)) = self.dialogs.last_mut() else {
+            return;
+        };
         match *o {
+            Outcome::Changed(id @ "tab") | Outcome::Button(id @ ("prev" | "next")) => {
+                st.turn(d, id);
+                if let Some(m) = st.refusal.take() {
+                    self.alert(&m, format_dialogs::Alert::Info);
+                }
+            }
+            Outcome::Changed(id) => st.changed(d, id),
             Outcome::Button("border") => {
-                let (d, st) = crate::border_dialog::border_at(&self.view, 1);
+                let (d, st) = crate::border_dialog::border_at(&self.view, 2);
                 self.dialogs.push((Which::Border(st), d));
+            }
+            Outcome::Button(id @ ("options" | "positioning")) => match st.options(d, id) {
+                Some((d, which)) => self.dialogs.push((Which::TableOptions(which), d)),
+                None => {
+                    if let Some(m) = st.refusal.take() {
+                        self.alert(&m, format_dialogs::Alert::Info);
+                    }
+                }
+            },
+            _ => self.form_outcome(o),
+        }
+    }
+
+    /// Table Options, Cell Options and Table Positioning, whose OK goes to
+    /// the Table Properties dialog under them.
+    pub(super) fn table_options_outcome(&mut self, o: &Outcome) {
+        match (o, self.dialogs.as_mut_slice()) {
+            (Outcome::Changed(id @ ("same" | "h_menu" | "v_menu")), [.., (_, d)]) => {
+                crate::table_properties::options_changed(d, id);
+            }
+            (
+                Outcome::Ok,
+                [
+                    ..,
+                    (Which::TableProperties(st), _),
+                    (Which::TableOptions(which), d),
+                ],
+            ) => {
+                if st.take_options(d, *which) {
+                    self.dialogs.pop();
+                } else if let Some(m) = st.refusal.take() {
+                    self.alert(&m, format_dialogs::Alert::Info);
+                }
             }
             _ => self.form_outcome(o),
         }
@@ -361,5 +407,14 @@ impl WinState {
             }
             _ => self.form_outcome(o),
         }
+    }
+}
+
+/// Take the reason a table dialog gave for doing nothing.
+fn refusal_of(which: &mut Which, d: &crate::dialog::Dialog) -> Option<String> {
+    match which {
+        Which::TableProperties(st) => st.refusal.take(),
+        Which::Border(st) => crate::border_dialog::refusal(st, d),
+        _ => None,
     }
 }

@@ -2,10 +2,26 @@
 
 use super::history::History;
 use super::{Document, StoryId};
-use crate::para::chars;
+use crate::para::{Paragraph, chars};
 use crate::picture::{Object, Picture};
 use crate::props::CharProps;
 use crate::story::{Position, Story};
+
+/// `Document::add_object`, for a caller that holds the stories too.
+fn add_to(objects: &mut Vec<Object>, o: Object) -> u32 {
+    if o == Object::Vacant {
+        return 0;
+    }
+    if let Some(i) = objects.iter().position(|x| *x == o) {
+        return i as u32 + 1;
+    }
+    if let Some(i) = objects.iter().position(|x| *x == Object::Vacant) {
+        objects[i] = o;
+        return i as u32 + 1;
+    }
+    objects.push(o);
+    objects.len() as u32
+}
 
 impl Document {
     /// A picture that sits inside linked text keeps the link on the picture
@@ -26,7 +42,7 @@ impl Document {
             .chain(headers.iter_mut());
         for story in stories {
             for para in &mut story.paras {
-                let mut at = Vec::new();
+                let mut moved = Vec::new();
                 for (offset, c) in para.text.char_indices() {
                     if c != crate::para::chars::OBJECT {
                         continue;
@@ -36,18 +52,25 @@ impl Document {
                         continue;
                     }
                     if let Some(Object::Picture(pic)) =
-                        objects.get_mut((chp.object as usize).wrapping_sub(1))
+                        objects.get((chp.object as usize).wrapping_sub(1))
                         && pic.link.is_empty()
                     {
-                        pic.link = crate::link::url(chp.link);
-                        at.push(offset);
+                        // Equal pictures share one object, and the others
+                        // are not linked: this place gets its own.
+                        let mut linked = pic.clone();
+                        linked.link = crate::link::url(chp.link);
+                        let id = add_to(objects, Object::Picture(linked));
+                        moved.push((offset, id));
                     }
                 }
-                for offset in at {
+                for (offset, id) in moved {
                     para.format_range(
                         offset,
                         offset + crate::para::chars::OBJECT.len_utf8(),
-                        &mut |c| c.link = 0,
+                        &mut |c| {
+                            c.link = 0;
+                            c.object = id;
+                        },
                     );
                 }
             }
@@ -100,18 +123,7 @@ impl Document {
     /// Add an object (or find the same one already there) and return its
     /// id.
     pub fn add_object(&mut self, o: Object) -> u32 {
-        if o == Object::Vacant {
-            return 0;
-        }
-        if let Some(i) = self.objects.iter().position(|x| *x == o) {
-            return i as u32 + 1;
-        }
-        if let Some(i) = self.objects.iter().position(|x| *x == Object::Vacant) {
-            self.objects[i] = o;
-            return i as u32 + 1;
-        }
-        self.objects.push(o);
-        self.objects.len() as u32
+        add_to(&mut self.objects, o)
     }
 
     /// Copy the live document for a background save without copying undo,
@@ -138,6 +150,7 @@ impl Document {
             note_bank: Default::default(),
             next_note: self.next_note,
             author: self.author.clone(),
+            palette_hidden: self.palette_hidden.clone(),
             history: History::default(),
             changes: Vec::new(),
             saved_state: 0,
@@ -154,63 +167,10 @@ impl Document {
 
     /// Compact a document the caller owns without cloning its stories.
     pub fn compact_owned_for_save(self) -> Document {
-        fn visit_story(s: &Story, ids: &mut std::collections::BTreeSet<u32>) {
-            for p in &s.paras {
-                let mut at: usize = 0;
-                for r in &p.runs {
-                    let end = at.saturating_add(r.len).min(p.text.len());
-                    if p.text
-                        .get(at..end)
-                        .is_some_and(|t| t.contains(chars::OBJECT))
-                    {
-                        ids.insert(r.chp.object);
-                    }
-                    at = end;
-                }
-                if let Some(section) = &p.section
-                    && let Some(headers) = &section.headers
-                {
-                    for h in headers.iter() {
-                        visit_story(h, ids);
-                    }
-                }
-            }
-        }
-        fn map_story(s: &mut Story, map: &[u32]) {
-            for p in &mut s.paras {
-                let mut at: usize = 0;
-                for r in &mut p.runs {
-                    let end = at.saturating_add(r.len).min(p.text.len());
-                    if p.text
-                        .get(at..end)
-                        .is_some_and(|t| t.contains(chars::OBJECT))
-                    {
-                        r.chp.object = map.get(r.chp.object as usize).copied().unwrap_or(0);
-                    }
-                    at = end;
-                }
-                if let Some(section) = &mut p.section
-                    && let Some(headers) = &mut section.headers
-                {
-                    for h in std::sync::Arc::make_mut(headers) {
-                        map_story(h, map);
-                    }
-                }
-            }
-        }
-
         let mut ids = std::collections::BTreeSet::new();
-        visit_story(&self.main, &mut ids);
-        visit_story(&self.notes, &mut ids);
-        visit_story(&self.annotations, &mut ids);
-        for h in &self.headers {
-            visit_story(h, &mut ids);
-        }
-        if let Some(headers) = &self.section.headers {
-            for h in headers.iter() {
-                visit_story(h, &mut ids);
-            }
-        }
+        self.each_paragraph(&mut |p| {
+            ids.extend(object_runs(p).map(|(_, chp)| chp.object));
+        });
         ids.remove(&0);
 
         let mut map = vec![0; self.objects.len() + 1];
@@ -230,18 +190,73 @@ impl Document {
         out.saved_state = 0;
         out.pruning = false;
         out.forget_unused_citations();
-        map_story(&mut out.main, &map);
-        map_story(&mut out.notes, &map);
-        map_story(&mut out.annotations, &map);
-        for h in &mut out.headers {
-            map_story(h, &map);
-        }
-        if let Some(headers) = &mut out.section.headers {
-            for h in std::sync::Arc::make_mut(headers) {
-                map_story(h, &map);
+        out.prune_lists();
+        out.each_paragraph_mut(&mut |p| {
+            let mut at: usize = 0;
+            for r in &mut p.runs {
+                let end = at.saturating_add(r.len).min(p.text.len());
+                if p.text
+                    .get(at..end)
+                    .is_some_and(|t| t.contains(chars::OBJECT))
+                {
+                    r.chp.object = map.get(r.chp.object as usize).copied().unwrap_or(0);
+                }
+                at = end;
+            }
+        });
+        out
+    }
+
+    /// Run `f` on every paragraph of every story: the body, notes,
+    /// annotations, the headers and footers, and those of each section.
+    pub(crate) fn each_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
+        fn story(s: &Story, f: &mut impl FnMut(&Paragraph)) {
+            for p in &s.paras {
+                f(p);
+                if let Some(section) = &p.section
+                    && let Some(headers) = &section.headers
+                {
+                    headers.iter().for_each(|h| story(h, f));
+                }
             }
         }
-        out
+        for s in [&self.main, &self.notes, &self.annotations]
+            .into_iter()
+            .chain(&self.headers)
+        {
+            story(s, f);
+        }
+        if let Some(headers) = &self.section.headers {
+            headers.iter().for_each(|h| story(h, f));
+        }
+    }
+
+    /// `each_paragraph`, able to change them. Section headers shared with
+    /// another copy of the document are copied first.
+    pub(crate) fn each_paragraph_mut(&mut self, f: &mut impl FnMut(&mut Paragraph)) {
+        fn story(s: &mut Story, f: &mut impl FnMut(&mut Paragraph)) {
+            for p in &mut s.paras {
+                f(p);
+                if let Some(section) = &mut p.section
+                    && let Some(headers) = &mut section.headers
+                {
+                    std::sync::Arc::make_mut(headers)
+                        .iter_mut()
+                        .for_each(|h| story(h, f));
+                }
+            }
+        }
+        for s in [&mut self.main, &mut self.notes, &mut self.annotations]
+            .into_iter()
+            .chain(&mut self.headers)
+        {
+            story(s, f);
+        }
+        if let Some(headers) = &mut self.section.headers {
+            std::sync::Arc::make_mut(headers)
+                .iter_mut()
+                .for_each(|h| story(h, f));
+        }
     }
 
     /// Insert a picture at `at` in the format `chp`. Returns the position
@@ -265,4 +280,15 @@ impl Document {
         let end = Position::new(at.para, at.offset + chars::OBJECT.len_utf8());
         self.format_chars(story, at, end, |c| c.object = id);
     }
+}
+
+/// The runs of `p` that hold an object character, with their format.
+fn object_runs(p: &Paragraph) -> impl Iterator<Item = (std::ops::Range<usize>, &CharProps)> {
+    p.run_bounds()
+        .filter(|(s, e, _)| {
+            p.text
+                .get(*s..*e)
+                .is_some_and(|t| t.contains(chars::OBJECT))
+        })
+        .map(|(s, e, chp)| (s..e, chp))
 }

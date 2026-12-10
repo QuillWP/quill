@@ -14,20 +14,7 @@ pub struct Now {
     pub weekday: u32,
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+use quill_core::sources::MONTHS;
 
 #[cfg(unix)]
 pub fn now() -> Now {

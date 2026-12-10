@@ -52,6 +52,7 @@ impl DocView {
                 .paras
                 .get(i)
                 .is_some_and(|p| p.pap.frame.is_some())
+            || self.in_floating_table(i)
     }
 
     /// Whether a paragraph just laid out should drop its glyphs at once,
@@ -173,14 +174,32 @@ impl DocView {
         if self.layout_cache.tops.len() != n + 1 {
             return 0..n;
         }
+        // A floating table's paragraphs count as where it comes in the
+        // text, which keeps the search in order. They keep their glyphs.
+        let top = |i: usize| {
+            let float = self
+                .pagination
+                .frames
+                .iter()
+                .find(|f| f.table.is_some() && (f.first..=f.last).contains(&i));
+            self.layout_cache.tops[float.map_or(i, |f| (f.last + 1).min(n))]
+        };
+        let partition = |before: &dyn Fn(f32) -> bool| {
+            let (mut lo, mut hi) = (0, n);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if before(top(mid)) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
         // The paragraph before the first top inside the window may reach
         // into it, so it comes too.
-        let a = self.layout_cache.tops[..n]
-            .partition_point(|&t| t < y0)
-            .saturating_sub(1);
-        let b = self.layout_cache.tops[..n]
-            .partition_point(|&t| t <= y1)
-            .min(n);
+        let a = partition(&|t| t < y0).saturating_sub(1);
+        let b = partition(&|t| t <= y1);
         let paras = &self.doc.main.paras;
         let a = merged_start(paras, row_start(paras, a.min(n.saturating_sub(1))));
         let b = row_end(paras, b.max(a));

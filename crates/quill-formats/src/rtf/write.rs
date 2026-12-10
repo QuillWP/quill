@@ -290,19 +290,73 @@ fn border(out: &mut String, side: &str, b: &BorderLine, tables: &Tables) {
 
 /// A line's style, width, space and color.
 fn border_words(out: &mut String, b: &BorderLine, tables: &Tables) {
-    let (kind, width) = match b.style {
+    let kind = match b.style {
         BorderStyle::None => return,
-        BorderStyle::Dotted => ("\\brdrdot", 15),
-        BorderStyle::Hairline => ("\\brdrhair", 0),
-        BorderStyle::Single => ("\\brdrs", 15),
-        BorderStyle::Thick => ("\\brdrth", 15),
-        BorderStyle::Double => ("\\brdrdb", 15),
+        BorderStyle::Dotted => "\\brdrdot",
+        BorderStyle::Dashed => "\\brdrdash",
+        BorderStyle::Hairline => "\\brdrhair",
+        BorderStyle::Single => "\\brdrs",
+        BorderStyle::Thick => "\\brdrth",
+        BorderStyle::Double => "\\brdrdb",
     };
+    // Eighths of a point to twips.
+    let width = i32::from(b.eighths()) * 5 / 2;
     let _ = write!(out, "{kind}\\brdrw{width}\\brsp{}", b.space);
     let color = tables.index(b.color);
     if color > 0 {
         let _ = write!(out, "\\brdrcf{color}");
     }
+}
+
+/// A cell's own padding. Word has the left and top the other way round from
+/// their names: `\clpadt` is the left and `\clpadl` the top.
+fn cell_padding_words(out: &mut String, pad: &quill_core::CellPad) {
+    for (side, value) in [
+        ("t", pad.left),
+        ("l", pad.top),
+        ("b", pad.bottom),
+        ("r", pad.right),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(out, "\\clpad{side}{value}\\clpadf{side}3");
+        }
+    }
+}
+
+/// A floating table's place, in RTF's table position words.
+fn table_float(out: &mut String, f: &quill_core::props::TableFloat) {
+    use quill_core::{FrameH, FrameRel, FrameV};
+    out.push_str(match f.h_rel {
+        FrameRel::Column => "\\tphcol",
+        FrameRel::Margin => "\\tphmrg",
+        FrameRel::Page => "\\tphpg",
+    });
+    let _ = match f.h {
+        FrameH::Left => write!(out, "\\tposxl"),
+        FrameH::Center => write!(out, "\\tposxc"),
+        FrameH::Right => write!(out, "\\tposxr"),
+        FrameH::Inside => write!(out, "\\tposxi"),
+        FrameH::Outside => write!(out, "\\tposxo"),
+        FrameH::At(t) => write!(out, "\\tposx{t}"),
+    };
+    out.push_str(match f.v_rel {
+        FrameRel::Column => "\\tpvpara",
+        FrameRel::Margin => "\\tpvmrg",
+        FrameRel::Page => "\\tpvpg",
+    });
+    let _ = match f.v {
+        FrameV::InLine => write!(out, "\\tposyil"),
+        FrameV::Top => write!(out, "\\tposyt"),
+        FrameV::Center => write!(out, "\\tposyc"),
+        FrameV::Bottom => write!(out, "\\tposyb"),
+        FrameV::At(t) => write!(out, "\\tposy{t}"),
+    };
+    let from = f.from_text;
+    let _ = write!(
+        out,
+        "\\tdfrmtxtLeft{}\\tdfrmtxtTop{}\\tdfrmtxtRight{}\\tdfrmtxtBottom{}",
+        from.left, from.top, from.right, from.bottom
+    );
 }
 
 /// A frame as RTF's absolute position words.
@@ -411,6 +465,7 @@ fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
         (p.keep_together, "\\keep"),
         (p.page_break_before, "\\pagebb"),
         (p.suppress_line_numbers, "\\noline"),
+        (p.contextual_spacing, "\\contextualspace"),
     ];
     // Every paragraph says which it is, as Word does.
     out.push_str(if p.widow_control {
@@ -748,6 +803,7 @@ fn border_style(style: BorderStyle) -> u8 {
         BorderStyle::Single => 3,
         BorderStyle::Thick => 4,
         BorderStyle::Double => 5,
+        BorderStyle::Dashed => 6,
     }
 }
 
@@ -776,6 +832,15 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
             _ => "\\trql",
         }
     );
+    if row.repeat_header {
+        out.push_str("\\trhdr");
+    }
+    if row.keep_whole {
+        out.push_str("\\trkeep");
+    }
+    if let Some(float) = &row.float {
+        table_float(out, float);
+    }
     // Padding above and below the text, in the standard words other
     // programs read; `\quillpad` below carries the rest.
     if row.spacing.pad_top > 0 {
@@ -784,9 +849,9 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
     if row.spacing.pad_bottom > 0 {
         let _ = write!(out, "\\trpaddb{}\\trpaddfb3", row.spacing.pad_bottom);
     }
-    let mut edge = row.indent - row.gap / 2;
+    let mut edge = row.indent.saturating_sub(row.gap / 2);
     for cell in &row.cells {
-        edge += cell.width;
+        edge = edge.saturating_add(cell.width);
         if let Some(color) = cell.shading_color {
             let _ = write!(out, "\\clcbpat{}", tables.index(color));
         }
@@ -811,6 +876,7 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
                 border_words(out, line, tables);
             }
         }
+        cell_padding_words(out, &cell.pad);
         let _ = write!(out, "\\cellx{edge}");
     }
     let _ = write!(
@@ -857,6 +923,11 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
         if let Some(color) = cell.shading_color {
             let _ = write!(out, ":{}", color.0);
         }
+        // Last, the lines' own widths, when any names one.
+        if lines.iter().any(|l| l.width != 0) {
+            let widths: Vec<String> = lines.iter().map(|l| l.width.to_string()).collect();
+            let _ = write!(out, "!{}", widths.join(","));
+        }
     }
     out.push_str("}\n");
     // Padding and the room round the table, when there is any.
@@ -884,6 +955,19 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
             );
         }
         out.push_str("}\n");
+    }
+    // The table's alternative text, which RTF has no words of its own for.
+    if let Some(alt) = &row.alt {
+        for (word, value) in [
+            ("quilltbltitle", &alt.title),
+            ("quilltbldesc", &alt.description),
+        ] {
+            if !value.is_empty() {
+                let _ = write!(out, "{{\\*\\{word} ");
+                text(out, &value.replace('\n', &chars::LINE_BREAK.to_string()));
+                out.push_str("}\n");
+            }
+        }
     }
 }
 

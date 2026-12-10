@@ -4,15 +4,53 @@
 //! In a Markdown file numbered items work the same way, and Return on an
 //! empty paragraph in a quote takes it out of the quote.
 
-use super::{DocView, MAIN};
-use quill_core::CharProps;
+use super::cells::CellBlock;
+use super::{Clipboard, DocView, MAIN};
 use quill_core::tools::{
     can_change_list_level, change_list_level, convert_list, end_list, is_list_item, list_mark_len,
     next_list_mark, numbered_mark_len, renumber_list,
 };
+use quill_core::{CharProps, Document};
 use quill_core::{Position, Selection};
 
 impl DocView {
+    /// Put the selection on the clipboard, and say which cells it was when
+    /// it was a block of them. The plain text has each list item's number or
+    /// bullet written in, as in Word: not for text copied from inside one
+    /// paragraph, nor for an item the copy starts partway through.
+    pub(super) fn copy_selection(&self, clip: &mut Clipboard) -> Option<CellBlock> {
+        let (s, e) = self.sel.range();
+        let block = self
+            .cell_block()
+            .filter(|b| !b.whole_table(&self.doc.main.paras));
+        let width = self.column_twips(s.para);
+        let copy = |doc: &Document, s, e| match &block {
+            Some(b) => doc.copy_cells(MAIN, &b.rows, b.from, b.to, width),
+            None => doc.copy(MAIN, s, e),
+        };
+        let frag = copy(&self.doc, s, e);
+        let paras = &self.doc.main.paras;
+        if paras[s.para..=e.para].iter().all(|p| p.pap.list.is_none()) {
+            clip.put(&self.doc, frag);
+            return block;
+        }
+        let numbered = self.doc.with_list_numbers_as_text();
+        // Where a place in the text is once the numbers are written in.
+        let moved = |at: Position| {
+            let added = numbered.main.paras[at.para].len() - paras[at.para].len();
+            Position::new(at.para, at.offset + added)
+        };
+        let from = if s.offset == 0 && s.para != e.para {
+            s
+        } else {
+            moved(s)
+        };
+        let to = if e.offset == 0 { e } else { moved(e) };
+        let text = copy(&numbered, from, to).plain_text();
+        clip.put_with_text(&self.doc, frag, text);
+        block
+    }
+
     /// The length of the list mark of paragraph `para`, if it has one.
     fn list_mark(&self, para: usize) -> Option<usize> {
         if self.in_markdown_source() {
@@ -108,6 +146,12 @@ impl DocView {
     pub fn in_numbered_list(&self) -> bool {
         self.real_list(self.sel.focus.para)
             .is_some_and(|r| !self.doc.is_bulleted(r))
+    }
+
+    /// Whether the caret is in a bulleted list of that kind.
+    pub fn in_bulleted_list(&self) -> bool {
+        self.real_list(self.sel.focus.para)
+            .is_some_and(|r| self.doc.is_bulleted(r))
     }
 
     /// The number of the list item at the caret.
@@ -604,6 +648,34 @@ mod tests {
         a.exec(Cmd::NewParagraph, false, &mut clip);
         a.exec(Cmd::Paste, false, &mut clip);
         assert_eq!(shown(&a), ["1.\tOne", "2.\tTwo", "3.\tOne", "4.\tTwo"]);
+    }
+
+    #[test]
+    fn copied_plain_text_has_the_list_numbers() {
+        let mut clip = Clipboard::without_system();
+        let mut v = view("One\nTwo\nThree");
+        v.exec(Cmd::SelectAll, false, &mut clip);
+        v.exec(Cmd::NumberedList, false, &mut clip);
+        let mut copied = |v: &mut DocView, from: (usize, usize), to: (usize, usize)| {
+            v.set_selection(Selection::new(
+                Position::new(from.0, from.1),
+                Position::new(to.0, to.1),
+            ));
+            v.exec(Cmd::Copy, false, &mut clip);
+            clip.plain_text_copied().unwrap()
+        };
+        assert_eq!(
+            copied(&mut v, (0, 0), (2, 5)),
+            "1.\tOne\n2.\tTwo\n3.\tThree"
+        );
+        // The numbers are the ones shown, not counted from the copy's start.
+        assert_eq!(copied(&mut v, (1, 0), (2, 0)), "2.\tTwo\n");
+        // An item the copy starts partway through has no number.
+        assert_eq!(copied(&mut v, (0, 1), (1, 2)), "ne\n2.\tTw");
+        // Nor has text from inside one paragraph, even from its start.
+        assert_eq!(copied(&mut v, (1, 0), (1, 3)), "Two");
+        // The document itself is as it was.
+        assert_eq!(texts(&v), ["One", "Two", "Three"]);
     }
 
     #[test]

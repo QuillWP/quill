@@ -197,7 +197,13 @@ opens, with a note saying so.
 Quill keeps a list of the sources a document cites. Insert > Manage Sources… adds, edits
 and deletes them, and Import… reads a BibTeX (.bib) or RIS file from Zotero, Mendeley,
 EndNote or a LaTeX project; a source already listed is skipped. Export… writes the list as a
-.bib file.
+.bib file. A source's tag is the one word citations use to name it: it can't contain spaces,
+quotation marks or backslashes, and an imported tag has them changed to underscores.
+
+Copied text takes its citations with it. Pasted into another document, a citation brings its
+source, which is added to that document's list unless the same work is already there; if
+another source has its tag, it gets a new one. Pasted into a header, footer or comment, a
+citation becomes the text it showed.
 
 Insert > Citation… (Command-Option-C) puts a citation at the insertion point. Type in Search
 to narrow the list. On a Mac, Up and Down select a match while Search keeps focus.
@@ -219,8 +225,8 @@ in the document itself.
 ## Document size and damaged files
 
 A document can hold up to 250,000 paragraphs (about 10,000 pages), 32 million
-characters of text and a million changes of character formatting, counting its
-notes, annotations, headers and footers. The limit is the same whatever the format,
+characters of text, a million changes of character formatting and 250,000 table
+cells, counting its notes, annotations, headers and footers. The limit is the same whatever the format,
 so anything Quill opens can be saved as .qwp, .docx or RTF and opened again. A
 larger file is refused with the reason, and so is a paste that would take a
 document past the limit. Before Save replaces a file, Quill reads the result back,
@@ -245,7 +251,8 @@ opened as text.
 
 ## Clipboard
 
-Copy puts HTML, RTF and plain text on the clipboard.
+Copy puts HTML, RTF and plain text on the clipboard. The plain text has list numbers and
+bullets written into it.
 Paste accepts RTF or HTML formatting, preserving fonts, sizes, colors,
 bold/italic/underline, paragraph breaks, common paragraph alignment/spacing,
 lists and tables.
@@ -553,19 +560,62 @@ toolbar's font name previews its face. Beside the font size, the Color pop-up sh
 selection's color and offers the original's eight colors, the colors named in Preferences >
 Colors, and More Colors…, which opens the Character dialog.
 
-Format > Table Cells has a Cell Padding group (Top, Bottom, Left and Right) for the cells chosen
-by Apply To, and Space Around Table (Above and Below). Cell padding is the room between a
-cell's border and its text. Left and right start as half of Space Between Columns, top and
-bottom as nothing; a side you leave alone keeps its value, and a side the selected cells
-disagree on is blank. Choosing Each Cell In Table sets top and bottom padding for the whole
-table, so rows and cells added later follow it. Column Width changes only if you edit the
-field. Apply resets that field's baseline, so changing only Apply To afterward leaves other
-widths alone. Cell padding is kept in QWP, DOCX, RTF, ODT and HTML. Space around the table
-is kept in QWP, RTF, and Quill's DOCX settings. Other editors may ignore it.
+Format > Table Properties, also on a table's right-click menu, gathers the table's settings
+under five tabs. OK applies every tab at once, as one Undo step, and changes only what you
+changed. The Format button in Insert > Table opens it for the new table, and Cancel then
+inserts no table.
 
-A column can be no narrower than 0.17 in, in Table Cells or by dragging, and a cell's left and
-right padding must leave at least 0.05 in for its text; Table Cells says so when a value would
-not, and changes nothing. A table from another file with more padding than its cells can hold
+- Table: Preferred width sets the width of the whole table, scaling its columns; Alignment and
+  Indent from left place it. Options sets the margins inside every cell (Top, Bottom, and Left
+  and right); cells with margins of their own keep them. Borders and Shading opens that dialog.
+  Under Text Wrapping, Around floats the table so that text flows beside it, and Positioning
+  sets where it sits. Space Around Table adds room above and below it.
+- Row: Specify height sets a height, At least or Exactly. Allow row to break across pages,
+  when off, moves a row that does not fit to the next page or column; a row too tall for any
+  page still breaks. Repeat as header row repeats the first rows of a table on each page.
+- Column and Cell: Preferred width sets the width of the columns or the selected cells. The
+  Cell tab also has Vertical Alignment, Text Alignment, and Options, for the selected cells'
+  own margins.
+- Alt Text: a title and description of the table for people who cannot see it.
+
+Cell margins, the room between a cell's border and its text, are kept in QWP, DOCX, RTF, ODT
+and HTML. Space above and below a table is kept in QWP, RTF, ODT, and Quill's DOCX settings.
+Other editors may ignore it, though LibreOffice reads it from ODT.
+
+A width can be typed as a length or, with Measure in set to Percent, as a part of the room the
+table has. Quill's columns always have a width of their own, so a percentage is turned into
+one when you click OK, and unchecking Preferred width leaves the widths as they are.
+
+Rows that may not break are kept in QWP, DOCX, RTF, ODT and HTML. A table's title and
+description are kept in QWP, DOCX, HTML, ODT and Quill's RTF settings; LibreOffice does not
+keep them.
+
+On the Mac, the length fields in Table Properties and its Options and Positioning dialogs have
+up and down arrows. Widths, heights, indent and the space around a table move in steps of
+0.1 in, cell margins and distances from text in steps of 0.01 in, and percentages by 1%; other
+units have steps of a similar size. Only Indent from left goes below zero.
+
+A floating table is placed in Page Layout view, Print Preview and printing, as a frame is;
+Normal view shows it in the text, where it comes. Table Positioning takes a place across
+(Left, Center, Right, Inside, Outside or a distance) from the margin, page or column, and down
+(In line, Top, Center, Bottom or a distance) from the margin, page or the paragraph the table
+comes before, with the room to keep between the table and the text on each side. In Page
+Layout, dragging the table's move handle puts it elsewhere on its page. Text flows down one
+side of a table, even one in the middle of the column. A floating table does not break across
+pages: one too tall for a page, or one holding footnotes, stays in the text. A table near the
+end of the document, or nearly as tall as a page, can end up hanging into the bottom margin.
+
+The place of a floating table is kept in QWP, DOCX and RTF, and when it is copied and pasted
+into Word and back. ODT and HTML files keep it for Quill; other programs show those tables in
+the text.
+
+Drag a vertical cell border to change the widths of the cells on either side, or a row's
+bottom border to change its height. A row set to Exactly stays Exactly; any other becomes At
+Least, so text still has room. Edit > Undo takes a drag back in one step.
+
+A column can be as narrow as its left and right cell margins and 1 pt of text (0.16 in with
+the standard margins in a .docx from Word), in Table Properties or by dragging. Table
+Properties says so when a width or margin would leave less, and changes nothing. A table from another file with more padding than its cells can hold
 is drawn with the padding shrunk to fit, and saved with the padding it had.
 
 A new table has real borders that print, thin and black unless `table_border_color` or
@@ -652,15 +702,15 @@ The **Character Style** menu ends with **New Character Style...**, which opens t
 character style editor. Saving it closes the editor and returns to the style editor with the
 new style listed and chosen; Cancel leaves the menu as it was.
 
-Every document has a built-in **Normal** character style. New paragraph styles
+Every document has a built-in **Normal Character** style. New paragraph styles
 use it by default and can set their own font, size and emphasis. Choosing a
 different character style in the **Character Style** menu layers it over the
-paragraph style's character formatting. Choose **Normal** again to use the
+paragraph style's character formatting. Choose **Normal Character** again to use the
 paragraph style's own formatting.
 
-**Default Font** in **Preferences > Fonts** sets the font for the Normal
-character style in newly created documents. Open and saved documents keep
-their own fonts. To change Normal in the current document, edit it from
+**Default Font** in **Preferences > Fonts** sets the font for **Normal Character**
+in newly created documents. Open and saved documents keep
+their own fonts. To change **Normal Character** in the current document, edit it from
 the **Character** tab of the Stylesheets palette.
 
 The **Character** tab of **View > Stylesheets** lists the document's character styles. To make one,
@@ -695,6 +745,21 @@ its button to add or select it, then choose a style or color or click Remove
 Line. Apply To is Paragraph, Cells or Table. Choose Cells to edit either
 diagonal independently. A cell edge that changes is also set on the cell
 across it, so a shared edge stays one color.
+A line has a shape (None, Solid, Dotted, Dashed or Double), a color and a width. Width offers
+1/4, 1/2, 3/4, 1, 1 1/2, 2 1/4, 3, 4 1/2, 6 and 8 points, each with its line drawn beside
+it on the Mac; Custom... shows a field for any width from 1/8 point to 12 points, read as
+points unless you type another unit; OK refuses any other width. Each side keeps its own width: turn a side on to give it
+the width shown, or pick a side and change the width to change only that side. A dotted line
+is always drawn with one-pixel dots.
+For cells, Top, Bottom, Left and Right are the outer lines of the cells you selected (or of
+the whole table), and Inside Horizontal and Inside Vertical are the lines between them, offered
+when the cells have something between them. Box draws the outer lines only; All draws the
+inside lines too. A line that is not the same along its length (a thick top edge on one cell
+and a thin one on its neighbor) shows as a dash in its box; clicking it makes it one line all
+along. A line you leave alone keeps whatever each cell had.
+The shape and width lists show Mixed when the lines they stand for differ; a choice then goes on
+all of them.
+The document shows borders and shading as you choose them; Cancel puts it back.
 The Background box sets a plain background color (No Color puts it away); gray percentages are not offered. Imported RGB fills stay exact through native saves, DOCX,
 RTF, HTML, ODT and PDF output, and changing only borders keeps the existing shading. Colored
 patterns and DOCX theme-only fills without a resolved RGB value still use a fallback and an
@@ -741,17 +806,19 @@ Save or Save and Close applies it.
 
 Every color box opens the same palette. Click a color to use it, or click back into the
 dialog to keep the one chosen. The toolbar's Font Color palette works a little differently:
-clicking a color only marks it, so you can edit or delete it, and **Apply** (or Return)
-puts it on the selected text. **Cancel**, Escape or a click outside closes it unchanged,
-and a double-click on a color applies it at once. **New...** makes a color in the color
-panel and adds it to the saved colors, so it is in every palette. **Edit...** and
-**Delete** there work as described below. **More Colors...** on a custom color changes it wherever it is used: in the
+clicking a color marks it and previews it on the selected text, and **OK** (or Return)
+keeps it. **Cancel**, Escape or a click outside closes it unchanged, and a double-click on
+a color applies it at once. **New...** makes a color in the color panel, adds it to the
+saved colors so it is in every palette, and brings the palette back with it marked.
+**Edit...** and **Delete** there work as described below. **More Colors...** on a custom color changes it wherever it is used: in the
 document's text and styles (one Undo step, "Change Color"), or, for a color saved in
 Preferences, in Preferences. On a standard color it makes a new custom color. **Delete**
-takes the chosen custom color out of the palette. A color the text uses asks for a
-replacement (Use Black or Choose Color...), and Cancel changes nothing. A color saved in
-Preferences is deleted from Preferences only: documents keep using it, and it stays in
-their Custom row as the document's own. The standard colors cannot be deleted.
+takes the chosen custom color out of the palette, and out of the colors saved in
+Preferences if it is one. If the text uses it, Quill asks first: **Keep** leaves the text
+as it is, **Replace...** opens a Replace Color palette (black to start, with More
+Colors... for a color that is not in it), and Cancel changes nothing. A kept color stays
+out of the palette until the document is closed; opened again, the palette lists it as one
+of the document's colors. The standard colors cannot be deleted.
 
 Preferences > Font Sources loads fonts without installing them. It lists up to eight sources, each as its
 name over where it is. A source is a folder, an application or a single font file

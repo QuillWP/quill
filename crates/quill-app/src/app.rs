@@ -34,6 +34,7 @@ mod event_loop;
 mod files;
 mod fonts;
 mod format_edit;
+mod format_preview;
 mod input;
 mod markdown;
 mod menu_track;
@@ -61,7 +62,6 @@ mod system_preview;
 mod tips;
 mod toolbar_layout;
 mod toolbar_palette;
-#[cfg(any(target_os = "macos", windows))]
 mod updates;
 mod window_ui;
 pub use fonts::start_font_load;
@@ -120,6 +120,8 @@ pub struct WinState {
     /// The color palette popped out beside a dialog's color, while it is.
     /// The color pop-out's state, and the color box it came out of.
     color_pop: Option<(&'static str, crate::palette::PaletteState)>,
+    /// The draft last painted while formatting is being tried.
+    preview: Option<(format_preview::PreviewKey, crate::docview::Draft)>,
     /// The header or footer pane, if open. While it has focus its view is
     /// in `view` (so the formatting toolbar, ruler, keys and menus work on
     /// it) and the main text's view waits in the pane.
@@ -291,6 +293,7 @@ impl WinState {
             position_frames: false,
             frame_drag: None,
             color_pop: None,
+            preview: None,
             dialog_mouse: false,
             font_names: Vec::new(),
             font_families: Vec::new(),
@@ -328,10 +331,10 @@ impl WinState {
                 color_anchor: Rect::default(),
                 return_to_color: false,
                 show: true,
-                rows: ribbon_ui::wanted()
+                rows: crate::settings::ribbon_enabled()
                     .then(Vec::new)
                     .or_else(crate::editable_toolbar::current),
-                ribbon_on: ribbon_ui::wanted(),
+                ribbon_on: crate::settings::ribbon_enabled(),
                 ribbon: crate::ribbon::State::default(),
                 ribbon_hover: None,
                 edit: None,
@@ -436,7 +439,6 @@ impl WinState {
         match action {
             Action::None | Action::Window(_) => {}
             Action::About => return Effect::About,
-            #[cfg(any(target_os = "macos", windows))]
             Action::CheckForUpdates => return Effect::CheckForUpdates,
             Action::Licenses => return Effect::Licenses,
             #[cfg(target_os = "macos")]
@@ -541,16 +543,25 @@ impl WinState {
 pub enum UserEvent {
     /// A search of the font sources finished.
     FontsFound,
-    #[cfg(any(target_os = "macos", windows))]
     UpdateChecked(Result<Option<String>, String>),
     #[cfg(target_os = "linux")]
-    LinuxMenu { window: WindowId, action: Action },
+    LinuxMenu {
+        window: WindowId,
+        action: Action,
+    },
     #[cfg(windows)]
-    WindowsMenu { window: WindowId, action: Action },
+    WindowsMenu {
+        window: WindowId,
+        action: Action,
+    },
     #[cfg(windows)]
     WindowsMenuRefresh,
     #[cfg(windows)]
-    WindowsToolbar { window: WindowId, x: f32, y: f32 },
+    WindowsToolbar {
+        window: WindowId,
+        x: f32,
+        y: f32,
+    },
     #[cfg(target_os = "linux")]
     LinuxClose(WindowId),
     #[cfg(target_os = "linux")]
@@ -569,7 +580,10 @@ pub enum UserEvent {
     /// Text the Mac sent without a key press (Emoji & Symbols, dictation),
     /// to type into the window in front.
     #[cfg(target_os = "macos")]
-    InsertText { window: WindowId, text: String },
+    InsertText {
+        window: WindowId,
+        text: String,
+    },
     /// A background PDF job completed another page.
     PrintProgress {
         window: WindowId,
@@ -604,10 +618,15 @@ pub enum UserEvent {
         value: f64,
     },
     #[cfg(windows)]
-    WindowsDialog { panel: usize, id: &'static str },
+    WindowsDialog {
+        panel: usize,
+        id: &'static str,
+    },
     /// The palette window was put away by a press outside it.
     #[cfg(windows)]
-    WindowsPopoutClosed { panel: usize },
+    WindowsPopoutClosed {
+        panel: usize,
+    },
     /// A control in a native AppKit dialog changed or was pressed.
     #[cfg(target_os = "macos")]
     NativeDialog {
@@ -626,7 +645,6 @@ pub struct App {
     native_print_window: Option<WindowId>,
     windows: Vec<(WindowId, DocWindow)>,
     startup: Option<startup::StartupWindow>,
-    #[cfg(any(target_os = "macos", windows))]
     checking_for_updates: bool,
     /// GTK polling must not turn editor timers into continuous repainting.
     #[cfg(target_os = "linux")]
@@ -715,7 +733,6 @@ impl App {
             recent: crate::recent::load(),
             windows: Vec::new(),
             startup: None,
-            #[cfg(any(target_os = "macos", windows))]
             checking_for_updates: false,
             #[cfg(target_os = "linux")]
             editor_wake: None,

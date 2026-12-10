@@ -25,23 +25,27 @@ pub(super) fn read_border(e: &Element) -> (BorderLine, bool) {
     let style = match e.attr("val").unwrap_or("single") {
         "nil" | "none" => BorderStyle::None,
         "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => BorderStyle::Double,
-        "dotted" | "dashed" | "dotDash" | "dotDotDash" | "dashSmallGap" => BorderStyle::Dotted,
+        "dotted" => BorderStyle::Dotted,
+        "dashed" | "dotDash" | "dotDotDash" | "dashSmallGap" => BorderStyle::Dashed,
         "thick" => BorderStyle::Thick,
         _ if sz <= 2 => BorderStyle::Hairline,
-        _ if sz >= 12 => BorderStyle::Thick,
+        // The width carries the thickness now: only the style's own is Thick.
+        _ if sz == i32::from(BorderStyle::Thick.default_width()) => BorderStyle::Thick,
         _ => BorderStyle::Single,
     };
     let shadow = e
         .attr("shadow")
         .is_some_and(|v| v == "1" || v == "true" || v == "on");
-    (
-        BorderLine {
-            style,
-            space: e.int("space").unwrap_or(0) * 20,
-            color: e.attr("color").and_then(parse_color).unwrap_or(Rgb::BLACK),
-        },
-        shadow,
-    )
+    let mut line = BorderLine {
+        style,
+        space: e.int("space").unwrap_or(0) * 20,
+        color: e.attr("color").and_then(parse_color).unwrap_or(Rgb::BLACK),
+        width: 0,
+    };
+    if e.int("sz").is_some() && style != BorderStyle::None {
+        line.set_width(sz);
+    }
+    (line, shadow)
 }
 
 pub(super) fn read_borders(e: &Element, was: &Borders) -> Borders {

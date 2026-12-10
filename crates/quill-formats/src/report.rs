@@ -86,7 +86,6 @@ pub const TABLE_CONDITIONS: &str =
     "Some table formatting may differ where the file explicitly marks parts of a table style.";
 pub const CELL_FIT_TEXT: &str = "Text in some table cells may no longer shrink to fit.";
 pub const PAGE_BORDERS: &str = "Page borders were left out.";
-pub const DECORATIVE_PAGE_BORDERS: &str = "Some decorative page borders are shown as simple lines.";
 pub const PAGE_GRID: &str = "The page grid for aligning text was left out.";
 pub const LINK_LOCATIONS: &str =
     "Some links still open the target file, but may no longer go to a specific place in it.";

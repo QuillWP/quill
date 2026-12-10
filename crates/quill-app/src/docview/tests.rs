@@ -1201,7 +1201,7 @@ fn the_page_count_field_shows_the_pages_in_the_document() {
         return;
     };
     let mut v = DocView::new(Document::new(), "t".into());
-    v.type_text("Body");
+    v.type_text(&format!("Total pages: {}", chars::FIELD_PAGES));
     let at = StoryId::Header.header_index();
     v.doc.headers[at] = quill_core::Story {
         paras: vec![Paragraph::with_text(
@@ -1213,6 +1213,8 @@ fn the_page_count_field_shows_the_pages_in_the_document() {
     v.update_layout(&mut fonts);
     let glyph = |v: &DocView| v.story_layout.hf.values().next().unwrap()[0].fields[0].1[0].id;
     let one = glyph(&v);
+    let body_glyph = |v: &DocView| v.layout(0).fields[0].1[0].id;
+    assert_eq!(body_glyph(&v), one);
     // A second page changes what every page's header shows.
     v.exec(Cmd::PageBreak, false, &mut Clipboard::new());
     v.type_text("More");
@@ -1220,6 +1222,7 @@ fn the_page_count_field_shows_the_pages_in_the_document() {
     v.update_layout(&mut fonts);
     assert_eq!(v.pagination.pages.len(), 2);
     assert_ne!(glyph(&v), one);
+    assert_eq!(body_glyph(&v), glyph(&v));
 }
 
 #[test]
@@ -1371,6 +1374,47 @@ fn nested_view() -> DocView {
     doc.insert_text(MAIN, Position::new(5, 0), "side", chp);
     doc.forget_history();
     DocView::new(doc, "T".into())
+}
+
+#[test]
+fn a_cell_merged_down_inside_a_nested_table_shares_its_rows() {
+    use quill_core::{Position, StoryId, VMerge};
+
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut doc = quill_core::Document::new();
+    doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 1, 6000);
+    doc.insert_table(StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+    let rows: Vec<usize> = (0..doc.main.paras.len())
+        .filter(|&p| doc.main.paras[p].row.is_some() && doc.main.paras[p].pap.level() == 2)
+        .collect();
+    assert_eq!(rows.len(), 2, "the second table is inside the first");
+    let chp = doc.styles.get(0).chp;
+    doc.main.paras[0].insert(0, "one", chp);
+    let mut at = Position::new(0, 3);
+    for _ in 0..3 {
+        at = doc.split_paragraph(StoryId::Main, at);
+    }
+    for (i, end) in rows.iter().enumerate() {
+        let cell = &mut doc.main.paras[end + 3].row.as_mut().unwrap().cells[0];
+        cell.vmerge = if i == 0 {
+            VMerge::Restart
+        } else {
+            VMerge::Continue
+        };
+    }
+    let mut view = DocView::new(doc, "Nested merge".into());
+    view.page_view = true;
+    view.area = crate::canvas::Rect::new(0.0, 0.0, 900.0, 700.0);
+    view.update_layout(&mut fonts);
+    let nested = &view.layout_cache.blocks[0].row.as_ref().unwrap().nested;
+    let line = nested[0].height;
+    // The four lines run beside both rows: the first stays one line tall
+    // and the second takes the rest.
+    assert!(nested[1].height > 2.5 * line, "{line} {}", nested[1].height);
+    assert_eq!(nested[0].geom.joined_below, [true, false]);
+    assert_eq!(nested[1].geom.joined_above, [true, false]);
 }
 
 #[test]
@@ -1620,9 +1664,10 @@ fn a_break_in_a_table_cell_is_refused_with_a_reason() {
     };
     assert_eq!(insert(&v)[0], "Row Above");
     v.sel = Selection::caret(Position::new(0, 1));
-    // Outside a table: Picture, a divider, then Page Break.
-    assert_eq!(insert(&v)[0], "Picture\u{2026}");
-    assert_eq!(insert(&v)[2], "Page Break");
+    // Outside a table: Table, Picture and Page Break, with dividers.
+    assert_eq!(insert(&v)[0], "Table\u{2026}");
+    assert_eq!(insert(&v)[2], "Picture\u{2026}");
+    assert_eq!(insert(&v)[4], "Page Break");
 }
 
 #[test]
@@ -1682,6 +1727,52 @@ fn a_row_taller_than_the_page_carries_on_over_the_next() {
     for b in &v.pagination.bands {
         assert!(b.end - b.y <= height + 0.5, "{b:?} runs off its page");
     }
+}
+
+#[test]
+fn a_row_that_may_not_break_moves_to_the_next_page_whole() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let mut clip = Clipboard::new();
+    // Whether a page or column starts partway down the row at `first`.
+    let broken = |v: &DocView, first: usize| {
+        let bands = &v.pagination.bands;
+        bands.iter().any(|b| b.para == first && b.line > 0)
+    };
+    let mut v = with_table(&mut clip);
+    // Text above the table leaves too little of page 1 for its first row.
+    v.sel = Selection::caret(Position::new(0, 0));
+    for _ in 0..35 {
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+    }
+    let start = v
+        .doc
+        .main
+        .paras
+        .iter()
+        .position(|p| p.pap.in_table)
+        .unwrap();
+    v.sel = Selection::caret(Position::new(start, 0));
+    for _ in 0..20 {
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+    }
+    v.page_view = true;
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    assert!(broken(&v, start), "it breaks across the pages");
+    let rows = quill_core::table::table_rows(&v.doc.main.paras, start);
+    let width = v.doc.column_width_at(start);
+    let mut props = quill_core::table::row_props(&v.doc.main.paras, &rows[0], width);
+    props.keep_whole = true;
+    v.doc.begin("t", Default::default());
+    v.doc.set_row(MAIN, rows[0].end, props);
+    v.doc.commit(Default::default());
+    v.update_layout(&mut fonts);
+    assert!(!broken(&v, start), "it stays whole");
+    let moved = v.pagination.bands.iter().find(|b| b.para == start);
+    assert_eq!(moved.map(|b| b.page), Some(1));
 }
 
 #[test]

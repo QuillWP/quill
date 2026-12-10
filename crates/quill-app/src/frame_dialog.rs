@@ -8,6 +8,7 @@ use quill_core::props::{Frame, FrameH, FrameRel, FrameV};
 const H_NAMES: [&str; 5] = ["Left", "Center", "Right", "Inside", "Outside"];
 const V_NAMES: [&str; 4] = ["In line", "Top", "Center", "Bottom"];
 const H_RELS: [&str; 3] = ["Margin", "Page", "Column"];
+const H_REL_VALUES: [FrameRel; 3] = [FrameRel::Margin, FrameRel::Page, FrameRel::Column];
 const V_RELS: [&str; 2] = ["Margin", "Page"];
 /// The original's default distance from the text, 0.13 in.
 const FROM_TEXT: i32 = 180;
@@ -33,27 +34,83 @@ fn v_text(v: FrameV) -> String {
     }
 }
 
+/// The Horizontal and Vertical groups at the top of the dialog, which a
+/// floating table's position has too. What `v` is measured from differs
+/// between the two, so the caller names those and picks one.
+pub(crate) fn position_groups(
+    d: &mut Dialog,
+    (h, h_rel): (FrameH, FrameRel),
+    v: FrameV,
+    (v_rels, v_rel): (&[&str], usize),
+) {
+    d.group("Horizontal", 5.0, 5.0, 275.0, 46.0);
+    d.field("h", &h_text(h), 11.0, 21.0, 65.0);
+    d.menu_button("h_menu", "", &H_NAMES, 79.0, 21.0, 19.0);
+    d.text("relative to", 105.0, 23.0);
+    let h_rel = H_REL_VALUES.iter().position(|r| *r == h_rel).unwrap_or(0);
+    d.popup("h_rel", &H_RELS, h_rel, 182.0, 21.0, 94.0);
+    d.group("Vertical", 5.0, 51.0, 275.0, 47.0);
+    d.field("v", &v_text(v), 11.0, 67.0, 65.0);
+    d.menu_button("v_menu", "", &V_NAMES, 79.0, 67.0, 19.0);
+    d.text("relative to", 105.0, 69.0);
+    d.popup("v_rel", v_rels, v_rel, 182.0, 67.0, 94.0);
+}
+
+/// A length left as it was shown keeps its exact value.
+fn length(text: &str, old: Option<i32>) -> Option<i32> {
+    match old {
+        Some(old) => units::parse_length_from(text, old),
+        None => units::parse_length(text),
+    }
+}
+
+/// What the position groups say, over `(h, v)` as they were shown. None if
+/// a field is neither a place's name nor a length.
+pub(crate) fn read_position(
+    d: &Dialog,
+    (h, v): (FrameH, FrameV),
+) -> Option<((FrameH, FrameRel), FrameV)> {
+    let name_or = |text: String, names: &[&str], old| -> Option<Result<usize, i32>> {
+        let t = text.trim().to_string();
+        if let Some(k) = names.iter().position(|n| n.eq_ignore_ascii_case(&t)) {
+            return Some(Ok(k));
+        }
+        length(&t, old).map(Err)
+    };
+    let old_h = match h {
+        FrameH::At(t) => Some(t),
+        _ => None,
+    };
+    let old_v = match v {
+        FrameV::At(t) => Some(t),
+        _ => None,
+    };
+    let h = match name_or(d.field_text("h"), &H_NAMES, old_h)? {
+        Ok(0) => FrameH::Left,
+        Ok(1) => FrameH::Center,
+        Ok(2) => FrameH::Right,
+        Ok(3) => FrameH::Inside,
+        Ok(_) => FrameH::Outside,
+        Err(t) => FrameH::At(t),
+    };
+    let v = match name_or(d.field_text("v"), &V_NAMES, old_v)? {
+        Ok(0) => FrameV::InLine,
+        Ok(1) => FrameV::Top,
+        Ok(2) => FrameV::Center,
+        Ok(_) => FrameV::Bottom,
+        Err(t) => FrameV::At(t),
+    };
+    let h_rel = H_REL_VALUES[d.selected("h_rel").min(2)];
+    Some(((h, h_rel), v))
+}
+
 /// Format > Frame.
 pub fn frame(view: &DocView) -> Dialog {
     let pap = view.current_pap();
     let f = pap.frame.unwrap_or_default();
     let mut d = Dialog::new("Frame", 352.0, 190.0);
-    d.group("Horizontal", 5.0, 5.0, 257.0, 46.0);
-    d.field("h", &h_text(f.h), 11.0, 21.0, 65.0);
-    d.menu_button("h_menu", "", &H_NAMES, 79.0, 21.0, 19.0);
-    d.text("relative to", 105.0, 23.0);
-    let h_rel = match f.h_rel {
-        FrameRel::Margin => 0,
-        FrameRel::Page => 1,
-        FrameRel::Column => 2,
-    };
-    d.popup("h_rel", &H_RELS, h_rel, 182.0, 21.0, 76.0);
-    d.group("Vertical", 5.0, 51.0, 257.0, 47.0);
-    d.field("v", &v_text(f.v), 11.0, 67.0, 65.0);
-    d.menu_button("v_menu", "", &V_NAMES, 79.0, 67.0, 19.0);
-    d.text("relative to", 105.0, 69.0);
     let v_rel = usize::from(f.v_rel == FrameRel::Page);
-    d.popup("v_rel", &V_RELS, v_rel, 182.0, 67.0, 76.0);
+    position_groups(&mut d, (f.h, f.h_rel), f.v, (&V_RELS, v_rel));
     d.text("Frame Width:", 8.0, 104.0);
     let width = f.width.map_or("Auto".to_string(), units::length);
     d.field("width", &width, 101.0, 101.0, 65.0);
@@ -96,41 +153,7 @@ pub fn changed(d: &mut Dialog, id: &str) {
 
 /// The frame the dialog describes, or None if a field is not valid.
 pub fn read(d: &Dialog, base: &Frame) -> Option<Frame> {
-    // A length left as it was shown keeps its exact value.
-    let length = |text: &str, old: Option<i32>| match old {
-        Some(old) => units::parse_length_from(text, old),
-        None => units::parse_length(text),
-    };
-    let name_or = |text: String, names: &[&str], old| -> Option<Result<usize, i32>> {
-        let t = text.trim().to_string();
-        if let Some(k) = names.iter().position(|n| n.eq_ignore_ascii_case(&t)) {
-            return Some(Ok(k));
-        }
-        length(&t, old).map(Err)
-    };
-    let old_h = match base.h {
-        FrameH::At(t) => Some(t),
-        _ => None,
-    };
-    let old_v = match base.v {
-        FrameV::At(t) => Some(t),
-        _ => None,
-    };
-    let h = match name_or(d.field_text("h"), &H_NAMES, old_h)? {
-        Ok(0) => FrameH::Left,
-        Ok(1) => FrameH::Center,
-        Ok(2) => FrameH::Right,
-        Ok(3) => FrameH::Inside,
-        Ok(_) => FrameH::Outside,
-        Err(t) => FrameH::At(t),
-    };
-    let v = match name_or(d.field_text("v"), &V_NAMES, old_v)? {
-        Ok(0) => FrameV::InLine,
-        Ok(1) => FrameV::Top,
-        Ok(2) => FrameV::Center,
-        Ok(_) => FrameV::Bottom,
-        Err(t) => FrameV::At(t),
-    };
+    let ((h, h_rel), v) = read_position(d, (base.h, base.v))?;
     let width = match d.field_text("width").trim() {
         w if w.eq_ignore_ascii_case("auto") || w.is_empty() => None,
         w => Some(length(w, base.width)?.max(144)),
@@ -138,11 +161,7 @@ pub fn read(d: &Dialog, base: &Frame) -> Option<Frame> {
     let from_text = length(&d.field_text("from"), Some(base.from_text))?.max(0);
     Some(Frame {
         h,
-        h_rel: match d.selected("h_rel") {
-            0 => FrameRel::Margin,
-            1 => FrameRel::Page,
-            _ => FrameRel::Column,
-        },
+        h_rel,
         v,
         v_rel: if d.selected("v_rel") == 1 {
             FrameRel::Page

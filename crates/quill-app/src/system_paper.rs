@@ -106,7 +106,7 @@ fn tidy(raw: Vec<(String, f64, f64)>) -> Vec<Paper> {
 }
 
 /// The user's own sizes: any name, in range, sorted by name.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn tidy_custom(raw: Vec<(String, f64, f64)>) -> Vec<Paper> {
     let range = quill_core::limits::MIN_PAGE as f64..=quill_core::limits::MAX_LENGTH as f64;
     let mut out: Vec<Paper> = raw

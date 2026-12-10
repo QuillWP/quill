@@ -8,7 +8,7 @@ use quill_core::limits::MAX_TABLE_LEVEL;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
     Align, BorderStyle, CellProps, CharProps, ParaProps, Rgb, RowHeight, RowProps, StyleId,
-    TabAlign, TabLeader,
+    TabAlign, TabLeader, TableFloat,
 };
 use quill_core::{Document, SectionProps};
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ enum Dest {
     /// and caption, as text inside its `\pict` group.
     PicDesc,
     PicCaption,
+    /// Quill's `\quilltbltitle` and `\quilltbldesc`: a table's alternative
+    /// text, in its first row's definition.
+    TableTitle,
+    TableDesc,
     /// An annotation's writer: initials and name.
     AtnId,
     AtnAuthor,
@@ -239,6 +243,8 @@ struct Reader {
     annotations: HashMap<u32, Vec<Paragraph>>,
     row_data: String,
     pad_data: String,
+    /// The alternative text group being read.
+    alt_data: String,
     /// Quill's own exact row records, by table depth less one: a nested
     /// table's comes while its outer row's is still waiting.
     pending_rows: Vec<Option<RowProps>>,
@@ -372,6 +378,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         annotations: HashMap::new(),
         row_data: String::new(),
         pad_data: String::new(),
+        alt_data: String::new(),
         pending_rows: vec![None; MAX_TABLE_LEVEL as usize],
         std_rows: (0..MAX_TABLE_LEVEL).map(|_| StdRow::default()).collect(),
         header: None,
@@ -815,6 +822,8 @@ impl Reader {
                 | Dest::AtnReplyTo
                 | Dest::RowData
                 | Dest::PadData
+                | Dest::TableTitle
+                | Dest::TableDesc
                 | Dest::Math
                 | Dest::RevTbl
                 | Dest::LevelText
@@ -904,6 +913,7 @@ impl Reader {
             Dest::RevTbl => self.rev_author.push(c),
             Dest::RowData => self.row_data.push(c),
             Dest::PadData => self.pad_data.push(c),
+            Dest::TableTitle | Dest::TableDesc => self.alt_data.push(c),
             Dest::Info(f) => {
                 let s = &mut self.doc.summary;
                 let target = match f {
@@ -1175,6 +1185,9 @@ impl Reader {
                 }
                 self.pad_data.clear();
             }
+            part @ (Dest::TableTitle | Dest::TableDesc) => {
+                self.finish_alt(part == Dest::TableTitle)
+            }
             Dest::OldProps => {
                 self.old_props = Some(CharProps {
                     rev: 0,
@@ -1328,6 +1341,22 @@ impl Reader {
         (self.st.std_level.max(1) - 1) as usize
     }
 
+    /// A table's title or description has been read: put it on the row
+    /// being defined.
+    fn finish_alt(&mut self, title: bool) {
+        let value = std::mem::take(&mut self.alt_data).replace(chars::LINE_BREAK, "\n");
+        let level = self.table_level();
+        if let Some(row) = &mut self.pending_rows[level] {
+            let mut alt = row.alt.as_deref().cloned().unwrap_or_default();
+            if title {
+                alt.title = value;
+            } else {
+                alt.description = value;
+            }
+            row.alt = quill_core::props::TableAlt::new(alt.title, alt.description);
+        }
+    }
+
     /// `\row` (level 0) or `\nestrow`: the empty paragraph that ends a row,
     /// carrying the row's settings. Quill's own exact record wins over the
     /// standard words.
@@ -1339,10 +1368,18 @@ impl Reader {
         }
         self.end_paragraph(Mark::RowEnd);
         let standard = self.std_rows[level].finish();
-        if let (Some(row), Some(p)) = (
-            self.pending_rows[level].take().or(standard),
-            self.paras.last_mut(),
-        ) {
+        // Quill's record says nothing of header rows, rows kept whole or
+        // where a table floats; the standard words do.
+        let header = standard.as_ref().is_some_and(|r| r.repeat_header);
+        let keep_whole = standard.as_ref().is_some_and(|r| r.keep_whole);
+        let float = standard.as_ref().and_then(|r| r.float);
+        let own = self.pending_rows[level].take().map(|row| RowProps {
+            repeat_header: header,
+            keep_whole,
+            float,
+            ..row
+        });
+        if let (Some(row), Some(p)) = (own.or(standard), self.paras.last_mut()) {
             p.row = Some(Box::new(row));
         }
     }
@@ -1566,8 +1603,11 @@ impl Reader {
                 }
             }
             Dest::LfoLevel if depth == l.lfo_depth => {
+                // A list overrides each of its levels once at most. More
+                // than that would save and then not open again.
                 if let Some(o) = l.lfo.take()
                     && o.start.is_some()
+                    && l.overrides.len() < quill_core::numbering::LEVELS
                 {
                     l.overrides.push(o);
                 }
@@ -1801,6 +1841,8 @@ fn known_destination(word: &str) -> bool {
             | "quillversion"
             | "quillrow"
             | "quillpad"
+            | "quilltbltitle"
+            | "quilltbldesc"
             | "nesttableprops"
             | "nonesttables"
             | "header"
@@ -1822,6 +1864,7 @@ fn parse_border_style(n: i32) -> Option<BorderStyle> {
         3 => BorderStyle::Single,
         4 => BorderStyle::Thick,
         5 => BorderStyle::Double,
+        6 => BorderStyle::Dashed,
         _ => return None,
     })
 }
@@ -1853,6 +1896,12 @@ struct StdRow {
     left: i32,
     height: RowHeight,
     align: Align,
+    /// `\\trhdr`: the row repeats at the top of each page.
+    header: bool,
+    /// `\\trkeep`: the row stays on one page.
+    keep_whole: bool,
+    /// The `\\tpos...` words of a floating table.
+    float: Option<TableFloat>,
     cells: Vec<CellProps>,
     /// The cell being defined, and the border its `\brdr...` words are for
     /// (0 top, 1 bottom, 2 left, 3 right).
@@ -1869,13 +1918,80 @@ impl StdRow {
         StdRow::default()
     }
 
+    /// Take a word that places a floating table. False if it is not one.
+    fn float_word(&mut self, w: &str, v: i32) -> bool {
+        use quill_core::{FrameH, FrameRel, FrameV};
+        if !matches!(
+            w,
+            "tphcol"
+                | "tphmrg"
+                | "tphpg"
+                | "tposx"
+                | "tposnegx"
+                | "tposxl"
+                | "tposxc"
+                | "tposxr"
+                | "tposxi"
+                | "tposxo"
+                | "tpvpara"
+                | "tpvmrg"
+                | "tpvpg"
+                | "tposy"
+                | "tposnegy"
+                | "tposyil"
+                | "tposyt"
+                | "tposyc"
+                | "tposyb"
+                | "tdfrmtxtLeft"
+                | "tdfrmtxtTop"
+                | "tdfrmtxtRight"
+                | "tdfrmtxtBottom"
+        ) {
+            return false;
+        }
+        // What a table's position is when the words leave it out.
+        let f = self.float.get_or_insert(TableFloat {
+            v_rel: FrameRel::Margin,
+            from_text: Default::default(),
+            ..Default::default()
+        });
+        match w {
+            "tphcol" => f.h_rel = FrameRel::Column,
+            "tphmrg" => f.h_rel = FrameRel::Margin,
+            "tphpg" => f.h_rel = FrameRel::Page,
+            "tposx" | "tposnegx" => f.h = FrameH::At(v),
+            "tposxl" => f.h = FrameH::Left,
+            "tposxc" => f.h = FrameH::Center,
+            "tposxr" => f.h = FrameH::Right,
+            "tposxi" => f.h = FrameH::Inside,
+            "tposxo" => f.h = FrameH::Outside,
+            "tpvpara" => f.v_rel = FrameRel::Column,
+            "tpvmrg" => f.v_rel = FrameRel::Margin,
+            "tpvpg" => f.v_rel = FrameRel::Page,
+            "tposy" | "tposnegy" => f.v = FrameV::At(v),
+            "tposyil" => f.v = FrameV::InLine,
+            "tposyt" => f.v = FrameV::Top,
+            "tposyc" => f.v = FrameV::Center,
+            "tposyb" => f.v = FrameV::Bottom,
+            "tdfrmtxtLeft" => f.from_text.left = v.max(0),
+            "tdfrmtxtTop" => f.from_text.top = v.max(0),
+            "tdfrmtxtRight" => f.from_text.right = v.max(0),
+            _ => f.from_text.bottom = v.max(0),
+        }
+        true
+    }
+
     /// Take a word of the definition. False if it is not one.
     fn word(&mut self, w: &str, v: i32) -> bool {
+        if self.float_word(w, v) {
+            return true;
+        }
         let style = match w {
             "brdrs" => Some(BorderStyle::Single),
             "brdrth" => Some(BorderStyle::Thick),
             "brdrdb" => Some(BorderStyle::Double),
-            "brdrdot" | "brdrdash" => Some(BorderStyle::Dotted),
+            "brdrdot" => Some(BorderStyle::Dotted),
+            "brdrdash" => Some(BorderStyle::Dashed),
             "brdrhair" => Some(BorderStyle::Hairline),
             "brdrnil" | "brdrnone" => Some(BorderStyle::None),
             _ => None,
@@ -1891,6 +2007,17 @@ impl StdRow {
             line.style = style;
             return true;
         }
+        if let (true, Some(edge)) = (w == "brdrw", self.border) {
+            let b = &mut self.cell.borders;
+            let line = match edge {
+                0 => &mut b.top,
+                1 => &mut b.bottom,
+                2 => &mut b.left,
+                _ => &mut b.right,
+            };
+            line.set_width((f64::from(v) * 0.4).round() as i32);
+            return true;
+        }
         match w {
             // RTF stores the half-gap; the model stores both sides.
             "trgaph" => self.gap = v.clamp(0, 1000) * 2,
@@ -1902,10 +2029,16 @@ impl StdRow {
             "trpaddb" => self.padding.sides[3] = Some(v.clamp(0, 1000)),
             "trpaddft" => self.padding.units[2] = v,
             "trpaddfb" => self.padding.units[3] = v,
-            "clpadl" => self.cell_padding.sides[0] = Some(v.clamp(0, 1000)),
+            // Word has a cell's left and top the other way round from
+            // their names: `\clpadt` is the left and `\clpadl` the top.
+            "clpadt" => self.cell_padding.sides[0] = Some(v.clamp(0, 1000)),
             "clpadr" => self.cell_padding.sides[1] = Some(v.clamp(0, 1000)),
-            "clpadfl" => self.cell_padding.units[0] = v,
+            "clpadl" => self.cell_padding.sides[2] = Some(v.clamp(0, 1000)),
+            "clpadb" => self.cell_padding.sides[3] = Some(v.clamp(0, 1000)),
+            "clpadft" => self.cell_padding.units[0] = v,
             "clpadfr" => self.cell_padding.units[1] = v,
+            "clpadfl" => self.cell_padding.units[2] = v,
+            "clpadfb" => self.cell_padding.units[3] = v,
             "trleft" => {
                 self.left = v;
                 self.edge = v;
@@ -1917,6 +2050,8 @@ impl StdRow {
                     v => RowHeight::AtLeast(v),
                 }
             }
+            "trhdr" => self.header = true,
+            "trkeep" => self.keep_whole = true,
             "trql" => self.align = Align::Left,
             "trqc" => self.align = Align::Center,
             "trqr" => self.align = Align::Right,
@@ -1934,14 +2069,10 @@ impl StdRow {
             "cellx" => {
                 if self.cells.len() < MAX_TABLE_ENTRIES {
                     // The model has one symmetric inset for the whole row.
-                    // Keep enough room for either side of every cell.
+                    // Keep enough room for either side; a cell's own
+                    // padding is kept with the cell.
                     let inset = (0..2)
-                        .map(|side| {
-                            self.cell_padding
-                                .side(side)
-                                .or_else(|| self.padding.side(side))
-                                .unwrap_or(self.gap / 2)
-                        })
+                        .map(|side| self.padding.side(side).unwrap_or(self.gap / 2))
                         .max()
                         .unwrap_or(0);
                     self.widest_padding = Some(self.widest_padding.unwrap_or(0).max(inset));
@@ -1949,7 +2080,13 @@ impl StdRow {
                     cell.shading_color =
                         quill_core::props::shading_fill(self.shd_tenths, cell.shading_color);
                     self.shd_tenths = 0;
-                    cell.width = (v - self.edge).max(144);
+                    cell.pad = quill_core::CellPad {
+                        left: self.cell_padding.side(0),
+                        right: self.cell_padding.side(1),
+                        top: self.cell_padding.side(2),
+                        bottom: self.cell_padding.side(3),
+                    };
+                    cell.width = (v - self.edge).max(quill_core::props::MIN_CELL_TEXT);
                     self.cells.push(cell);
                 }
                 self.edge = v;
@@ -1981,7 +2118,10 @@ impl StdRow {
         }
         let gap = done.widest_padding.map_or(done.gap, |inset| inset * 2);
         Some(RowProps {
-            repeat_header: false,
+            repeat_header: done.header,
+            keep_whole: done.keep_whole,
+            alt: None,
+            float: done.float,
             cells: done.cells,
             gap,
             indent: done.left + gap / 2,
@@ -2064,6 +2204,8 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         }
         // An optional colon suffix holds the solid fill; a semicolon
         // before it holds the five lines' colors. Older rows omit both.
+        let (part, widths) = part.split_once('!').unwrap_or((part, ""));
+        let widths: Vec<u8> = widths.split(',').filter_map(|w| w.parse().ok()).collect();
         let (part, fill) = part.split_once(':').unwrap_or((part, ""));
         let shading_color = fill.parse::<u32>().ok().map(|c| Rgb(c & 0xFF_FFFF));
         let (part, colors) = part.split_once(';').unwrap_or((part, ""));
@@ -2104,6 +2246,18 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         {
             line.color = Rgb(color & 0xFF_FFFF);
         }
+        for (line, width) in [
+            &mut borders.top,
+            &mut borders.bottom,
+            &mut borders.left,
+            &mut borders.right,
+            &mut borders.between,
+        ]
+        .into_iter()
+        .zip(widths)
+        {
+            line.width = width.min(quill_core::props::BorderLine::MAX_WIDTH);
+        }
         cells.push(CellProps {
             pad: Default::default(),
             width: v[0],
@@ -2134,6 +2288,9 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         height,
         align,
         spacing: Default::default(),
+        keep_whole: false,
+        alt: None,
+        float: None,
     })
 }
 
@@ -2334,6 +2491,28 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_s_own_padding_reads_as_word_means_it() {
+        // Word reads these as left 720, top 1440, bottom 288 and right 144.
+        let rtf = br"{\rtf1 \trowd\trgaph108\clpadt720\clpadft3\clpadl1000\clpadfl3\clpadb288\clpadfb3\clpadr144\clpadfr3\cellx4000\cellx8000 \pard\intbl a\cell b\cell\row}";
+        let doc = read(rtf).unwrap();
+        let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+        let row = quill_core::table::row_props(&doc.main.paras, &rows[0], 9000);
+        assert_eq!(
+            row.cells[0].pad,
+            quill_core::CellPad {
+                left: Some(720),
+                top: Some(1000),
+                bottom: Some(288),
+                right: Some(144),
+            }
+        );
+        // The next cell has the table's, and the row is not inset for the
+        // first cell's.
+        assert_eq!(row.cells[1].pad, quill_core::CellPad::default());
+        assert_eq!(row.gap, 216);
+    }
+
+    #[test]
     fn tables_in_headers_and_notes_keep_their_rows() {
         use quill_core::{Position, StoryId};
         let mut doc = quill_core::text::from_plain_text("Body");
@@ -2487,6 +2666,16 @@ mod tests {
             doc.styles.numbering.definitions[1].kind,
             quill_core::numbering::ListKind::SingleLevel
         );
+    }
+
+    #[test]
+    fn a_list_with_too_many_overrides_still_saves_and_reopens() {
+        let level = r"{\lfolevel\listoverridestartat\levelstartat5}".repeat(12);
+        let table = LIST_TABLE.replace(r"{\lfolevel\listoverridestartat\levelstartat5}", &level);
+        let rtf = format!(r"{{\rtf1{table}\pard\ls2 One\par}}");
+        let doc = read(rtf.as_bytes()).unwrap();
+        assert_eq!(numbered_paragraphs(&doc), ["5.|One"]);
+        crate::native::read(&crate::native::write(&doc, 0)).unwrap();
     }
 
     #[test]

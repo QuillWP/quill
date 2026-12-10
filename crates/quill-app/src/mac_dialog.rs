@@ -701,6 +701,8 @@ enum ControlKind {
     Table,
     /// A color button; the color its picture was last drawn in.
     Swatch,
+    /// An NSStepper kept at zero, so a press reads as +1 or -1.
+    Stepper,
 }
 
 struct Control {
@@ -710,7 +712,7 @@ struct Control {
     kind: ControlKind,
     options: Option<Vec<String>>,
     /// For a color button, the color its picture shows now.
-    swatch: std::cell::Cell<u32>,
+    swatch: std::cell::Cell<(u32, bool)>,
 }
 
 pub struct NativeDialog {
@@ -809,7 +811,7 @@ impl NativeDialog {
                         Kind::Popup { options, .. } => Some(options.clone()),
                         _ => None,
                     },
-                    swatch: std::cell::Cell::new(0),
+                    swatch: std::cell::Cell::new((0, false)),
                 });
             }
             let _: () = msg_send![panel, recalculateKeyViewLoop];
@@ -851,17 +853,17 @@ impl NativeDialog {
                 .controls
                 .iter()
                 .zip(&dialog.items)
-                .all(|(control, item)| control.matches(item))
+                .all(|(control, item)| control.id == item.id && control.matches(item))
     }
 
     /// Where this window's top-left corner is, when `dialog` is the same
-    /// kind of window rebuilt in its place (Preferences changing panels).
+    /// kind of window rebuilt in its place (Preferences changing panels,
+    /// Table Properties changing tabs).
     /// The new window opens there instead of back in the middle.
     pub fn top_left_for(&self, dialog: &Dialog) -> Option<(f64, f64)> {
         if self.alert_message.is_some()
             || is_alert(dialog)
-            || !self.modeless
-            || !dialog.modeless
+            || self.modeless != dialog.modeless
             || self.title != native_title(dialog)
         {
             return None;
@@ -947,7 +949,7 @@ impl NativeDialog {
             // Settings is rebuilt as the category changes. The system's
             // window animations would show that as the window shrinking
             // and fading in and out.
-            if parent.is_null() {
+            if parent.is_null() || top_left.is_some() {
                 // NSWindowAnimationBehaviorNone.
                 let _: () = msg_send![panel_ptr, setAnimationBehavior: 2isize];
             }
@@ -976,8 +978,8 @@ impl NativeDialog {
                     _ => None,
                 },
                 swatch: std::cell::Cell::new(match &item.kind {
-                    Kind::Swatch { rgb, .. } => *rgb,
-                    _ => 0,
+                    Kind::Swatch { rgb, .. } => (*rgb, item.unset),
+                    _ => (0, false),
                 }),
             });
         }
@@ -1103,7 +1105,7 @@ impl NativeDialog {
                 id: item.id,
                 kind: ControlKind::Button,
                 options: None,
-                swatch: std::cell::Cell::new(0),
+                swatch: std::cell::Cell::new((0, false)),
             });
         }
 
@@ -1140,6 +1142,17 @@ impl NativeDialog {
         changed: &'static str,
         choice: Option<(usize, bool, bool)>,
     ) {
+        // Which arrow of a stepper was pressed, read before the fields are:
+        // the press changes the model's field once they have been.
+        let stepped = self.controls.iter().find_map(|c| {
+            if c.id != changed || !matches!(c.kind, ControlKind::Stepper) {
+                return None;
+            }
+            let ptr = Retained::as_ptr(&c.object) as *mut AnyObject;
+            let value: f64 = unsafe { msg_send![ptr, doubleValue] };
+            let _: () = unsafe { msg_send![ptr, setDoubleValue: 0.0f64] };
+            (value != 0.0).then_some(value > 0.0)
+        });
         // AppKit handles checkboxes. Quill handles radio groups explicitly so
         // groups in different boxes cannot interfere with one another.
         let radio_group = self.controls.iter().find_map(|c| {
@@ -1189,7 +1202,11 @@ impl NativeDialog {
                     }
                     ControlKind::Check => {
                         let state: isize = msg_send![ptr, state];
-                        dialog.set_on(control.id, state == 1);
+                        if state == -1 {
+                            dialog.set_check3(control.id, None);
+                        } else {
+                            dialog.set_on(control.id, state == 1);
+                        }
                     }
                     ControlKind::Radio(group) => {
                         if Some(group) == radio_group {
@@ -1200,9 +1217,13 @@ impl NativeDialog {
                     | ControlKind::Static
                     | ControlKind::Group
                     | ControlKind::Table
-                    | ControlKind::Swatch => {}
+                    | ControlKind::Swatch
+                    | ControlKind::Stepper => {}
                 }
             }
+        }
+        if let Some(up) = stepped {
+            dialog.step(changed, up);
         }
         if let Some((code, bold, italic)) = choice {
             if dialog.font_families(changed).is_some() {
@@ -1304,11 +1325,12 @@ impl NativeDialog {
                         let value = NSString::from_str(&item.label);
                         let _: () = msg_send![ptr, setTitle: &*value];
                     }
-                    Kind::Swatch { rgb, button: true } if control.swatch.get() != *rgb => {
+                    Kind::Swatch { rgb, button: true }
+                        if control.swatch.get() != (*rgb, item.unset) =>
+                    {
                         let frame: NSRect = msg_send![ptr, frame];
-                        set_swatch_picture(ptr, *rgb, frame.size);
-                        set_swatch_tip(ptr, *rgb);
-                        control.swatch.set(*rgb);
+                        show_swatch(ptr, *rgb, item.unset, frame.size);
+                        control.swatch.set((*rgb, item.unset));
                     }
                     Kind::Group if item.rect.h > 1.0 => {
                         let value = NSString::from_str(&item.label);
@@ -1485,7 +1507,11 @@ impl NativeDialog {
             {
                 Outcome::Button(id)
             }
-            id => Outcome::Changed(id),
+            // A stepper's press is a change to its field.
+            id => match dialog.item(id).map(|item| &item.kind) {
+                Some(Kind::Stepper { field, .. }) => Outcome::Changed(field),
+                _ => Outcome::Changed(id),
+            },
         }
     }
 }
@@ -1500,6 +1526,7 @@ impl Control {
             | (ControlKind::Group, Kind::Group) => true,
             (ControlKind::Table, Kind::List { .. }) => true,
             (ControlKind::Swatch, Kind::Swatch { button: true, .. }) => true,
+            (ControlKind::Stepper, Kind::Stepper { .. }) => true,
             (ControlKind::Radio(a), Kind::Radio { group: b, .. }) => a == b,
             (
                 ControlKind::Segmented,
@@ -1632,6 +1659,17 @@ fn native_rect(r: crate::canvas::Rect, content_height: f64) -> NSRect {
 }
 
 // Keep overridden formatting legible rather than hiding its saved values.
+/// Whether the application is drawing in dark mode.
+unsafe fn in_dark_mode() -> bool {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let appearance: *mut AnyObject = msg_send![app, effectiveAppearance];
+        let name: *const NSString = msg_send![appearance, name];
+        name.as_ref()
+            .is_some_and(|name| name.to_string().contains("Dark"))
+    }
+}
+
 /// A static item's words: plain, struck, or in the character formatting of
 /// a sample.
 unsafe fn set_item_label(field: *mut AnyObject, item: &crate::dialog::Item) {
@@ -1670,7 +1708,13 @@ unsafe fn set_item_label(field: *mut AnyObject, item: &crate::dialog::Item) {
         }
         let _: () =
             msg_send![value, addAttribute: &*NSString::from_str("NSFont") value: font range: range];
-        let part = |shift: u32| ((sample.color >> shift) & 0xFF) as f64 / 255.0;
+        // As the page shows it, so black text stays readable in dark mode.
+        let rgb = if in_dark_mode() {
+            crate::canvas::page_ink(sample.color)
+        } else {
+            sample.color
+        };
+        let part = |shift: u32| ((rgb >> shift) & 0xFF) as f64 / 255.0;
         let color: *mut AnyObject = msg_send![
             class!(NSColor), colorWithSRGBRed: part(16) green: part(8) blue: part(0) alpha: 1.0f64
         ];
@@ -1831,6 +1875,7 @@ unsafe fn make_control(
         Kind::Text | Kind::Note => (class!(NSTextField), ControlKind::Static, None),
         Kind::Group => (class!(NSBox), ControlKind::Group, None),
         Kind::Swatch { button: true, .. } => (class!(NSButton), ControlKind::Swatch, Some(0)),
+        Kind::Stepper { .. } => (class!(NSStepper), ControlKind::Stepper, None),
         Kind::Custom | Kind::Swatch { .. } | Kind::Slider { .. } | Kind::List { .. } => {
             unreachable!()
         }
@@ -1913,6 +1958,22 @@ unsafe fn make_control(
                 if let Some(families) = font_families {
                     decorate_font_popup(ptr, panel, delegate, item.id, families);
                 }
+                if item.mixed_last {
+                    // A hidden item can still be the one the button shows.
+                    let last = options.len() as isize - 1;
+                    let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: last];
+                    if !menu_item.is_null() {
+                        let _: () = msg_send![menu_item, setHidden: true];
+                    }
+                }
+                for (index, width) in item.line_widths.iter().enumerate() {
+                    let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: index as isize];
+                    if !menu_item.is_null() {
+                        let image = line_image(*width);
+                        let _: () = msg_send![menu_item, setImage: image];
+                        let _: () = msg_send![image, release];
+                    }
+                }
             }
             Kind::Text | Kind::Note => {
                 let _: () = msg_send![ptr, setStringValue: &*label];
@@ -1950,8 +2011,17 @@ unsafe fn make_control(
             }
             Kind::Swatch { rgb, .. } => {
                 let _: () = msg_send![ptr, setBordered: false];
-                set_swatch_picture(ptr, *rgb, frame.size);
-                set_swatch_tip(ptr, *rgb);
+                show_swatch(ptr, *rgb, item.unset, frame.size);
+            }
+            Kind::Stepper { .. } => {
+                let _: () = msg_send![ptr, setMinValue: -1.0f64];
+                let _: () = msg_send![ptr, setMaxValue: 1.0f64];
+                let _: () = msg_send![ptr, setIncrement: 1.0f64];
+                let _: () = msg_send![ptr, setDoubleValue: 0.0f64];
+                let _: () = msg_send![ptr, setValueWraps: false];
+                let _: () = msg_send![ptr, setAutorepeat: true];
+                // NSControlSizeSmall, to sit beside a field.
+                let _: () = msg_send![ptr, setControlSize: 1usize];
             }
             Kind::Custom | Kind::Slider { .. } | Kind::List { .. } => unreachable!(),
         }
@@ -1980,10 +2050,34 @@ unsafe fn make_control(
     Some((object, None, kind))
 }
 
+/// A short horizontal line `points` thick, drawn as a template picture so
+/// the system colors it for light and dark.
+unsafe fn line_image(points: f32) -> *mut AnyObject {
+    unsafe {
+        let size = NSSize::new(48.0, 12.0);
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithSize: size];
+        if image.is_null() {
+            return image;
+        }
+        let thickness = f64::from(points).clamp(0.5, 10.0);
+        let _: () = msg_send![image, lockFocus];
+        let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
+        let _: () = msg_send![black, set];
+        let rect = NSRect::new(
+            NSPoint::new(0.0, (size.height - thickness) / 2.0),
+            NSSize::new(size.width, thickness),
+        );
+        let _: () = msg_send![class!(NSBezierPath), fillRect: rect];
+        let _: () = msg_send![image, unlockFocus];
+        let _: () = msg_send![image, setTemplate: true];
+        image
+    }
+}
+
 /// Draw a color button's picture: the color with a thin gray frame, and
-/// a blue one inside it when `chosen`.
+/// a thick blue outline separated from the color when `chosen`.
 unsafe fn swatch_image(rgb: u32, size: NSSize, chosen: bool) -> *mut AnyObject {
-    let part = |shift: u32| ((rgb >> shift) & 0xFF) as f64 / 255.0;
     unsafe {
         let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
         let image: *mut AnyObject = msg_send![image, initWithSize: size];
@@ -1991,25 +2085,73 @@ unsafe fn swatch_image(rgb: u32, size: NSSize, chosen: bool) -> *mut AnyObject {
             return image;
         }
         let _: () = msg_send![image, lockFocus];
-        let fill = NSRect::new(NSPoint::ZERO, size);
-        let color: *mut AnyObject = msg_send![
-            class!(NSColor), colorWithSRGBRed: part(16) green: part(8) blue: part(0) alpha: 1.0f64
-        ];
-        let _: () = msg_send![color, set];
-        let _: () = msg_send![class!(NSBezierPath), fillRect: fill];
-        let (frame_color, inset): (*mut AnyObject, f64) = if chosen {
-            (msg_send![class!(NSColor), controlAccentColor], 1.0)
-        } else {
-            (msg_send![class!(NSColor), grayColor], 0.5)
+        let fill = |rgb: u32, inset: f64| {
+            let part = |shift: u32| ((rgb >> shift) & 0xFF) as f64 / 255.0;
+            let color: *mut AnyObject = msg_send![class!(NSColor),
+                colorWithSRGBRed: part(16) green: part(8) blue: part(0) alpha: 1.0f64];
+            let _: () = msg_send![color, set];
+            let rect = NSRect::new(
+                NSPoint::new(inset, inset),
+                NSSize::new(size.width - 2.0 * inset, size.height - 2.0 * inset),
+            );
+            let _: () = msg_send![class!(NSBezierPath), fillRect: rect];
         };
-        let _: () = msg_send![frame_color, set];
-        let line = NSRect::new(
-            NSPoint::new(inset, inset),
-            NSSize::new(size.width - 2.0 * inset, size.height - 2.0 * inset),
-        );
-        let _: () = msg_send![class!(NSBezierPath), strokeRect: line];
+        if chosen {
+            fill(crate::palette::SELECTED_SWATCH, 0.0);
+            fill(0xFFFFFF, 2.0);
+            fill(rgb, 3.0);
+        } else {
+            fill(0x808080, 0.0);
+            fill(rgb, 1.0);
+        }
         let _: () = msg_send![image, unlockFocus];
         image
+    }
+}
+
+/// A dialog's color button: its color, or empty when none is set.
+unsafe fn show_swatch(button: *mut AnyObject, rgb: u32, unset: bool, size: NSSize) {
+    unsafe {
+        if unset {
+            set_empty_swatch_picture(button, size);
+            let _: () = msg_send![button, setToolTip: &*NSString::from_str("No Color")];
+        } else {
+            set_swatch_picture(button, rgb, size);
+            set_swatch_tip(button, rgb);
+        }
+    }
+}
+
+/// An empty color box: a faint outline and fill, both see-through so they
+/// sit quietly on a light popover and a dark one.
+unsafe fn set_empty_swatch_picture(button: *mut AnyObject, size: NSSize) {
+    unsafe {
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithSize: size];
+        if image.is_null() {
+            return;
+        }
+        let _: () = msg_send![image, lockFocus];
+        for (alpha, inset) in [(0.12f64, 1.0f64), (0.3, 0.5)] {
+            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: 0.5f64 green: 0.5f64
+                    blue: 0.5f64 alpha: alpha];
+            let _: () = msg_send![color, set];
+            let rect = NSRect::new(
+                NSPoint::new(inset, inset),
+                NSSize::new(size.width - 2.0 * inset, size.height - 2.0 * inset),
+            );
+            // The fill first, then a hairline around it.
+            if inset >= 1.0 {
+                let _: () = msg_send![class!(NSBezierPath), fillRect: rect];
+            } else {
+                let _: () = msg_send![class!(NSBezierPath), strokeRect: rect];
+            }
+        }
+        let _: () = msg_send![image, unlockFocus];
+        let _: () = msg_send![button, setImage: image];
+        let _: () = msg_send![button, setImagePosition: 1usize];
+        let _: () = msg_send![button, setImageScaling: 1usize];
+        let _: () = msg_send![image, release];
     }
 }
 
@@ -2217,8 +2359,7 @@ unsafe fn popover_view(
                 if item.rgb.is_some() {
                     set_swatch_picture_marked(ptr, rgb, frame.size, item.selected);
                 } else {
-                    // An empty custom box: a pale outline.
-                    set_swatch_picture_marked(ptr, 0xF4F4F4, frame.size, false);
+                    set_empty_swatch_picture(ptr, frame.size);
                 }
                 if let Some(rgb) = item.rgb {
                     let hex = format!("#{:06X}", rgb & 0xFF_FFFF);

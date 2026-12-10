@@ -48,7 +48,7 @@ fn clipboard_html_export_is_self_contained_inline_styling() {
         ..Default::default()
     };
     doc.main.paras[0].insert(0, "Styled café", c);
-    let markup = html::write_clipboard(&doc);
+    let markup = html::write_clipboard(&doc, true);
     assert!(!markup.contains("<style>"));
     assert!(markup.contains("font-size:15.5pt"));
     let imported = html::read_clipboard(&markup).unwrap();
@@ -116,12 +116,46 @@ fn margin_shorthand_sets_paragraph_spacing_and_indents() {
     source.main.paras[0].pap.first = -360;
     source.main.paras[0].pap.before = 120;
     source.main.paras[0].pap.after = 240;
-    let back = html::read_clipboard(&html::write_clipboard(&source)).unwrap();
+    let back = html::read_clipboard(&html::write_clipboard(&source, true)).unwrap();
     let pap = &back.main.paras[0].pap;
     assert_eq!(
         (pap.left, pap.first, pap.before, pap.after),
         (720, -360, 120, 240)
     );
+}
+
+#[test]
+fn words_from_one_paragraph_go_without_a_paragraph_around_them() {
+    let mut doc = Document::new();
+    doc.main.paras[0].insert(0, "a few words", CharProps::default());
+    let words = html::write_clipboard(&doc, false);
+    assert!(!words.contains("<p") && !words.contains("<div"), "{words}");
+    let back = html::read_clipboard(&words).unwrap();
+    assert_eq!(back.main.paras.len(), 1);
+    assert_eq!(back.main.paras[0].text, "a few words");
+    // With its paragraph mark it is a paragraph.
+    assert!(html::write_clipboard(&doc, true).contains("<p"));
+}
+
+#[test]
+fn blank_lines_are_copied_in_the_form_word_keeps_blank() {
+    let mut doc = Document::new();
+    doc.insert_table(StoryId::Main, Position::new(0, 0), 2, 2, 6000);
+    let end = doc.main.paras.len() - 1;
+    doc.split_paragraph(StoryId::Main, Position::new(end, 0));
+    let markup = html::write_clipboard(&doc, true);
+    // The two paragraphs after the table, not its four empty cells.
+    assert_eq!(markup.matches("Apple-interchange-newline").count(), 2);
+    assert_eq!(markup.matches("<br>").count(), 4);
+    let back = html::read_clipboard(&markup).unwrap();
+    let texts = |d: &Document| {
+        d.main
+            .paras
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&back), texts(&doc));
 }
 
 #[test]
@@ -158,7 +192,7 @@ fn clipboard_tables_join_borders_and_keep_the_same_padding_in_html_and_rtf() {
             row.indent = 0;
         }
     }
-    let markup = html::write_clipboard(&doc);
+    let markup = html::write_clipboard(&doc, true);
     assert!(markup.contains("cellspacing=\"0\""));
     assert!(markup.contains("border-collapse:collapse;border-spacing:0"));
     assert_eq!(markup.matches(";padding:0pt 5.4pt 0pt 5.4pt").count(), 4);
@@ -206,8 +240,19 @@ fn word_cell_padding_overrides_row_defaults_and_resets_between_cells() {
         .filter_map(|p| p.row.as_ref())
         .collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!((rows[0].gap, rows[0].indent), (158, 84));
+    // The rows take their own padding; each cell keeps what it sets over
+    // it (`\clpadl` is the top, as Word means it).
+    assert_eq!((rows[0].gap, rows[0].indent), (30, 20));
     assert_eq!(rows[1].gap, 100);
+    let own = quill_core::CellPad {
+        top: Some(0),
+        right: Some(79),
+        ..Default::default()
+    };
+    assert!(rows[0].cells.iter().all(|cell| cell.pad == own));
+    // A unit of 0 means the padding is not set.
+    let none = quill_core::CellPad::default();
+    assert!(rows[1].cells.iter().all(|cell| cell.pad == none));
     assert_eq!(
         (rows[0].cells[0].width, rows[0].cells[1].width),
         (4320, 4320)

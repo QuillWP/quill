@@ -807,8 +807,9 @@ fn preview_labels(
 ) -> impl Iterator<Item = (usize, Option<quill_core::numbering::ListLabel>)> {
     use quill_core::numbering::{ListRef, Numbering, labels};
     let mut numbering = Numbering::default();
-    numbering.definitions.push(st.def.clone());
-    let list = numbering.add_list(0);
+    let list = numbering
+        .add_with_definition(st.def.clone())
+        .expect("an empty numbering has room");
     let mut sample: Vec<usize> = (0..=st.level).collect();
     sample.push(st.level);
     sample.push(0);
@@ -936,8 +937,11 @@ mod tests {
         for tab in [Tab::Bulleted, Tab::Numbered, Tab::Outline] {
             for look in looks(tab) {
                 let mut doc = quill_core::text::from_plain_text("a\nb\nc");
-                doc.styles.numbering.definitions.push(look.def.clone());
-                let list = doc.styles.numbering.add_list(0);
+                let list = doc
+                    .styles
+                    .numbering
+                    .add_with_definition(look.def.clone())
+                    .unwrap();
                 for (p, (_, nest)) in doc.main.paras.iter_mut().zip(&look.lines) {
                     p.pap.list = Some(ListRef {
                         list,

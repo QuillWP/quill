@@ -91,15 +91,17 @@ pub struct CharacterStyle {
     pub format: CharacterFormat,
 }
 
+const DEFAULT_CHARACTER_NAME: &str = "Normal Character";
+
 impl CharacterStyle {
     pub fn is_normal(&self) -> bool {
-        self.name.eq_ignore_ascii_case("Normal")
+        self.name.eq_ignore_ascii_case(DEFAULT_CHARACTER_NAME)
     }
 }
 
 impl crate::StyleSheet {
     pub fn normal_character(&self) -> u16 {
-        self.find_character("Normal").unwrap_or(0)
+        self.find_character(DEFAULT_CHARACTER_NAME).unwrap_or(0)
     }
 
     /// Install the document's default character style without changing the
@@ -107,9 +109,18 @@ impl crate::StyleSheet {
     pub fn ensure_normal_character(&mut self) {
         let count = self.characters.len();
         let mut normal = self.normal_character();
+        if normal == 0
+            && let Some(id) = self.find_character("Normal")
+        {
+            // Keep existing style IDs and formatting when renaming the default.
+            self.characters[id as usize - 1].name = DEFAULT_CHARACTER_NAME.into();
+            normal = id;
+        }
         if normal == 0 {
             let props = self.get(crate::styles::NORMAL).chp;
-            let Some(id) = self.add_character("Normal", CharacterFormat::new(props, 0b1111)) else {
+            let Some(id) =
+                self.add_character(DEFAULT_CHARACTER_NAME, CharacterFormat::new(props, 0b1111))
+            else {
                 return;
             };
             normal = id;
@@ -344,6 +355,7 @@ impl Document {
     pub fn add_character_style(&mut self, name: &str, format: CharacterFormat) -> Option<u16> {
         let name = name.trim();
         if name.is_empty()
+            || name.eq_ignore_ascii_case("Normal")
             || name.chars().count() > 255
             || self.styles.characters.len() >= u16::MAX as usize
             || self.styles.find_character(name).is_some()
@@ -361,6 +373,7 @@ impl Document {
         };
         if style.is_normal()
             || name.is_empty()
+            || name.eq_ignore_ascii_case("Normal")
             || name.chars().count() > crate::limits::MAX_NAME
             || style.name == name
             || self

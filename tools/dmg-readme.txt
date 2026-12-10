@@ -14,9 +14,9 @@ macOS 14 or earlier you can instead Control-click Quill in Applications and
 choose Open.
 
 The regular Quill runs in Apple's App Sandbox. It opens and saves only the
-documents you choose, never uses the network, and asks once for the folder of a
-Markdown file's pictures or a Print Merge data file. Version 0.30.0 starts with
-fresh settings. Quill Debug, if this is the debug disk image, does not run in
+documents you choose, uses the network only for Help > Check for Updates
+(one request to GitHub, with no document data), and asks once for the folder
+of a Print Merge data file. Version 0.30.0 starts with fresh settings. Quill Debug, if this is the debug disk image, does not run in
 the sandbox.
 
 Report problems, read the known issues and get the source at

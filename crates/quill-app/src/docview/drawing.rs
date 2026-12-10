@@ -667,6 +667,9 @@ struct RowPaintBounds {
     origin: (f32, f32),
     visible: (f32, f32),
     full: (f32, f32),
+    /// Whether the row starts or ends a page's share, where cells merged
+    /// down are closed off with a line like any other.
+    page_edges: (bool, bool),
 }
 
 /// A table row's furniture: cell shading, the on-screen gridlines (when
@@ -686,6 +689,9 @@ fn draw_row(
     let (ox, oy) = bounds.origin;
     let (top, bottom) = (oy + bounds.visible.0, oy + bounds.visible.1);
     let height = bottom - top;
+    let open = |joined: &[bool], k: usize, at_edge: bool| !at_edge && joined.get(k) == Some(&true);
+    let open_above = |k: usize| open(&row.joined_above, k, bounds.page_edges.0);
+    let open_below = |k: usize| open(&row.joined_below, k, bounds.page_edges.1);
     for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
         let cell = &row.props.cells[k];
         let area = Rect::new(ox + x0, top, x1 - x0, height);
@@ -721,10 +727,10 @@ fn draw_row(
         // Each row draws its own top and bottom, so rows of different
         // widths are closed off; none between cells merged down.
         for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
-            if !row.joined_above.get(k).copied().unwrap_or(false) {
+            if !open_above(k) {
                 hline(c, ox + x0, ox + x1, top);
             }
-            if !row.joined_below.get(k).copied().unwrap_or(false) {
+            if !open_below(k) {
                 hline(c, ox + x0, ox + x1, bottom);
             }
         }
@@ -753,17 +759,24 @@ fn draw_row(
             c.pop_clip();
         }
         let b = &cell.borders;
-        // The right line is drawn from x1 outward, so the top and bottom
-        // lines run on under it to meet it at the corner.
-        let end = ox + x1 + border_width(b.right.style);
-        if !row.joined_above.get(k).copied().unwrap_or(false) {
-            hline_styled(c, b.top.style, ox + x0, end, top, b.top.color.0);
+        // Lines are centered on the cell's edges. The top and bottom lines
+        // run on half a side line's width past each end to meet it at the
+        // corner.
+        let start = ox + x0 - b.left.points() / 2.0;
+        let end = ox + x1 + b.right.points() / 2.0;
+        for (line, open, y) in [
+            (&b.top, open_above(k), top),
+            (&b.bottom, open_below(k), bottom),
+        ] {
+            if !open {
+                let w = line.points();
+                hline_styled(c, line.style, w, start, end, y - w / 2.0, line.color.0);
+            }
         }
-        if !row.joined_below.get(k).copied().unwrap_or(false) {
-            hline_styled(c, b.bottom.style, ox + x0, end, bottom, b.bottom.color.0);
+        for (line, x) in [(&b.left, ox + x0), (&b.right, ox + x1)] {
+            let w = line.points();
+            vline_styled(c, line.style, w, x - w / 2.0, top, bottom, line.color.0);
         }
-        vline_styled(c, b.left.style, ox + x0, top, bottom, b.left.color.0);
-        vline_styled(c, b.right.style, ox + x1, top, bottom, b.right.color.0);
     }
 }
 
@@ -775,18 +788,23 @@ fn border_segment(c: &mut dyn Surface, from: (f32, f32), to: (f32, f32), line: B
             let length = dx.hypot(dy);
             if length > 0.0 {
                 let (nx, ny) = (-dy / length, dx / length);
+                let stroke = (line.points() / 3.0).max(c.hair());
                 for side in [-1.0, 1.0] {
-                    let offset = |(x, y)| (x + side * nx, y + side * ny);
-                    c.stroke(offset(from), offset(to), 1.0, line.color.0, None);
+                    let offset = |(x, y)| (x + side * stroke * nx, y + side * stroke * ny);
+                    c.stroke(offset(from), offset(to), stroke, line.color.0, None);
                 }
             }
         }
         style => c.stroke(
             from,
             to,
-            border_width(style).max(c.hair()),
+            line.points().max(c.hair()),
             line.color.0,
-            (style == BorderStyle::Dotted).then_some((1.0, 1.0)),
+            match style {
+                BorderStyle::Dotted => Some((1.0, 1.0)),
+                BorderStyle::Dashed => Some(dash_pattern(line.points())),
+                _ => None,
+            },
         ),
     }
 }
@@ -803,11 +821,12 @@ pub fn draw_border_box(c: &mut dyn Surface, b: &BorderBox, ox: f32, py: f32) {
     let [top, bottom, left, right] = b.colors.map(|k| k.0);
     // Horizontal lines run across the side lines' width too.
     let (hx0, hx1) = (l - lw, r + rw);
-    hline_styled(c, b.top_line, hx0, hx1, t - border_width(b.top_line), top);
+    let tw = border_width(b.top_line);
     let bw = border_width(b.bottom_line);
-    hline_styled(c, b.bottom_line, hx0, hx1, bt, bottom);
-    vline_styled(c, b.left_line, l - lw, t, bt, left);
-    vline_styled(c, b.right_line, r, t, bt, right);
+    hline_styled(c, b.top_line, tw, hx0, hx1, t - tw, top);
+    hline_styled(c, b.bottom_line, bw, hx0, hx1, bt, bottom);
+    vline_styled(c, b.left_line, lw, l - lw, t, bt, left);
+    vline_styled(c, b.right_line, rw, r, t, bt, right);
     if b.shadow {
         // The Shadow preset: a second line outside the right and bottom.
         if b.right_line != BorderStyle::None {
@@ -819,37 +838,53 @@ pub fn draw_border_box(c: &mut dyn Surface, b: &BorderBox, ox: f32, py: f32) {
     }
 }
 
-/// A horizontal border line whose top edge is at `y`.
+/// The length of a dash and of the gap after it for a line `w` points thick:
+/// dashes stay visible on hairlines and grow with the line.
+fn dash_pattern(w: f32) -> (f32, f32) {
+    ((w * 4.0).max(4.0), (w * 2.0).max(2.0))
+}
+
+/// A horizontal border line `w` points thick whose top edge is at `y`. A
+/// double line is two strokes a third of `w` thick with one stroke's gap.
 pub(super) fn hline_styled(
     c: &mut dyn Surface,
     style: BorderStyle,
+    w: f32,
     x0: f32,
     x1: f32,
     y: f32,
     k: u32,
 ) {
-    let w = border_width(style);
     match style {
         BorderStyle::None => {}
         BorderStyle::Dotted => c.dotted_hline(x0, x1, y, k),
+        BorderStyle::Dashed => {
+            let (on, off) = dash_pattern(w);
+            let mut x = x0;
+            while x < x1 {
+                c.fill(Rect::new(x, y, on.min(x1 - x), w.max(c.hair())), k);
+                x += on + off;
+            }
+        }
         BorderStyle::Double => {
-            c.fill(Rect::new(x0, y, x1 - x0, 1.0), k);
-            c.fill(Rect::new(x0, y + 2.0, x1 - x0, 1.0), k);
+            let stroke = (w / 3.0).max(c.hair());
+            c.fill(Rect::new(x0, y, x1 - x0, stroke), k);
+            c.fill(Rect::new(x0, y + 2.0 * stroke, x1 - x0, stroke), k);
         }
         _ => c.fill(Rect::new(x0, y, x1 - x0, w.max(c.hair())), k),
     }
 }
 
-/// A vertical border line whose left edge is at `x`.
+/// A vertical border line `w` points thick whose left edge is at `x`.
 pub(super) fn vline_styled(
     c: &mut dyn Surface,
     style: BorderStyle,
+    w: f32,
     x: f32,
     y0: f32,
     y1: f32,
     k: u32,
 ) {
-    let w = border_width(style);
     match style {
         BorderStyle::None => {}
         BorderStyle::Dotted => {
@@ -861,9 +896,18 @@ pub(super) fn vline_styled(
                 y += 1.0;
             }
         }
+        BorderStyle::Dashed => {
+            let (on, off) = dash_pattern(w);
+            let mut y = y0;
+            while y < y1 {
+                c.fill(Rect::new(x, y, w.max(c.hair()), on.min(y1 - y)), k);
+                y += on + off;
+            }
+        }
         BorderStyle::Double => {
-            c.fill(Rect::new(x, y0, 1.0, y1 - y0), k);
-            c.fill(Rect::new(x + 2.0, y0, 1.0, y1 - y0), k);
+            let stroke = (w / 3.0).max(c.hair());
+            c.fill(Rect::new(x, y0, stroke, y1 - y0), k);
+            c.fill(Rect::new(x + 2.0 * stroke, y0, stroke, y1 - y0), k);
         }
         _ => c.fill(Rect::new(x, y0, w.max(c.hair()), y1 - y0), k),
     }
@@ -1139,15 +1183,14 @@ impl DocView {
         self.draw_page_border(paint.c, k, page, false);
     }
 
-    /// Draw the paragraphs between document y `top` and `bottom`, with
-    /// document (0, 0) at window (`ox`, `oy`). `on_page` is set when this
-    /// is one page's share of the text: boxes are closed off where the page
-    /// cuts them, and frames are left to draw_page.
-    fn draw_text(
+    /// Draw `blocks`, paragraphs and table rows, that fall between
+    /// document y `top` and `bottom`, as `draw_text` is given them.
+    pub(super) fn draw_blocks(
         &self,
         paint: &mut Painter,
         focused: bool,
         (ox, oy): (f32, f32),
+        blocks: &[Block],
         (top, bottom): (f32, f32),
         on_page: bool,
     ) {
@@ -1177,27 +1220,10 @@ impl DocView {
                 (b.top, b.top + b.height)
             }
         };
-        // From the top row of any vertical merge reaching into view: its
-        // text, in its top cell, may run down past that row.
-        let mut first = self.block_at(top);
-        while first > 0
-            && self.layout_cache.blocks[first - 1]
-                .row
-                .as_ref()
-                .is_some_and(|r| r.joined_below.iter().any(|&j| j))
-        {
-            first -= 1;
-        }
-        // On a page, a block that starts where this share ends belongs to
-        // the next page, though its top border would show in the clip.
-        let blocks = || {
-            self.layout_cache.blocks[first..]
-                .iter()
-                .take_while(move |b| {
-                    b.top <= bottom && !(on_page && b.top >= bottom && b.top > top)
-                })
-        };
-        for b in blocks() {
+        // Every row's shading and lines go down before any text: the text
+        // of a cell merged downwards runs over the rows below its own,
+        // whose shading would paint it out.
+        for b in blocks {
             if let Some(row) = &b.row {
                 let (y0, y1) = row_span(b);
                 // Selected cells are filled whole, in place of any shading.
@@ -1212,6 +1238,10 @@ impl DocView {
                         origin: (ox, oy),
                         visible: (y0, y1.max(y0)),
                         full: (b.top, b.top + b.height),
+                        page_edges: (
+                            on_page && b.top <= top + 0.01,
+                            on_page && b.top + b.height >= bottom - 0.01,
+                        ),
                     },
                     gridlines,
                     selected,
@@ -1228,6 +1258,7 @@ impl DocView {
                             origin: (ox, oy),
                             visible: span,
                             full: span,
+                            page_edges: (false, false),
                         },
                         gridlines,
                         None,
@@ -1235,6 +1266,8 @@ impl DocView {
                     );
                 }
             }
+        }
+        for b in blocks {
             // Outline view may show only a block's first line.
             let clipped =
                 self.outline && b.row.is_none() && b.height + 0.01 < self.layout(b.first).height;
@@ -1301,7 +1334,7 @@ impl DocView {
             };
             let t = paint.c.hair();
             let whole = block.whole_table(&self.doc.main.paras);
-            for b in blocks() {
+            for b in blocks {
                 let Some(row) = &b.row else {
                     continue;
                 };
@@ -1341,6 +1374,39 @@ impl DocView {
                 }
             }
         }
+    }
+
+    /// Draw the paragraphs between document y `top` and `bottom`, with
+    /// document (0, 0) at window (`ox`, `oy`). `on_page` is set when this
+    /// is one page's share of the text: boxes are closed off where the page
+    /// cuts them, and frames are left to draw_page.
+    fn draw_text(
+        &self,
+        paint: &mut Painter,
+        focused: bool,
+        (ox, oy): (f32, f32),
+        (top, bottom): (f32, f32),
+        on_page: bool,
+    ) {
+        // From the top row of any vertical merge reaching into view: its
+        // text, in its top cell, may run down past that row.
+        let mut first = self.block_at(top);
+        while first > 0
+            && self.layout_cache.blocks[first - 1]
+                .row
+                .as_ref()
+                .is_some_and(|r| r.joined_below.iter().any(|&j| j))
+        {
+            first -= 1;
+        }
+        // On a page, a block that starts where this share ends belongs to
+        // the next page, though its top border would show in the clip.
+        let count = self.layout_cache.blocks[first..]
+            .iter()
+            .take_while(|b| b.top <= bottom && !(on_page && b.top >= bottom && b.top > top))
+            .count();
+        let blocks = &self.layout_cache.blocks[first..first + count];
+        self.draw_blocks(paint, focused, (ox, oy), blocks, (top, bottom), on_page);
         if !on_page {
             self.draw_frames(paint, focused, ox, oy, top, bottom);
             self.draw_frame_outlines(paint, (ox, oy), (top, bottom));
@@ -1708,6 +1774,14 @@ mod page_cut_tests {
         clips: Vec<Rect>,
         fills: Vec<Rect>,
         glyphs: Vec<(f32, f32)>,
+        /// Glyphs and large fills, in the order drawn.
+        order: Vec<Drawn>,
+    }
+
+    #[derive(PartialEq)]
+    enum Drawn {
+        Glyph,
+        Shading,
     }
 
     impl Shown {
@@ -1734,6 +1808,9 @@ mod page_cut_tests {
         fn fill(&mut self, r: Rect, _: u32) {
             if self.visible(r.x + r.w / 2.0, r.y + r.h / 2.0) {
                 self.fills.push(r);
+                if r.w > 10.0 && r.h > 5.0 {
+                    self.order.push(Drawn::Shading);
+                }
             }
         }
         fn glyph(
@@ -1745,6 +1822,7 @@ mod page_cut_tests {
         ) {
             if self.visible(x, baseline) {
                 self.glyphs.push((x, baseline));
+                self.order.push(Drawn::Glyph);
             }
         }
         fn push_clip(&mut self, r: Rect) {
@@ -1827,6 +1905,179 @@ mod page_cut_tests {
             view.prepare_pages(&mut fonts, &[k]);
             assert!(!page(&view, &fonts, k).glyphs.is_empty(), "page {}", k + 1);
         }
+    }
+
+    #[test]
+    fn shaded_rows_do_not_cover_the_text_of_a_cell_merged_down_into_them() {
+        use quill_core::{Position, StoryId, VMerge};
+
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let mut doc = quill_core::Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), 3, 2, 4000);
+        let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+        let chp = doc.styles.get(0).chp;
+        let words = "enough words to run over several lines of the merged cell ".repeat(3);
+        doc.main.paras[rows[0].first].insert(0, &words, chp);
+        for (i, row) in rows.iter().enumerate() {
+            let cell = &mut doc.main.paras[row.end].row.as_mut().unwrap().cells[0];
+            cell.vmerge = if i == 0 {
+                VMerge::Restart
+            } else {
+                VMerge::Continue
+            };
+            cell.shading_color = Some(quill_core::Rgb(0xFFEECC));
+        }
+        let mut view = DocView::new(doc, "Merged shading".into());
+        view.page_view = true;
+        view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
+        view.update_layout(&mut fonts);
+
+        let shown = page(&view, &fonts, 0);
+        let painted_over = shown
+            .order
+            .iter()
+            .skip_while(|drawn| **drawn != Drawn::Glyph)
+            .any(|drawn| *drawn == Drawn::Shading);
+        assert!(!painted_over, "shading drawn after the text");
+        assert!(shown.order.contains(&Drawn::Shading));
+    }
+
+    /// A table of `rows` rows whose first column is one merged cell
+    /// holding `lines` paragraphs, on pages of `body` twips.
+    #[test]
+    fn each_edge_of_a_cell_is_drawn_at_its_own_width() {
+        use quill_core::{Position, StoryId};
+
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let mut doc = quill_core::Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 1, 4000);
+        let row = quill_core::table::row_at(&doc.main.paras, 0).unwrap();
+        let b = &mut doc.main.paras[row.end].row.as_mut().unwrap().cells[0].borders;
+        // 3 points on top, a quarter point at the left, none elsewhere.
+        b.top.style = BorderStyle::Single;
+        b.top.set_width(24);
+        b.left.style = BorderStyle::Single;
+        b.left.set_width(2);
+        let mut view = DocView::new(doc, "Widths".into());
+        view.page_view = true;
+        view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
+        view.update_layout(&mut fonts);
+        let shown = page(&view, &fonts, 0);
+        let thick: Vec<_> = shown.fills.iter().filter(|r| r.w > r.h).collect();
+        assert_eq!(thick.len(), 1, "{:?}", shown.fills);
+        assert!((thick[0].h - 3.0).abs() < 0.01, "top line {:?}", thick[0]);
+        let thin: Vec<_> = shown.fills.iter().filter(|r| r.h > r.w).collect();
+        assert_eq!(thin.len(), 1, "{:?}", shown.fills);
+        assert!(thin[0].w < thick[0].h, "left line {:?}", thin[0]);
+    }
+
+    #[test]
+    fn thick_cell_borders_push_the_text_and_what_follows_clear_of_them() {
+        use quill_core::{Position, StoryId};
+
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        // The lowest and highest glyph of "cell" and "after", with the
+        // top and bottom lines of the one cell `width` eighths thick.
+        let mut ends = |width: u8| {
+            let mut doc = quill_core::Document::new();
+            doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 1, 4000);
+            let row = quill_core::table::row_at(&doc.main.paras, 0).unwrap();
+            let chp = doc.styles.get(0).chp;
+            doc.main.paras[row.first].insert(0, "cell", chp);
+            let b = &mut doc.main.paras[row.end].row.as_mut().unwrap().cells[0].borders;
+            for line in [&mut b.top, &mut b.bottom] {
+                line.style = BorderStyle::Single;
+                line.set_width(i32::from(width));
+            }
+            let last = doc.main.paras.len() - 1;
+            doc.main.paras[last].insert(0, "after", chp);
+            let mut view = DocView::new(doc, "Room".into());
+            view.page_view = true;
+            view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
+            view.update_layout(&mut fonts);
+            let glyphs = page(&view, &fonts, 0).glyphs;
+            let ys = glyphs.iter().map(|g| g.1);
+            (ys.clone().fold(f32::MAX, f32::min), ys.fold(0.0, f32::max))
+        };
+        let (thin_top, thin_bottom) = ends(2);
+        let (thick_top, thick_bottom) = ends(96);
+        // 12 points: 6 above the cell's top edge, and the text starts
+        // at least that far inside.
+        assert!(thick_top - thin_top >= 3.0, "{thin_top} {thick_top}");
+        // The following paragraph starts below the line's lower half too.
+        assert!(
+            thick_bottom - thin_bottom >= 6.0,
+            "{thin_bottom} {thick_bottom}"
+        );
+    }
+
+    fn merged_column(rows: usize, lines: usize, body: i32, fonts: &mut Fonts) -> DocView {
+        use quill_core::{Position, StoryId, VMerge};
+
+        let mut doc = quill_core::Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), rows, 2, 4000);
+        for (i, row) in quill_core::table::table_rows(&doc.main.paras, 0)
+            .iter()
+            .enumerate()
+        {
+            let cell = &mut doc.main.paras[row.end].row.as_mut().unwrap().cells[0];
+            cell.vmerge = if i == 0 {
+                VMerge::Restart
+            } else {
+                VMerge::Continue
+            };
+        }
+        let chp = doc.styles.get(0).chp;
+        doc.main.paras[0].insert(0, "line", chp);
+        for k in 1..lines {
+            let at = Position::new(k - 1, "line".len());
+            let next = doc.split_paragraph(StoryId::Main, at);
+            doc.main.paras[next.para].insert(0, "line", chp);
+        }
+        doc.props.page_height = doc.props.margin_top + doc.props.margin_bottom + body;
+        let mut view = DocView::new(doc, "Merged".into());
+        view.page_view = true;
+        view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
+        view.update_layout(fonts);
+        view
+    }
+
+    #[test]
+    fn a_page_breaks_between_the_lines_of_a_merged_cell() {
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        // Four short rows, and far more text beside them than a page holds.
+        let view = merged_column(4, 30, 3000, &mut fonts);
+        assert!(view.page_count() > 1);
+        let first = page(&view, &fonts, 0);
+        let lowest = first.glyphs.iter().map(|g| g.1).fold(0.0, f32::max);
+        let top = first.glyphs.iter().map(|g| g.1).fold(f32::MAX, f32::min);
+        // Most of the 150 pt page is used, not only the four short rows.
+        assert!(lowest - top > 100.0, "text from {top} to {lowest}");
+    }
+
+    #[test]
+    fn a_merged_cell_centers_its_text_over_all_its_rows() {
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let mut view = merged_column(5, 1, 8000, &mut fonts);
+        let at_top = view.layout_cache.tops[0];
+        let end = quill_core::table::table_rows(&view.doc.main.paras, 0)[0].end;
+        view.doc.main.paras[end].row.as_mut().unwrap().cells[0].valign =
+            quill_core::props::VAlign::Center;
+        relayout(&mut view, &mut fonts);
+        let rows: f32 = view.layout_cache.blocks[..5].iter().map(|b| b.height).sum();
+        let line = view.layout(0).height;
+        let moved = view.layout_cache.tops[0] - at_top;
+        assert!((moved - (rows - line) / 2.0).abs() < 2.0, "moved {moved}");
     }
 
     #[test]

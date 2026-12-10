@@ -346,6 +346,12 @@ fn kitchen_sink() -> Document {
     let mut p1 = row_props(&doc.main.paras, &r1, 8640);
     p1.cells[1].width = 3000;
     p1.cells[0].borders.top.style = BorderStyle::Single;
+    // Each edge its own thickness, in eighths of a point.
+    p1.cells[0].borders.top.set_width(20);
+    p1.cells[0].borders.bottom.style = BorderStyle::Double;
+    p1.cells[0].borders.bottom.set_width(12);
+    p1.cells[0].borders.right.style = BorderStyle::Single;
+    p1.cells[0].borders.right.set_width(40);
     p1.cells[2].shading_color = Some(quill_core::Rgb(0xABCDEF));
     p1.height = RowHeight::AtLeast(400);
     p1.indent = 360;
@@ -1138,4 +1144,72 @@ fn docx_keeps_pictures_in_footnotes_and_comments() {
         story_pictures(&back, &back.annotations),
         [pictures[2].clone()]
     );
+}
+
+/// A cell whose four edges have different thicknesses, and one whose edges
+/// have none of their own.
+fn cell_with_widths() -> Document {
+    let mut doc = Document::new();
+    doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 2, 6000);
+    let row = row_at(&doc.main.paras, 0).unwrap();
+    let mut props = row_props(&doc.main.paras, &row, 6000);
+    let b = &mut props.cells[0].borders;
+    for (line, style, width) in [
+        (&mut b.top, BorderStyle::Single, 2),
+        (&mut b.bottom, BorderStyle::Single, 20),
+        (&mut b.left, BorderStyle::Double, 12),
+        (&mut b.right, BorderStyle::Dotted, 64),
+    ] {
+        line.style = style;
+        line.set_width(width);
+    }
+    props.cells[1].borders.top.style = BorderStyle::Thick;
+    props.cells[1].borders.bottom.style = BorderStyle::Dashed;
+    props.cells[1].borders.bottom.set_width(16);
+    doc.set_row(StoryId::Main, row.end, props);
+    doc
+}
+
+/// A line's shape. The files keep a solid line's thickness but not whether
+/// Quill called it a hairline, single or thick line, which only the width
+/// tells apart.
+fn shape(style: BorderStyle) -> BorderStyle {
+    match style {
+        BorderStyle::Hairline | BorderStyle::Thick => BorderStyle::Single,
+        other => other,
+    }
+}
+
+#[test]
+fn cell_border_widths_survive_every_format() {
+    let doc = cell_with_widths();
+    let row = row_at(&doc.main.paras, 0).unwrap();
+    let want = row_props(&doc.main.paras, &row, 6000).cells;
+    let docx = quill_formats::docx::read(&quill_formats::docx::write(&doc, SECS)).unwrap();
+    let rtf = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    let odt = quill_formats::odt_read::read(&quill_formats::odt::write(&doc, SECS)).unwrap();
+    let qwp = quill_formats::native::read(&quill_formats::native::write(&doc, SECS)).unwrap();
+    for (name, back) in [("docx", docx), ("rtf", rtf), ("odt", odt), ("qwp", qwp)] {
+        let row = row_at(&back.main.paras, 0).unwrap();
+        let got = row_props(&back.main.paras, &row, 6000).cells;
+        for (cell, (want, got)) in want.iter().zip(&got).enumerate() {
+            for (edge, a, b) in [
+                ("top", want.borders.top, got.borders.top),
+                ("bottom", want.borders.bottom, got.borders.bottom),
+                ("left", want.borders.left, got.borders.left),
+                ("right", want.borders.right, got.borders.right),
+            ] {
+                assert_eq!(
+                    a.points(),
+                    b.points(),
+                    "{name}: cell {cell} {edge} thickness"
+                );
+                assert_eq!(
+                    shape(a.style),
+                    shape(b.style),
+                    "{name}: cell {cell} {edge} shape"
+                );
+            }
+        }
+    }
 }

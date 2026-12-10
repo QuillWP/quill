@@ -182,16 +182,9 @@ fn undo_memory_budget_never_discards_the_newest_twenty_five_actions() {
         .map(|id| Step {
             label: "Large edit",
             records: vec![Record {
-                story: MAIN,
-                first: 0,
                 old: vec![paragraph()],
                 new_len: 1,
-                sheet: None,
-                section: None,
-                props: None,
-                summary: None,
-                refs: None,
-                hf_section: 0,
+                ..Record::about(MAIN)
             }],
             before: Selection::default(),
             after: Selection::default(),
@@ -217,16 +210,9 @@ fn one_action_larger_than_the_budget_is_still_undoable() {
     d.history.undo.push(Step {
         label: "Large edit",
         records: vec![Record {
-            story: MAIN,
-            first: 0,
             old: vec![old],
             new_len: 1,
-            sheet: None,
-            section: None,
-            props: None,
-            summary: None,
-            refs: None,
-            hf_section: 0,
+            ..Record::about(MAIN)
         }],
         before: Selection::default(),
         after: Selection::default(),
@@ -1247,5 +1233,65 @@ fn a_failed_import_cannot_reclaim_metadata_shared_with_another_document() {
     assert_eq!(
         link::url(destination.main.paras[0].chp_at(1).link),
         "https://shared.example/"
+    );
+}
+
+#[test]
+fn a_picture_in_a_pasted_footnote_keeps_its_own_picture() {
+    use crate::picture::{Crop, ImageFormat, Object};
+    let picture = |byte: u8| Picture {
+        data: vec![byte; 64].into(),
+        preview: None,
+        preview_pixels: None,
+        format: ImageFormat::Png,
+        pixels: (1, 1),
+        natural: (20, 20),
+        size: (20, 20),
+        crop: Crop::default(),
+        description: String::new(),
+        caption: String::new(),
+        link: String::new(),
+        decorative: false,
+    };
+    // The source: a footnote whose text is a picture.
+    let mut from = crate::text::from_plain_text("Text");
+    from.begin("Note", Selection::default());
+    let chp = from.main.paras[0].mark_chp;
+    let id = from.insert_note(p(0, 4), chp, None);
+    from.reconcile_notes();
+    let at = from.note_text_start(id).unwrap();
+    from.insert_picture(StoryId::Notes, at, picture(1), chp);
+    from.commit(Selection::default());
+    let frag = from.copy(MAIN, p(0, 0), p(0, from.main.paras[0].len()));
+
+    // The target already has another picture under the same id.
+    let mut to = crate::text::from_plain_text("Other");
+    to.begin("Picture", Selection::default());
+    to.insert_picture(MAIN, p(0, 0), picture(2), chp);
+    to.commit(Selection::default());
+    to.begin("Paste", Selection::default());
+    to.insert_fragment(MAIN, p(0, 0), &frag);
+    to.commit(Selection::default());
+    to.reconcile_notes();
+
+    let pictures: Vec<u8> = to
+        .notes
+        .paras
+        .iter()
+        .flat_map(|para| {
+            para.run_bounds()
+                .filter(|(s, e, _)| para.text[*s..*e].contains(chars::OBJECT))
+                .map(|(_, _, c)| c.object)
+                .collect::<Vec<_>>()
+        })
+        .map(|id| match to.object(id) {
+            Some(Object::Picture(pic)) => pic.data[0],
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(
+        pictures,
+        [1],
+        "the footnote shows the picture it was copied with"
     );
 }

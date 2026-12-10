@@ -485,6 +485,10 @@ pub struct Fragment {
     pub objects: Vec<(u32, Object)>,
     /// The footnotes and annotations its references name.
     pub notes: Vec<crate::notes::NoteCopy>,
+    /// The citations its citation marks name, by their id in the document
+    /// they came from, and the sources those cite.
+    pub citations: Vec<crate::sources::CitationCopy>,
+    pub sources: Vec<crate::sources::Source>,
 }
 
 impl Fragment {
@@ -559,6 +563,9 @@ pub struct Document {
     /// Who is editing, for tracked changes. Empty means the app's choice
     /// (`revision::set_author_source`: Preferences' Your Name). Not saved.
     pub author: String,
+    /// Colors the text uses that were deleted from the color palette, which
+    /// no longer lists them as the document's own. Not saved.
+    pub palette_hidden: Vec<crate::props::Rgb>,
     history: History,
     changes: Vec<Change>,
     saved_state: u64,
@@ -648,6 +655,7 @@ impl Document {
             note_bank: Default::default(),
             next_note: 1,
             author: String::new(),
+            palette_hidden: Vec::new(),
             history: History::default(),
             changes: Vec::new(),
             saved_state: 0,

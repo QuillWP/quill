@@ -249,6 +249,49 @@ mod tests {
     }
 
     #[test]
+    fn justified_lines_squeeze_their_spaces_to_take_one_more_word() {
+        let Some(mut f) = fonts() else { return };
+        let justify = ParaProps {
+            align: Align::Justify,
+            ..Default::default()
+        };
+        // Nine spaces before the last word, the only one the width is short of.
+        let words = |last: &str| format!("{}{last}", "nnnn ".repeat(9));
+        let mut natural = |text: &str| {
+            let l = lay(&para(text, ParaProps::default()), 2000.0, &mut f);
+            let space = l.glyphs[4].advance;
+            (l.lines[0].end_x, space)
+        };
+        let (long, space) = natural(&words("nnnn"));
+        let (short, _) = natural(&words("n"));
+        let lines = |f: &mut _, text: &str, width: f32, pap: &ParaProps| {
+            lay(&para(text, pap.clone()), width, f)
+        };
+        // A fifth off each space takes the word, and the line ends at the edge
+        // although it is the last of its paragraph.
+        let width = long - 9.0 * space * 0.2;
+        let l = lines(&mut f, &words("nnnn"), width, &justify);
+        assert_eq!(l.lines.len(), 1);
+        assert!((l.lines[0].end_x - width).abs() < 0.1);
+        // More than a quarter is too much.
+        let l = lines(&mut f, &words("nnnn"), long - 9.0 * space * 0.3, &justify);
+        assert_eq!(l.lines.len(), 2);
+        // Only justified text squeezes.
+        let l = lines(&mut f, &words("nnnn"), width, &ParaProps::default());
+        assert_eq!(l.lines.len(), 2);
+        // Wrapping a short word stretches the others little, so squeezing as
+        // much as that would not be worth it.
+        let l = lines(&mut f, &words("n"), short - 9.0 * space * 0.2, &justify);
+        assert_eq!(l.lines.len(), 2);
+        let l = lines(&mut f, &words("n"), short - 9.0 * space * 0.05, &justify);
+        assert_eq!(l.lines.len(), 1);
+        // The word that squeezed in is the last one the line takes.
+        let text = format!("{} nnnn nnnn", words("nnnn"));
+        let l = lines(&mut f, &text, width, &justify);
+        assert_eq!(l.lines[0].end, words("nnnn").len() + 1);
+    }
+
+    #[test]
     fn default_and_custom_tabs() {
         let Some(mut f) = fonts() else { return };
         let l = lay(&para("a\tb", ParaProps::default()), 400.0, &mut f);

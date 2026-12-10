@@ -241,8 +241,11 @@ fn column_end(
         notes += u.notes;
         let sep = if notes > 0.0 { note_sep } else { 0.0 };
         if u.bottom - top + notes + sep > height && i > first {
-            if next_section_on_new_page && i + 1 == end && keep.blank_section_break && !u.hard_break
-            {
+            // Only the marker's own line may be left off the page: a
+            // paragraph of one line with no footnotes. A line with text in
+            // it, or its notes, must still be placed.
+            let marker = keep.blank_section_break && u.first && u.last && u.notes == 0.0;
+            if next_section_on_new_page && i + 1 == end && marker && !u.hard_break {
                 return (end, End::SectionMarkOverflow);
             }
             let mut b = i;
@@ -782,6 +785,28 @@ mod tests {
         keeps[1].page_break_before = true;
         assert_eq!(pages(&keeps, next), [(0, 0), (1, 1), (2, 2)]);
         assert_eq!(pages(&[], next), [(0, 0), (1, 1), (2, 2)]);
+    }
+
+    /// Found by fuzzing: a paragraph flagged as a blank marker that has
+    /// several lines lost its last line when that line did not fit.
+    #[test]
+    fn only_an_empty_marker_line_is_left_off_the_page() {
+        let units: Vec<_> = [(0, para(4), 0.0), (1, para(1), 40.0)]
+            .into_iter()
+            .flat_map(|(i, p, top)| line_units(i, &p, top))
+            .collect();
+        let mut keeps = [Keeps::default(); 2];
+        keeps[0].blank_section_break = true;
+        let secs = [
+            cols(0, SectionStart::NewPage, 1),
+            cols(1, SectionStart::NewPage, 1),
+        ];
+        let bands = paginate_sections(&units, &keeps, &secs, &[36.0], 0.0);
+        let placed: Vec<_> = bands.iter().map(|b| (b.page, b.para, b.line)).collect();
+        assert_eq!(placed, [(0, 0, 0), (1, 0, 2), (2, 1, 0)]);
+        for pair in bands.windows(2) {
+            assert_eq!(pair[0].end, pair[1].y, "every line is on a page");
+        }
     }
 
     #[test]

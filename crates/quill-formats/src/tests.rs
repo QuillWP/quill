@@ -160,6 +160,23 @@ fn documents_over_the_size_limit_are_not_saved() {
     assert!(!path.exists());
 }
 
+/// Lists left over from editing are not exported: a .docx carrying all of
+/// them would be too large for Quill to open again, so the save would fail.
+#[test]
+fn unused_lists_are_left_out_of_every_export() {
+    let mut doc = quill_core::text::from_plain_text("Text");
+    while doc.styles.numbering.add_standard(false).is_some() {}
+    let dir = std::env::temp_dir().join(format!("quill-lists-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for format in [Format::Docx, Format::Rtf, Format::Odt] {
+        let path = dir.join(format!("Lists.{}", format.extensions()[0]));
+        save(&doc, &path, format).unwrap();
+        let back = load(&path).unwrap();
+        assert!(back.styles.numbering.lists.len() < 2, "{format:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Slow and needs over 2 GB of memory, so it runs only when asked:
 /// cargo test --release -p quill-formats -- --ignored at_the_size_limit
 #[test]
@@ -1115,13 +1132,16 @@ fn docx_reuses_one_image_part_for_repeated_placements() {
 }
 
 #[test]
-fn contextual_spacing_survives_docx_and_qwp() {
+fn contextual_spacing_survives_docx_rtf_and_qwp() {
     let doc = super::docx::tests_read_body(
         r#"<w:p><w:pPr><w:spacing w:after="200"/><w:contextualSpacing/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
     );
     let qwp = super::native::read(&super::native::write(&doc, 0)).unwrap();
     let docx = super::docx::read(&super::docx::write(&doc, 0)).unwrap();
-    for back in [doc, qwp, docx] {
+    let rtf = super::rtf::write(&doc);
+    assert!(String::from_utf8_lossy(&rtf).contains("\\contextualspace"));
+    let rtf = super::rtf::read(&rtf).unwrap();
+    for back in [doc, qwp, docx, rtf] {
         assert!(back.main.paras[0].pap.contextual_spacing);
         assert_eq!(back.main.paras[0].pap.after, 200);
         assert!(!back.main.paras[1].pap.contextual_spacing);
@@ -1688,7 +1708,7 @@ fn a_pictures_script_link_is_not_written_to_html() {
             pic.link = link.to_string();
         }
         let file = String::from_utf8(html::write(&doc)).unwrap();
-        let clip = html::write_clipboard(&doc);
+        let clip = html::write_clipboard(&doc, true);
         for out in [&file, &clip] {
             assert_eq!(out.contains("<a href"), kept, "{link}: {out}");
             assert!(out.contains("<img"), "{link}");
@@ -1727,6 +1747,109 @@ fn a_pictures_description_caption_and_link_survive_save_and_reopen() {
         assert_eq!(pic.description, want.description, "{name}");
         assert_eq!(pic.caption, want.caption, "{name}");
         assert_eq!(pic.link, want.link, "{name}");
+    }
+}
+
+#[test]
+fn a_copied_pictures_link_stays_on_the_picture() {
+    let doc = doc_with_described_picture();
+    let want = picture_of(&doc).link;
+    let html = html::write_clipboard(&doc, true);
+    let rtf = super::rtf::write_clipboard(&doc, true);
+    for (name, back) in [
+        ("html", super::html_read::read_clipboard(&html).unwrap()),
+        ("rtf", super::rtf::read(&rtf).unwrap()),
+    ] {
+        assert_eq!(picture_of(&back).link, want, "{name}");
+    }
+}
+
+#[test]
+fn a_link_on_one_of_two_equal_pictures_stays_off_the_other() {
+    let mut doc = doc_with_picture();
+    // The same picture again, at the end, and only that one linked.
+    let first = doc.main.paras[0].chp_of_char(7);
+    let at = doc.main.paras[0].text.len();
+    doc.begin("t", Default::default());
+    doc.insert_text(
+        quill_core::StoryId::Main,
+        quill_core::Position::new(0, at),
+        "\u{FFFC}",
+        first,
+    );
+    doc.commit(Default::default());
+    let link = quill_core::link::intern(quill_core::Link::new("https://example.org/page"));
+    doc.main.paras[0].format_range(at, at + 3, &mut |c| c.link = link);
+    for (name, back) in [
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+        (
+            "html",
+            super::html_read::read_file(&super::html::write(&doc))
+                .unwrap()
+                .0,
+        ),
+    ] {
+        let p = &back.main.paras[0];
+        let links: Vec<String> = p
+            .text
+            .match_indices('\u{FFFC}')
+            .map(|(at, _)| back.picture(p.chp_of_char(at).object).unwrap().link.clone())
+            .collect();
+        assert_eq!(links, ["", "https://example.org/page"], "{name}");
+    }
+}
+
+#[test]
+fn the_narrowest_columns_survive_save_and_reopen() {
+    let mut doc = quill_core::text::from_plain_text("");
+    doc.begin("t", Default::default());
+    doc.insert_table(
+        quill_core::StoryId::Main,
+        quill_core::Position::new(0, 0),
+        1,
+        3,
+        2000,
+    );
+    let widths = [20, 236, 2000];
+    let row = quill_core::table::row_at(&doc.main.paras, 0).unwrap();
+    let mut props = quill_core::table::row_props(&doc.main.paras, &row, 8640);
+    props.gap = 0;
+    for (cell, width) in props.cells.iter_mut().zip(widths) {
+        cell.width = width;
+    }
+    doc.set_row(quill_core::StoryId::Main, row.end, props);
+    doc.commit(Default::default());
+    for (name, back) in [
+        (
+            "qwp",
+            super::native::read(&super::native::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "docx",
+            super::docx::read(&super::docx::write(&doc, 0)).unwrap(),
+        ),
+        (
+            "odt",
+            super::odt_read::read(&super::odt::write(&doc, 0)).unwrap(),
+        ),
+        ("rtf", super::rtf::read(&super::rtf::write(&doc)).unwrap()),
+        (
+            "html",
+            super::html_read::read_file(&super::html::write(&doc))
+                .unwrap()
+                .0,
+        ),
+    ] {
+        let row = quill_core::table::row_at(&back.main.paras, 0).unwrap();
+        let props = quill_core::table::row_props(&back.main.paras, &row, 8640);
+        for (cell, width) in props.cells.iter().zip(widths) {
+            // Formats that count in other units round a little.
+            assert!((cell.width - width).abs() <= 2, "{name} {}", cell.width);
+        }
     }
 }
 
@@ -1893,6 +2016,9 @@ fn table_padding_and_spacing_survive_qwp_and_docx() {
     let rtf = super::rtf::write(&doc);
     assert!(String::from_utf8_lossy(&rtf).contains("\\trpaddt40\\trpaddft3\\trpaddb60\\trpaddfb3"));
     check(&super::rtf::read(&rtf).unwrap(), "rtf");
+    // Word reads a cell's own padding from the standard words.
+    let text = String::from_utf8_lossy(&rtf);
+    assert!(text.contains("\\clpadt300\\clpadft3\\clpadl0\\clpadfl3"));
     // ODT carries the padding of each cell, not the room round the table
     // (its tables have no table style yet).
     let odt = super::odt_read::read(&super::odt::write(&doc, 0)).unwrap();
@@ -2283,8 +2409,8 @@ fn lists_survive_qwp() {
     use quill_core::numbering::{LevelSuffix, ListRef};
     let mut doc = text::from_plain_text("One\nTwo\nNested\nOther");
     let numbering = &mut doc.styles.numbering;
-    let id = numbering.add_standard(false);
-    let dots = numbering.add_standard(true);
+    let id = numbering.add_standard(false).unwrap();
+    let dots = numbering.add_standard(true).unwrap();
     numbering.definitions[0].levels[1].suffix = LevelSuffix::Space;
     numbering.definitions[0].levels[1].restart = Some(0);
     numbering.definitions[0].name = "Outline".into();
@@ -2307,8 +2433,8 @@ fn lists_survive_docx_as_lists() {
     use quill_core::numbering::{LevelSuffix, ListRef, labels};
     let mut doc = text::from_plain_text("One\nTwo\nNested\nAgain\nDot");
     let numbering = &mut doc.styles.numbering;
-    let id = numbering.add_standard(false);
-    let dots = numbering.add_standard(true);
+    let id = numbering.add_standard(false).unwrap();
+    let dots = numbering.add_standard(true).unwrap();
     numbering.definitions[0].levels[1].suffix = LevelSuffix::Space;
     let again = numbering.restart(id, 0, 7).unwrap();
     for (i, (list, level)) in [(id, 0), (id, 0), (id, 1), (again, 0), (dots, 0)]
@@ -2445,7 +2571,7 @@ fn word_list_numbers() {
 fn formats_without_lists_get_the_numbers_as_text() {
     use quill_core::numbering::ListRef;
     let mut doc = text::from_plain_text("One\nTwo");
-    let id = doc.styles.numbering.add_standard(false);
+    let id = doc.styles.numbering.add_standard(false).unwrap();
     for p in &mut doc.main.paras {
         p.pap.list = Some(ListRef { list: id, level: 0 });
     }
@@ -3059,7 +3185,7 @@ fn a_qwp_keeps_lists_and_citations_together() {
     let mut doc = cited_document();
     let chp = doc.main.paras[0].chp_at(0);
     let pap = doc.main.paras[0].pap.clone();
-    let list = doc.styles.numbering.add_standard(false);
+    let list = doc.styles.numbering.add_standard(false).unwrap();
     let mut item = quill_core::para::Paragraph::with_text("Item", chp, pap);
     item.pap.list = Some(quill_core::numbering::ListRef { list, level: 0 });
     doc.main.paras.insert(0, item);

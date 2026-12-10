@@ -163,8 +163,9 @@ thread_local! {
 }
 
 impl PaletteState {
-    /// The palette on `start` (black if none), with the saved colors, the
-    /// colors `doc` uses, and any edits waiting for their dialog's OK.
+    /// The palette on `start`, with the saved colors, the colors `doc` uses,
+    /// and any edits waiting for their dialog's OK. With no color set, no
+    /// box is marked, and Edit starts from black.
     pub fn new(start: Option<Rgb>, doc: &Document) -> PaletteState {
         let mut custom = custom_colors(doc);
         PENDING.with_borrow(|pending| {
@@ -180,7 +181,7 @@ impl PaletteState {
             custom,
             grid,
         };
-        st.selected = st.slot_of(current);
+        st.selected = start.and_then(|c| st.slot_of(c));
         st
     }
 
@@ -207,9 +208,8 @@ pub enum Target {
     Replace(usize, Rgb),
     /// Added to the custom colors.
     Add,
-    /// In place of this color, deleted from the document. The name is the
-    /// color box the palette came out of.
-    Instead(Rgb, &'static str),
+    /// The replacement palette's working color.
+    Replacement,
     /// Applied to the selected text, from the toolbar's palette.
     Text,
 }
@@ -242,6 +242,37 @@ fn cus_ids() -> &'static [&'static str] {
             .map(|i| &*Box::leak(format!("cus{i}").into_boxed_str()))
             .collect()
     })
+}
+
+pub(crate) const SELECTED_SWATCH: u32 = 0x5E82B5;
+
+/// The palette for the color to put in place of `old`, which it leaves out.
+pub fn replacement_dialog(doc: &Document, old: Rgb) -> crate::dialog::Dialog {
+    let mut st = PaletteState::new(Some(Rgb::BLACK), doc);
+    st.custom.retain(|&c| c != old);
+    let pop = popout(&st, "");
+    let y = pop.size.1 - 36.0;
+    let mut dialog = crate::dialog::Dialog::new("Replace Color", pop.size.0, pop.size.1 + 34.0);
+    for item in pop.items {
+        let r = item.rect;
+        if let Some(rgb) = item.rgb {
+            dialog.swatch_button(item.id, r.x, r.y, r.w, r.h, rgb);
+        } else if !item.framed && !item.label.is_empty() {
+            dialog.text(item.label, r.x, r.y);
+        }
+    }
+    dialog.swatch_button("replacement", 12.0, y, 26.0, 20.0, 0);
+    dialog.text_as("replacement_hex", "#000000", 46.0, y + 3.0);
+    dialog.button(
+        "new_color",
+        "More Colors…",
+        pop.size.0 - 128.0,
+        y,
+        116.0,
+        false,
+    );
+    dialog.action_buttons(&[("cancel", "Cancel", 68.0, false), ("ok", "OK", 68.0, true)]);
+    dialog
 }
 
 /// The pop-out beside a color control: the standard colors, the custom
@@ -318,10 +349,9 @@ pub fn popout(st: &PaletteState, anchor: &'static str) -> Popout {
     }
 }
 
-/// The pop-out of the toolbar's Font Color. Choosing a box only marks it, so
-/// a color can be picked to edit or delete: New…, Edit… and Delete are on
-/// the first row, Cancel and Apply on the second, and Apply puts the marked
-/// color on the text.
+/// The toolbar's Font Color pop-out. Choosing a box previews the color.
+/// New…, Edit… and Delete are on the first row, Cancel and OK on the
+/// second. OK keeps the marked color.
 pub fn tool_popout(st: &PaletteState, anchor: &'static str) -> Popout {
     const PAD: f32 = 12.0;
     let mut pop = popout(st, anchor);
@@ -342,7 +372,7 @@ pub fn tool_popout(st: &PaletteState, anchor: &'static str) -> Popout {
     let editable = matches!(edit_of(st, None).1, Target::Replace(..));
     let row2 = y + 30.0;
     // The buttons that work on a color sit under the boxes; Cancel and
-    // Apply, which end the palette, are at the bottom right.
+    // OK, which end the palette, are at the bottom right.
     pop.items.extend([
         button(
             "new_color",
@@ -372,13 +402,7 @@ pub fn tool_popout(st: &PaletteState, anchor: &'static str) -> Popout {
             None,
             true,
         ),
-        button(
-            "ok",
-            "Apply",
-            at(PAD + GRID_W - 66.0, row2, 66.0),
-            None,
-            true,
-        ),
+        button("ok", "OK", at(PAD + GRID_W - 66.0, row2, 66.0), None, true),
     ]);
     pop.size = (GRID_W + 2.0 * PAD, row2 + 22.0 + PAD);
     pop
@@ -386,14 +410,17 @@ pub fn tool_popout(st: &PaletteState, anchor: &'static str) -> Popout {
 
 /// Marks the box holding `c`, as if it were pressed.
 pub fn select(st: &mut PaletteState, c: Rgb) {
+    if st.slot_of(c).is_none() {
+        place_edit(&mut st.custom, Target::Add, c);
+        st.grid = Grid::custom(st.custom.len());
+    }
     st.current = c;
     st.selected = st.slot_of(c);
 }
 
 /// What a press on item `id` of a pop-out means to the dialog it is in: a
-/// box, or the Edit or Delete button. None for anything else. The Mac, Windows
-/// and Linux front ends all turn their controls into outcomes with this, so
-/// a button added to the pop-out works on every one of them.
+/// box, or the Edit or Delete button, in the native Mac and Windows dialogs.
+#[cfg(any(test, target_os = "macos", windows))]
 pub fn pop_outcome(id: &'static str, double: bool) -> Option<crate::dialog::Outcome> {
     use crate::dialog::Outcome;
     match id {
@@ -436,8 +463,9 @@ pub fn pop_swatch(st: &mut PaletteState, id: &str, double: bool) -> Option<Pick>
 }
 
 /// The custom row: every color saved in Preferences for every document,
-/// in its order, then up to `DOC_COLORS` colors this document uses. A color
-/// made for one document stays with it, in its text.
+/// in its order, then up to `DOC_COLORS` colors this document uses, less any
+/// deleted from the palette. A color made for one document stays with it, in
+/// its text.
 fn custom_colors(doc: &Document) -> Vec<Rgb> {
     let mut out: Vec<Rgb> = Vec::new();
     crate::settings::with(|s| {
@@ -455,7 +483,7 @@ fn custom_colors(doc: &Document) -> Vec<Rgb> {
     for p in stories.flat_map(|s| &s.paras) {
         for run in p.runs.iter().filter(|r| r.len > 0) {
             let c = run.chp.color;
-            if !STANDARD.contains(&c) && !out.contains(&c) {
+            if !STANDARD.contains(&c) && !out.contains(&c) && !doc.palette_hidden.contains(&c) {
                 out.push(c);
             }
         }

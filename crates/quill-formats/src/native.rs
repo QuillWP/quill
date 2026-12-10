@@ -380,6 +380,7 @@ fn border_line(o: &mut Out, b: &BorderLine) {
         style,
         space,
         color,
+        width,
     } = *b;
     o.uint(
         1,
@@ -390,11 +391,15 @@ fn border_line(o: &mut Out, b: &BorderLine) {
             BorderStyle::Single => 3,
             BorderStyle::Thick => 4,
             BorderStyle::Double => 5,
+            BorderStyle::Dashed => 6,
         },
     );
     o.int(2, space as i64);
     if color != Rgb::BLACK {
         o.uint(3, color.0 as u64);
+    }
+    if width != 0 {
+        o.uint(4, u64::from(width));
     }
 }
 
@@ -436,6 +441,19 @@ fn frame(o: &mut Out, f: &Frame) {
         overlay,
         avoid_body,
     } = *f;
+    position(o, (h, h_rel), (v, v_rel));
+    if let Some(w) = width {
+        o.int(5, w as i64);
+    }
+    o.int(6, from_text as i64);
+    o.uint(7, drop_lines as u64);
+    o.flag(8, in_margin);
+    o.flag(9, overlay);
+    o.flag(10, avoid_body);
+}
+
+/// Where a frame or a floating table sits: tags 1 to 4 of either.
+fn position(o: &mut Out, (h, h_rel): (FrameH, FrameRel), (v, v_rel): (FrameV, FrameRel)) {
     o.nest(1, |o| match h {
         FrameH::Left => kind(o, 0, None),
         FrameH::Center => kind(o, 1, None),
@@ -453,14 +471,6 @@ fn frame(o: &mut Out, f: &Frame) {
         FrameV::At(t) => kind(o, 4, Some(t)),
     });
     o.uint(4, rel(v_rel));
-    if let Some(w) = width {
-        o.int(5, w as i64);
-    }
-    o.int(6, from_text as i64);
-    o.uint(7, drop_lines as u64);
-    o.flag(8, in_margin);
-    o.flag(9, overlay);
-    o.flag(10, avoid_body);
 }
 
 fn rel(r: FrameRel) -> u64 {
@@ -686,6 +696,9 @@ fn row(o: &mut Out, r: &RowProps) {
         height,
         align: al,
         spacing,
+        keep_whole,
+        alt,
+        float,
     } = r;
     for c in cells {
         let CellProps {
@@ -744,6 +757,23 @@ fn row(o: &mut Out, r: &RowProps) {
     o.uint(5, align(*al));
     if *repeat_header {
         o.uint(10, 1);
+    }
+    if *keep_whole {
+        o.uint(11, 1);
+    }
+    if let Some(alt) = alt {
+        o.text(12, &alt.title);
+        o.text(13, &alt.description);
+    }
+    if let Some(float) = float {
+        o.nest(14, |o| {
+            position(o, (float.h, float.h_rel), (float.v, float.v_rel));
+            let from = float.from_text;
+            o.int(11, from.left as i64);
+            o.int(12, from.top as i64);
+            o.int(13, from.right as i64);
+            o.int(14, from.bottom as i64);
+        });
     }
     let TableSpacing {
         pad_top,
@@ -1330,11 +1360,13 @@ fn read_border_line(b: &[u8]) -> Result<BorderLine, Damaged> {
                     3 => BorderStyle::Single,
                     4 => BorderStyle::Thick,
                     5 => BorderStyle::Double,
+                    6 => BorderStyle::Dashed,
                     _ => BorderStyle::None,
                 }
             }
             2 => l.space = i32_of(f)?,
             3 => l.color = Rgb(uint(f)? as u32 & 0xFF_FFFF),
+            4 => l.width = uint(f)?.min(u64::from(BorderLine::MAX_WIDTH)) as u8,
             _ => {}
         }
     }
@@ -1588,7 +1620,29 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
     Ok(p)
 }
 
-fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
+fn read_float(b: &[u8]) -> Result<quill_core::props::TableFloat, Damaged> {
+    // The position is read as a frame's is; the distances are its own.
+    let at = read_frame(b)?;
+    let mut from_text = quill_core::props::Padding::default();
+    for (tag, f) in fields(b)? {
+        match tag {
+            11 => from_text.left = i32_of(f)?,
+            12 => from_text.top = i32_of(f)?,
+            13 => from_text.right = i32_of(f)?,
+            14 => from_text.bottom = i32_of(f)?,
+            _ => {}
+        }
+    }
+    Ok(quill_core::props::TableFloat {
+        h: at.h,
+        h_rel: at.h_rel,
+        v: at.v,
+        v_rel: at.v_rel,
+        from_text,
+    })
+}
+
+fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damaged> {
     let mut r = RowProps {
         repeat_header: false,
         cells: Vec::new(),
@@ -1597,10 +1651,19 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
         height: RowHeight::Auto,
         align: Align::Left,
         spacing: Default::default(),
+        keep_whole: false,
+        alt: None,
+        float: None,
     };
+    let mut alt = quill_core::props::TableAlt::default();
     for (tag, f) in fields(b)? {
         match tag {
             1 => {
+                // A cell costs far more to hold than to name, so the row
+                // stops as soon as its cells would pass the limit.
+                if !budget.cells_fit(r.cells.len() + 1) {
+                    return Err(Damaged);
+                }
                 let mut c = CellProps::default();
                 for (tag, f) in fields(f)? {
                     match tag {
@@ -1647,9 +1710,14 @@ fn read_row(b: &[u8]) -> Result<RowProps, Damaged> {
             8 => r.spacing.before = i32_of(f)?,
             9 => r.spacing.after = i32_of(f)?,
             10 => r.repeat_header = flag(f)?,
+            11 => r.keep_whole = flag(f)?,
+            12 => alt.title = text(f),
+            13 => alt.description = text(f),
+            14 => r.float = Some(read_float(f)?),
             _ => {}
         }
     }
+    r.alt = quill_core::props::TableAlt::new(alt.title, alt.description);
     Ok(r)
 }
 
@@ -1995,7 +2063,7 @@ fn read_paragraph(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Paragraph,
                 }
             }
             5 => p.mark_chp = read_chp(f)?,
-            6 => p.row = Some(Box::new(read_row(f)?)),
+            6 => p.row = Some(Box::new(read_row(f, budget)?)),
             7 => p.section = Some(Box::new(read_section(f, budget)?)),
             8 => p.bibliography_entry = uint(f)? != 0,
             _ => {}
@@ -2490,6 +2558,21 @@ mod tests {
             story = field(1, &para);
         }
         story
+    }
+
+    #[test]
+    fn a_row_stops_building_at_the_cell_limit() {
+        // Two bytes per empty cell, on one row: the cells are not
+        // paragraphs, so only the cell limit stops them.
+        let mut row = Vec::new();
+        for _ in 0..quill_core::limits::MAX_CELLS + 1000 {
+            row.extend(field(1, &[]));
+        }
+        let story = field(1, &field(6, &row));
+        let mut budget = crate::ReadBudget::default();
+        assert!(read_story(&story, &mut budget).is_err());
+        let why = budget.too_large().unwrap();
+        assert!(why.contains("table cells"), "{why}");
     }
 
     #[test]

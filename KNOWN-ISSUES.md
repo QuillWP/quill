@@ -15,15 +15,14 @@ what is missing or different today, so you do not have to find it yourself.
   steps to open one.
 - The regular Mac app runs in the App Sandbox (a build from source or the
   debug package does not). It arrived in 0.30.0, so settings saved by
-  0.25.1 and earlier, which ran outside it, are not carried over. It asks once for the folder of a Markdown file with pictures,
-  or of a Print Merge data document. Pictures a Markdown file names in other
-  folders are not loaded.
+  0.25.1 and earlier, which ran outside it, are not carried over. It asks once for the folder of a Print Merge data
+  document.
 
 ## Not there yet
 
-- Saving a document as Markdown, and the Markdown Source and WYSIWYG views, are
-  on hold: no menu offers them. Markdown files still open, and one you opened
-  still saves as itself.
+- Markdown is on hold: Quill does not open or save Markdown files while its
+  format coverage improves, and the Markdown Source and WYSIWYG views are not
+  offered.
 - Accessibility: VoiceOver support on the Mac is experimental. Only the main
   document text is exposed, and it has not been tested by people who use
   VoiceOver every day. Reports from VoiceOver users are welcome. Voice
@@ -40,7 +39,7 @@ what is missing or different today, so you do not have to find it yourself.
   its own, so it no longer numbers on from other lists of that look. A level
   text ODT cannot say (such as "%1-%2") keeps only its own number. Lists in
   headers, footers and footnotes show no numbers yet. Picture bullets show
-  as plain bullets. Copying list items as plain text leaves their numbers out.
+  as plain bullets.
 - Citations: the citation dialogs have been tested offscreen and in tests
   more than in everyday use. LibreOffice drops a citation's pages, prefix
   and suffix when it saves one.
@@ -66,6 +65,9 @@ what is missing or different today, so you do not have to find it yourself.
 - Some RTF features are dropped on import: shapes and text boxes, highlight,
   bookmarks, nested tables (flattened) and double-byte code pages. Old `.doc`
   files are refused.
+- Floating tables: ODT and HTML keep a table's floating position for Quill
+  only; other programs show it in line with the text. A floating table does
+  not break across pages.
 - The `.qwp` format may still change during the beta.
 
 ## Different from other Mac apps

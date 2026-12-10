@@ -186,9 +186,13 @@ impl DocView {
         self.finish_edit(after);
     }
 
+    pub(crate) fn can_update_bibliography(&self) -> bool {
+        self.doc.existing_bibliography().is_some()
+    }
+
     /// Update Bibliography: make it again from the sources as they are now.
     pub fn update_bibliography(&mut self) {
-        if self.doc.existing_bibliography().is_none() {
+        if !self.can_update_bibliography() {
             self.status = Some(if self.doc.props.bibliography.is_some() {
                 app_text!("", " could not identify the bibliography entries safely.").into()
             } else {

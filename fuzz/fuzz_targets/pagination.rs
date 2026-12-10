@@ -107,6 +107,7 @@ widow_control: flags & 8 != 0,
                 first: true,
                 last: true,
                 hard_break: false,
+                column_break: false,
                 notes: 0.0,
             });
         } else {

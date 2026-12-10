@@ -20,6 +20,11 @@ use quill_core::props::{
 pub enum Which {
     /// Its editor, for one color.
     EditColor(crate::palette::EditState),
+    /// Pick a replacement for a document color before deleting it.
+    ReplaceColor {
+        old: Rgb,
+        anchor: &'static str,
+    },
     /// Edit a Settings color by its index, or add one when None.
     SavedColor(Option<usize>),
     /// Paste Special, and the forms it offers.
@@ -42,7 +47,9 @@ pub enum Which {
     Border(BorderState),
     InsertTable(crate::table_dialogs::InsertState),
     /// Why the last OK or Apply did nothing, to tell the person.
-    TableCells(Option<String>),
+    TableProperties(crate::table_properties::PropsState),
+    /// A margins dialog over Table Properties, which takes its OK.
+    TableOptions(crate::table_properties::OptionsFor),
     TableLayout,
     PageSetup,
     Print,
@@ -126,7 +133,7 @@ pub enum Alert {
     Info,
     /// Find reached the end: OK goes on from the other end.
     ContinueSearch(Box<crate::find_dialog::Search>),
-    /// Delete a color text uses: OK makes that text black, Choose Color…
+    /// Delete a color text uses: OK keeps that text's color, Replace…
     /// asks for another.
     DeleteColor(quill_core::props::Rgb, &'static str),
     /// Picture Metadata's OK would take a description away (Decorative):
@@ -838,14 +845,10 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::Document => page_dialogs::apply_document(d, view),
         Which::PageSetup => page_dialogs::apply_page_setup(d, view),
         Which::InsertTable(st) => crate::table_dialogs::insert_apply(st, d, view),
-        Which::TableCells(refusal) => match crate::table_dialogs::table_cells_apply(d, view) {
-            Ok(()) => true,
-            Err(why) => {
-                *refusal = why;
-                false
-            }
-        },
+        Which::TableProperties(st) => st.apply(d, view),
         Which::TableLayout => true,
+        // `table_options_outcome` gives these to the dialog under them.
+        Which::TableOptions(_) => false,
         // The window turns the dialog into a print job itself.
         Which::Print => true,
         // Preferences take effect as they change.
@@ -880,6 +883,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::PasteSpecial(_)
         | Which::Alert(_)
         | Which::EditColor(_)
+        | Which::ReplaceColor { .. }
         | Which::SavedColor(_)
         | Which::Frame
         | Which::DropCap => true,

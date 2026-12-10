@@ -494,6 +494,8 @@ impl Reader {
                 self.row_data.clear();
                 self.st.dest = Dest::RowData;
             }
+            "quilltbltitle" => self.st.dest = Dest::TableTitle,
+            "quilltbldesc" => self.st.dest = Dest::TableDesc,
             "quillpad" => {
                 self.pad_data.clear();
                 self.st.dest = Dest::PadData;
@@ -911,6 +913,7 @@ impl Reader {
                 }
             }
             "keepn" => self.pap_mut().keep_with_next = true,
+            "contextualspace" => self.pap_mut().contextual_spacing = true,
             "keep" => self.pap_mut().keep_together = true,
             "widctlpar" => self.pap_mut().widow_control = true,
             "nowidctlpar" => self.pap_mut().widow_control = false,
@@ -1018,7 +1021,8 @@ impl Reader {
                     "brdrs" => Some(BorderStyle::Single),
                     "brdrth" => Some(BorderStyle::Thick),
                     "brdrdb" => Some(BorderStyle::Double),
-                    "brdrdot" | "brdrdash" => Some(BorderStyle::Dotted),
+                    "brdrdot" => Some(BorderStyle::Dotted),
+                    "brdrdash" => Some(BorderStyle::Dashed),
                     "brdrhair" => Some(BorderStyle::Hairline),
                     _ => None,
                 };
@@ -1039,6 +1043,9 @@ impl Reader {
                     }
                     if w == "brsp" {
                         l.space = v;
+                    }
+                    if w == "brdrw" && l.style != BorderStyle::None {
+                        l.set_width((f64::from(v) * 0.4).round() as i32);
                     }
                 }
             }

@@ -840,7 +840,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["No Style", "Clear Formatting", "Accent", "Normal", "Strong"]
+            [
+                "No Style",
+                "Clear Formatting",
+                "Accent",
+                "Normal Character",
+                "Strong"
+            ]
         );
     }
 

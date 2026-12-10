@@ -238,10 +238,7 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
                 r.t(&format!(", {date}"));
             }
             if !s.doi.trim().is_empty() {
-                r.t(&format!(
-                    ", doi: {}",
-                    s.doi.trim().trim_start_matches("https://doi.org/")
-                ));
+                r.t(&format!(", doi: {}", crate::sources::bare_doi(&s.doi)));
             }
         }
         SourceKind::BookChapter => {

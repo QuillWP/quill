@@ -532,6 +532,55 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_no_cells_is_left_out() {
+        let body = r#"<w:tbl><w:tr></w:tr><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr/></w:tbl><w:p/>"#;
+        let doc = read(&docx(body)).unwrap();
+        let rows: Vec<_> = doc
+            .main
+            .paras
+            .iter()
+            .filter_map(|p| p.row.as_ref())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cells.len(), 1);
+    }
+
+    #[test]
+    fn cells_past_the_row_limit_join_the_last_cell() {
+        let cells: String = (0..300)
+            .map(|i| format!("<w:tc><w:p><w:r><w:t>c{i}</w:t></w:r></w:p></w:tc>"))
+            .collect();
+        let body = format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl><w:p/>");
+        let (doc, report) = read_reported(&docx(&body)).unwrap();
+        assert!(report.notes().contains(&notes::WIDE_ROWS));
+        let paras = &doc.main.paras;
+        let row = paras.iter().find_map(|p| p.row.as_ref()).unwrap();
+        assert_eq!(row.cells.len(), 255);
+        let ends = paras.iter().filter(|p| p.mark == Mark::CellEnd).count();
+        assert_eq!(ends, 255);
+        let last = paras.iter().position(|p| p.text == "c299").unwrap();
+        assert_eq!(paras[last].mark, Mark::CellEnd);
+        assert_eq!(paras[last - 1].text, "c298");
+        assert_eq!(paras[last - 1].mark, Mark::Paragraph);
+    }
+
+    #[test]
+    fn empty_cells_count_toward_the_size_limit() {
+        // Each empty cell becomes a paragraph of its own.
+        let row = format!("<w:tr>{}</w:tr>", "<w:tc/>".repeat(255));
+        let body = format!("<w:tbl>{}</w:tbl>", row.repeat(1_000));
+        let err = read_reported(&docx(&body)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+
+        // One row of far more empty cells than the paragraph limit stops
+        // inside the row.
+        let cells = "<w:tc/>".repeat(quill_core::limits::MAX_PARAGRAPHS + 10_000);
+        let body = format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>");
+        let err = read_reported(&docx(&body)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
     fn a_page_number_inside_a_link_stays_a_field() {
         let field = |instr: &str, shown: &str, lock: &str| {
             format!(
@@ -759,7 +808,7 @@ mod tests {
                 .unwrap()
                 .cells;
             assert_eq!(cells.len(), 2);
-            assert_eq!(cells[0].diagonal_down.style, BorderStyle::Thick);
+            assert_eq!(cells[0].diagonal_down.points(), 1.5);
             assert_eq!(cells[0].diagonal_down.color, Rgb(0xC02020));
             assert!(cells[0].diagonal_up.is_none());
             assert_eq!(cells[1].diagonal_up.style, BorderStyle::Double);

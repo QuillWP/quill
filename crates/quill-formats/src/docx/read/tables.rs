@@ -10,6 +10,10 @@ use quill_core::props::{
 };
 use std::sync::Arc;
 
+/// The most cells a row keeps, as the ODT and HTML readers do. Word itself
+/// stops at 63; past this the text joins the row's last cell.
+const MAX_ROW_CELLS: usize = 255;
+
 /// Borders over `was`, the style's or the paragraph's so far: each side
 /// the element names replaces that side, as in Word, and the others stay.
 /// Where a cell is in its table.
@@ -280,6 +284,9 @@ impl Reader<'_, '_> {
         self.table_depth += 1;
         let table = self.table_settings(tbl);
         for (r, tr) in wrapped(tbl, "tr").into_iter().enumerate() {
+            if self.budget.full() {
+                break;
+            }
             self.read_row(&table, r, tr, out);
         }
         self.table_depth -= 1;
@@ -360,19 +367,29 @@ impl Reader<'_, '_> {
             space_after,
             ind,
             align,
+            alt: table_alt(tblpr),
+            float: table_float(tblpr),
         }
     }
 
     /// Reads row `r` of a table: its cells, then the paragraph that ends the
-    /// row and carries the row's settings.
+    /// row and carries the row's settings. A row with no cells is left out,
+    /// as the other readers do: a table row must have at least one.
     fn read_row(&mut self, t: &TableSettings, r: usize, tr: &Element, out: &mut Vec<Paragraph>) {
         let row_start = out.len();
-        let n_cells = wrapped(tr, "tc").len();
+        let tcs = wrapped(tr, "tc");
+        if tcs.is_empty() {
+            return;
+        }
+        let n_cells = tcs.len().min(MAX_ROW_CELLS);
         let mut row_chp = self.doc.styles.get(0).chp;
         let mut cells = Vec::new();
         let trpr = tr.child("trPr");
         let repeat_header = trpr
             .and_then(|p| p.child("tblHeader"))
+            .is_some_and(Element::on);
+        let keep_whole = trpr
+            .and_then(|p| p.child("cantSplit"))
             .is_some_and(Element::on);
         if trpr.and_then(|p| p.child("cnfStyle")).is_some() {
             self.report.note(notes::TABLE_CONDITIONS);
@@ -405,16 +422,32 @@ impl Reader<'_, '_> {
             _ => i64::from(t.ind) + i64::from(gap / 2),
         }
         .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        for (c, tc) in wrapped(tr, "tc").into_iter().enumerate() {
+        for (c, tc) in tcs.into_iter().enumerate() {
+            // Each cell adds a paragraph even when empty, so a full budget
+            // stops the row as it stops the table.
+            if self.budget.full() {
+                break;
+            }
             let at = CellAt {
                 row: r,
                 rows: t.n_rows,
-                col: c,
+                col: c.min(MAX_ROW_CELLS - 1),
                 cols: n_cells,
             };
+            let end_of_last = out.len().checked_sub(1);
             let (cell, mark_chp) = self.read_cell(t, at, tc, &mut col, out);
             row_chp = mark_chp;
-            cells.push(cell);
+            if c < MAX_ROW_CELLS {
+                cells.push(cell);
+            } else if let Some(i) = end_of_last {
+                // The last cell kept goes on through this one's text.
+                self.report.note(notes::WIDE_ROWS);
+                out[i].mark = Mark::Paragraph;
+            }
+        }
+        if cells.is_empty() {
+            // The budget was full before the first cell: nothing to end.
+            return;
         }
         let height = tr
             .child("trPr")
@@ -447,6 +480,7 @@ impl Reader<'_, '_> {
             row_end.pap.frame = cells_frame;
         }
         row_end.mark = Mark::RowEnd;
+        self.budget.add_paragraph(&row_end);
         row_end.row = Some(Box::new(RowProps {
             repeat_header,
             cells,
@@ -461,6 +495,9 @@ impl Reader<'_, '_> {
                 before: if r == 0 { t.space_before } else { 0 },
                 after: if r + 1 == t.n_rows { t.space_after } else { 0 },
             },
+            keep_whole,
+            alt: if r == 0 { t.alt.clone() } else { None },
+            float: t.float,
         }));
         out.push(row_end);
     }
@@ -488,6 +525,7 @@ impl Reader<'_, '_> {
             let n = self.doc.styles.get(0);
             let mut p = Paragraph::new(n.pap.clone(), n.chp);
             p.pap.set_level(self.table_depth);
+            self.budget.add_paragraph(&p);
             out.push(p);
         }
         let last = out.last_mut().unwrap();
@@ -601,6 +639,59 @@ struct TableSettings {
     space_after: i32,
     ind: i32,
     align: Align,
+    /// The table's title and description.
+    alt: Option<Arc<quill_core::props::TableAlt>>,
+    float: Option<quill_core::props::TableFloat>,
+}
+
+/// Where a floating table sits, from its `w:tblpPr`.
+fn table_float(tblpr: Option<&Element>) -> Option<quill_core::props::TableFloat> {
+    use quill_core::{FrameH, FrameRel, FrameV};
+    let x = tblpr?.child("tblpPr")?;
+    let rel = |name, default| match x.attr(name) {
+        Some("page") => FrameRel::Page,
+        Some("margin") => FrameRel::Margin,
+        Some("text") => FrameRel::Column,
+        _ => default,
+    };
+    let from = |name| x.int(name).unwrap_or(0).max(0);
+    Some(quill_core::props::TableFloat {
+        h: match x.attr("tblpXSpec") {
+            Some("center") => FrameH::Center,
+            Some("right") => FrameH::Right,
+            Some("inside") => FrameH::Inside,
+            Some("outside") => FrameH::Outside,
+            Some(_) => FrameH::Left,
+            None => x.int("tblpX").map_or(FrameH::Left, FrameH::At),
+        },
+        h_rel: rel("horzAnchor", FrameRel::Column),
+        v: match x.attr("tblpYSpec") {
+            Some("center") => FrameV::Center,
+            Some("bottom") => FrameV::Bottom,
+            Some("inline") => FrameV::InLine,
+            Some(_) => FrameV::Top,
+            None => FrameV::At(x.int("tblpY").unwrap_or(0)),
+        },
+        v_rel: rel("vertAnchor", FrameRel::Margin),
+        from_text: quill_core::props::Padding {
+            left: from("leftFromText"),
+            top: from("topFromText"),
+            right: from("rightFromText"),
+            bottom: from("bottomFromText"),
+        },
+    })
+}
+
+/// The table's alternative text, from its properties.
+fn table_alt(tblpr: Option<&Element>) -> Option<Arc<quill_core::props::TableAlt>> {
+    let value = |name| {
+        tblpr
+            .and_then(|p| p.child(name))
+            .and_then(|e| e.attr("val"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    quill_core::props::TableAlt::new(value("tblCaption"), value("tblDescription"))
 }
 
 /// The space between cells: their margins read from `pr`'s `tblCellMar`, by

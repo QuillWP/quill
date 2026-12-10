@@ -17,6 +17,16 @@ Markdown, BibTeX and RIS reference files, and .docx list numbering, plus
 `sources` reads the same text as BibTeX and as RIS and then reads Quill's own
 .bib back; `numbering` reads a document whose numbering.xml is the fuzz input,
 counts its lists as Word does and writes their numbers into the text.
+`citation_paste` copies a range of a .qwp or .docx and pastes it, through
+the app's own paste, into a document whose sources share its tags, at the
+start of its text, a footnote or a header (or into the same document). The
+citations already there must still name the same works, no two sources may
+share a tag, citation marks may only be left in the text and footnotes, every
+save must reopen and Undo must restore the document. `list_limits` runs list
+programs (both kinds of list, levels, restarts, deletes, Undo and Redo) on six
+plain items, on a document a few lists short of the limit, or on a .qwp or
+.docx, and checks that the lists stay within the limits and that every list a
+paragraph or style names is still there after saving.
 The `sections` target runs programs of section breaks of every kind, changing a break's
 kind, putting a table of contents in at any point, deleting across breaks, and Undo and
 Redo, checking the text, the contents and every save format after each.
@@ -25,6 +35,13 @@ The `list_editing` target exercises paragraph styles that share outline
 numbering, direct list overrides, restarts, Undo and Redo. It checks native
 list state and visible DOCX labels after reopening. The workspace suite
 replays fixed editing programs through the same harness.
+
+`table_spacing` builds tables, nested ones among them, with their own widths,
+row heights, header rows, alignment, indents, rows that do not line up, cells merged down, room above
+and below and padding in their cells, and requires .qwp, DOCX, RTF and ODT to
+give all of it back. ODT has padding on cells only, so there a table's default top
+and bottom padding may come back as its first cell's. The workspace suite
+replays 256 fixed seeds through the same harness.
 
 ## Overnight campaign
 
@@ -44,12 +61,32 @@ This prepares inputs only and does not launch a fuzz campaign. CI uses
 corpora without requiring a local document collection.
 
 Run `python3 tools/overnight_fuzz.py` from the repository root under
-`caffeinate -i` to seed the missing corpora, build all eighteen targets with
+`caffeinate -i` to seed the missing corpora, build all the targets with
 AddressSanitizer and checked arithmetic, and run each for three hours.
 Three targets run concurrently with three workers apiece. `--hours 8` instead
 shares eight hours, giving three quarters to the targets that read whole
 documents. `--targets native,editing` runs only those targets, sharing the
 hours evenly between them. Original sample documents are only read.
+
+`--until 06:00` shares the time left before that hour instead, counted from
+when the build finishes. `--recent` runs the targets written for 0.30 and later
+first (`citation_paste`, `list_limits`, `sources`, `sections`, `list_editing`,
+`numbering`, `pagination`, `print_merge`, 55% of the time), then the older
+targets whose code changed most since (`docx`, `odt`, `rtf`, `editing`,
+`native`, `clipboard`, and smaller shares for the rest).
+
+`--corpus DIR` gives a run corpora of its own, seeded from `QUILL_TEST_CASES`
+and the built-in seeds only. Use it to concentrate on newly collected
+documents, which the large shared corpora would otherwise drown out. Keep the
+folder under the ignored `fuzz/corpus/`.
+
+A run can be paused and resumed. `python3 tools/overnight_fuzz.py --pause` (or
+Ctrl-C in the runner's terminal) stops the fuzzers within 20 seconds and
+records how long each target has run; what they found is already in the
+corpus. `python3 tools/overnight_fuzz.py --resume` continues the latest run
+with the same build, each target where it stopped, shrinking what is left to
+fit its deadline; `--resume --until 08:00` moves the deadline. Each session is
+marked in the targets' `fuzzer.log`.
 
 Character-style sources are made by `python3 tools/make_character_style_seeds.py`.
 Save them through Word into `fuzz/word-fixtures/2026-11-01/word`, then run
@@ -64,6 +101,15 @@ them, and symbol fonts (Wingdings, Webdings, Symbol and Zapf Dingbats as font
 bytes, Word's F0xx codes, SYMBOL fields and a Wingdings bullet). Quill builds
 those documents itself, Word and LibreOffice save copies, Quill saves those
 again, and everything goes into the corpora. Its docstring lists the steps.
+
+`python3 tools/make_citation_seeds.py` prepares the documents for the
+features changed since 0.30: citations in each bibliography style, in footnotes
+and pasted between documents, .bib and RIS files (one whose macros double),
+footnotes holding pictures, page count fields, column breaks and hundreds of
+lists. Quill builds them (cargo example `citation_seeds`), Word saves .docx and
+.rtf copies, Quill saves those again, and everything goes into the corpora,
+with the header bytes `citation_paste` and `list_limits` read first. Its
+docstring lists the steps.
 
 Each campaign has an ignored `fuzz/runs/<timestamp>/` directory containing
 `report.md` (updated every thirty seconds and finalized on completion),

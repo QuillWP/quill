@@ -36,16 +36,20 @@ pub(super) fn border(v: Option<&str>, padding: Option<&str>) -> BorderLine {
         }
     }
     let width = width.unwrap_or(10);
+    // A solid line is named as the .docx reader names one: a hairline up
+    // to a quarter point, Thick only at its own width, since the width
+    // carries the thickness.
     let style = match kind {
         "none" | "hidden" => BorderStyle::None,
         _ if width == 0 => BorderStyle::None,
         "double" => BorderStyle::Double,
-        "dotted" | "dashed" | "dash" => BorderStyle::Dotted,
-        _ if width < 10 => BorderStyle::Hairline,
-        _ if width >= 50 => BorderStyle::Thick,
+        "dotted" => BorderStyle::Dotted,
+        "dashed" | "dash" => BorderStyle::Dashed,
+        _ if width <= 5 => BorderStyle::Hairline,
+        _ if width == 40 => BorderStyle::Thick,
         _ => BorderStyle::Single,
     };
-    BorderLine {
+    let mut line = BorderLine {
         style,
         space: if style == BorderStyle::None {
             0
@@ -53,7 +57,22 @@ pub(super) fn border(v: Option<&str>, padding: Option<&str>) -> BorderLine {
             padding.and_then(length).unwrap_or(0).max(0)
         },
         color,
+        width: 0,
+    };
+    if style != BorderStyle::None {
+        // Twips to eighths of a point. A double line's width is the whole
+        // of it, two strokes and the gap between.
+        let eighths = f64::from(width) * 0.4;
+        line.set_width(
+            (if style == BorderStyle::Double {
+                eighths / 3.0
+            } else {
+                eighths
+            })
+            .round() as i32,
+        );
     }
+    line
 }
 
 /// The four borders of a set of properties, with `fo:border` filling in

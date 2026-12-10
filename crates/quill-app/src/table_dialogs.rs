@@ -1,12 +1,14 @@
-//! Insert > Table, Format > Table Cells and Format > Table Layout. Layouts
+//! Insert > Table and Format > Table Layout. Layouts
 //! measured from the original.
+
+use std::ops::RangeInclusive;
 
 #[cfg(not(test))]
 use crate::build_info::app_text;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::para::Mark;
-use quill_core::props::{Align, BorderLine, BorderStyle, Rgb, RowHeight, RowProps, Twips, VAlign};
+use quill_core::props::{BorderLine, BorderStyle, CellPad, MIN_CELL_TEXT, Rgb, RowProps, Twips};
 use quill_core::table::{self, Convert, Row};
 use quill_core::{Position, Selection, StoryId};
 
@@ -24,12 +26,16 @@ pub struct TableSel {
 pub fn table_selection(view: &DocView) -> Option<TableSel> {
     let (s, e) = view.sel.range();
     let paras = &view.doc.main.paras;
-    let first = table::row_at(paras, s.para)?;
+    // Loading repairs a row with no cells, but every use below needs one,
+    // so such a row is never part of a selection.
+    let first = table::row_at(paras, s.para).filter(|r| !r.cells.is_empty())?;
     let rows: Vec<Row> = table::table_rows(paras, s.para)
         .into_iter()
-        .filter(|r| r.end >= s.para && r.first <= e.para.max(s.para))
+        .filter(|r| r.end >= s.para && r.first <= e.para.max(s.para) && !r.cells.is_empty())
         .collect();
-    let a = first.cell_of(s.para).unwrap_or(first.cells.len() - 1);
+    let a = first
+        .cell_of(s.para)
+        .unwrap_or(first.cells.len().saturating_sub(1));
     let last = rows.last().unwrap_or(&first);
     let b = last
         .cell_of(e.para)
@@ -53,7 +59,7 @@ fn available_width(view: &DocView) -> Twips {
     let Some(row) = table::row_at(paras, p) else {
         return text_width;
     };
-    let k = row.cell_of(p).unwrap_or(row.cells.len() - 1);
+    let k = row.cell_of(p).unwrap_or(row.cells.len().saturating_sub(1));
     let props = table::row_props(paras, &row, text_width);
     // Rows of tables inside cells are fitted to their cell by layout, so
     // the room is bounded by the outer cells too.
@@ -61,7 +67,9 @@ fn available_width(view: &DocView) -> Twips {
     match table::row_at_level(paras, p, 1).filter(|outer| outer.first != row.first) {
         Some(outer) => {
             let outer_props = table::row_props(paras, &outer, text_width);
-            let j = outer.cell_of(p).unwrap_or(outer.cells.len() - 1);
+            let j = outer
+                .cell_of(p)
+                .unwrap_or(outer.cells.len().saturating_sub(1));
             own.min((outer_props.cells[j].width - outer_props.gap).max(360))
         }
         None => own,
@@ -71,7 +79,7 @@ fn available_width(view: &DocView) -> Twips {
 /// The room an existing table has, from paragraph `first` of it, and what
 /// to call that room: the text column, or the cell a table in a cell
 /// sits in.
-fn room_for_table(view: &DocView, first: usize) -> (Twips, &'static str) {
+pub(crate) fn room_for_table(view: &DocView, first: usize) -> (Twips, &'static str) {
     let paras = &view.doc.main.paras;
     let text_width = view.doc.column_width_at(first);
     let level = paras[first].pap.level();
@@ -79,7 +87,9 @@ fn room_for_table(view: &DocView, first: usize) -> (Twips, &'static str) {
         && let Some(outer) = table::row_at_level(paras, first, level - 1)
     {
         let props = table::row_props(paras, &outer, text_width);
-        let k = outer.cell_of(first).unwrap_or(outer.cells.len() - 1);
+        let k = outer
+            .cell_of(first)
+            .unwrap_or(outer.cells.len().saturating_sub(1));
         return ((props.cells[k].width - props.gap).max(360), "the cell");
     }
     let place = if view.doc.section_props_at(first).columns > 1 {
@@ -257,12 +267,16 @@ fn insert_values(st: &InsertState, d: &Dialog) -> Result<(usize, usize, Twips), 
         _ if from_text => 1,
         _ => return Err("Number of Rows must be a number from 1 to 999."),
     };
+    // Past MAX_LENGTH, the next open would cut the width down, so the
+    // document would change between saving and reopening.
+    const RANGE: &str = "Column Width must be from 0.25 in to 22 in.";
     match units::parse_length(&d.field_text("width")) {
+        Some(w) if w > quill_core::limits::MAX_LENGTH => Err(RANGE),
         Some(w) if w >= 360 => Ok((cols, rows, w)),
         // The width the dialog filled in for a wide row of text is under
         // the minimum; the table then divides the text width instead.
         _ if from_text => Ok((cols, rows, 0)),
-        _ => Err("Column Width must be at least 0.25 in."),
+        _ => Err(RANGE),
     }
 }
 
@@ -379,6 +393,7 @@ fn new_table_line() -> BorderLine {
         },
         space: 0,
         color: Rgb(s.table_border_color & 0xFF_FFFF),
+        width: 0,
     })
 }
 
@@ -522,102 +537,18 @@ pub fn convert_command(view: &mut DocView) {
     convert_lines(view, &plan, with_neighbors);
 }
 
-// ----- Table Cells -----
-
-const APPLY_TO: [&str; 4] = [
-    "Selection",
-    "Each Cell In Table",
-    "Entire Columns Selected",
-    "Entire Rows Selected",
-];
-
-const HALIGN: [&str; 4] = ["Left", "Center", "Right", "Justified"];
-const VALIGN: [&str; 3] = ["Top", "Center", "Bottom"];
-
-/// The first selected cell's alignment, as indexes into VALIGN and HALIGN.
-fn cell_alignment(view: &DocView, ts: &TableSel) -> (usize, usize) {
-    let paras = &view.doc.main.paras;
-    let row = &ts.rows[0];
-    let k = ts.from.min(row.cells.len() - 1);
-    let props = table::row_props(paras, row, view.doc.column_width_at(row.first));
-    let v = match props.cells[k].valign {
-        VAlign::Top => 0,
-        VAlign::Center => 1,
-        VAlign::Bottom => 2,
-    };
-    let h = match paras[row.cells[k].0].pap.align {
-        Align::Left => 0,
-        Align::Center => 1,
-        Align::Right => 2,
-        Align::Justify => 3,
-    };
-    (v, h)
-}
-
-/// The selected rows' layouts, and the column width if the selected cells
-/// share one.
-fn selected_rows(view: &DocView, ts: &TableSel) -> (Vec<RowProps>, Option<Twips>) {
-    let paras = &view.doc.main.paras;
-    let tw = view.doc.column_width_at(ts.rows[0].first);
-    let props: Vec<RowProps> = ts
-        .rows
-        .iter()
-        .map(|r| table::row_props(paras, r, tw))
-        .collect();
-    let widths: Vec<Twips> = props
-        .iter()
-        .flat_map(|p| {
-            p.cells[ts.from.min(p.cells.len() - 1)..=ts.to.min(p.cells.len() - 1)]
-                .iter()
-                .map(|c| c.width)
-        })
-        .collect();
-    let width = widths
-        .windows(2)
-        .all(|w| w[0] == w[1])
-        .then(|| widths.first().copied())
-        .flatten();
-    (props, width)
-}
-
-/// What every selected row has for `f`, or None where they differ.
-fn shared<T: PartialEq>(props: &[RowProps], f: impl Fn(&RowProps) -> T) -> Option<T> {
-    let first = f(props.first()?);
-    props[1..].iter().all(|p| f(p) == first).then_some(first)
-}
-
-/// How Table Cells shows a row height: the popup's choice and the field's
-/// text. Rows that differ show the first row's choice and an empty field.
-fn height_shown(props: &[RowProps]) -> (usize, String) {
-    let rule = |h: RowHeight| match h {
-        RowHeight::Auto => 0,
-        RowHeight::AtLeast(_) => 1,
-        RowHeight::Exactly(_) => 2,
-    };
-    match shared(props, |p| p.height) {
-        Some(RowHeight::Auto) => (0, String::new()),
-        Some(RowHeight::AtLeast(t) | RowHeight::Exactly(t)) => {
-            (rule(props[0].height), units::points(t))
-        }
-        None => (rule(props[0].height), String::new()),
-    }
-}
-
-/// The row alignment's place in Table Cells' popup.
-fn align_index(a: Align) -> usize {
-    match a {
-        Align::Center => 1,
-        Align::Right => 2,
-        _ => 0,
-    }
-}
+// ----- Shared with Table Properties -----
 
 /// The padding the selected cells share, left, top, right and bottom, a side
 /// being None where they differ.
-fn selected_padding(props: &[RowProps], ts: &TableSel) -> [Option<Twips>; 4] {
+pub(crate) fn selected_padding(
+    props: &[RowProps],
+    columns: RangeInclusive<usize>,
+) -> [Option<Twips>; 4] {
     let mut shown: [Option<Option<Twips>>; 4] = [None; 4];
     for p in props {
-        for k in ts.from.min(p.cells.len() - 1)..=ts.to.min(p.cells.len() - 1) {
+        let last = p.cells.len() - 1;
+        for k in (*columns.start()).min(last)..=(*columns.end()).min(last) {
             let pad = p.padding_wanted(k);
             for (i, v) in [pad.left, pad.top, pad.right, pad.bottom]
                 .into_iter()
@@ -634,365 +565,67 @@ fn selected_padding(props: &[RowProps], ts: &TableSel) -> [Option<Twips>; 4] {
     shown.map(Option::flatten)
 }
 
-/// The room above the table (on its first row) and below it (on its last).
-fn table_spacing(view: &DocView, ts: &TableSel) -> (Twips, Twips) {
-    let paras = &view.doc.main.paras;
-    let tw = view.doc.column_width_at(ts.rows[0].first);
-    let rows = table::table_rows(paras, ts.rows[0].first);
-    match (rows.first(), rows.last()) {
-        (Some(a), Some(b)) => (
-            table::row_props(paras, a, tw).spacing.before,
-            table::row_props(paras, b, tw).spacing.after,
-        ),
-        _ => (0, 0),
+/// Why a column cannot be made as narrow as asked.
+pub(crate) fn too_narrow(narrowest: Twips) -> String {
+    format!(
+        "With these cell margins, a column can be no narrower than {}.",
+        units::length(narrowest)
+    )
+}
+
+/// Why a cell `width` wide cannot have the left and right padding asked.
+pub(crate) fn padding_too_wide(width: Twips) -> String {
+    format!(
+        "The cell padding leaves too little room for text. In a cell {} wide, \
+         the left and right padding together can be up to {}.",
+        units::length(width),
+        units::length((width - MIN_CELL_TEXT).max(0))
+    )
+}
+
+/// Side `i` of a cell's own padding: left, top, right or bottom.
+pub(crate) fn pad_side(pad: &mut CellPad, i: usize) -> &mut Option<Twips> {
+    match i {
+        0 => &mut pad.left,
+        1 => &mut pad.top,
+        2 => &mut pad.right,
+        _ => &mut pad.bottom,
     }
 }
 
-pub fn table_cells(view: &DocView) -> Option<Dialog> {
-    let ts = table_selection(view)?;
-    let (props, width) = selected_rows(view, &ts);
-    let width = width.map(units::length).unwrap_or_default();
-    // Row settings the selected rows do not share show empty (or, for a
-    // popup, as the first row has them) and change only if edited.
-    let mut d = Dialog::new("Table Cells", 352.0, 432.0);
-    d.text("Apply To:", 15.0, 9.0);
-    d.popup("applyto", &APPLY_TO, 0, 82.0, 7.0, 170.0);
-    d.text("Column Width:", 15.0, 34.0);
-    d.field("width", &width, 186.0, 32.0, 65.0);
-    d.group("Row", 11.0, 54.0, 249.0, 121.0);
-    d.text("Height:", 17.0, 73.0);
-    let (rule, value) = height_shown(&props);
-    d.popup(
-        "height",
-        &["Auto", "At Least", "Exactly"],
-        rule,
-        90.0,
-        72.0,
-        82.0,
-    );
-    d.field("height_by", &value, 185.0, 70.0, 66.0);
-    let text = |t: Option<Twips>| t.map(units::length).unwrap_or_default();
-    d.text("Space Between Columns:", 17.0, 99.0);
-    d.field("gap", &text(shared(&props, |p| p.gap)), 185.0, 97.0, 66.0);
-    d.text("Indent:", 17.0, 126.0);
-    d.field(
-        "indent",
-        &text(shared(&props, |p| p.indent)),
-        185.0,
-        124.0,
-        66.0,
-    );
-    d.text("Alignment:", 17.0, 152.0);
-    d.popup(
-        "align",
-        &["Left", "Center", "Right"],
-        align_index(props[0].align),
-        173.0,
-        151.0,
-        79.0,
-    );
-    let (v, h) = cell_alignment(view, &ts);
-    d.group("Text In Cell", 11.0, 182.0, 249.0, 72.0);
-    d.text("Horizontal:", 17.0, 201.0);
-    d.popup("halign", &HALIGN, h, 120.0, 199.0, 132.0);
-    d.text("Vertical:", 17.0, 227.0);
-    d.popup("valign", &VALIGN, v, 120.0, 225.0, 132.0);
-    let shown = selected_padding(&props, &ts);
-    d.group("Cell Padding", 11.0, 260.0, 249.0, 72.0);
-    d.text("Top:", 17.0, 281.0);
-    d.field("pad_top", &text(shown[1]), 62.0, 278.0, 64.0);
-    d.text("Bottom:", 136.0, 281.0);
-    d.field("pad_bottom", &text(shown[3]), 188.0, 278.0, 64.0);
-    d.text("Left:", 17.0, 307.0);
-    d.field("pad_left", &text(shown[0]), 62.0, 304.0, 64.0);
-    d.text("Right:", 136.0, 307.0);
-    d.field("pad_right", &text(shown[2]), 188.0, 304.0, 64.0);
-    let (before, after) = table_spacing(view, &ts);
-    d.group("Space Around Table", 11.0, 340.0, 249.0, 46.0);
-    d.text("Above:", 17.0, 361.0);
-    d.field("space_before", &units::length(before), 62.0, 358.0, 64.0);
-    d.text("Below:", 136.0, 361.0);
-    d.field("space_after", &units::length(after), 188.0, 358.0, 64.0);
-    d.button("border", "Borders…", 271.0, 88.0, 69.0, false);
-    d.action_buttons(&[
-        ("cancel", "Cancel", 69.0, false),
-        ("apply", "Apply", 69.0, false),
-        ("ok", "OK", 69.0, true),
-    ]);
-    d.focus("width");
-    d.mark_shown();
-    Some(d)
-}
-
-/// Length field `id` of Table Cells: None when empty, an error when it is
+/// Length field `id`: None when empty, an error when it is
 /// not a length. A field showing `old` reads back as exactly that.
-fn field_len(d: &Dialog, id: &str, old: Option<Twips>) -> Result<Option<Twips>, ()> {
+pub(crate) fn field_len(
+    d: &Dialog,
+    id: &str,
+    old: Option<Twips>,
+    what: &str,
+) -> Result<Option<Twips>, Option<String>> {
     let t = d.field_text(id);
     if t.trim().is_empty() {
-        Ok(None)
-    } else {
-        match old {
-            Some(old) => units::parse_length_from(&t, old),
-            None => units::parse_length(&t),
-        }
-        .map(Some)
-        .ok_or(())
-    }
-}
-
-/// What Table Cells' fields ask for, read once and used for the checks, the
-/// page-width warning and the change. Each is None where it stays as it is.
-struct CellsPlan {
-    ts: TableSel,
-    /// Apply To's choice.
-    mode: usize,
-    /// The rows Apply To reaches.
-    rows: Vec<Row>,
-    width: Option<Twips>,
-    gap: Option<Twips>,
-    indent: Option<Twips>,
-    /// Padding, left, top, right and bottom.
-    pad: [Option<Twips>; 4],
-    before: Option<Twips>,
-    after: Option<Twips>,
-    height: Option<RowHeight>,
-    align: Option<Align>,
-    valign: Option<VAlign>,
-    halign: Option<Align>,
-}
-
-impl CellsPlan {
-    /// The columns Apply To reaches in a row of `n` cells.
-    fn cols(&self, n: usize) -> std::ops::RangeInclusive<usize> {
-        match self.mode {
-            1 | 3 => 0..=n - 1,
-            _ => self.ts.from.min(n - 1)..=self.ts.to.min(n - 1),
-        }
-    }
-
-    /// Row `p` as the plan leaves it, apart from its first and last rows'
-    /// room round the table and the text alignment, which are paragraphs'.
-    fn change_row(&self, p: &mut RowProps) {
-        for k in self.cols(p.cells.len()) {
-            let cell = &mut p.cells[k];
-            if let Some(w) = self.width {
-                cell.width = w;
-            }
-            if let Some(v) = self.valign {
-                cell.valign = v;
-            }
-            for (i, v) in self.pad.iter().enumerate() {
-                let Some(v) = *v else {
-                    continue;
-                };
-                let side = match i {
-                    0 => &mut cell.pad.left,
-                    1 => &mut cell.pad.top,
-                    2 => &mut cell.pad.right,
-                    _ => &mut cell.pad.bottom,
-                };
-                // Over the whole table, top and bottom become the table's
-                // own padding, so new cells and rows follow it.
-                *side = if self.mode == 1 && (i == 1 || i == 3) {
-                    None
-                } else {
-                    Some(v)
-                };
-            }
-        }
-        if self.mode == 1 {
-            if let Some(v) = self.pad[1] {
-                p.spacing.pad_top = v;
-            }
-            if let Some(v) = self.pad[3] {
-                p.spacing.pad_bottom = v;
-            }
-        }
-        if let Some(g) = self.gap {
-            p.gap = g.max(0);
-        }
-        if let Some(i) = self.indent {
-            p.indent = i;
-        }
-        if let Some(h) = self.height {
-            p.height = h;
-        }
-        if let Some(a) = self.align {
-            p.align = a;
-        }
-    }
-}
-
-/// Read Table Cells' fields against the table as it is. A field left as
-/// the dialog showed it (when it opened, or after its last Apply) changes
-/// nothing. Ok(None) with no table selected. Err(None) when a field is not
-/// a length, which leaves the dialog open as other dialogs do; Err(Some)
-/// with what to tell the person when Quill cannot do what the fields ask:
-/// a column narrower than `MIN_CELL_WIDTH`, or left and right padding that
-/// leave a cell's text less than `MIN_CELL_TEXT`.
-fn read_cells(d: &Dialog, view: &DocView) -> Result<Option<CellsPlan>, Option<String>> {
-    use quill_core::props::{MIN_CELL_TEXT, MIN_CELL_WIDTH};
-    let Some(ts) = table_selection(view) else {
         return Ok(None);
-    };
-    let (props, shown_width) = selected_rows(view, &ts);
-    let len = |id, old: Option<Twips>| field_len(d, id, old).map_err(|()| None);
-    // The width shows the selected cells' own, so it goes to the other
-    // cells Apply To reaches only if it was typed. Unchanged, it would make
-    // every cell in the table as wide as the selected one.
-    let width = len("width", shown_width)?.filter(|_| d.field_edited("width"));
-    if width.is_some_and(|w| w < MIN_CELL_WIDTH) {
-        return Err(Some(format!(
-            "A column can be no narrower than {}.",
-            units::length(MIN_CELL_WIDTH)
-        )));
     }
-    let (gap0, indent0) = (shared(&props, |p| p.gap), shared(&props, |p| p.indent));
-    let gap = len("gap", gap0)?.filter(|g| Some(*g) != gap0);
-    let indent = len("indent", indent0)?.filter(|i| Some(*i) != indent0);
-    // Padding changes only on the sides that were edited.
-    let shown = selected_padding(&props, &ts);
-    let mut pad = [None; 4];
-    for (i, id) in ["pad_left", "pad_top", "pad_right", "pad_bottom"]
-        .into_iter()
-        .enumerate()
-    {
-        pad[i] = len(id, shown[i])?
-            .filter(|v| Some(*v) != shown[i])
-            .map(|v| v.max(0));
-    }
-    let (before0, after0) = table_spacing(view, &ts);
-    let before = len("space_before", Some(before0))?
-        .filter(|v| *v != before0)
-        .map(|v| v.max(0));
-    let after = len("space_after", Some(after0))?
-        .filter(|v| *v != after0)
-        .map(|v| v.max(0));
-    // A bad or out-of-range height leaves the table as it was. Height and
-    // alignment change only if they differ from what was shown.
-    let by_text = d.field_text("height_by");
-    let by = units::parse(&by_text, "pt").map(|t| t.abs()).ok_or(None)?;
-    let height = match d.selected("height") {
-        1 if by > 0 => RowHeight::AtLeast(by),
-        2 if by > 0 => RowHeight::Exactly(by),
-        _ => RowHeight::Auto,
+    let value = match old {
+        Some(old) => units::parse_length_from(&t, old),
+        None => units::parse_length(&t),
     };
-    let height = ((d.selected("height"), by_text) != height_shown(&props)).then_some(height);
-    let align_at = d.selected("align").min(2);
-    let align = (align_at != align_index(props[0].align))
-        .then(|| [Align::Left, Align::Center, Align::Right][align_at]);
-    // Text alignment changes only if it was changed here, so cells that
-    // differ keep their own when other settings are applied.
-    let (v0, h0) = cell_alignment(view, &ts);
-    let (v1, h1) = (d.selected("valign").min(2), d.selected("halign").min(3));
-    let valign = (v1 != v0).then(|| [VAlign::Top, VAlign::Center, VAlign::Bottom][v1]);
-    let halign = (h1 != h0).then(|| [Align::Left, Align::Center, Align::Right, Align::Justify][h1]);
-    let mode = d.selected("applyto");
-    let rows = if mode == 1 || mode == 2 {
-        table::table_rows(&view.doc.main.paras, ts.rows[0].first)
-    } else {
-        ts.rows.clone()
-    };
-    let plan = CellsPlan {
-        ts,
-        mode,
-        rows,
-        width,
-        gap,
-        indent,
-        pad,
-        before,
-        after,
-        height,
-        align,
-        valign,
-        halign,
-    };
-    // Every cell reached must keep room for its text.
-    if plan.width.is_some() || plan.gap.is_some() || plan.pad[0].is_some() || plan.pad[2].is_some()
-    {
-        let tw = view.doc.column_width_at(plan.rows[0].first);
-        for row in &plan.rows {
-            let mut p = table::row_props(&view.doc.main.paras, row, tw);
-            plan.change_row(&mut p);
-            if let Some(k) = plan.cols(p.cells.len()).find(|&k| !p.padding_fits(k)) {
-                let w = p.cells[k].width;
-                return Err(Some(format!(
-                    "The cell padding leaves too little room for text. In a cell {} wide, \
-                     the left and right padding together can be up to {}.",
-                    units::length(w),
-                    units::length((w - MIN_CELL_TEXT).max(0))
-                )));
-            }
-        }
-    }
-    Ok(Some(plan))
+    in_range(what, &t, value, 0, quill_core::limits::MAX_LENGTH).map(Some)
 }
 
-/// OK or Apply in Table Cells. Err(None) if a field is bad or the person
-/// declined the page-width warning; Err(Some) with what to tell them when
-/// Quill cannot do what the fields ask (see `read_cells`). After a change
-/// the dialog takes what it shows as its new starting point, so a field
-/// already applied is not applied again when only Apply To changes.
-pub fn table_cells_apply(d: &mut Dialog, view: &mut DocView) -> Result<(), Option<String>> {
-    let Some(plan) = read_cells(d, view)? else {
-        return Ok(());
-    };
-    let tw = view.doc.column_width_at(plan.rows[0].first);
-    if plan.width.is_some() {
-        let paras = &view.doc.main.paras;
-        let after: Vec<(usize, Twips)> = plan
-            .rows
-            .iter()
-            .map(|row| {
-                let mut p = table::row_props(paras, row, tw);
-                plan.change_row(&mut p);
-                (row.end, p.width())
-            })
-            .collect();
-        let first = plan.rows[0].first;
-        let after = widest_after(view, first, &after);
-        if !confirm_wider(view, first, widest_row(view, first), after, "Apply") {
-            return Err(None);
-        }
+/// A length read from `text` as `value`, if it is within `lowest..=highest`.
+/// Otherwise the warning to show, in the unit typed, or None (nothing to say)
+/// when the text is not a measurement at all.
+pub(crate) fn in_range(
+    what: &str,
+    text: &str,
+    value: Option<Twips>,
+    lowest: Twips,
+    highest: Twips,
+) -> Result<Twips, Option<String>> {
+    match value {
+        Some(v) if (lowest..=highest).contains(&v) => Ok(v),
+        _ => Err(units::range_warning(what, text, lowest, highest)),
     }
-    view.doc.begin("Format Cells", view.sel);
-    for row in &plan.rows {
-        let paras = &view.doc.main.paras;
-        let mut p = table::row_props(paras, row, tw);
-        plan.change_row(&mut p);
-        if let Some(h) = plan.halign {
-            for k in plan.cols(p.cells.len()) {
-                if let Some(&(a, b)) = row.cells.get(k) {
-                    view.doc.format_paras(MAIN, a, b, |pap| pap.align = h);
-                }
-            }
-        }
-        view.doc.set_row(MAIN, row.end, p);
-    }
-    // Room above and below the table sits on its first and last rows.
-    if plan.before.is_some() || plan.after.is_some() {
-        let paras = &view.doc.main.paras;
-        let table_rows = table::table_rows(paras, plan.ts.rows[0].first);
-        let (first, last) = (table_rows.first().cloned(), table_rows.last().cloned());
-        for (row, above, side) in [(first, true, plan.before), (last, false, plan.after)] {
-            let (Some(row), Some(v)) = (row, side) else {
-                continue;
-            };
-            let paras = &view.doc.main.paras;
-            let mut p = table::row_props(paras, &row, tw);
-            if above {
-                p.spacing.before = v;
-            } else {
-                p.spacing.after = v;
-            }
-            view.doc.set_row(MAIN, row.end, p);
-        }
-    }
-    let sel = view.sel;
-    view.doc.commit(sel);
-    d.mark_shown();
-    Ok(())
 }
 
 // ----- Table Layout -----
@@ -1233,7 +866,10 @@ pub fn insert_columns(view: &mut DocView, right: bool) {
                 } else {
                     ts.from.min(last)
                 };
-                (row.end, p.width() + n as Twips * p.cells[beside].width)
+                let added = Twips::try_from(n)
+                    .unwrap_or(Twips::MAX)
+                    .saturating_mul(p.cells[beside].width);
+                (row.end, p.width().saturating_add(added))
             })
             .collect();
         let after = widest_after(view, top, &after);
@@ -1429,6 +1065,26 @@ mod tests {
     }
 
     #[test]
+    fn insert_table_refuses_a_column_wider_than_the_document_allows() {
+        let mut v = DocView::new(Document::new(), "T".into());
+        let (mut d, st) = insert_table(&v);
+        d.set_field("width", "23 in");
+        assert!(insert_values(&st, &d).is_err());
+        assert!(!insert_apply(&st, &d, &mut v));
+        assert!(table::row_at(&v.doc.main.paras, 0).is_none());
+        d.set_field("width", "22 in");
+        assert!(insert_values(&st, &d).is_ok());
+
+        // Converted text is held to the same limit.
+        let mut v = DocView::new(quill_core::text::from_plain_text("a\tb\nc\td"), "T".into());
+        let end = v.doc.main.paras[1].len();
+        v.set_selection(Selection::new(Position::new(0, 0), Position::new(1, end)));
+        let (mut d, st) = insert_table(&v);
+        d.set_field("width", "100 in");
+        assert!(insert_values(&st, &d).is_err());
+    }
+
+    #[test]
     fn convert_to_table_offers_the_lines_that_match() {
         let text = "intro\na,b,c\nd,e,f\ng,h,i\nj,k,l\nclosing, with a comma";
         let mut v = DocView::new(quill_core::text::from_plain_text(text), "T".into());
@@ -1553,86 +1209,9 @@ mod tests {
     }
 
     #[test]
-    fn table_cells_sets_widths_and_row_settings() {
-        let mut v = view_with_table();
-        let mut d = table_cells(&v).unwrap();
-        assert_eq!(d.field_text("width"), "1.39 in");
-        d.set_field("width", "2 in");
-        d.set_selected("align", 1);
-        d.set_selected("height", 2);
-        d.set_field("height_by", "30 pt");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        let row = table::row_at(paras, 0).unwrap();
-        let p = table::row_props(paras, &row, 8640);
-        assert_eq!(p.cells[0].width, 2880);
-        assert_eq!(p.cells[1].width, 2000);
-        assert_eq!(p.align, Align::Center);
-        assert_eq!(p.height, RowHeight::Exactly(600));
-        // Each Cell In Table reaches the second row too, once a width is
-        // typed in again: after Apply, what the dialog shows is what it
-        // starts from.
-        d.set_selected("applyto", 1);
-        d.set_field("width", "2.0 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        let r2 = table::row_at(paras, row.end + 1).unwrap();
-        let p2 = table::row_props(paras, &r2, 8640);
-        assert!(p2.cells.iter().all(|c| c.width == 2880));
-    }
-
-    #[test]
-    fn table_cells_changes_widths_only_when_the_width_was_typed() {
-        let mut v = view_with_table();
-        let rows = table::table_rows(&v.doc.main.paras, 0);
-        let widths = |v: &DocView| -> Vec<Vec<Twips>> {
-            let paras = &v.doc.main.paras;
-            table::table_rows(paras, 0)
-                .iter()
-                .map(|r| {
-                    let p = table::row_props(paras, r, 8640);
-                    p.cells.iter().map(|c| c.width).collect()
-                })
-                .collect()
-        };
-        // Unequal widths: the first cell narrower than the rest.
-        for row in &rows {
-            let mut p = table::row_props(&v.doc.main.paras, row, 8640);
-            p.cells[0].width = 1500;
-            v.doc.set_row(MAIN, row.end, p);
-        }
-        let before = widths(&v);
-        assert_ne!(before[0][0], before[0][1]);
-        for (scope, name) in APPLY_TO.iter().enumerate() {
-            // Only Apply To and the padding change; OK and then Apply.
-            for _ in 0..2 {
-                let mut d = table_cells(&v).unwrap();
-                d.set_selected("applyto", scope);
-                d.set_field("pad_left", "0.1 in");
-                assert!(table_cells_apply(&mut d, &mut v).is_ok());
-                assert_eq!(widths(&v), before, "Apply To {name}");
-            }
-        }
-        // A width typed and applied to the cell is not applied again when
-        // only Apply To changes afterwards, by OK or by Apply.
-        let mut d = table_cells(&v).unwrap();
-        d.set_field("width", "2 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let applied = widths(&v);
-        assert_eq!((applied[0][0], applied[0][1]), (2880, before[0][1]));
-        d.set_selected("applyto", 1);
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        assert_eq!(widths(&v), applied);
-        // The second press changed nothing, so one Undo takes the width
-        // back off.
-        v.doc.undo();
-        assert_eq!(widths(&v), before);
-    }
-
-    #[test]
-    fn cell_text_is_never_narrower_than_its_least_room_and_table_cells_says_why() {
+    fn cell_text_is_never_narrower_than_its_least_room() {
         use quill_core::props::{CellPad, MIN_CELL_TEXT};
-        let mut v = view_with_table();
+        let v = view_with_table();
         let row = table::row_at(&v.doc.main.paras, 0).unwrap();
         let mut p = table::row_props(&v.doc.main.paras, &row, 8640);
         // Padding wider than the cell, as a damaged file can have: laid out
@@ -1646,143 +1225,12 @@ mod tests {
         };
         let pad = p.padding(0);
         assert_eq!(p.cells[0].width - pad.across(), MIN_CELL_TEXT);
-        assert_eq!((pad.left, pad.right), (82, 246));
+        assert_eq!((pad.left, pad.right), (95, 285));
         assert!(!p.padding_fits(0));
         assert_eq!(p.padding_wanted(0).right, 3000);
         // In a cell narrower than that, no padding and no less than nothing.
-        p.cells[0].width = 50;
+        p.cells[0].width = 10;
         assert_eq!(p.padding(0).across(), 0);
-
-        // Table Cells refuses a column under 0.17 in, and says so.
-        let mut d = table_cells(&v).unwrap();
-        let before = v.doc.main.paras.clone();
-        d.set_field("width", "0.1 in");
-        let why = read_cells(&d, &v).err().flatten().unwrap();
-        assert!(why.contains("no narrower than 0.17 in"), "{why}");
-        assert!(!table_cells_apply(&mut d, &mut v).is_ok());
-        assert_eq!(v.doc.main.paras, before);
-        d.set_field("width", "0.17 in");
-        assert!(read_cells(&d, &v).err().flatten().is_none());
-        // And padding that leaves the text less than its least room.
-        d.set_field("pad_left", "0.1 in");
-        d.set_field("pad_right", "0.1 in");
-        let why = read_cells(&d, &v).err().flatten().unwrap();
-        assert!(why.contains("can be up to"), "{why}");
-        assert!(!table_cells_apply(&mut d, &mut v).is_ok());
-        assert_eq!(v.doc.main.paras, before);
-        d.set_field("pad_right", "0 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let p = table::row_props(&v.doc.main.paras, &row, 8640);
-        assert_eq!(p.cells[0].width, 245);
-        assert!(p.padding_fits(0));
-    }
-
-    #[test]
-    fn table_cells_sets_padding_and_space_around_the_table() {
-        let mut v = view_with_table();
-        let mut d = table_cells(&v).unwrap();
-        // The table's own padding: half the gap a side, none above or below.
-        assert_eq!(d.field_text("pad_top"), "0 in");
-        assert_eq!(d.field_text("space_before"), "0 in");
-        // Untouched fields change nothing.
-        let before = v.doc.main.paras.clone();
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        assert_eq!(v.doc.main.paras, before);
-        // Padding for the selected cell only, and room around the table.
-        d.set_field("pad_top", "0.1 in");
-        d.set_field("pad_left", "0.2 in");
-        d.set_field("space_before", "0.25 in");
-        d.set_field("space_after", "0.5 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        let row = table::row_at(paras, 0).unwrap();
-        let p = table::row_props(paras, &row, 8640);
-        let pad = p.padding(0);
-        assert_eq!((pad.top, pad.left), (144, 288));
-        assert_eq!(pad.bottom, 0);
-        // The other cell follows the table.
-        assert_eq!(p.padding(1).top, 0);
-        assert_eq!(p.spacing.before, 360);
-        let rows = table::table_rows(paras, 0);
-        let last = table::row_props(paras, rows.last().unwrap(), 8640);
-        assert_eq!(last.spacing.after, 720);
-        // The whole table takes top padding as its own.
-        let mut d = table_cells(&v).unwrap();
-        d.set_selected("applyto", 1);
-        d.set_field("pad_top", "0.05 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        let p = table::row_props(paras, &table::row_at(paras, 0).unwrap(), 8640);
-        assert_eq!(p.spacing.pad_top, 72);
-        assert!(p.cells.iter().all(|c| c.pad.top.is_none()));
-    }
-
-    #[test]
-    fn table_cells_leaves_room_for_its_buttons() {
-        let v = view_with_table();
-        let d = table_cells(&v).unwrap();
-        let actions = ["cancel", "apply", "ok"];
-        let top = d
-            .items
-            .iter()
-            .filter(|i| actions.contains(&i.id))
-            .map(|i| i.rect.y)
-            .fold(f32::MAX, f32::min);
-        for item in d.items.iter().filter(|i| !actions.contains(&i.id)) {
-            assert!(
-                item.rect.bottom() + 8.0 <= top,
-                "{} reaches the action buttons",
-                item.id
-            );
-        }
-    }
-
-    #[test]
-    fn table_cells_keeps_row_settings_the_rows_do_not_share() {
-        let mut v = view_with_table();
-        let rows = table::table_rows(&v.doc.main.paras, 0);
-        for (row, (height, gap, indent, align)) in rows.iter().zip([
-            (RowHeight::Auto, 100, 0, Align::Left),
-            (RowHeight::Exactly(400), 300, 200, Align::Right),
-        ]) {
-            let mut p = table::row_props(&v.doc.main.paras, row, 8640);
-            (p.height, p.gap, p.indent, p.align) = (height, gap, indent, align);
-            v.doc.set_row(MAIN, row.end, p);
-        }
-        let rows = table::table_rows(&v.doc.main.paras, 0);
-        let a = rows[0].cells[0].0;
-        let b = rows[1].cells[2].0;
-        v.set_selection(Selection::new(Position::new(a, 0), Position::new(b, 0)));
-        let before: Vec<RowProps> = rows
-            .iter()
-            .map(|r| table::row_props(&v.doc.main.paras, r, 8640))
-            .collect();
-        let mut d = table_cells(&v).unwrap();
-        assert_eq!(d.field_text("gap"), "");
-        assert_eq!(d.field_text("indent"), "");
-        assert_eq!(d.field_text("height_by"), "");
-        d.set_field("pad_left", "0.2 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        for (row, old) in table::table_rows(paras, 0).iter().zip(&before) {
-            let p = table::row_props(paras, row, 8640);
-            assert_eq!(
-                (p.height, p.gap, p.indent, p.align),
-                (old.height, old.gap, old.indent, old.align)
-            );
-            assert!(p.cells.iter().all(|c| c.pad.left == Some(288)));
-        }
-        // An edited field still reaches every row.
-        let mut d = table_cells(&v).unwrap();
-        d.set_field("gap", "0.25 in");
-        assert!(table_cells_apply(&mut d, &mut v).is_ok());
-        let paras = &v.doc.main.paras;
-        let rows = table::table_rows(paras, 0);
-        assert!(
-            rows.iter()
-                .all(|r| table::row_props(paras, r, 8640).gap == 360)
-        );
-        assert_eq!(table::row_props(paras, &rows[1], 8640).indent, 200);
     }
 
     #[test]
