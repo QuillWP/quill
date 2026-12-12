@@ -1702,6 +1702,10 @@ impl Reader {
             self.paras.push(Paragraph::new(ParaProps::default(), chp));
         }
         self.doc.main.paras = self.paras;
+        // Notes and comments the file leaves out are empty ones in its own
+        // styles, not a new document's.
+        self.doc.notes = quill_core::document::blank_notes(&self.doc.styles);
+        self.doc.annotations = quill_core::document::blank_annotations(&self.doc.styles);
         if !self.notes.is_empty() {
             let mut story = Vec::new();
             for id in quill_core::notes::note_ids(&self.doc.main.paras) {

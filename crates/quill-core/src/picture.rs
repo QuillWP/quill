@@ -168,6 +168,17 @@ pub fn image_info(data: &[u8]) -> Option<(ImageFormat, u32, u32, f32, f32)> {
     None
 }
 
+/// A picture's natural size in twips, shrunk in proportion if the larger
+/// side is past `MAX_LENGTH`, as a 4000 pixel photo at 72 dpi is. A new
+/// picture is then already what `keep_in_bounds` would make of it, so saving
+/// it and opening the file agree, and its shape is kept.
+fn bounded_natural(width: f32, height: f32) -> (Twips, Twips) {
+    let max = crate::limits::MAX_LENGTH as f32;
+    let shrink = (max / width.max(height)).min(1.0);
+    let bound = |v: f32| ((v * shrink).round() as Twips).clamp(1, crate::limits::MAX_LENGTH);
+    (bound(width), bound(height))
+}
+
 impl Picture {
     /// Bring file-supplied measurements into the range drawing and export use.
     pub fn keep_in_bounds(&mut self) {
@@ -214,10 +225,7 @@ impl Picture {
     /// A picture whose file bytes are already shared with another placement.
     pub fn from_shared(data: Arc<[u8]>) -> Option<Picture> {
         let (format, w, h, dx, dy) = image_info(&data)?;
-        let natural = (
-            (w as f32 * 1440.0 / dx).round() as Twips,
-            (h as f32 * 1440.0 / dy).round() as Twips,
-        );
+        let natural = bounded_natural(w as f32 * 1440.0 / dx, h as f32 * 1440.0 / dy);
         Some(Picture {
             data,
             preview: None,
@@ -313,6 +321,27 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_photo_at_72_dpi_starts_within_the_length_limit_and_keeps_its_shape() {
+        // 4000 x 3000 pixels at 72 dpi is 55.5 x 41.7 inches.
+        let mut d = b"\x89PNG\r\n\x1a\n".to_vec();
+        d.extend_from_slice(&13u32.to_be_bytes());
+        d.extend_from_slice(b"IHDR");
+        d.extend_from_slice(&4000u32.to_be_bytes());
+        d.extend_from_slice(&3000u32.to_be_bytes());
+        d.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        let fresh = Picture::from_bytes(d).unwrap();
+        assert_eq!(fresh.natural.0, crate::limits::MAX_LENGTH);
+        assert_eq!(fresh.natural.1, crate::limits::MAX_LENGTH * 3 / 4);
+        assert_eq!(fresh.size, fresh.natural);
+        let mut opened = fresh.clone();
+        opened.keep_in_bounds();
+        assert_eq!(
+            opened, fresh,
+            "opening a file must not change a new picture"
+        );
+    }
 
     /// A 2 x 3 PNG header with a 144 dpi pHYs chunk (no pixel data needed
     /// for reading the size).

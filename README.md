@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.35.0.** Beta testers wanted.
+**Status: beta · version 0.36.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -36,18 +36,19 @@ Table formatting and index references
 
 <p align="center">
   <a href="assets/screenshots/quill-tables.png"><img src="assets/screenshots/quill-tables.png" alt="A formatted comparison table with a shaded header and alternating row colors" width="48%"></a>
-  <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="A two-column index with alphabetical entries and page references" width="48%"></a>
+  <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.35.0
+## New in 0.36.0
 
-- Table Properties, with table, row, column and cell settings, alt text and
-  rows that stay on one page.
-- Tables that float with text flowing around them, kept in DOCX and RTF.
-- Border lines with their own thickness, a dashed shape, inside lines for a
-  block of cells and a preview in the document.
-- DOCX that wraps and breaks pages more like Word, citations that keep their
-  sources when copied, and readers hardened against damaged files.
+- A two-row ribbon that scrolls in a narrow window, with a Format > Columns
+  dialog and comments named comments everywhere.
+- Save asks before writing a different format over a file, and checks that
+  Text Only and .qwp saves reopen as saved.
+- Fixes to .docx, RTF and HTML reading and writing, and plain text in
+  Simplified Chinese opens as Chinese.
+- More testing: the overnight tests now also run a sample of 300 documents
+  through LibreOffice.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -84,22 +85,31 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
 | | |
 |---|---|
-| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.jpeg) | ![Quill showing a consolidated income statement as a formatted table, with the Style Sheets pane open beside it](docs/images/table-formatting.jpeg) |
+| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.png) | ![Quill showing a consolidated income statement as a formatted table, with the Style Sheets pane open beside it](docs/images/table-formatting.png) |
 | *Normal view: a table of contents with dot leaders and page numbers, a section break, and a title page with a picture and caption.* | *A financial table with a shaded header and total row, indented line items, right-aligned figures and heavier rules between groups. A chart follows below it.* |
 
 **Light and dark**
 
 | | |
 |---|---|
-| ![Quill in light mode showing a title page with a drop cap, a picture and a caption](docs/images/light-mode.jpeg) | ![The same title page in Quill's dark mode](docs/images/dark-mode.jpeg) |
+| ![Quill in light mode showing a title page with a drop cap, a picture and a caption](docs/images/light-mode.png) | ![The same title page in Quill's dark mode](docs/images/dark-mode.png) |
 | *Light mode: a centered title, a captioned picture, a chapter heading and a drop cap in Page Layout view.* | *The same document in dark mode. The toolbars, ruler and page follow the system appearance, and the document's colors are adjusted to stay readable.* |
 
 **Long documents and styles**
 
 | | |
 |---|---|
-| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.jpeg) | ![Quill's Style Sheets pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.jpeg) |
+| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.png) | ![Quill's Style Sheets pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.png) |
 | *A table of contents built from chapter headings, with dot leaders and page numbers that update with the document.* | *The Style Sheets pane lists every paragraph and character style. Create, edit, copy or delete styles, and apply one to the current paragraph with a click.* |
+
+**Pictures**
+
+| | |
+|---|---|
+| ![Quill showing a short article with a photograph of a man at a typewriter, inserted and centered between two paragraphs](docs/images/picture-typewriter.png) | ![Quill showing field notes with a photograph of a male lion in profile inserted below the first paragraph](docs/images/picture-lion.png) |
+| *An inserted photograph, centered between paragraphs and scaled to fit the column.* | *A large photograph keeps its shape when it is scaled to fit.* |
+
+Photographs by Tima Miroshnichenko (typewriter) and Elize Bezuidenhout (lion), from [Pexels](https://www.pexels.com/).
 
 ## Built to protect your work
 

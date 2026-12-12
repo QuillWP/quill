@@ -115,7 +115,7 @@ fn comment_text(d: &mut Document, id: u32, text: &str) {
 fn comments() -> Document {
     let mut d = base(
         "Three author comment review",
-        "Open View > Annotations to read the discussion.\nThe header should identify the document without crowding the page.\nThe footer should make page numbers easy to find.\nThis wording has already been reviewed.",
+        "Open View > Comments to read the discussion.\nThe header should identify the document without crowding the page.\nThe footer should make page numbers easy to find.\nThis wording has already been reviewed.",
     );
     let c = CharProps::default();
     let root = d.insert_annotation_on(

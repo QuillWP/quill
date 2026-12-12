@@ -1,6 +1,6 @@
 //! Insert > Table of Contents and Insert > Index, as the original makes them.
 //! The table of contents collects headings (or `.c.` entries, hidden text
-//! from Insert > TOC Entry) and goes at the start of the document in a
+//! from Insert > Table of Contents Entry) and goes at the start of the document in a
 //! section of its own; the index collects `.i.` entries (Insert > Index
 //! Entry) and goes at the end, after a section break. Both are plain text
 //! in the original's toc and index styles, made again each time.
@@ -19,7 +19,7 @@ use crate::story::Position;
 pub struct TocOptions {
     /// Collect headings.
     pub outline: bool,
-    /// Collect the entries marked with Insert > TOC Entry, in text order
+    /// Collect the entries marked with Insert > Table of Contents Entry, in text order
     /// among the headings.
     pub entries: bool,
     pub page_numbers: bool,
@@ -63,7 +63,7 @@ pub struct TocEntry {
     pub level: u8,
     pub text: String,
     pub at: Position,
-    /// Made with Insert > TOC Entry rather than from a heading.
+    /// Made with Insert > Table of Contents Entry rather than from a heading.
     pub marked: bool,
 }
 

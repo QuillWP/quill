@@ -59,6 +59,38 @@ fn a_qwp_save_must_read_back_unchanged() {
 }
 
 #[test]
+fn a_text_file_opens_as_its_own_characters_whatever_they_look_like() {
+    let dir = std::env::temp_dir().join(format!("quill-literal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, source) in [
+        (
+            "page.txt",
+            "<html><body><p>Literal source</p></body></html>",
+        ),
+        ("codes.txt", "{\\rtf1\\ansi Hello}"),
+        ("tag.text", "<!DOCTYPE html><p>One</p>"),
+        (
+            "flat.txt",
+            "<?xml version=\"1.0\"?><office:document xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"/>",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, source).unwrap();
+        let doc = load(&path).unwrap();
+        assert_eq!(doc.main.paras[0].text, source, "{name}");
+        // What Text Only writes comes back the same.
+        let saved = dir.join(format!("saved-{name}"));
+        save(&doc, &saved, Format::Text).unwrap();
+        assert_eq!(load(&saved).unwrap().main.paras[0].text, source, "{name}");
+    }
+    // The same markup in a file named for HTML is still HTML.
+    let html = dir.join("page.html");
+    std::fs::write(&html, "<html><body><p>Literal source</p></body></html>").unwrap();
+    assert_eq!(load(&html).unwrap().main.paras[0].text, "Literal source");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn files_that_are_not_what_their_names_say_get_a_clear_answer() {
     let dir = std::env::temp_dir().join(format!("quill-names-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -134,6 +166,14 @@ fn files_that_are_not_what_their_names_say_get_a_clear_answer() {
             .paras[0]
             .text,
         "\u{201c}Caf\u{e9}\u{201d} \u{20ac}"
+    );
+
+    // Simplified Chinese with no byte-order mark (GBK, GB18030's two-byte
+    // characters), which is not UTF-8.
+    let gbk = b"\xb8\xc7\xce\xc5\xcc\xec\xb5\xd8\xd6\xae\xca\xfd\xa3\xac\xd3\xd0\xca\xae\xb6\xfe\n";
+    assert_eq!(
+        load(&file("gbk.txt", gbk as &[u8])).unwrap().main.paras[0].text,
+        "盖闻天地之数，有十二"
     );
 
     // Text with more paragraphs than Quill holds is refused before it is
@@ -461,6 +501,65 @@ fn save_and_load_files() {
         let texts: Vec<_> = back.main.paras.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(texts, ["One", "Two"], "{name}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn docx_save_keeps_the_old_file_when_readback_would_collapse_cells() {
+    use quill_core::{Position, StoryId};
+
+    let dir = std::env::temp_dir().join(format!("quill-wide-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wide.docx");
+    let mut valid = Document::new();
+    valid.insert_table(StoryId::Main, Position::new(0, 0), 1, 255, 144);
+    save(&valid, &path, Format::Docx).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let mut wide = Document::new();
+    wide.insert_table(StoryId::Main, Position::new(0, 0), 1, 256, 144);
+    let error = save_checked(&wide, &path, Format::Docx).unwrap_err();
+    assert!(matches!(error, SaveFailure::ReadBack(message) if message.contains("255 cells")));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    save(&wide, &dir.join("wide.qwp"), Format::Quill).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn text_save_refuses_a_result_open_would_refuse() {
+    let dir = std::env::temp_dir().join(format!("quill-text-lines-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Lines.txt");
+    std::fs::write(&path, "before").unwrap();
+    // One paragraph of soft line breaks, which Text Only writes as lines.
+    let mut doc = Document::new();
+    doc.main.paras[0].text = "\u{000B}".repeat(quill_core::limits::MAX_PARAGRAPHS);
+    assert!(
+        doc.size().too_large().is_none(),
+        "the document is within the limits"
+    );
+    let error = save_checked(&doc, &path, Format::Text).unwrap_err();
+    assert!(matches!(error, SaveFailure::ReadBack(m) if m.contains("paragraphs")));
+    assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn qwp_save_refuses_a_value_open_would_change() {
+    let dir = std::env::temp_dir().join(format!("quill-qwp-bounds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Columns.qwp");
+    let mut doc = Document::new();
+    doc.section.columns = 2;
+    doc.section.column_spacing = 144_000;
+    let error = save_checked(&doc, &path, Format::Quill).unwrap_err();
+    assert!(matches!(error, SaveFailure::ReadBack(_)), "{error:?}");
+    assert!(!path.exists());
+    // Within the bounds it saves and opens as it was.
+    doc.section.column_spacing = quill_core::limits::MAX_LENGTH;
+    save_checked(&doc, &path, Format::Quill).unwrap();
+    let (back, _) = load_reported(&path, false).unwrap();
+    assert_eq!(back.section.column_spacing, quill_core::limits::MAX_LENGTH);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1361,6 +1460,29 @@ fn footnotes_survive_docx_and_rtf() {
             assert_eq!(back.main.paras[0].text, doc.main.paras[0].text);
         }
     }
+}
+
+#[test]
+fn a_deleted_annotation_leaves_no_author_in_the_file() {
+    use quill_core::notes::AnnotationInfo;
+    let mut doc = text::from_plain_text("Some text to annotate");
+    let info = AnnotationInfo {
+        initials: "LK".into(),
+        author: "Lucas K".into(),
+        date: "2026-10-14".into(),
+        ..Default::default()
+    };
+    let sel = quill_core::Selection::default();
+    doc.begin("Comment", sel);
+    let id = doc.insert_annotation(Position::new(0, 4), Default::default(), info);
+    doc.commit(sel);
+    doc.begin("Delete Comment", sel);
+    doc.delete_annotation(id);
+    doc.commit(sel);
+    // Still there for Undo, but not in what is saved.
+    assert!(doc.annotation_info.contains_key(&id));
+    let back = native::read(&native::write(&doc, 0)).unwrap();
+    assert!(back.annotation_info.is_empty());
 }
 
 #[test]
@@ -2926,6 +3048,41 @@ fn a_word_bibliography_becomes_live_and_keeps_word_s_text_until_updated() {
     assert_eq!(text.matches("Bibliography").count(), 1, "one heading");
 }
 
+/// Word can also write the bibliography as a bare BIBLIOGRAPHY field, with
+/// no content control round it. Its entries are still the live
+/// bibliography, though their text is Word's and not Quill's, and a .docx
+/// save keeps the field.
+#[test]
+fn a_bare_word_bibliography_field_stays_live_through_a_docx_save() {
+    let file = word_bibliography_file("APA");
+    let package = crate::zip::Archive::open(&file).unwrap();
+    let part = |name| package.read(name).unwrap().unwrap();
+    let body = String::from_utf8(part("word/document.xml"))
+        .unwrap()
+        .replace(
+            r#"<w:sdt><w:sdtPr><w:id w:val="-1310472653"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>"#,
+            "",
+        )
+        .replace(
+            r#"<w:sdt><w:sdtPr><w:id w:val="111145805"/><w:bibliography/></w:sdtPr><w:sdtContent>"#,
+            "",
+        )
+        .replace("</w:sdtContent></w:sdt></w:sdtContent></w:sdt>", "");
+    assert!(!body.contains("<w:bibliography/>"));
+    let mut z = crate::zip::Writer::new(0);
+    z.add("word/document.xml", body.as_bytes());
+    for name in ["word/styles.xml", "customXml/item1.xml"] {
+        z.add(name, &part(name));
+    }
+    let doc = docx::read(&z.finish()).unwrap();
+    assert!(doc.props.bibliography.is_some());
+    let range = doc.existing_bibliography().expect("a bibliography");
+    assert_eq!(range.len(), 2, "the two entries");
+    let back = docx::read(&docx::write(&doc, 0)).unwrap();
+    assert_eq!(back.props.bibliography, doc.props.bibliography);
+    assert_eq!(back.existing_bibliography(), Some(range));
+}
+
 #[test]
 fn another_citation_style_is_left_as_word_stored_it() {
     let doc = docx::read(&word_bibliography_file("ISO690")).unwrap();
@@ -3195,4 +3352,31 @@ fn a_qwp_keeps_lists_and_citations_together() {
     assert_eq!(back.styles.numbering, doc.styles.numbering);
     assert_eq!(back.sources, doc.sources);
     assert_eq!(back.citations, doc.citations);
+}
+
+#[test]
+fn a_large_photo_saves_to_qwp_and_reopens_unchanged() {
+    // A 2000 x 1333 JPEG at 72 dpi is 27.8 inches wide, past what a file
+    // holds, so a new picture must already be within bounds or the save's
+    // read-back check refuses it.
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8];
+    jpeg.extend_from_slice(&1333u16.to_be_bytes());
+    jpeg.extend_from_slice(&2000u16.to_be_bytes());
+    jpeg.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9]);
+    let picture = quill_core::Picture::from_bytes(jpeg).expect("a JPEG header is enough");
+    let mut doc = quill_core::text::from_plain_text("Before\nAfter");
+    let chp = doc.main.paras[0].chp_at(0);
+    doc.insert_picture(
+        quill_core::StoryId::Main,
+        quill_core::Position::new(0, 0),
+        picture,
+        chp,
+    );
+    let dir = std::env::temp_dir().join(format!("quill-bigpic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.qwp");
+    save(&doc, &path, Format::Quill).expect("a large photo must save as .qwp");
+    let (back, _) = load_reported(&path, true).unwrap();
+    assert!(back.objects == doc.compact_for_save().objects);
+    let _ = std::fs::remove_dir_all(&dir);
 }

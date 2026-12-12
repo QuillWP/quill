@@ -7,6 +7,11 @@ use std::time::{Duration, Instant};
 /// How long the pointer rests on a control before its tooltip shows.
 pub(crate) const TIP_DELAY: Duration = Duration::from_millis(600);
 
+/// How far below the top of a ribbon button its tip starts: under a large
+/// button's icon (over its caption), and under a small button's row.
+/// `chrome::draw_tip` adds its own 20 points to the point it is given.
+const RIBBON_TIP_DROP: f32 = 26.0 - 20.0;
+
 /// A tooltip waiting to show, or showing.
 pub(super) struct Tip {
     pub(super) text: String,
@@ -22,6 +27,9 @@ impl WinState {
     /// control's tooltip. Moving from one showing tip to the next control
     /// shows the next at once, as system tooltips do.
     pub(super) fn retip(&mut self, x: f32, y: f32) {
+        // A ribbon button's tip sits at the same place on every button, just
+        // under its icon, not under the pointer, so it never jumps about.
+        let (mut x, mut y) = (x, y);
         let text = self
             .review
             .badge_hover
@@ -32,7 +40,11 @@ impl WinState {
                 Some(item.label()).filter(|name| !name.is_empty())
             })
             .or_else(|| {
-                let tip = self.toolbar.ribbon.tip(self.toolbar.ribbon_hover?)?;
+                let index = self.toolbar.ribbon_hover?;
+                let tip = self.toolbar.ribbon.tip(index)?;
+                if let Some((left, top)) = self.toolbar.ribbon.item_corner(index) {
+                    (x, y) = (left + 4.0, top + RIBBON_TIP_DROP);
+                }
                 Some(tip).filter(|t| !t.is_empty())
             })
             .or_else(|| match (self.toolbar.hover, self.toolbar.bar_hover) {

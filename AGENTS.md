@@ -56,7 +56,9 @@ without asking. macOS is the primary target; Windows and Linux come second.
   opens it must be able to save and reopen.
 - A dialog must change only what the person changed. Read length fields with
   `units::parse_length_from(text, old)`, since the shown text is rounded.
-- No migration or compatibility code for earlier alpha builds.
+- .qwp files from Quill 0.35.0 on must keep opening in every later Quill:
+  follow `docs/qwp-compatibility.md` before changing the format. No
+  migration or compatibility code for files from earlier builds.
 - Mac VoiceOver support (`mac_text_mirror.rs`) is experimental and stays as
   it is. Keep it working and fix what breaks, but do not extend it until
   someone who uses VoiceOver regularly has tested Quill and reported bugs.
@@ -80,6 +82,8 @@ without asking. macOS is the primary target; Windows and Linux come second.
   wording when the command's differs. A dialog opened from a button inside
   another dialog is titled for that action. When a menu command has two forms
   (Hyperlink... and Edit Hyperlink...), each dialog title follows the form
-  its menu item showed.
+  its menu item showed. The exception is a "Show X" command that shows a
+  window of the thing it names: Show Clipboard opens a dialog titled
+  "Clipboard", since it just shows the clipboard.
 - Test with copies of documents, and run test copies of Quill with their own
   `HOME` so they do not touch anyone's settings or recovery files.

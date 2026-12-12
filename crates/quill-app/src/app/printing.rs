@@ -41,10 +41,7 @@ impl App {
             self.take_doc(i);
             let w = &mut self.windows[i].1;
             let view = w.st.main_view_mut();
-            view.edit_document_props("Page Setup", |p| {
-                p.page_width = size.0;
-                p.page_height = size.1;
-            });
+            crate::page_dialogs::set_paper_size(view, size.0, size.1);
             w.window.request_redraw();
         }
     }

@@ -3385,6 +3385,44 @@ fn table_properties_says_why_it_refuses_a_column_too_narrow() {
 }
 
 #[test]
+fn table_properties_keeps_borders_in_its_draft_until_ok() {
+    let mut doc = quill_core::Document::new();
+    let sel = Selection::caret(Position::new(0, 0));
+    doc.begin("Insert Table", sel);
+    doc.insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+    doc.commit(sel);
+    let mut state = WinState::new(DocView::new(doc, "Table".into()));
+    let original = state.view.doc.main.paras.clone();
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut clip = Clipboard::without_system();
+    for accept in [false, true] {
+        state.open_dialog(DialogId::TableProperties, &env);
+        state.dialog_outcome(Outcome::Button("border"), &mut clip);
+        state.dialogs[1].1.set_on("p_box", true);
+        state.dialog_outcome(Outcome::Changed("p_box"), &mut clip);
+        state.dialog_outcome(Outcome::Ok, &mut clip);
+        assert_eq!(state.view.doc.main.paras, original);
+        assert_ne!(state.preview_document().unwrap().main.paras, original);
+        state.dialog_outcome(
+            if accept { Outcome::Ok } else { Outcome::Cancel },
+            &mut clip,
+        );
+        assert!(state.dialogs.is_empty());
+        if accept {
+            assert_ne!(state.view.doc.main.paras, original);
+            assert_eq!(state.view.doc.undo_label(), Some("Table Properties"));
+            state.view.doc.undo().unwrap();
+        }
+        assert_eq!(state.view.doc.main.paras, original);
+    }
+}
+
+#[test]
 fn cancelling_table_properties_after_insert_table_format_inserts_nothing() {
     let doc = quill_core::text::from_plain_text("Body text");
     let mut state = WinState::new(DocView::new(doc, "Table".into()));
@@ -3396,8 +3434,7 @@ fn cancelling_table_properties_after_insert_table_format_inserts_nothing() {
         windows: &[],
     };
     let mut clip = Clipboard::without_system();
-    // Borders and Shading changes the table at once; Cancel takes that
-    // back too.
+    // Cancel discards the provisional table and its staged borders.
     for borders_first in [false, true] {
         state.open_dialog(DialogId::InsertTable, &env);
         state.dialog_outcome(Outcome::Button("format"), &mut clip);
@@ -3753,7 +3790,7 @@ fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
     };
 
     // A click on the Insert tab shows it.
-    click(&mut state, 117.0, ribbon_top + 14.0);
+    click(&mut state, 90.0, ribbon_top + 14.0);
     assert_eq!(state.toolbar.ribbon.tab, Tab::Insert);
     click(&mut state, 30.0, ribbon_top + 14.0);
     assert_eq!(state.toolbar.ribbon.tab, Tab::Home);

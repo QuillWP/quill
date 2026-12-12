@@ -243,7 +243,11 @@ impl WinState {
                 Which::PageSetup,
             ),
             DialogId::Section => (crate::page_dialogs::section(&self.view), Which::Section),
+            DialogId::Columns => (crate::page_dialogs::columns(&self.view), Which::Columns),
+            #[cfg(any(test, target_os = "linux"))]
             DialogId::Print => (crate::page_dialogs::print(), Which::Print),
+            #[cfg(not(any(test, target_os = "linux")))]
+            DialogId::Print => return None,
             DialogId::Preferences => preferences_dialog(0, env),
             DialogId::DefaultFont => {
                 preferences_dialog(crate::prefs_dialog::DEFAULT_FONT_PANEL, env)
@@ -442,6 +446,7 @@ impl WinState {
             Which::TableOptions(_) => self.table_options_outcome(o),
             Which::TableLayout => self.table_layout_outcome(o),
             Which::ReplaceFonts(_) => self.replace_fonts_outcome(o),
+            #[cfg(any(test, target_os = "linux"))]
             Which::Print => self.print_outcome(o),
             Which::PasteSpecial(_) => self.paste_special_outcome(o, clip),
             Which::Preferences { .. } => self.preferences_outcome(o),
@@ -450,7 +455,8 @@ impl WinState {
             | Which::Reapply(_)
             | Which::Toc
             | Which::Index
-            | Which::LineNumbers => self.form_outcome(o),
+            | Which::LineNumbers
+            | Which::Columns => self.form_outcome(o),
             // styles.rs
             Which::Style(_) => self.style_outcome(o),
             Which::StyleNumbering(_) => self.style_numbering_outcome(o),

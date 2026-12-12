@@ -426,9 +426,7 @@ impl WinState {
             cache: &mut *cache,
         };
         if let Some(p) = &self.pane {
-            let title = if p.story == StoryId::Annotations {
-                "Comments".to_string()
-            } else if p.story.header_index_checked().is_some()
+            let title = if p.story.header_index_checked().is_some()
                 && self.main_view().doc.sections().len() > 1
             {
                 format!("{} · Section {}", p.story.name(), p.section + 1)

@@ -153,14 +153,14 @@ impl WinState {
         }
     }
 
-    /// Reply to Annotation (`reply`) or Resolve Annotation, from the text
-    /// or from the annotations pane. A reply opens in the pane to be
+    /// Reply to Comment (`reply`) or Resolve Comment, from the text
+    /// or from the comments pane. A reply opens in the pane to be
     /// typed.
     pub fn annotation_command(&mut self, reply: bool) {
         let Some(id) = self.view.annotation_here() else {
             self.view.status = Some(
-                "Put the insertion point by an annotation's mark or in its text, or in the \
-                 annotations pane, first."
+                "Put the insertion point by a comment's mark or in its text, or in the \
+                 comments pane, first."
                     .into(),
             );
             return;
@@ -193,13 +193,13 @@ impl WinState {
         self.view.status = Some(if done { "Resolved." } else { "Reopened." }.into());
     }
 
-    /// Delete Annotation: the annotation at the insertion point, with its
+    /// Delete Comment: the comment at the insertion point, with its
     /// replies.
     pub fn delete_annotation(&mut self) {
         let Some(id) = self.view.annotation_here() else {
             self.view.status = Some(
-                "Put the insertion point by an annotation's mark or in its text, or in the \
-                 annotations pane, first."
+                "Put the insertion point by a comment's mark or in its text, or in the \
+                 comments pane, first."
                     .into(),
             );
             return;
@@ -208,7 +208,7 @@ impl WinState {
         // document.
         self.close_pane();
         self.view.delete_annotation(id);
-        self.view.status = Some("Annotation deleted.".into());
+        self.view.status = Some("Comment deleted.".into());
     }
 
     pub fn close_pane(&mut self) {

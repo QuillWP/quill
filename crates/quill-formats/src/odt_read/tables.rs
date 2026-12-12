@@ -4,6 +4,7 @@ use super::formatting::{borders, parse_color};
 use super::{MAX_COLUMNS, MAX_REPEATED_ROWS, MAX_ROWS_SPANNED, Reader, length};
 use crate::report as notes;
 use crate::xml::Element;
+use quill_core::limits::MAX_LENGTH;
 use quill_core::para::{Mark, Paragraph};
 use quill_core::props::{Align, CellProps, CharProps, RowHeight, RowProps, Twips};
 
@@ -174,12 +175,15 @@ impl<'a> Reader<'a> {
         let rel_total: f64 = columns.iter().filter_map(|c| c.1).sum();
         let widths: Vec<Twips> = columns
             .iter()
-            .map(|&(abs, rel)| match (abs, rel) {
-                (Some(w), _) if w > 0 => w,
-                (_, Some(r)) if rel_total > 0.0 => {
-                    (table_width as f64 * r / rel_total).round() as Twips
+            .map(|&(abs, rel)| {
+                match (abs, rel) {
+                    (Some(w), _) if w > 0 => w,
+                    (_, Some(r)) if rel_total > 0.0 => {
+                        (table_width as f64 * r / rel_total).round() as Twips
+                    }
+                    _ => 0,
                 }
-                _ => 0,
+                .clamp(0, MAX_LENGTH)
             })
             .collect();
         TableState {
@@ -249,7 +253,7 @@ impl<'a> Reader<'a> {
                     self.budget.add_paragraph(&p);
                     out.push(p);
                     r.cells.push(CellProps {
-                        width: table.widths.iter().skip(r.col).take(cols).sum(),
+                        width: table.span_width(r.col, cols),
                         vmerge: quill_core::props::VMerge::Continue,
                         ..props.clone()
                     });
@@ -352,7 +356,7 @@ impl<'a> Reader<'a> {
             let last = out.last_mut().unwrap();
             last.mark = Mark::CellEnd;
             r.chp = last.mark_chp;
-            let width: Twips = table.widths.iter().skip(r.col).take(span).sum();
+            let width: Twips = table.span_width(r.col, span);
             let at = r.col;
             r.col += span;
             r.covered = span - 1;
@@ -435,7 +439,8 @@ impl<'a> Reader<'a> {
             cells,
             gap,
             indent: if table.align == Align::Left {
-                table.margin_left + further + gap / 2
+                (i64::from(table.margin_left) + i64::from(further) + i64::from(gap / 2))
+                    .clamp(-i64::from(MAX_LENGTH), i64::from(MAX_LENGTH)) as Twips
             } else {
                 gap / 2
             },
@@ -474,6 +479,17 @@ struct TableState {
     down: Vec<Option<(usize, usize, CellProps)>>,
 }
 
+impl TableState {
+    fn span_width(&self, col: usize, span: usize) -> Twips {
+        self.widths
+            .iter()
+            .skip(col)
+            .take(span)
+            .copied()
+            .fold(0, Twips::saturating_add)
+    }
+}
+
 /// Whether `cell` is one of the empty cells Quill writes where a row has
 /// none. One that has been typed in since is a cell like any other.
 fn is_filler(cell: &Element) -> bool {
@@ -493,7 +509,7 @@ fn skip_filler(table: &TableState, r: &mut RowState, cell: &Element) {
         .unwrap_or(1)
         .clamp(1, MAX_COLUMNS as i32) as usize;
     if r.cells.is_empty() {
-        let width: Twips = table.widths.iter().skip(r.col).take(span).sum();
+        let width: Twips = table.span_width(r.col, span);
         r.indent = r.indent.saturating_add(width);
     }
     r.col += span;

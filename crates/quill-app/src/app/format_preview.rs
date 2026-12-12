@@ -12,16 +12,31 @@ pub(super) struct PreviewKey {
     choice: String,
     sel: quill_core::Selection,
     text: u64,
+    table_edits: usize,
 }
 
 impl WinState {
+    fn table_border_edits(&self) -> &[crate::border_dialog::BorderEdit] {
+        self.dialogs
+            .iter()
+            .rev()
+            .find_map(|(which, _)| match which {
+                Which::TableProperties(st) => Some(st.border_edits.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
     /// The formatting being tried, if any.
     fn preview_choice(&self) -> Option<String> {
-        if let Some((Which::Border(state), dialog)) = self.dialogs.last() {
-            return crate::border_dialog::has_preview(state, dialog).then(|| {
-                let space = dialog.field_text("space");
-                format!("{state:?} {space} {}", dialog.selected("applyto"))
-            });
+        if let Some((Which::Border(state), dialog)) = self.dialogs.last()
+            && crate::border_dialog::has_preview(state, dialog)
+        {
+            let space = dialog.field_text("space");
+            return Some(format!("{state:?} {space} {}", dialog.selected("applyto")));
+        }
+        if !self.table_border_edits().is_empty() {
+            return Some(String::new());
         }
         let color = self.tool_palette_preview()?;
         (!self.view.sel.is_empty()).then(|| format!("{color:?}"))
@@ -34,10 +49,20 @@ impl WinState {
         doc.header_section = self.view.doc.header_section;
         let mut view = DocView::new(doc, String::new());
         view.sel = self.view.sel;
-        if let Some((Which::Border(state), dialog)) = self.dialogs.last() {
-            return crate::border_dialog::apply(state, dialog, &mut view).then_some(view.doc);
+        for edit in self.table_border_edits() {
+            edit.apply(&mut view);
         }
-        view.set_color(self.tool_palette_preview()?);
+        if let Some((Which::Border(state), dialog)) = self.dialogs.last() {
+            if crate::border_dialog::has_preview(state, dialog) {
+                if let Some(edit) = crate::border_dialog::read_edit(state, dialog) {
+                    edit.apply(&mut view);
+                } else if self.table_border_edits().is_empty() {
+                    return None;
+                }
+            }
+        } else if self.table_border_edits().is_empty() {
+            view.set_color(self.tool_palette_preview()?);
+        }
         Some(view.doc)
     }
 
@@ -54,6 +79,7 @@ impl WinState {
             choice,
             sel: self.view.sel,
             text: self.view.text_generation,
+            table_edits: self.table_border_edits().len(),
         };
         let mut shown = match self.preview.take() {
             Some(kept) if kept.0 == key => kept,

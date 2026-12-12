@@ -2052,6 +2052,40 @@ fn page_layout_uses_each_sections_body_size() {
 }
 
 #[test]
+fn insert_frame_is_offered_only_where_it_can_frame_something() {
+    let mut view = DocView::new(Document::new(), "Frame".into());
+    view.type_text("Text");
+    assert!(view.can_insert_frame());
+    // A selection wholly inside a table has no paragraph to frame.
+    let at = view
+        .doc
+        .insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+    let _ = at;
+    let last = view.doc.main.paras.len() - 1;
+    let table_paras: Vec<usize> = (0..=last)
+        .filter(|&i| view.doc.main.paras[i].pap.in_table)
+        .collect();
+    assert!(!table_paras.is_empty());
+    let (a, b) = (table_paras[0], *table_paras.last().unwrap());
+    view.set_selection(Selection::new(Position::new(a, 0), Position::new(b, 0)));
+    assert!(!view.can_insert_frame());
+}
+
+#[test]
+fn resolve_comment_says_reopen_once_the_thread_is_resolved() {
+    let mut view = DocView::new(Document::new(), "Notes".into());
+    view.type_text("Text");
+    assert_eq!(view.annotation_thread_resolved(), None);
+    let id = view.insert_annotation();
+    assert_eq!(view.annotation_here(), Some(id));
+    assert_eq!(view.resolve_comment_label(), "Resolve Comment");
+    let top = view.doc.thread_start(id);
+    view.doc.set_annotation_done(top, true);
+    assert_eq!(view.annotation_thread_resolved(), Some(true));
+    assert_eq!(view.resolve_comment_label(), "Reopen Comment");
+}
+
+#[test]
 fn insert_frame_keeps_the_view_it_was_in() {
     let mut view = DocView::new(Document::new(), "Frame".into());
     view.type_text("Framed");

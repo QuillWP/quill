@@ -57,6 +57,7 @@ impl DocView {
             CharacterDialog => Effect::Dialog(DialogId::Character),
             ParagraphDialog => Effect::Dialog(DialogId::Paragraph),
             SectionDialog => Effect::Dialog(DialogId::Section),
+            ColumnsDialog => Effect::Dialog(DialogId::Columns),
             PrintPreview => Effect::NativePreview,
             Print => Effect::Print,
             SavePdf => Effect::SavePdf,

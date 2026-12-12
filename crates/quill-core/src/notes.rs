@@ -267,6 +267,20 @@ impl Document {
         self.reconcile(NoteKind::Foot);
     }
 
+    /// Drop the custom marks of footnotes and the author, initials and
+    /// date of annotations whose reference is no longer in the text.
+    /// Deleting a note keeps them so Undo and pasting the reference back
+    /// bring them along; saving uses this so a file does not carry them.
+    pub fn forget_unused_note_details(&mut self) {
+        let notes: std::collections::HashSet<u32> =
+            note_ids(&self.main.paras).into_iter().collect();
+        let annotations: std::collections::HashSet<u32> =
+            annotation_ids(&self.main.paras).into_iter().collect();
+        self.note_marks.retain(|id, _| notes.contains(id));
+        self.annotation_info
+            .retain(|id, _| annotations.contains(id));
+    }
+
     /// Insert > Footnote: a reference at `at`, formatted from `chp`, with
     /// `mark` instead of a number if given. Returns the note's id; its
     /// text starts at `note_text_start(id)`.
@@ -311,6 +325,76 @@ impl Document {
         let id = self.insert_annotation(end, chp, info);
         self.set_comment_range(start, end, id);
         id
+    }
+
+    /// The comment that text put at `at` of the main text falls inside:
+    /// the one the characters on both sides of `at` are about, looking past
+    /// empty paragraphs, or 0 when the two sides differ or are about none.
+    /// Text typed or pasted there joins it, as in Word, which keeps one
+    /// unbroken range for each comment and so could not save a gap in one.
+    pub(crate) fn enclosing_comment(&self, at: Position) -> u32 {
+        let paras = &self.main.paras;
+        let before = paras[..=at.para]
+            .iter()
+            .rev()
+            .enumerate()
+            .find_map(|(k, p)| {
+                let end = if k == 0 { at.offset } else { p.len() };
+                let c = p.text[..end].chars().next_back()?;
+                Some(p.chp_of_char(end - c.len_utf8()).comment)
+            });
+        let after = paras[at.para..].iter().enumerate().find_map(|(k, p)| {
+            let start = if k == 0 { at.offset } else { 0 };
+            (start < p.len()).then(|| p.chp_of_char(start).comment)
+        });
+        match (before, after) {
+            (Some(b), Some(a)) if a == b => a,
+            _ => 0,
+        }
+    }
+
+    /// The comment text inserted at `at` of `story` is about: `own`, the
+    /// one it comes with, or else the comment it falls inside. A comment's
+    /// own mark never joins another comment.
+    pub(crate) fn inserted_comment(
+        &self,
+        story: StoryId,
+        at: Position,
+        text: &str,
+        own: u32,
+    ) -> u32 {
+        if own != 0 || story != StoryId::Main || text.contains(chars::ANNOTATION) {
+            return own;
+        }
+        self.enclosing_comment(at)
+    }
+
+    /// `paras`, to be pasted at `at` of `story`, with the text that has no
+    /// comment of its own joining the comment it falls inside, or None
+    /// when there is none to join.
+    pub(crate) fn pasted_in_comment(
+        &self,
+        story: StoryId,
+        at: Position,
+        paras: &[Paragraph],
+    ) -> Option<Vec<Paragraph>> {
+        if story != StoryId::Main || paras.iter().any(|p| p.text.contains(chars::ANNOTATION)) {
+            return None;
+        }
+        let id = self.enclosing_comment(at);
+        if id == 0 {
+            return None;
+        }
+        let mut out = paras.to_vec();
+        for p in &mut out {
+            let len = p.len();
+            p.format_range(0, len, &mut |c| {
+                if c.comment == 0 {
+                    c.comment = id;
+                }
+            });
+        }
+        Some(out)
     }
 
     /// Make `start..end` of the main text the text annotation `id` is
@@ -789,7 +873,7 @@ mod tests {
     fn deleting_an_annotation_takes_its_replies_and_undo_brings_them_back() {
         let mut d = doc();
         let sel = crate::Selection::default();
-        d.begin("Annotation", sel);
+        d.begin("Comment", sel);
         let a = d.insert_annotation_on(
             Position::new(0, 4),
             Position::new(0, 7),
@@ -805,7 +889,7 @@ mod tests {
         d.commit(sel);
         let before = d.main.paras[0].clone();
         assert_eq!(annotation_ids(&d.annotations.paras), [other, a, reply]);
-        d.begin("Delete Annotation", sel);
+        d.begin("Delete Comment", sel);
         d.delete_annotation(a);
         d.commit(sel);
         let p = &d.main.paras[0];
@@ -816,11 +900,62 @@ mod tests {
         assert_eq!(d.main.paras[0], before);
         assert_eq!(annotation_ids(&d.annotations.paras), [other, a, reply]);
     }
+
+    #[test]
+    fn saving_drops_the_details_of_deleted_notes() {
+        let mut d = doc();
+        let sel = crate::Selection::default();
+        let who = AnnotationInfo {
+            initials: "AB".into(),
+            author: "A Writer".into(),
+            date: "2026-12-11".into(),
+            ..Default::default()
+        };
+        d.begin("Comment", sel);
+        // Last to first, so each offset is still in plain text.
+        let gone = d.insert_annotation(Position::new(0, 8), CharProps::default(), who.clone());
+        let starred = d.insert_note(Position::new(0, 4), CharProps::default(), Some("*".into()));
+        let daggered = d.insert_note(Position::new(0, 2), CharProps::default(), Some("+".into()));
+        let kept = d.insert_annotation(Position::new(0, 0), CharProps::default(), who.clone());
+        d.commit(sel);
+        d.begin("Delete Comment", sel);
+        d.delete_annotation(gone);
+        d.commit(sel);
+        let at = note_ids(&d.main.paras)
+            .iter()
+            .position(|&id| id == starred)
+            .unwrap();
+        let off = d.main.paras[0]
+            .text
+            .match_indices(chars::FOOTNOTE)
+            .nth(at)
+            .unwrap()
+            .0;
+        d.begin("Clear", sel);
+        d.delete(
+            Main,
+            Position::new(0, off),
+            Position::new(0, off + chars::FOOTNOTE.len_utf8()),
+        );
+        d.commit(sel);
+
+        let saved = d.compact_for_save();
+        assert_eq!(saved.annotation_info.keys().collect::<Vec<_>>(), [&kept]);
+        assert_eq!(saved.note_marks.keys().collect::<Vec<_>>(), [&daggered]);
+        // The open document keeps them, so Undo brings them back whole.
+        assert!(d.annotation_info.contains_key(&gone));
+        assert!(d.note_marks.contains_key(&starred));
+        d.undo();
+        d.undo();
+        assert_eq!(d.annotation_info[&gone], who);
+        assert_eq!(d.compact_for_save().note_marks.len(), 2);
+    }
+
     #[test]
     fn copied_replies_follow_their_copied_parents() {
         let mut d = doc();
         let sel = crate::Selection::default();
-        d.begin("Annotation", sel);
+        d.begin("Comment", sel);
         let a = d.insert_annotation_on(
             Position::new(0, 4),
             Position::new(0, 7),
@@ -851,7 +986,7 @@ mod tests {
         assert_eq!((top.len(), answer.len()), (1, 1));
         assert_eq!(parent_of(&d, answer[0]), Some(top[0]));
         // Deleting the original thread leaves the copy's whole.
-        d.begin("Delete Annotation", sel);
+        d.begin("Delete Comment", sel);
         d.delete_annotation(a);
         d.commit(sel);
         assert_eq!(annotation_ids(&d.main.paras), copies);
@@ -877,7 +1012,7 @@ mod tests {
     fn deleting_an_annotation_s_mark_by_hand_takes_its_replies() {
         let mut d = doc();
         let sel = crate::Selection::default();
-        d.begin("Annotation", sel);
+        d.begin("Comment", sel);
         let a = d.insert_annotation(
             Position::new(0, 4),
             CharProps::default(),
@@ -908,7 +1043,7 @@ mod tests {
         // A reply that arrived without its annotation stays when some other
         // annotation is deleted.
         d.annotation_info.get_mut(&reply).unwrap().parent = Some(999);
-        d.begin("Delete Annotation", sel);
+        d.begin("Delete Comment", sel);
         d.delete_annotation(other);
         d.commit(sel);
         assert!(annotation_ids(&d.main.paras).contains(&reply));
@@ -933,7 +1068,7 @@ mod tests {
         let before = d.main.clone();
         let notes = d.annotations.clone();
         d.props.track_changes = true;
-        d.begin("Delete Annotation", sel);
+        d.begin("Delete Comment", sel);
         d.delete_annotation(root);
         d.commit(sel);
         assert_eq!(d.main.paras[0].text, "One two three");
@@ -945,5 +1080,78 @@ mod tests {
         assert_eq!(d.annotations, notes);
         d.redo();
         assert!(d.annotation_ranges().is_empty());
+    }
+
+    /// "First", an empty paragraph and "Last line", with a comment on
+    /// "First" through "Last", and "Outside" after it with none.
+    fn commented_across_paragraphs() -> (Document, u32) {
+        let mut d = crate::text::from_plain_text("First\n\nLast line\nOutside");
+        let sel = crate::Selection::default();
+        d.begin("Comment", sel);
+        let a = d.insert_annotation_on(
+            Position::new(0, 0),
+            Position::new(2, 4),
+            CharProps::default(),
+            AnnotationInfo::default(),
+        );
+        d.commit(sel);
+        (d, a)
+    }
+
+    /// The comment of each character of `p`, as one id per run.
+    fn comments(p: &Paragraph) -> Vec<(String, u32)> {
+        p.run_bounds()
+            .map(|(s, e, c)| (p.text[s..e].replace(chars::ANNOTATION, "#"), c.comment))
+            .collect()
+    }
+
+    #[test]
+    fn typing_in_an_empty_paragraph_inside_a_comment_joins_it() {
+        let (mut d, a) = commented_across_paragraphs();
+        let sel = crate::Selection::default();
+        let before = d.main.clone();
+        d.begin("Typing", sel);
+        let mark = d.main.paras[1].mark_chp;
+        assert_eq!(mark.comment, 0);
+        d.insert_text(Main, Position::new(1, 0), "new", mark);
+        d.commit(sel);
+        assert_eq!(comments(&d.main.paras[1]), [("new".to_string(), a)]);
+        // One Undo step takes it all back.
+        d.undo();
+        assert_eq!(d.main, before);
+    }
+
+    #[test]
+    fn typing_outside_a_comment_does_not_join_it() {
+        let (mut d, _) = commented_across_paragraphs();
+        let plain = CharProps::default();
+        // Before its start, after its mark, and in the paragraph after it.
+        d.insert_text(Main, Position::new(0, 0), "x", plain);
+        let after_mark = "Last".len() + chars::ANNOTATION.len_utf8();
+        d.insert_text(Main, Position::new(2, after_mark), "y", plain);
+        d.insert_text(Main, Position::new(3, 0), "z", plain);
+        assert_eq!(comments(&d.main.paras[0])[0], ("x".to_string(), 0));
+        assert!(comments(&d.main.paras[2]).contains(&("y line".to_string(), 0)));
+        assert_eq!(comments(&d.main.paras[3]), [("zOutside".to_string(), 0)]);
+    }
+
+    #[test]
+    fn text_pasted_inside_a_comment_joins_it() {
+        let (mut d, a) = commented_across_paragraphs();
+        let outside = d.copy(Main, Position::new(3, 0), Position::new(3, 7));
+        assert!(
+            outside
+                .paras
+                .iter()
+                .all(|p| p.runs.iter().all(|r| r.chp.comment == 0))
+        );
+        d.insert_fragment(Main, Position::new(0, 3), &outside);
+        assert_eq!(
+            comments(&d.main.paras[0]),
+            [("FirOutsidest".to_string(), a)]
+        );
+        // Pasted outside it, it stays without one.
+        d.insert_fragment(Main, Position::new(3, 0), &outside);
+        assert!(comments(&d.main.paras[3]).iter().all(|(_, c)| *c == 0));
     }
 }

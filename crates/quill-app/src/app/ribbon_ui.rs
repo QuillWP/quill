@@ -43,12 +43,14 @@ impl WinState {
         let picture = self.ribbon_picture();
         let tab = state.shown_tab(picture);
         let edge = self.zoom_box().map_or(self.width, |r| r.x);
-        let layout = ribbon::build(
+        let mut layout = ribbon::build_scrolled(
             self.toolbar_top(),
             (tab, picture, state.folded),
             (self.width, edge),
+            state.scroll(),
             &mut |size, text| label.width(UI_FONT, size, false, text),
         );
+        layout.show_reopen(self.view.annotation_thread_resolved() == Some(true));
         let (formatting, paragraph) = self.bar_states();
         let tool = self.tool_state();
         let view = &self.view;
@@ -108,8 +110,15 @@ impl WinState {
         if y < top || y >= top + self.ribbon_height() {
             return None;
         }
+        // The fold arrow, drawn in the strip, comes before the tabs.
+        if let Some(item) = self.toolbar.ribbon.item_at(x, y)
+            && item.target == Target::Fold
+        {
+            self.toolbar.ribbon.folded = !self.toolbar.ribbon.folded;
+            return Some(Effect::None);
+        }
         if let Some(tab) = self.toolbar.ribbon.tab_at(x, y) {
-            self.toolbar.ribbon.tab = tab;
+            self.toolbar.ribbon.show_tab(tab);
             self.toolbar.ribbon.folded = false;
             return Some(Effect::None);
         }
@@ -119,6 +128,10 @@ impl WinState {
         Some(match item.target {
             Target::Fold => {
                 self.toolbar.ribbon.folded = !self.toolbar.ribbon.folded;
+                Effect::None
+            }
+            Target::Scroll(right) => {
+                self.toolbar.ribbon.scroll_page(right);
                 Effect::None
             }
             Target::Cmd(cmd) if ribbon_command_enabled(cmd, &self.view, &self.tool_state()) => {
@@ -145,6 +158,8 @@ fn ribbon_command_enabled(
 ) -> bool {
     match cmd {
         Cmd::UpdateBibliography => view.can_update_bibliography(),
+        Cmd::InsertFrame => view.can_insert_frame(),
+        Cmd::ReplyToAnnotation | Cmd::ResolveAnnotation => view.annotation_here().is_some(),
         _ => toolbar::enabled(Some(cmd), tool),
     }
 }

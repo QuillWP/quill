@@ -6,6 +6,107 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.36.0 - 2026-12-12
+
+This beta redoes the ribbon and menus: the ribbon is two rows tall, scrolls
+when the window is narrow and keeps its fold arrow and Picture tab in view,
+comments are called comments everywhere, and Format > Columns is a dialog.
+Saving asks before it writes a different format over a file, and the
+readers and writers hold more to the limits that Open applies. Intel
+builds are made but have not been run on an Intel Mac.
+
+### Ribbon, menus and dialogs
+
+- The ribbon is two rows tall with smaller icons and text and Title Case
+  captions, and a Fit Width button on View that keeps the current view.
+- A ribbon wider than the window scrolls: small arrows at its ends glide
+  the groups to that end, instead of the buttons losing their captions or
+  running off the edge. The tabs squeeze together in a narrow window so
+  they stay clear of the fold arrow and the zoom box, the fold arrow stays
+  visible when the ribbon is folded, and the Picture tab stays visible at
+  the narrowest window.
+- Comments are called comments everywhere: the menus, the Review sidebar,
+  the comments pane and Undo no longer say "annotation". Insert > Comment
+  and View > Comments lost their "...", since they open the comments pane,
+  not a dialog. The Insert menu groups the comment items under Comments;
+  Reply, Resolve and Delete Comment are dimmed when the insertion point is
+  not by a comment, and Insert Frame is dimmed when the selection is wholly
+  in a table. Resolve reads "Reopen" on a resolved comment.
+- New Format > Columns dialog (also More Columns on the Layout ribbon) for
+  the number of columns and their spacing, for the whole document or from
+  the section at the insertion point to the end. It says why OK did nothing
+  when a value is not valid and refuses spacing above 22 inches.
+- Menu names are consistent: Insert > Frame has no "..." because it opens
+  no dialog, the right-click menu's Font... is now Character... like the
+  Format menu, every menu says Remove Link, and the menus, messages and
+  guide say Settings, not Preferences. On the ribbon the Accept and Reject
+  group is named Accept/Reject, Show markup is Show changes, and Review,
+  Page setup and Section have clearer icons.
+- Document Setup and the style editor no longer show buttons that could
+  never be clicked (File Series and Use As Default).
+- Table Properties keeps border edits in its draft, so Cancel discards them.
+  Frame and Table Positioning explain invalid offsets, and macOS Page Setup
+  keeps room for text when switching to smaller paper.
+- On the Mac, Go To is Option-Command-G and the Paragraph dialog is
+  Option-Command-M, so Command-G stays Find Again.
+
+### Saving and opening
+
+- A file named .txt or .text always opens as its own characters. Before,
+  one that held HTML tags or RTF codes opened as a formatted document, so
+  saving Text Only and reopening could lose the tags.
+- Save asks before it writes a different format over a file than the one
+  the file was opened as, such as a Word document named .qwp, or raw RTF
+  opened as text and saved as .rtf. Saving RTF warns once that citations
+  become plain text, and Save As over the file a window opened asks first.
+  Save As refuses a file that is open in another Quill window.
+- Save as Text Only checks the lines it writes against the limits Open
+  applies, and Save as .qwp checks the file as Open will show it, so a value
+  Open would change (such as 100 in of column spacing) is refused instead
+  of changing on reopening.
+- Save As on the Mac keeps a dot in the name ("Proposal v1.2") when you
+  change the format, and replaces only a suffix of a known format.
+- A .qwp file saved by a newer version of Quill opens with a warning that
+  this version may lose features it does not know.
+- Plain text in Simplified Chinese (GBK or GB2312, no byte-order mark) opens
+  as Chinese instead of accented Latin letters. The test is strict so
+  Western text is never taken for it; four-byte GB18030, Big5, Shift-JIS and
+  EUC-KR text is still read as Windows-1252.
+- A stray quote inside an unquoted HTML attribute value (`<body dir=ltr">`)
+  no longer swallows the rest of the page.
+
+### Files and other programs
+
+- Saving a reopened .docx again writes the same file, with the fonts,
+  character styles and tracked changes in the same order.
+- A .docx bibliography that Word saved as a plain BIBLIOGRAPHY field opens
+  as a bibliography Quill can update, and stays one when saved. Comments
+  from Word keep the format of their first character, and index and contents
+  entries keep their size and font, through a .docx save.
+- Text typed or pasted inside a comment becomes part of it. A document with
+  no footnotes or comments gives a new one its own styles when reopened.
+- Saved as RTF, a paragraph keeps the line spacing, shading and similar
+  settings it turns off against its style; text boxes and pictures drawn over
+  the text stay that way; and margins set for one section are kept, with no
+  warning that they are lost.
+- A deleted comment no longer leaves its author, initials and date in the
+  saved file, and a deleted footnote no longer leaves its custom mark.
+- Saving a DOCX refuses a row that would lose cells when reopened, a table
+  row of more than 255 cells is refused for .odt and .html, and ODT import
+  holds calculated table widths within range. Table edits check how many
+  cells they would add before allocating.
+- Copying list text works from the selection, and formatting previews share
+  glyph layouts for unchanged paragraphs.
+
+### Testing
+
+- The overnight run now also sends a fixed sample of 300 test documents
+  through headless LibreOffice, and can drive Word and a Quill Debug
+  window. It found the HTML and Chinese text fixes above. Known and left
+  for after 1.0: list text in a Traditional Chinese (CP950) RTF opens
+  garbled, and an ODT tracked deletion that holds a section or frame loses
+  its text on import.
+
 ## 0.35.0 - 2026-12-09
 
 This beta rebuilds tables and borders: a Table Properties dialog, tables

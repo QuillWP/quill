@@ -1080,19 +1080,24 @@ pub fn numbers_as_text(numbering: &Numbering, paras: &mut [Paragraph]) {
     let labels = labels(numbering, paras);
     for (p, label) in paras.iter_mut().zip(labels) {
         if let Some(label) = label {
-            let after = match label.suffix {
-                LevelSuffix::Tab => "\t",
-                LevelSuffix::Space => " ",
-                LevelSuffix::Nothing => "",
-            };
-            let chp = CharProps {
-                comment: p.chp_of_char(0).comment,
-                ..label.chp
-            };
-            p.insert(0, &format!("{}{after}", label.text), chp);
+            write_list_label(p, &label);
         }
         p.pap.list = None;
     }
+}
+
+/// Write a computed label at the start of a paragraph.
+pub fn write_list_label(p: &mut Paragraph, label: &ListLabel) {
+    let after = match label.suffix {
+        LevelSuffix::Tab => "\t",
+        LevelSuffix::Space => " ",
+        LevelSuffix::Nothing => "",
+    };
+    let chp = CharProps {
+        comment: p.chp_of_char(0).comment,
+        ..label.chp
+    };
+    p.insert(0, &format!("{}{after}", label.text), chp);
 }
 
 impl crate::document::Document {

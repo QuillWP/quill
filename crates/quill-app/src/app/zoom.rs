@@ -11,6 +11,7 @@ use crate::{bars, menu, toolbar};
 use std::time::Instant;
 
 const WIDTH: f32 = 112.0;
+const NARROW_WIDTH: f32 = 80.0;
 const PRESETS: [f64; 5] = [50.0, 75.0, 100.0, 125.0, 150.0];
 const CUSTOM: usize = PRESETS.len();
 pub(super) const MIN: f64 = 10.0;
@@ -55,7 +56,9 @@ impl Edit {
 impl WinState {
     pub(super) fn zoom_box(&self) -> Option<Rect> {
         if self.ribbon_height() > 0.0 {
-            return Some(self.ribbon_zoom_box(WIDTH));
+            // A narrow window gives the tabs room for the Picture tab.
+            let narrow = self.width < 560.0;
+            return Some(self.ribbon_zoom_box(if narrow { NARROW_WIDTH } else { WIDTH }));
         }
         if self.toolbar.rows.is_some() {
             return self.editable_item_rect(crate::editable_toolbar::Item::Zoom);
@@ -220,6 +223,12 @@ impl WinState {
     }
 
     pub(super) fn choose_zoom(&mut self, choice: u8) {
+        self.choose_zoom_in(choice, true);
+    }
+
+    /// `choose_zoom`; with `switch_view` false the fill choices zoom the
+    /// view the window is in, rather than moving to Page Layout.
+    pub(super) fn choose_zoom_in(&mut self, choice: u8, switch_view: bool) {
         if let Some(&n) = PRESETS.get(choice as usize) {
             self.apply_zoom(n);
             return;
@@ -246,6 +255,9 @@ impl WinState {
         } as f64;
         let n = space / (page + 2.0 * crate::docview::PAGE_GAP as f64) * 100.0;
         self.apply_zoom(n);
+        if !switch_view {
+            return;
+        }
         let v = self.main_view_mut();
         v.page_view = true;
         v.headers_wanted = true;

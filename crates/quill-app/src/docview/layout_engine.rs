@@ -357,7 +357,7 @@ impl DocView {
                 if self.strip_now(i) {
                     l.strip();
                 }
-                self.layout_cache.layouts[i] = Some(l);
+                self.layout_cache.layouts[i] = Some(std::sync::Arc::new(l));
                 changed = true;
             }
         }

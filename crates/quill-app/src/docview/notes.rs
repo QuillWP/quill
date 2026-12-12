@@ -397,7 +397,7 @@ impl DocView {
     /// about that text and its mark goes after it. Returns its id.
     pub fn insert_annotation(&mut self) -> u32 {
         let info = Self::annotation_writer();
-        self.doc.begin("Annotation", self.sel);
+        self.doc.begin("Comment", self.sel);
         let (s, e) = self.sel.range();
         let chp = self
             .editing
@@ -412,6 +412,31 @@ impl DocView {
         self.finish_edit(Selection::caret(end));
         self.editing.typing_chp = Some(CharProps { comment: 0, ..chp });
         id
+    }
+
+    /// Whether the thread of the comment here is resolved, or None when
+    /// there is no comment here.
+    pub fn annotation_thread_resolved(&self) -> Option<bool> {
+        let top = self.doc.thread_start(self.annotation_here()?);
+        Some(self.doc.annotation_info.get(&top).is_some_and(|i| i.done))
+    }
+
+    /// What the Resolve Comment command does now: resolve an open thread
+    /// or reopen a resolved one.
+    pub fn resolve_comment_label(&self) -> &'static str {
+        match self.annotation_thread_resolved() {
+            Some(true) => "Reopen Comment",
+            _ => "Resolve Comment",
+        }
+    }
+
+    /// Whether Insert Frame has a paragraph to frame: one in the selection
+    /// that is not in a table.
+    pub fn can_insert_frame(&self) -> bool {
+        let (start, end) = self.sel.range();
+        self.doc.main.paras[start.para..=end.para]
+            .iter()
+            .any(|p| !p.pap.in_table)
     }
 
     /// The annotation at the insertion point: the one whose mark is just
@@ -456,7 +481,7 @@ impl DocView {
     /// where its mark was.
     pub fn delete_annotation(&mut self, id: u32) {
         let sel = self.sel;
-        self.doc.begin("Delete Annotation", sel);
+        self.doc.begin("Delete Comment", sel);
         let at = self.doc.delete_annotation(id).unwrap_or(sel.focus);
         self.finish_edit(Selection::caret(at));
     }

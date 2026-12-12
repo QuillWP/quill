@@ -70,6 +70,7 @@ impl App {
                         Ok(doc) => {
                             let mut report = quill_formats::report::ImportReport::default();
                             report.no_page = true;
+                            report.source = Some(Format::Text);
                             (doc, report)
                         }
                         Err(e) => {
@@ -101,7 +102,10 @@ impl App {
             }
             crate::image::prepare_document_previews(&mut doc);
             self.ensure_fonts();
-            crate::font_names::prepare_opened_document(&mut doc, path);
+            crate::font_names::prepare_opened_document(
+                &mut doc,
+                report.source.or_else(|| Format::from_path(path)),
+            );
             let missing = self
                 .fonts
                 .as_ref()
@@ -150,6 +154,7 @@ impl App {
             if let Some((_, w)) = self.windows.get_mut(i) {
                 let v = w.st.main_view_mut();
                 v.path = Some(path.clone());
+                v.opened_as = report.source;
                 v.disk_stamp = disk_stamp(path);
                 if let Some(fonts) = self.fonts.as_mut() {
                     v.update_layout(fonts);
@@ -340,6 +345,14 @@ impl App {
         );
         let mut chosen = false;
         let own_path = w.st.main_view().path.clone();
+        // A name that says one format over contents read as another would
+        // replace the file with a different kind of file: confirm first.
+        if let Some(path) = known.as_ref().filter(|_| direct)
+            && let Some((asked, detail)) = format_mismatch(path, w.st.main_view().opened_as)
+            && !crate::app::ask(&asked, &detail, "Save")
+        {
+            return false;
+        }
         let path = match known {
             Some(path) if direct => path,
             _ => {
@@ -347,9 +360,38 @@ impl App {
                 let Some(path) = self.ask_save_path(i, initial, own_path.as_deref()) else {
                     return false;
                 };
+                // Save As over the file this window opened is a replacement
+                // too: ask if its contents were read as another format.
+                if own_path.as_deref().is_some_and(|own| same_file(own, &path))
+                    && let Some((asked, detail)) =
+                        format_mismatch(&path, self.windows[i].1.st.main_view().opened_as)
+                    && !crate::app::ask(&asked, &detail, "Save")
+                {
+                    return false;
+                }
                 path
             }
         };
+        // Two windows on one file would overwrite each other's saves, as
+        // Open already prevents.
+        let elsewhere = self.windows.iter().enumerate().any(|(k, (_, w))| {
+            k != i
+                && w.st
+                    .main_view()
+                    .path
+                    .as_deref()
+                    .is_some_and(|other| same_file(other, &path))
+        });
+        if elsewhere {
+            alert(
+                &format!(
+                    "{APP_NAME} could not save \u{201c}{}\u{201d}.",
+                    file_name(&path)
+                ),
+                "That document is open in another window. Close it first, or save under another name.",
+            );
+            return false;
+        }
         let w = &mut self.windows[i].1;
         let format = Format::from_path(&path).unwrap_or(Format::Quill);
         let confirmed = match confirm_save(w.st.main_view(), &path, format, chosen, &mut Dialogs) {
@@ -701,7 +743,7 @@ impl SavePrompts for Dialogs {
             &format!(
                 "\u{201c}{name}\u{201d} has been changed by something else since you opened or saved it."
             ),
-            "Saving now replaces those changes with this window's version. Turn on backups in Preferences to keep a copy of the file you replace.",
+            "Saving now replaces those changes with this window's version. Turn on backups in Settings to keep a copy of the file you replace.",
             "Replace File",
         )
     }
@@ -723,6 +765,8 @@ struct Confirmed {
     /// here until the file is written: a save that is cancelled later, or
     /// fails, has told the person nothing that should stop the next warning.
     md_warned: Option<Vec<&'static str>>,
+    /// The person has been told that RTF keeps a citation as plain text.
+    rtf_citations_warned: bool,
 }
 
 impl Confirmed {
@@ -731,6 +775,7 @@ impl Confirmed {
         if let Some(lost) = &self.md_warned {
             view.md_warned = lost.clone();
         }
+        view.rtf_citations_warned |= self.rtf_citations_warned;
     }
 }
 
@@ -772,12 +817,23 @@ fn confirm_save(
     {
         return Err(SaveStop::Cancelled);
     }
+    // Save As said it above. A plain Save to an RTF file warns once, when a
+    // citation was added since: it would otherwise be lost on reopening.
+    let rtf_citations = format == Format::Rtf && view.doc.has_citations();
+    if rtf_citations
+        && !chosen
+        && !view.rtf_citations_warned
+        && !prompts.format_warning(format!("{RTF_CITATIONS}\n\nSave as RTF anyway?"))
+    {
+        return Err(SaveStop::Cancelled);
+    }
     if changed_on_disk(view, path) && !prompts.replace_changed_file(&file_name(path)) {
         return Err(SaveStop::Cancelled);
     }
     Ok(Confirmed {
         prepared,
         md_warned,
+        rtf_citations_warned: rtf_citations,
     })
 }
 
@@ -826,6 +882,10 @@ fn export_document(view: &DocView, format: Format) -> Result<Option<quill_core::
     }
 }
 
+const RTF_CITATIONS: &str = "RTF keeps the text a citation shows, not the citation itself: it \
+     reopens as plain text and can no longer be edited as a citation. Use .qwp, .docx or .odt \
+     to keep citations.";
+
 fn save_format_warning(doc: &quill_core::Document, format: Format, chosen: bool) -> Option<String> {
     // Only Quill's own format keeps a paragraph style's link to a character
     // style; the others keep the formatting it gives.
@@ -842,18 +902,20 @@ fn save_format_warning(doc: &quill_core::Document, format: Format, chosen: bool)
     } else {
         ""
     };
-    if chosen && format == Format::Rtf && doc.annotation_info.values().any(|info| info.done) {
-        return Some(format!(
-            "{APP_NAME} keeps resolved annotations in RTF. Microsoft Word opens those annotations \
-             as unresolved. Use .docx to share their resolved state with Word.{link}\n\nSave as RTF anyway?"
-        ));
-    }
-    if format == Format::Rtf
-        && (0..doc.sections().len()).any(|k| doc.nth_section(k).margins.is_some())
-    {
-        return Some(format!(
-            "RTF uses the document margins for every section. Use .qwp or .docx to keep the section margins.{link}\n\nSave as RTF anyway?"
-        ));
+    if chosen && format == Format::Rtf {
+        let mut notes = Vec::new();
+        if doc.annotation_info.values().any(|info| info.done) {
+            notes.push(format!(
+                "{APP_NAME} keeps resolved comments in RTF. Microsoft Word opens those comments \
+                 as unresolved. Use .docx to share their resolved state with Word."
+            ));
+        }
+        if doc.has_citations() {
+            notes.push(RTF_CITATIONS.to_owned());
+        }
+        if !notes.is_empty() {
+            return Some(format!("{}{link}\n\nSave as RTF anyway?", notes.join(" ")));
+        }
     }
     let (limits, keeps_changes) = match format {
         Format::Text => (
@@ -913,6 +975,7 @@ fn record_saved_file(view: &mut DocView, path: &Path, chosen: bool) {
     view.title = file_name(path);
     view.path = Some(path.to_path_buf());
     view.path_chosen |= chosen;
+    view.opened_as = Format::from_path(path);
     view.disk_stamp = disk_stamp(path);
 }
 
@@ -929,6 +992,30 @@ fn changed_on_disk(view: &DocView, path: &Path) -> bool {
         (Some(own), Some(then), Some(now)) => own == path && then != now,
         _ => false,
     }
+}
+
+/// The question to ask before Save writes over `path` as the format its name
+/// says, when the file was opened as another format, or None when they agree.
+fn format_mismatch(path: &Path, opened_as: Option<Format>) -> Option<(String, String)> {
+    let (opened, named) = (opened_as?, Format::from_path(path)?);
+    (opened != named).then(|| {
+        (
+            format!(
+                "Save \u{201c}{}\u{201d} as {}?",
+                file_name(path),
+                named.name()
+            ),
+            format!(
+                "{APP_NAME} opened this file as {}, but its name says {}. \
+                 Saving writes {} and replaces what is in the file now. \
+                 To keep the file as it is, cancel and use File > Save As to \
+                 choose a format and a name.",
+                opened.name(),
+                named.name(),
+                named.name()
+            ),
+        )
+    })
 }
 
 fn save_policy(
@@ -1028,9 +1115,19 @@ fn open_warning(
     wide_tables: &[usize],
 ) -> Option<String> {
     const MOST_FONTS: usize = 12;
+    use quill_formats::report::NEWER_QUILL;
     let mut parts = Vec::new();
-    if !report.is_empty() {
-        let lines: Vec<String> = report.notes().iter().map(|n| format!("• {n}")).collect();
+    // A document from a newer version comes first, in its own words.
+    if report.notes().contains(&NEWER_QUILL) {
+        parts.push(NEWER_QUILL.to_string());
+    }
+    let lines: Vec<String> = report
+        .notes()
+        .iter()
+        .filter(|n| **n != NEWER_QUILL)
+        .map(|n| format!("• {n}"))
+        .collect();
+    if !lines.is_empty() {
         parts.push(format!(
             "Some of it could not be kept exactly:\n{}",
             lines.join("\n")
@@ -1082,6 +1179,60 @@ mod tests {
     use quill_formats::Format;
 
     #[test]
+    fn saving_over_a_file_opened_as_another_format_asks_first() {
+        use super::format_mismatch;
+        use std::path::Path;
+        // A Word document named .qwp, and a Quill file named .txt.
+        let (asked, detail) =
+            format_mismatch(Path::new("Draft.qwp"), Some(Format::Docx)).expect("asks");
+        assert!(
+            asked.contains("Draft.qwp") && asked.contains("Quill Document"),
+            "{asked}"
+        );
+        assert!(
+            detail.contains("Word Document") && detail.contains("Save As"),
+            "{detail}"
+        );
+        assert!(format_mismatch(Path::new("Draft.txt"), Some(Format::Quill)).is_some());
+        // Raw RTF opened as text, then saved under its .rtf name.
+        assert!(format_mismatch(Path::new("a.rtf"), Some(Format::Text)).is_some());
+        // The usual cases, and files with no known format, do not ask.
+        assert!(format_mismatch(Path::new("a.docx"), Some(Format::Docx)).is_none());
+        assert!(format_mismatch(Path::new("a.htm"), Some(Format::Html)).is_none());
+        assert!(format_mismatch(Path::new("a.qwp"), None).is_none());
+        assert!(format_mismatch(Path::new("a"), Some(Format::Text)).is_none());
+    }
+
+    #[test]
+    fn opening_records_the_format_the_contents_were_read_as() {
+        let dir = std::env::temp_dir().join(format!("quill-source-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = Document::new();
+        let real = dir.join("real.docx");
+        quill_formats::save(&doc, &real, Format::Docx).unwrap();
+        let renamed = dir.join("renamed.qwp");
+        std::fs::copy(&real, &renamed).unwrap();
+        let source = |p: &std::path::Path| quill_formats::load_reported(p, true).unwrap().1.source;
+        assert_eq!(source(&real), Some(Format::Docx));
+        assert_eq!(source(&renamed), Some(Format::Docx));
+        let rtf = dir.join("a.rtf");
+        quill_formats::save(&doc, &rtf, Format::Rtf).unwrap();
+        assert_eq!(source(&rtf), Some(Format::Rtf));
+        // Raw RTF, with Always Interpret RTF off, is text.
+        assert_eq!(
+            quill_formats::load_reported(&rtf, false).unwrap().1.source,
+            Some(Format::Text)
+        );
+        // Saving records the format of the name now on the file.
+        let mut view = DocView::new(doc, "renamed.qwp".into());
+        view.opened_as = Some(Format::Docx);
+        quill_formats::save(&view.doc, &renamed, Format::Quill).unwrap();
+        record_saved_file(&mut view, &renamed, false);
+        assert_eq!(view.opened_as, Some(Format::Quill));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_file_changed_by_something_else_is_noticed_before_saving() {
         let dir = std::env::temp_dir().join(format!("quill-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1123,6 +1274,21 @@ mod tests {
         )));
         assert!(text.contains("• Font 0, shown as Times"));
         assert!(text.ends_with("• and 2 more"));
+    }
+
+    #[test]
+    fn a_document_from_a_newer_version_is_warned_about_first() {
+        use quill_formats::report::{self, ImportReport};
+        let mut r = ImportReport::default();
+        r.note(report::EQUATIONS);
+        r.note(report::NEWER_QUILL);
+        let text = super::open_warning(&r, &[], &[]).unwrap();
+        assert!(text.starts_with(report::NEWER_QUILL));
+        assert!(text.contains(&format!(
+            "\n\nSome of it could not be kept exactly:\n• {}",
+            report::EQUATIONS
+        )));
+        assert!(!text.contains(&format!("• {}", report::NEWER_QUILL)));
     }
 
     #[test]
@@ -1200,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn rtf_save_as_warns_about_resolved_annotations_in_word() {
+    fn rtf_save_as_warns_about_resolved_comments_in_word() {
         let mut doc = Document::new();
         let id = doc.insert_annotation(
             quill_core::Position::new(0, 0),
@@ -1211,6 +1377,47 @@ mod tests {
         doc.set_annotation_done(id, true);
         let warning = super::save_format_warning(&doc, Format::Rtf, true).unwrap();
         assert!(warning.contains("as unresolved"));
+        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
+    }
+
+    #[test]
+    fn rtf_save_as_warns_that_citations_become_text() {
+        use quill_core::sources::{Citation, CitationEntry};
+        let mut doc = Document::new();
+        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
+        let chp = doc.main.paras[0].chp_at(0);
+        doc.insert_citation(
+            quill_core::Position::new(0, 0),
+            chp,
+            Citation {
+                entries: vec![CitationEntry::new("a")],
+            },
+        )
+        .unwrap();
+        let warning = super::save_format_warning(&doc, Format::Rtf, true).unwrap();
+        assert!(warning.contains("not the citation itself"), "{warning}");
+        assert!(warning.ends_with("Save as RTF anyway?"));
+        // The formats that keep citations do not warn.
+        for format in [Format::Quill, Format::Docx] {
+            assert!(super::save_format_warning(&doc, format, true).is_none());
+        }
+        // A later Save to the same file does not ask again.
+        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
+    }
+
+    /// RTF keeps each section's own margins, so they are no reason to warn,
+    /// on Save As or on a later Save.
+    #[test]
+    fn rtf_save_does_not_warn_about_section_margins() {
+        let mut doc = Document::new();
+        doc.section.margins = Some(quill_core::SectionMargins {
+            left: 360,
+            right: 720,
+            top: 400,
+            bottom: 1000,
+            gutter: 0,
+        });
+        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
         assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
     }
 
@@ -1406,6 +1613,8 @@ mod tests {
     struct Script {
         markdown: std::collections::VecDeque<bool>,
         replace: std::collections::VecDeque<bool>,
+        format: std::collections::VecDeque<bool>,
+        format_asked: usize,
         markdown_asked: usize,
         replace_asked: usize,
     }
@@ -1421,7 +1630,10 @@ mod tests {
                 .expect("an answer for the Markdown question")
         }
         fn format_warning(&mut self, _: String) -> bool {
-            panic!("no format question expected");
+            self.format_asked += 1;
+            self.format
+                .pop_front()
+                .expect("an answer for the format question")
         }
         fn replace_changed_file(&mut self, _: &str) -> bool {
             self.replace_asked += 1;
@@ -1429,6 +1641,51 @@ mod tests {
                 .pop_front()
                 .expect("an answer for Replace File")
         }
+    }
+
+    #[test]
+    fn a_citation_added_after_save_as_rtf_is_warned_about_on_the_next_save() {
+        use quill_core::sources::{Citation, CitationEntry};
+        let dir = std::env::temp_dir().join(format!("quill-rtf-cite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Notes.rtf");
+        std::fs::write(&path, "{\\rtf1 x}").unwrap();
+        let mut view = DocView::new(Document::new(), "Notes.rtf".into());
+        view.path = Some(path.clone());
+        view.disk_stamp = super::disk_stamp(&path);
+        // Saved as RTF with no citation: nothing to say.
+        let mut ask = Script::default();
+        let confirmed = super::confirm_save(&view, &path, Format::Rtf, true, &mut ask)
+            .ok()
+            .unwrap();
+        confirmed.remember(&mut view);
+        assert_eq!(ask.format_asked, 0);
+        // The first citation, then a plain Save: asked, and a no cancels.
+        let chp = view.doc.main.paras[0].chp_at(0);
+        view.doc
+            .insert_citation(
+                quill_core::Position::new(0, 0),
+                chp,
+                Citation {
+                    entries: vec![CitationEntry::new("a")],
+                },
+            )
+            .unwrap();
+        let mut ask = Script::default();
+        ask.format.push_back(false);
+        assert!(super::confirm_save(&view, &path, Format::Rtf, false, &mut ask).is_err());
+        assert_eq!(ask.format_asked, 1);
+        // A yes that saves is remembered; the next Save does not ask again.
+        let mut ask = Script::default();
+        ask.format.push_back(true);
+        let confirmed = super::confirm_save(&view, &path, Format::Rtf, false, &mut ask)
+            .ok()
+            .unwrap();
+        confirmed.remember(&mut view);
+        let mut ask = Script::default();
+        assert!(super::confirm_save(&view, &path, Format::Rtf, false, &mut ask).is_ok());
+        assert_eq!(ask.format_asked, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

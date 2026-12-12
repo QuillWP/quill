@@ -43,6 +43,9 @@ SOURCE_FILES = (
 # The THIRD-PARTY-NOTICES.txt in the source tree covers every platform.
 PACKAGE_NOTICES = ROOT / "target/notices/THIRD-PARTY-NOTICES.txt"
 EXCLUDED_DIRS = {"target", "dist", ".git", "__pycache__", "Quill.app", "drafts"}
+# Folders that hold this machine's results, not source: the overnight test's
+# reports name local paths and can hold copies of the documents that failed.
+EXCLUDED_PATHS = {Path("tests/overnight/runs")}
 
 
 def run(*command: str, capture: bool = False, env: dict | None = None) -> str:
@@ -75,6 +78,7 @@ def source_files(root: Path):
         for base, dirs, files in os.walk(directory):
             dirs[:] = sorted(name for name in dirs
                              if name not in EXCLUDED_DIRS
+                             and (Path(base) / name).relative_to(root) not in EXCLUDED_PATHS
                              and not (Path(base) / name).is_symlink())
             for name in sorted(files):
                 path = Path(base) / name

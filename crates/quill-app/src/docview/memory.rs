@@ -144,7 +144,8 @@ impl DocView {
         let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         for i in wanted {
-            self.layout_cache.layouts[i] = Some(self.layout_one(i, fonts, &opts, &name));
+            self.layout_cache.layouts[i] =
+                Some(std::sync::Arc::new(self.layout_one(i, fonts, &opts, &name)));
         }
     }
 
@@ -158,7 +159,7 @@ impl DocView {
                 && let Some(l) = &mut self.layout_cache.layouts[i]
                 && !l.stripped
             {
-                l.strip();
+                std::sync::Arc::make_mut(l).strip();
             }
         }
     }

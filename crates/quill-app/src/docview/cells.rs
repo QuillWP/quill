@@ -2,11 +2,14 @@
 //! cells: the rectangle of rows and columns between the two, as in a
 //! spreadsheet. Formatting, Delete and Copy then work cell by cell.
 
+use std::collections::{HashMap, HashSet};
+
 use super::clipboard::Clip;
 use super::{DocView, MAIN};
 use quill_core::document::Fragment;
 use quill_core::para::{Mark, Paragraph};
 use quill_core::props::Align;
+use quill_core::sources::copied_citation_ids;
 use quill_core::{Document, Position, table};
 
 /// The selected cells: columns `from..=to` of each of `rows`.
@@ -169,6 +172,13 @@ fn paste_grid(content: Clip, doc: &mut Document) -> Vec<Vec<Piece>> {
                 .map(|p| p.pap.level())
                 .min()
                 .unwrap_or(1);
+            let citations_by_id: HashMap<_, _> =
+                fragment.citations.iter().map(|c| (c.id, c)).collect();
+            let sources_by_tag: HashMap<_, _> = fragment
+                .sources
+                .iter()
+                .map(|s| (s.tag.as_str(), s))
+                .collect();
             let mut rows: Vec<Vec<Piece>> = vec![Vec::new()];
             let mut cell: Vec<Paragraph> = Vec::new();
             for p in &fragment.paras {
@@ -193,13 +203,26 @@ fn paste_grid(content: Clip, doc: &mut Document) -> Vec<Vec<Piece>> {
                                     .cloned(),
                             );
                         }
+                        let citations: Vec<_> = copied_citation_ids(
+                            paras.iter().chain(notes.iter().flat_map(|n| &n.paras)),
+                        )
+                        .into_iter()
+                        .filter_map(|id| citations_by_id.get(&id).map(|&c| c.clone()))
+                        .collect();
+                        let mut tags = HashSet::new();
+                        let sources = citations
+                            .iter()
+                            .flat_map(|c| &c.citation.entries)
+                            .filter(|e| tags.insert(e.tag.as_str()))
+                            .filter_map(|e| sources_by_tag.get(e.tag.as_str()).map(|&s| s.clone()))
+                            .collect();
                         let piece = Fragment {
                             paras,
                             ends_with_mark: false,
                             objects: fragment.objects.clone(),
                             notes,
-                            citations: fragment.citations.clone(),
-                            sources: fragment.sources.clone(),
+                            citations,
+                            sources,
                         };
                         rows.last_mut().expect("a row").push(Piece::Rich(piece));
                     }
@@ -360,6 +383,50 @@ mod tests {
         let mut p = Paragraph::with_text(text, CharProps::default(), pap);
         p.mark = mark;
         p
+    }
+
+    #[test]
+    fn a_copied_cell_carries_only_its_own_citations_and_sources() {
+        use quill_core::sources::{Citation, CitationEntry, Source, SourceKind};
+
+        let mut doc = Document::new();
+        doc.insert_table(MAIN, Position::new(0, 0), 1, 3, 2000);
+        for (cell, tag) in [(0, "alpha"), (2, "beta")] {
+            let mut source = Source::new(tag, SourceKind::Book);
+            source.title = tag.into();
+            doc.add_source(source).unwrap();
+            doc.insert_citation(
+                Position::new(cell, 0),
+                CharProps::default(),
+                Citation {
+                    entries: vec![CitationEntry::new(tag)],
+                },
+            )
+            .unwrap();
+        }
+        let rows = table::table_rows(&doc.main.paras, 0);
+        let fragment = doc.copy_cells(MAIN, &rows, 0, 2, 6000);
+        let rich = crate::docview::clipboard::RichContent::new(&doc, fragment);
+        let mut target = Document::new();
+        let grid = paste_grid(Clip::Rich(Box::new(rich)), &mut target);
+        assert_eq!(grid[0].len(), 3);
+        for (piece, expected) in grid[0].iter().zip([Some("alpha"), None, Some("beta")]) {
+            let Piece::Rich(piece) = piece else {
+                panic!("expected a rich cell")
+            };
+            assert_eq!(piece.citations.len(), usize::from(expected.is_some()));
+            assert_eq!(piece.sources.len(), usize::from(expected.is_some()));
+            assert_eq!(
+                piece.sources.first().map(|source| source.tag.as_str()),
+                expected
+            );
+        }
+        let Piece::Rich(first) = &grid[0][0] else {
+            unreachable!()
+        };
+        target.insert_fragment(MAIN, Position::new(0, 0), first);
+        assert!(target.source("alpha").is_some());
+        assert!(target.source("beta").is_none());
     }
 
     #[test]

@@ -464,7 +464,7 @@ impl WinState {
         let tabs = tab_bounds(r);
         round_rect(c, tabs, 6.0, 0xE3E3E3);
         let third = tabs.w / 3.0;
-        let size = if label.width(font, 12.0, false, "Annotations") > third - 10.0 {
+        let size = if label.width(font, 12.0, false, "Comments") > third - 10.0 {
             11.0
         } else {
             12.0
@@ -563,8 +563,8 @@ impl WinState {
         }
         if items.is_empty() {
             let empty = match self.review.filter {
-                Filter::All => "No annotations or changes",
-                Filter::Comments => "No annotations",
+                Filter::All => "No comments or changes",
+                Filter::Comments => "No comments",
                 Filter::Changes => "No tracked changes",
             };
             label.draw(
@@ -717,7 +717,7 @@ impl WinState {
                 let kind = if info.is_some_and(|i| i.parent.is_some()) {
                     "Reply"
                 } else {
-                    "Annotation"
+                    "Comment"
                 };
                 let author = info
                     .map(|i| i.author.trim().to_string())
@@ -1045,7 +1045,7 @@ fn attribution(id: u32) -> Vec<(String, String, String)> {
 
 const FILTERS: [(&str, Filter); 3] = [
     ("All", Filter::All),
-    ("Annotations", Filter::Comments),
+    ("Comments", Filter::Comments),
     ("Changes", Filter::Changes),
 ];
 

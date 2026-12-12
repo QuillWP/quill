@@ -61,6 +61,9 @@ impl Reader<'_, '_> {
         if let Some(numbering) = parts.get(&format!("{dir}numbering.xml"))? {
             self.read_numbering(&numbering);
         }
+        // So are notes and comments, made once the styles have their lists.
+        self.doc.notes = quill_core::document::blank_notes(&self.doc.styles);
+        self.doc.annotations = quill_core::document::blank_annotations(&self.doc.styles);
         if let Some(settings) = parts.get(&format!("{dir}settings.xml"))? {
             self.read_settings(&settings);
         }
@@ -95,7 +98,9 @@ impl Reader<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn read_font_alternates(
+    /// The fonts the file lists, in its order, used or not, so saving the
+    /// document again lists the same ones; and their alternate names.
+    pub(super) fn read_font_table(
         &mut self,
         parts: &mut XmlParts,
         rels: Option<&Arc<Element>>,
@@ -107,6 +112,12 @@ impl Reader<'_, '_> {
         );
         if let Some(table) = parts.get(&path)? {
             for font in table.children_named("font").take(4096) {
+                if let Some(name) = font
+                    .attr("name")
+                    .filter(|n| !n.is_empty() && n.len() <= 255)
+                {
+                    self.doc.font_id(name);
+                }
                 if let (Some(name), Some(alternate)) = (
                     font.attr("name"),
                     font.child("altName").and_then(|node| node.attr("val")),

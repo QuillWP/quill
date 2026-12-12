@@ -667,6 +667,22 @@ impl Reader {
             "lineppage" => self.sec.line_numbers = quill_core::LineNumbering::ByPage,
             "linerestart" => self.sec.line_numbers = quill_core::LineNumbering::BySection,
             "linecont" => self.sec.line_numbers = quill_core::LineNumbering::Continuous,
+            "marglsxn" | "margrsxn" | "margtsxn" | "margbsxn" | "guttersxn" => {
+                // A section's own margins start from the document's, and
+                // ones that match them are not the section's own.
+                let defaults = self.doc.props.margins();
+                let m = self.sec.margins.get_or_insert(defaults);
+                match w {
+                    "marglsxn" => m.left = v,
+                    "margrsxn" => m.right = v,
+                    "margtsxn" => m.top = v,
+                    "margbsxn" => m.bottom = v,
+                    _ => m.gutter = v.max(0),
+                }
+                if *m == defaults {
+                    self.sec.margins = None;
+                }
+            }
             _ => return false,
         }
         true
@@ -913,6 +929,13 @@ impl Reader {
                 }
             }
             "keepn" => self.pap_mut().keep_with_next = true,
+            // Quill's own words for a flag its style turns on and the
+            // paragraph turns off.
+            "quillnokeepn" => self.pap_mut().keep_with_next = false,
+            "quillnokeep" => self.pap_mut().keep_together = false,
+            "quillnopagebb" => self.pap_mut().page_break_before = false,
+            "quillnonoline" => self.pap_mut().suppress_line_numbers = false,
+            "quillnocontextualspace" => self.pap_mut().contextual_spacing = false,
             "contextualspace" => self.pap_mut().contextual_spacing = true,
             "keep" => self.pap_mut().keep_together = true,
             "widctlpar" => self.pap_mut().widow_control = true,
@@ -972,6 +995,8 @@ impl Reader {
                 | "dxfrtext"
                 | "dropcapli"
                 | "dropcapt"
+                | "quilloverlay"
+                | "quillavoidbody"
         ) {
             return false;
         }
@@ -998,7 +1023,10 @@ impl Reader {
             "posyb" => f.v = FrameV::Bottom,
             "dxfrtext" => f.from_text = v.max(0),
             "dropcapli" => f.drop_lines = v.clamp(1, 10) as u8,
-            _ => f.in_margin = v == 2,
+            "dropcapt" => f.in_margin = v == 2,
+            // Quill's own words, which RTF has none for.
+            "quilloverlay" => f.overlay = true,
+            _ => f.avoid_body = true,
         }
         true
     }

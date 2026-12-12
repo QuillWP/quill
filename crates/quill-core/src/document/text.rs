@@ -131,6 +131,7 @@ impl Document {
         );
         let chp = CharProps {
             rev: self.new_text_rev(story),
+            comment: self.inserted_comment(story, at, text, chp.comment),
             ..chp
         };
         let mut p = self.story(story).paras[at.para].clone();
@@ -329,6 +330,18 @@ impl Document {
             ..frag.clone()
         };
         let frag = &fresh;
+        // Text pasted inside a comment joins it.
+        let joined;
+        let frag = match self.pasted_in_comment(story, at, &frag.paras) {
+            Some(paras) => {
+                joined = Fragment {
+                    paras,
+                    ..frag.clone()
+                };
+                &joined
+            }
+            None => frag,
+        };
         // Pictures join this document's objects, under new ids if need be,
         // and pasted footnotes become new notes.
         let remapped;

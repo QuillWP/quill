@@ -17,8 +17,10 @@
 //! many bytes, the tag and length as unsigned LEB128. Numbers are LEB128
 //! (zigzag for signed ones), text is UTF-8, and a list is the same tag
 //! repeated. A reader skips tags it does not know, so a newer minor
-//! version can add fields; a new major version is refused. Fields that are
-//! missing take their default.
+//! version can add fields, and such a file opens with a warning; a new
+//! major version is refused. Fields that are missing take their default.
+//! Files from Quill 0.35.0 (format 1.14) on must keep opening: read
+//! `docs/qwp-compatibility.md` before changing the format.
 //!
 //! The ZIP's checksums are checked on reading, and what is read is
 //! repaired rather than trusted: run lengths that do not fit the text,
@@ -2120,6 +2122,12 @@ fn read_story(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Story, Damaged
 
 /// Read a `.qwp` file.
 pub fn read(bytes: &[u8]) -> Result<Document, String> {
+    read_reported(bytes).map(|(doc, _)| doc)
+}
+
+/// Read a `.qwp` file, noting when a newer Quill wrote it in a newer minor
+/// version, whose fields this one skips.
+pub fn read_reported(bytes: &[u8]) -> Result<(Document, crate::report::ImportReport), String> {
     let z = zip::Archive::open(bytes).map_err(|e| e.to_string())?;
     let mime = z.read("mimetype").map_err(|e| e.to_string())?;
     if !matches!(mime.as_deref(), Some(m) if m == MIMETYPE.as_bytes()) {
@@ -2132,10 +2140,11 @@ pub fn read(bytes: &[u8]) -> Result<Document, String> {
     let rest = bin
         .strip_prefix(MAGIC.as_slice())
         .ok_or("The document in the file is damaged.")?;
-    let (Some(major), Some(_minor)) = (rest.get(0..2), rest.get(2..4)) else {
+    let (Some(major), Some(minor)) = (rest.get(0..2), rest.get(2..4)) else {
         return Err("The document in the file is damaged.".into());
     };
     let major = u16::from_le_bytes([major[0], major[1]]);
+    let minor = u16::from_le_bytes([minor[0], minor[1]]);
     if major > MAJOR {
         return Err(app_text!(
             "This document was saved by a newer version of ",
@@ -2144,11 +2153,16 @@ pub fn read(bytes: &[u8]) -> Result<Document, String> {
         )
         .into());
     }
+    let mut report = crate::report::ImportReport::default();
+    if major == MAJOR && minor > MINOR {
+        report.note(crate::report::NEWER_QUILL);
+    }
     let mut budget = crate::ReadBudget::default();
-    read_body(&rest[4..], &z, &mut budget).map_err(|_| match budget.too_large() {
+    let doc = read_body(&rest[4..], &z, &mut budget).map_err(|_| match budget.too_large() {
         Some(why) => format!("The document is too large for {APP_NAME}: {why}."),
         None => "The document in the file is damaged.".to_string(),
-    })
+    })?;
+    Ok((doc, report))
 }
 
 fn read_body(
@@ -2678,5 +2692,46 @@ mod tests {
 
         assert_eq!(doc.main.paras[0].runs.len(), 1);
         assert_eq!(doc.main.paras[0].runs[0].len, 1);
+    }
+
+    /// `doc` saved, with its document.bin's version set to `major.minor`
+    /// and a field no Quill knows added at its end.
+    fn from_a_newer_quill(doc: &Document, major: u16, minor: u16) -> Vec<u8> {
+        let bytes = write(doc, 0);
+        let saved = zip::Archive::open(&bytes).unwrap();
+        let mut bin = saved.read("document.bin").unwrap().unwrap();
+        bin[8..10].copy_from_slice(&major.to_le_bytes());
+        bin[10..12].copy_from_slice(&minor.to_le_bytes());
+        bin.extend(field(9000, b"a feature from the future"));
+        let mut z = zip::Writer::new(0);
+        let names: Vec<String> = saved.names().map(str::to_string).collect();
+        for name in names {
+            let data = match name.as_str() {
+                "document.bin" => bin.clone(),
+                _ => saved.read(&name).unwrap().unwrap(),
+            };
+            z.add(&name, &data);
+        }
+        z.finish()
+    }
+
+    #[test]
+    fn a_newer_minor_version_opens_what_it_can_with_a_warning() {
+        let doc = quill_core::text::from_plain_text("Kept text");
+        let (back, report) = read_reported(&from_a_newer_quill(&doc, MAJOR, MINOR + 1)).unwrap();
+        assert_eq!(back.main.paras[0].text, "Kept text");
+        assert_eq!(report.notes(), [crate::report::NEWER_QUILL]);
+        // This version's own files, and older ones, open with no warning.
+        for minor in [MINOR, MINOR - 1] {
+            let (_, report) = read_reported(&from_a_newer_quill(&doc, MAJOR, minor)).unwrap();
+            assert!(report.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_newer_major_version_is_refused() {
+        let doc = quill_core::text::from_plain_text("Text");
+        let error = read(&from_a_newer_quill(&doc, MAJOR + 1, 0)).unwrap_err();
+        assert!(error.contains("newer version"), "{error}");
     }
 }

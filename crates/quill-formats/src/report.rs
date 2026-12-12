@@ -8,6 +8,9 @@ pub struct ImportReport {
     /// The file's format has no page size or margins (HTML, Markdown, plain
     /// text), so the ones it came with are only Quill's built-in defaults.
     pub no_page: bool,
+    /// The format the file's contents were read as, which is not always
+    /// the one its name says.
+    pub source: Option<crate::Format>,
     /// Pictures a Markdown file names outside its own folder (and its
     /// subfolders), as the files they resolve to. They are left out unless
     /// the caller explicitly opts in to loading them.
@@ -36,6 +39,15 @@ impl ImportReport {
     }
 }
 
+/// A .qwp file in a newer minor version of the format: shown on its own,
+/// before the other notes.
+pub const NEWER_QUILL: &str = app_text!(
+    "This document was created by a newer version of ",
+    ". This version shows what it recognizes, but could lose features the \
+     document uses. Save changes to it at your own risk, or better yet, \
+     upgrade ",
+    "."
+);
 pub const TRACKED_CHANGES: &str = "Tracked changes were accepted; their history was not kept.";
 pub const COMMENT_CHANGES: &str = app_text!(
     "Tracked changes inside comments were accepted; ",

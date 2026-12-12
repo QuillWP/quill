@@ -395,9 +395,20 @@ fn frame(out: &mut String, f: &quill_core::Frame) {
         let t = if f.in_margin { 2 } else { 1 };
         let _ = write!(out, "\\dropcapli{}\\dropcapt{t}", f.drop_lines);
     }
+    // RTF has no word for a frame drawn over the text, so Quill says it
+    // with its own, which other programs skip, as .docx does.
+    if f.overlay {
+        out.push_str("\\quilloverlay");
+        if f.avoid_body {
+            out.push_str("\\quillavoidbody");
+        }
+    }
 }
 
-fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
+/// `p` as paragraph format words. `style` is the format of the paragraph's
+/// style, which a reader applies at `\\s` before these words, or None in the
+/// style sheet itself.
+fn pap(out: &mut String, p: &ParaProps, style: Option<&ParaProps>, tables: &Tables) {
     let _ = write!(out, "\\s{}", p.style);
     // The list and level, by the list's number in \\listoverridetable.
     if let Some(r) = p.list {
@@ -430,6 +441,10 @@ fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
         out.push_str("\\saauto1");
     }
     match p.line {
+        // Single spacing need not be said, unless the style says otherwise.
+        LineSpacing::Auto if style.is_some_and(|s| s.line != LineSpacing::Auto) => {
+            out.push_str("\\sl0\\slmult0");
+        }
         LineSpacing::Auto => {}
         LineSpacing::AtLeast(t) => {
             let _ = write!(out, "\\sl{t}\\slmult0");
@@ -461,21 +476,35 @@ fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
         let _ = write!(out, "\\tx{}", t.pos);
     }
     let flags = [
-        (p.keep_with_next, "\\keepn"),
-        (p.keep_together, "\\keep"),
-        (p.page_break_before, "\\pagebb"),
-        (p.suppress_line_numbers, "\\noline"),
-        (p.contextual_spacing, "\\contextualspace"),
+        (p.keep_with_next, "keepn"),
+        (p.keep_together, "keep"),
+        (p.page_break_before, "pagebb"),
+        (p.suppress_line_numbers, "noline"),
+        (p.contextual_spacing, "contextualspace"),
     ];
+    let style_flags = style.map(|s| {
+        [
+            s.keep_with_next,
+            s.keep_together,
+            s.page_break_before,
+            s.suppress_line_numbers,
+            s.contextual_spacing,
+        ]
+    });
     // Every paragraph says which it is, as Word does.
     out.push_str(if p.widow_control {
         "\\widctlpar"
     } else {
         "\\nowidctlpar"
     });
-    for (on, word) in flags {
+    // RTF has no word to turn these off, so one the style turns on and the
+    // paragraph turns off is said with a word of Quill's own, which other
+    // programs skip.
+    for (k, (on, word)) in flags.into_iter().enumerate() {
         if on {
-            out.push_str(word);
+            let _ = write!(out, "\\{word}");
+        } else if style_flags.is_some_and(|f| f[k]) {
+            let _ = write!(out, "\\quillno{word}");
         }
     }
     let b = &p.borders;
@@ -489,6 +518,8 @@ fn pap(out: &mut String, p: &ParaProps, tables: &Tables) {
     }
     if let Some(color) = p.shading_color {
         let _ = write!(out, "\\cbpat{}", tables.index(color));
+    } else if style.is_some_and(|s| s.shading_color.is_some()) {
+        out.push_str("\\cbpat0");
     }
     out.push(' ');
 }
@@ -563,7 +594,7 @@ fn paragraph(
         // The end of a row is a paragraph mark with its own format, or
         // it would take the last cell's.
         out.push_str("\\pard\\plain");
-        pap(out, &p.pap, tables);
+        pap(out, &p.pap, Some(&doc.styles.get(p.pap.style).pap), tables);
         out.push_str("\\plain");
         run_chp(out, doc, p, &p.mark_chp, tables);
         match nested {
@@ -581,7 +612,7 @@ fn paragraph(
         list_text(out, label, tables);
     }
     out.push_str("\\pard\\plain");
-    pap(out, &p.pap, tables);
+    pap(out, &p.pap, Some(&doc.styles.get(p.pap.style).pap), tables);
     // A hyperlink is a HYPERLINK field whose result holds its runs.
     let mut link = 0;
     let main = crate::docx::write::main_index(doc, p);
@@ -755,6 +786,15 @@ fn section(out: &mut String, s: &quill_core::SectionProps, landscape: bool) {
         s.header_from_top,
         s.footer_from_bottom
     );
+    // A section's own margins. Negative top and bottom are exact, as in
+    // \\margt and \\margb.
+    if let Some(m) = s.margins {
+        let _ = write!(
+            out,
+            "\\marglsxn{}\\margrsxn{}\\margtsxn{}\\margbsxn{}\\guttersxn{}",
+            m.left, m.right, m.top, m.bottom, m.gutter
+        );
+    }
     out.push_str(match s.page_number_format {
         F::Arabic => "\\pgndec",
         F::UpperRoman => "\\pgnucrm",
@@ -1392,7 +1432,7 @@ fn stylesheet(out: &mut String, doc: &Document, tables: &Tables) {
     out.push_str("{\\stylesheet");
     for s in &doc.styles.styles {
         out.push('{');
-        pap(out, &s.pap, tables);
+        pap(out, &s.pap, None, tables);
         if let Some(b) = s.based_on {
             let _ = write!(out, "\\sbasedon{b}");
         }

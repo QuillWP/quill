@@ -80,12 +80,20 @@ pub fn space_after_marks(paras: &mut [quill_core::Paragraph]) {
         if !p.text.starts_with(chars::ANNOTATION) || p.text[mark..].starts_with(' ') {
             continue;
         }
-        // The mark's format, as Quill gives the space it types.
-        let chp = quill_core::CharProps {
-            object: 0,
-            rev: 0,
-            ..p.chp_of_char(0)
-        };
+        let chp = space_format(p);
         p.insert(mark, " ", chp);
+    }
+}
+
+/// The format `space_after_marks` gives the space it puts back after the
+/// mark starting `p`: the mark's own, as Quill gives the space it types.
+/// The writers leave the space out only when it has this format, so that it
+/// reads back the same; a space in another format, as a comment from Word
+/// has in its text, is written as text.
+pub fn space_format(p: &quill_core::Paragraph) -> quill_core::CharProps {
+    quill_core::CharProps {
+        object: 0,
+        rev: 0,
+        ..p.chp_of_char(0)
     }
 }

@@ -400,8 +400,6 @@ pub fn editor(
         150.0,
         false,
     );
-    d.button("usedefault", "Use As Default", 350.0, 144.0, 120.0, false);
-    d.disable("usedefault");
     d.group("Paragraph Formatting", 14.0, 56.0, 320.0, 92.0);
     for (id, y) in [
         ("desc0", 72.0),
@@ -1297,6 +1295,13 @@ mod tests {
             doc.styles.get(0).chp,
         );
         doc
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_style_editor_uses_native_controls() {
+        let (d, _) = editor(&view(), &[], None);
+        assert!(crate::mac_dialog::supported(&d));
     }
 
     #[test]

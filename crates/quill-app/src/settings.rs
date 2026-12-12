@@ -889,9 +889,7 @@ mod tests {
     #[test]
     fn settings_file_is_grouped_in_sections() {
         let text = Settings::default().to_text();
-        assert!(
-            text.starts_with("# Quill Settings\n\n# General\n## Preferences > General\nname = ")
-        );
+        assert!(text.starts_with("# Quill Settings\n\n# General\n## Settings > General\nname = "));
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate().skip(1) {
             if line.starts_with("# ") {

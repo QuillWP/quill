@@ -66,10 +66,12 @@ pub fn display_table(doc: &Document, fonts: &quill_layout::Fonts) -> Vec<String>
     })
 }
 
-pub fn prepare_opened_document(doc: &mut Document, file: &std::path::Path) {
+/// `source` is the format the file's contents were read as, which may not
+/// be the one its name says.
+pub fn prepare_opened_document(doc: &mut Document, source: Option<quill_formats::Format>) {
     // RTF paste and import use the native family/face representation.
     // DOCX and QWP keep the source font name, including exact face names.
-    if quill_formats::Format::from_path(file) == Some(quill_formats::Format::Rtf) {
+    if source == Some(quill_formats::Format::Rtf) {
         use_family_names(doc);
     }
 }

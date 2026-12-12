@@ -412,6 +412,38 @@ pub enum Convert {
     SideBySide,
 }
 
+fn conversion_shape(paras: &[Paragraph], how: Convert) -> (usize, usize) {
+    match how {
+        Convert::Tabs | Convert::Commas => {
+            let sep = if how == Convert::Tabs {
+                chars::TAB
+            } else {
+                ','
+            };
+            let cols = paras
+                .iter()
+                .map(|p| p.text.matches(sep).count() + 1)
+                .max()
+                .unwrap_or(1);
+            (paras.len(), cols)
+        }
+        Convert::Paragraphs(cols) => {
+            let cols = cols.max(1).min(paras.len());
+            (paras.len().div_ceil(cols), cols)
+        }
+        Convert::SideBySide => (1, paras.len()),
+    }
+}
+
+pub fn split_cell_count(props: &RowProps, from: usize, to: usize) -> usize {
+    props
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(k, cell)| (from..=to).contains(k) && cell.width >= 2 * MIN_SPLIT_WIDTH)
+        .count()
+}
+
 impl Document {
     /// An empty cell like those around paragraph `like`.
     fn empty_cell(&self, story: StoryId, like: usize) -> Paragraph {
@@ -439,6 +471,31 @@ impl Document {
         p
     }
 
+    /// Whether an edit that adds table structure would exceed the document limit.
+    pub fn table_growth_refusal(&self, paragraphs: usize, cells: usize) -> Option<String> {
+        let mut size = self.size();
+        size.paragraphs = size.paragraphs.saturating_add(paragraphs);
+        size.cells = size.cells.saturating_add(cells);
+        size.too_large()
+    }
+
+    pub fn table_conversion_refusal(
+        &self,
+        story: StoryId,
+        first: usize,
+        last: usize,
+        how: Convert,
+    ) -> Option<String> {
+        let paras = &self.story(story).paras;
+        let (rows, cols) = conversion_shape(&paras[first..=last], how);
+        let cells = rows.saturating_mul(cols);
+        let added = cells
+            .saturating_add(rows)
+            .saturating_add(usize::from(last + 1 == paras.len()))
+            .saturating_sub(last - first + 1);
+        self.table_growth_refusal(added, cells)
+    }
+
     /// Insert > Table: `rows` by `cols` empty cells `width` wide at `at`,
     /// splitting the paragraph there. Returns the first cell's position.
     /// Inside a cell it makes a table in the cell, up to `MAX_TABLE_LEVEL`
@@ -452,7 +509,19 @@ impl Document {
         width: Twips,
     ) -> Position {
         let level = self.story(story).paras[at.para].pap.level() + 1;
-        if level > MAX_TABLE_LEVEL || rows == 0 || cols == 0 {
+        let cells = rows.saturating_mul(cols);
+        if level > MAX_TABLE_LEVEL
+            || rows == 0
+            || cols == 0
+            || self
+                .table_growth_refusal(
+                    cells
+                        .saturating_add(rows)
+                        .saturating_add(usize::from(at.offset > 0)),
+                    cells,
+                )
+                .is_some()
+        {
             return at;
         }
         let p = if at.offset > 0 {
@@ -485,7 +554,11 @@ impl Document {
         width_for: impl Fn(usize) -> Twips,
     ) -> Position {
         let paras = &self.story(story).paras;
-        if paras[first..=last].iter().any(|p| p.pap.in_table) {
+        if paras[first..=last].iter().any(|p| p.pap.in_table)
+            || self
+                .table_conversion_refusal(story, first, last, how)
+                .is_some()
+        {
             return Position::new(first, 0);
         }
         let cell = |p: &Paragraph, a: usize, b: usize| {
@@ -870,7 +943,9 @@ impl Document {
         from: usize,
         to: usize,
     ) {
-        let to = to.min(row.cells.len() - 1).min(props.cells.len() - 1);
+        let to = to
+            .min(row.cells.len().saturating_sub(1))
+            .min(props.cells.len().saturating_sub(1));
         if from > to {
             return;
         }
@@ -1087,6 +1162,23 @@ mod tests {
                 format!("{}{m}", p.text)
             })
             .collect()
+    }
+
+    #[test]
+    fn conversion_checks_the_padded_table_before_editing() {
+        let wide = vec!["item"; 501].join(",");
+        let text = format!("{wide}{}", "\nitem".repeat(500));
+        let mut doc = crate::text::from_plain_text(&text);
+        let last = doc.main.paras.len() - 1;
+        assert!(
+            doc.table_conversion_refusal(Main, 0, last, Convert::Commas)
+                .is_some()
+        );
+        doc.convert_to_table(Main, 0, last, Convert::Commas, |_| {
+            panic!("conversion was refused")
+        });
+        assert_eq!(doc.main.paras.len(), last + 1);
+        assert!(doc.main.paras.iter().all(|p| !p.pap.in_table));
     }
 
     #[test]

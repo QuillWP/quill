@@ -30,7 +30,7 @@ pub enum OptionsFor {
 /// A change in one of these dialogs: Cell Options' box turns its margin
 /// fields off and on, and Table Positioning's menus fill its fields.
 pub fn options_changed(d: &mut Dialog, id: &str) {
-    if matches!(id, "h_menu" | "v_menu") {
+    if matches!(id, "h_menu" | "v_menu" | "v") {
         crate::frame_dialog::changed(d, id);
     } else {
         follow_same(d);
@@ -228,7 +228,7 @@ impl PropsState {
 
     fn take_positioning(&mut self, d: &Dialog) -> Result<(), Refused> {
         let old = self.place();
-        let ((h, h_rel), v) = read_position(d, (old.h, old.v)).ok_or(None)?;
+        let ((h, h_rel), v) = read_position(d, (old.h, old.v)).map_err(Some)?;
         let side = |id, old| {
             Ok::<_, Refused>(edited(d, id, Some(old), "A distance from text")?.unwrap_or(old))
         };
@@ -266,4 +266,28 @@ fn finish(d: &mut Dialog, first: &'static str) {
     d.action_buttons(&[("cancel", "Cancel", 69.0, false), ("ok", "OK", 69.0, true)]);
     d.focus(first);
     d.mark_shown();
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::docview::DocView;
+    use quill_core::{Document, Position, StoryId};
+
+    #[test]
+    fn positioning_reports_each_invalid_offset() {
+        let mut doc = Document::new();
+        doc.insert_table(StoryId::Main, Position::new(0, 0), 1, 2, 2000);
+        let view = DocView::new(doc, "Table".into());
+        let (_, mut state) = super::super::table_properties(&view).unwrap();
+        let mut dialog = state.positioning();
+        dialog.set_field("h", "23 in");
+        let warning = state.take_positioning(&dialog).unwrap_err().unwrap();
+        assert!(warning.contains("horizontal offset") && warning.contains("22 in"));
+        dialog.set_field("h", "Left");
+        dialog.set_field("v", "bad");
+        let warning = state.take_positioning(&dialog).unwrap_err().unwrap();
+        assert!(warning.contains("vertical offset"));
+        dialog.set_field("v", "-22 in");
+        assert!(state.take_positioning(&dialog).is_ok());
+    }
 }

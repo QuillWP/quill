@@ -116,6 +116,7 @@ impl DocView {
         let mut fresh = DocView::new(doc, std::mem::take(&mut self.title));
         fresh.path = self.path.take();
         fresh.path_chosen = self.path_chosen;
+        fresh.opened_as = self.opened_as;
         fresh.disk_stamp = self.disk_stamp;
         fresh.show_marks = self.show_marks;
         fresh.show_changes = self.show_changes;
@@ -124,6 +125,7 @@ impl DocView {
         fresh.area = self.area;
         fresh.md_source = self.md_source.take();
         fresh.md_warned = std::mem::take(&mut self.md_warned);
+        fresh.rtf_citations_warned = self.rtf_citations_warned;
         std::mem::replace(self, fresh).doc
     }
 

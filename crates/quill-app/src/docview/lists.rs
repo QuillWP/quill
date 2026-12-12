@@ -30,24 +30,43 @@ impl DocView {
         };
         let frag = copy(&self.doc, s, e);
         let paras = &self.doc.main.paras;
-        if paras[s.para..=e.para].iter().all(|p| p.pap.list.is_none()) {
+        let (first, last) = block.as_ref().map_or((s.para, e.para), |block| {
+            (block.rows[0].first, block.rows.last().unwrap().end)
+        });
+        if paras[first..=last].iter().all(|p| p.pap.list.is_none()) {
             clip.put(&self.doc, frag);
             return block;
         }
-        let numbered = self.doc.with_list_numbers_as_text();
-        // Where a place in the text is once the numbers are written in.
-        let moved = |at: Position| {
-            let added = numbered.main.paras[at.para].len() - paras[at.para].len();
-            Position::new(at.para, at.offset + added)
+        let labels = quill_core::numbering::labels(&self.doc.styles.numbering, &paras[..=last]);
+        let mut plain = quill_core::document::Fragment {
+            paras: frag.paras.clone(),
+            ends_with_mark: frag.ends_with_mark,
+            ..Default::default()
         };
-        let from = if s.offset == 0 && s.para != e.para {
-            s
-        } else {
-            moved(s)
+        let mut copied = plain.paras.iter_mut();
+        let mut number = |at: usize, include: bool| {
+            if let Some(p) = copied.next()
+                && include
+                && let Some(label) = &labels[at]
+            {
+                quill_core::numbering::write_list_label(p, label);
+            }
         };
-        let to = if e.offset == 0 { e } else { moved(e) };
-        let text = copy(&numbered, from, to).plain_text();
-        clip.put_with_text(&self.doc, frag, text);
+        if let Some(block) = &block {
+            for row in &block.rows {
+                for (a, b) in block.columns(row).map(|k| row.cells[k]) {
+                    for at in a..=b {
+                        number(at, true);
+                    }
+                }
+                number(row.end, false);
+            }
+        } else if s.para != e.para {
+            for at in s.para..=e.para {
+                number(at, at != s.para || s.offset == 0);
+            }
+        }
+        clip.put_with_text(&self.doc, frag, plain.plain_text());
         block
     }
 

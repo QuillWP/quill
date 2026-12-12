@@ -23,20 +23,29 @@ const INK: u32 = icon::INK;
 const DIM: u32 = 0xB3B7BE;
 const ACCENT: u32 = 0x2F6FD0;
 const STRIP: u32 = 0xE4E7EB;
-pub(crate) const TEXT_SCALE: f32 = 0.9;
+pub(crate) const TEXT_SCALE: f32 = 10.0 / 12.0;
 const TAB_TEXT: f32 = 12.0 * TEXT_SCALE;
 const GROUP_TEXT: f32 = 11.0 * TEXT_SCALE;
 
 /// The tab strip's height.
 pub const TAB_H: f32 = 28.0;
-/// The panel under it: a gap, three rows of buttons and the group names.
-pub const PANEL_H: f32 = 94.0;
+/// The panel under it: a gap, two rows of buttons and the group names.
+pub const PANEL_H: f32 = 78.0;
 const ROW: f32 = 24.0;
 const ROWS_TOP: f32 = TAB_H + 4.0;
+/// A large button stands a little taller than the two rows beside it, for
+/// its icon and a caption of two lines.
+const LARGE_H: f32 = 2.0 * ROW + 8.0;
+/// Where a stack's first row starts, so two rows centre against a large one.
+const STACK_TOP: f32 = ROWS_TOP + (LARGE_H - 2.0 * ROW) / 2.0;
 const GROUP_PAD: f32 = 8.0;
 const COL_GAP: f32 = 2.0;
 const ICON_BTN: f32 = 26.0;
-const LARGE_MIN: f32 = 48.0;
+const SMALL_ICON: f32 = 16.0;
+const LARGE_ICON: f32 = 23.0;
+const LARGE_MIN: f32 = 52.0;
+/// The width of the arrow that scrolls a ribbon wider than its window.
+const ARROW_W: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -96,9 +105,6 @@ pub enum Cell {
     Btn(Btn),
     /// Icon-only buttons side by side; the caption is the tooltip.
     Icons(&'static [Btn]),
-    /// Buttons side by side with their captions, for commands whose icon
-    /// alone is hard to read. A narrow window drops the captions first.
-    Labeled(&'static [Btn]),
     /// Fields and pop-ups of the formatting toolbar, with their widths.
     Fields(&'static [(Hit, f32)]),
 }
@@ -107,7 +113,7 @@ pub enum Cell {
 pub enum Col {
     /// One button as tall as the panel, icon over caption.
     Large(Btn),
-    /// Up to three rows of cells.
+    /// Up to two rows of cells.
     Stack(&'static [Cell]),
 }
 
@@ -123,6 +129,9 @@ pub enum Target {
     Bar(Hit),
     /// The arrow that folds the panel away.
     Fold,
+    /// The arrow at one end of a ribbon wider than its window: true scrolls
+    /// to the right.
+    Scroll(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,11 +155,14 @@ pub struct Placed {
 pub struct Layout {
     /// Where the ribbon starts down the window.
     pub top: f32,
-    /// Small buttons show their icon only, to fit a narrow window.
-    pub compact: bool,
-    /// Rows of captioned buttons (`Cell::Labeled`) show their icons only.
-    /// The first thing a narrow window gives up.
-    pub plain: bool,
+    /// How far the groups are scrolled to the left, when they are wider
+    /// than the window, and the most they can be.
+    pub scroll: f32,
+    pub max_scroll: f32,
+    /// The comment at the insertion point is resolved, so Resolve reopens it.
+    pub reopen: bool,
+    /// Where the groups show, when scrolled: the arrows keep to the sides.
+    pub clip: Option<Rect>,
     pub tabs: Vec<(Tab, Rect)>,
     pub items: Vec<Placed>,
     pub dividers: Vec<f32>,
@@ -161,6 +173,9 @@ pub struct Layout {
 pub struct State {
     pub tab: Tab,
     pub folded: bool,
+    scroll: std::cell::Cell<f32>,
+    /// Where an arrow's click is taking the groups, which glide there.
+    scroll_to: std::cell::Cell<Option<f32>>,
     layout: RefCell<Layout>,
 }
 
@@ -169,6 +184,8 @@ impl Default for State {
         State {
             tab: Tab::Home,
             folded: false,
+            scroll: std::cell::Cell::new(0.0),
+            scroll_to: std::cell::Cell::new(None),
             layout: RefCell::new(Layout::default()),
         }
     }
@@ -190,7 +207,60 @@ impl State {
     }
 
     pub fn set_layout(&self, layout: Layout) {
+        self.scroll.set(layout.scroll);
+        // A glide ends where the groups can no longer go: a wider window or a
+        // folded ribbon moves its end, or takes it away.
+        if let Some(to) = self.scroll_to.get() {
+            let to = to.min(layout.max_scroll);
+            let there = (to - layout.scroll).abs() < 1.0;
+            self.scroll_to.set((!there).then_some(to));
+        }
         *self.layout.borrow_mut() = layout;
+    }
+
+    /// How far the groups are scrolled, to build the next layout from.
+    pub fn scroll(&self) -> f32 {
+        self.scroll.get()
+    }
+
+    /// Show a different tab, from its first group.
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.scroll.set(0.0);
+        self.scroll_to.set(None);
+    }
+
+    /// Send the groups to the end the arrow points at. They glide there
+    /// (see `glide`).
+    pub fn scroll_page(&self, right: bool) {
+        let to = if right {
+            self.layout.borrow().max_scroll
+        } else {
+            0.0
+        };
+        self.scroll_to.set(Some(to));
+    }
+
+    /// Whether the groups are still gliding to where an arrow sent them.
+    pub fn gliding(&self) -> bool {
+        self.scroll_to.get().is_some()
+    }
+
+    /// One frame of the glide: a third of the way there, snapping when
+    /// close. True if the groups moved, so the ribbon needs drawing.
+    pub fn glide(&self) -> bool {
+        let Some(to) = self.scroll_to.get() else {
+            return false;
+        };
+        let from = self.scroll.get();
+        let step = (to - from) * 0.3;
+        if step.abs() < 1.0 {
+            self.scroll.set(to);
+            self.scroll_to.set(None);
+        } else {
+            self.scroll.set(from + step);
+        }
+        true
     }
 
     pub fn tab_at(&self, x: f32, y: f32) -> Option<Tab> {
@@ -212,6 +282,12 @@ impl State {
         self.layout.borrow().item_at(x, y)
     }
 
+    /// The top left of the item at `index`, for placing its tooltip.
+    pub fn item_corner(&self, index: usize) -> Option<(f32, f32)> {
+        let layout = self.layout.borrow();
+        layout.items.get(index).map(|i| (i.rect.x, i.rect.y))
+    }
+
     pub fn item_rect(&self, hit: Hit) -> Option<Rect> {
         let layout = self.layout.borrow();
         layout
@@ -228,6 +304,11 @@ impl State {
         let item = layout.items.get(index)?;
         Some(match item.target {
             Target::Fold => "Show or hide the ribbon".to_owned(),
+            Target::Scroll(true) => "Scroll ribbon right".to_owned(),
+            Target::Scroll(false) => "Scroll ribbon left".to_owned(),
+            Target::Cmd(Cmd::ResolveAnnotation) if layout.reopen => {
+                crate::commands::tip("Reopen Comment", Some(Cmd::ResolveAnnotation))
+            }
             // Captions are short; the tip names the command in full.
             Target::Cmd(cmd) => crate::commands::tip(crate::commands::tip_name(cmd), Some(cmd)),
             Target::Bar(hit) => bars::tip(hit).unwrap_or_else(|| item.text.to_owned()),
@@ -236,6 +317,19 @@ impl State {
 }
 
 impl Layout {
+    /// Say Reopen on the Resolve button, when the comment is resolved.
+    pub fn show_reopen(&mut self, reopen: bool) {
+        self.reopen = reopen;
+        if !reopen {
+            return;
+        }
+        for item in &mut self.items {
+            if item.target == Target::Cmd(Cmd::ResolveAnnotation) {
+                item.text = "Reopen";
+            }
+        }
+    }
+
     fn shift(&mut self, top: f32) {
         self.top = top;
         for (_, r) in &mut self.tabs {
@@ -245,6 +339,9 @@ impl Layout {
             item.rect.y += top;
         }
         for (_, r) in &mut self.names {
+            r.y += top;
+        }
+        if let Some(r) = &mut self.clip {
             r.y += top;
         }
     }
@@ -261,45 +358,35 @@ pub fn fold_rect(edge: f32) -> Rect {
 
 /// Lay out `tab`'s groups and the tab strip, the ribbon starting `top`
 /// points down the window. `measure` gives the width of text at a size;
-/// `edge` is where the strip's right-hand controls start. When the groups
-/// would run past `width`, small buttons give up their captions.
-pub fn build(
-    top: f32,
-    state: (Tab, bool, bool),
-    (width, edge): (f32, f32),
-    measure: &mut dyn FnMut(f32, &str) -> f32,
-) -> Layout {
-    let fits = |l: &Layout| l.dividers.last().is_none_or(|&end| end <= width);
-    let full = build_once(top, state, edge, 0, measure);
-    if fits(&full) {
-        return full;
-    }
-    let plain = build_once(top, state, edge, 1, measure);
-    if fits(&plain) {
-        return plain;
-    }
-    build_once(top, state, edge, 2, measure)
-}
-
-fn build_once(
+/// `edge` is where the strip's right-hand controls start. Groups wider than
+/// `width` scroll, with an arrow at each end that has more to show.
+/// `scroll` is how far the groups are scrolled, kept within range.
+pub fn build_scrolled(
     top: f32,
     (tab, picture, folded): (Tab, bool, bool),
-    edge: f32,
-    level: u8,
+    (width, edge): (f32, f32),
+    scroll: f32,
     measure: &mut dyn FnMut(f32, &str) -> f32,
 ) -> Layout {
-    let mut out = Layout {
-        plain: level >= 1,
-        compact: level >= 2,
-        ..Layout::default()
-    };
-    let mut x = 8.0;
-    let shown = Tab::MAIN
+    let mut out = Layout::default();
+    let shown: Vec<Tab> = Tab::MAIN
         .iter()
         .copied()
-        .chain(picture.then_some(Tab::Picture));
+        .chain(picture.then_some(Tab::Picture))
+        .collect();
+    // Tabs squeeze together before they would run under the fold arrow.
+    let text: f32 = shown.iter().map(|t| measure(TAB_TEXT, t.name())).sum();
+    let room = (fold_rect(edge).x - 8.0 - text) / shown.len() as f32;
+    let pad = room.clamp(6.0, 26.0);
+    let mut x = 8.0;
+    // Whatever still does not fit stops short of the fold arrow, so a click
+    // is never a tab's and the arrow's both.
+    let stop = fold_rect(edge).x - 2.0;
     for t in shown {
-        let w = measure(TAB_TEXT, t.name()) + 26.0;
+        let w = (measure(TAB_TEXT, t.name()) + pad).min(stop - x);
+        if w < 8.0 {
+            break;
+        }
         out.tabs.push((t, Rect::new(x, 0.0, w, TAB_H)));
         x += w;
     }
@@ -310,14 +397,55 @@ fn build_once(
         text: "",
         target: Target::Fold,
     });
+    let first = out.items.len();
+    let mut end = 4.0;
     if !folded {
-        let mut x = 4.0;
         for group in ribbon_tabs::groups(tab) {
-            x = place_group(&mut out, group, x, measure);
+            end = place_group(&mut out, group, end, measure);
+        }
+        if end > width {
+            scroll_groups(&mut out, first, (end, width), scroll);
         }
     }
     out.shift(top);
     out
+}
+
+/// Move the groups from item `first` on left by `scroll` (kept within
+/// range) and add the arrows at the ends that hide some. `end` is where
+/// the groups end, `width` the window's.
+fn scroll_groups(out: &mut Layout, first: usize, (end, width): (f32, f32), scroll: f32) {
+    let max = end - (width - ARROW_W);
+    let scroll = scroll.clamp(0.0, max);
+    let left = if scroll > 0.5 { ARROW_W } else { 0.0 };
+    let right = if scroll < max - 0.5 { ARROW_W } else { 0.0 };
+    let dx = left - scroll;
+    for item in &mut out.items[first..] {
+        item.rect.x += dx;
+    }
+    for (_, r) in &mut out.names {
+        r.x += dx;
+    }
+    for d in &mut out.dividers {
+        *d += dx;
+    }
+    out.scroll = scroll;
+    out.max_scroll = max;
+    out.clip = Some(Rect::new(left, TAB_H, width - left - right, PANEL_H));
+    let arrow = |x, right| Placed {
+        rect: Rect::new(x, ROWS_TOP, ARROW_W, LARGE_H),
+        shape: Shape::Icon,
+        icon: "",
+        text: "",
+        target: Target::Scroll(right),
+    };
+    // First in the list, so they win where a button runs under them.
+    if right > 0.0 {
+        out.items.insert(0, arrow(width - ARROW_W, true));
+    }
+    if left > 0.0 {
+        out.items.insert(0, arrow(0.0, false));
+    }
 }
 
 fn place_group(
@@ -355,20 +483,19 @@ fn place_col(
             let text = measure(TAB_TEXT, first).max(second.map_or(0.0, |s| measure(TAB_TEXT, s)));
             let w = (text + 14.0).max(LARGE_MIN);
             out.items.push(placed(
-                Rect::new(x, ROWS_TOP, w, 3.0 * ROW),
+                Rect::new(x, ROWS_TOP, w, LARGE_H),
                 Shape::Large,
                 btn,
             ));
             w
         }
         Col::Stack(cells) => {
-            let (compact, plain) = (out.compact, out.plain);
             let width = cells
                 .iter()
-                .map(|c| cell_width(c, (compact, plain), measure))
+                .map(|c| cell_width(c, measure))
                 .fold(0.0, f32::max);
-            for (row, cell) in cells.iter().take(3).enumerate() {
-                place_cell(out, cell, (x, ROWS_TOP + row as f32 * ROW), width, measure);
+            for (row, cell) in cells.iter().take(2).enumerate() {
+                place_cell(out, cell, (x, STACK_TOP + row as f32 * ROW), width);
             }
             width
         }
@@ -388,54 +515,19 @@ fn placed(rect: Rect, shape: Shape, btn: &Btn) -> Placed {
     }
 }
 
-fn cell_width(
-    cell: &Cell,
-    (compact, plain): (bool, bool),
-    measure: &mut dyn FnMut(f32, &str) -> f32,
-) -> f32 {
+fn cell_width(cell: &Cell, measure: &mut dyn FnMut(f32, &str) -> f32) -> f32 {
     match cell {
-        Cell::Labeled(list) if plain => list.len() as f32 * ICON_BTN,
-        Cell::Labeled(list) => list.iter().map(|b| labeled_width(b, measure)).sum(),
-        Cell::Btn(_) if compact => ICON_BTN,
-        Cell::Btn(b) => 6.0 + 16.0 + 6.0 + measure(TAB_TEXT, b.label) + 10.0,
+        Cell::Btn(b) => 6.0 + SMALL_ICON + 6.0 + measure(TAB_TEXT, b.label) + 10.0,
         Cell::Icons(list) => list.len() as f32 * ICON_BTN,
         Cell::Fields(list) => list.iter().map(|f| f.1 + 4.0).sum::<f32>() - 4.0,
     }
 }
 
-/// A captioned button in a `Cell::Labeled` row: icon, caption, a little air.
-fn labeled_width(b: &Btn, measure: &mut dyn FnMut(f32, &str) -> f32) -> f32 {
-    28.0 + measure(TAB_TEXT, b.label) + 8.0
-}
-
-fn place_cell(
-    out: &mut Layout,
-    cell: &Cell,
-    (x, y): (f32, f32),
-    width: f32,
-    measure: &mut dyn FnMut(f32, &str) -> f32,
-) {
+fn place_cell(out: &mut Layout, cell: &Cell, (x, y): (f32, f32), width: f32) {
     match cell {
-        Cell::Labeled(list) => {
-            let mut bx = x;
-            for b in *list {
-                let (w, shape) = if out.plain {
-                    (ICON_BTN, Shape::Icon)
-                } else {
-                    (labeled_width(b, measure), Shape::Small)
-                };
-                out.items.push(placed(Rect::new(bx, y, w, ROW), shape, b));
-                bx += w;
-            }
-        }
         Cell::Btn(b) => {
-            let shape = if out.compact {
-                Shape::Icon
-            } else {
-                Shape::Small
-            };
             out.items
-                .push(placed(Rect::new(x, y, width, ROW), shape, b));
+                .push(placed(Rect::new(x, y, width, ROW), Shape::Small, b));
         }
         Cell::Icons(list) => {
             for (i, b) in list.iter().enumerate() {
@@ -601,18 +693,36 @@ pub fn draw(
     let (tab, folded, width) = view;
     let top = layout.top;
     draw_strip(c, label, layout, tab, width);
+    // The fold arrow belongs to the strip, so it shows folded or not and
+    // the panel's clip does not cut it.
+    for item in layout.items.iter().filter(|i| i.target == Target::Fold) {
+        draw_item(c, label, item, look);
+    }
     if folded {
         return;
     }
     let panel = top + TAB_H;
     c.fill(Rect::new(0.0, panel, width, PANEL_H), bars::background());
+    // Scrolled groups show only between the arrows.
+    let clip = layout.clip.map(|r| c.set_clip(r));
     for &x in &layout.dividers {
         c.vline(x, panel + 8.0, panel + PANEL_H - 6.0, bars::line_color());
     }
     for &(name, r) in &layout.names {
         text(c, label, GROUP_TEXT, r.x, r.y + 11.0, name, 0x7B8492);
     }
-    for item in &layout.items {
+    let (arrows, buttons): (Vec<_>, Vec<_>) = layout
+        .items
+        .iter()
+        .filter(|i| i.target != Target::Fold)
+        .partition(|i| matches!(i.target, Target::Scroll(_)));
+    for item in buttons {
+        draw_item(c, label, item, look);
+    }
+    if let Some(clip) = clip {
+        c.restore_clip(clip);
+    }
+    for item in arrows {
         draw_item(c, label, item, look);
     }
     c.hline(0.0, width, panel + PANEL_H - c.hair(), bars::line_color());
@@ -644,15 +754,18 @@ fn draw_strip(c: &mut Canvas, label: &mut Label, layout: &Layout, tab: Tab, widt
             (true, _) => 0x1B1F24,
             _ => 0x4A5260,
         };
+        let name_w = label.width(FONT, TAB_TEXT, false, t.name());
+        let clip = c.set_clip(r);
         text(
             c,
             label,
             TAB_TEXT,
-            r.x + 13.0,
+            r.x + ((r.w - name_w) / 2.0).max(0.0),
             top + TAB_H / 2.0 + 4.0,
             t.name(),
             color,
         );
+        c.restore_clip(clip);
     }
 }
 
@@ -662,6 +775,20 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
         draw_field(c, label, item, look, hot);
         return;
     }
+    if let Target::Scroll(right) = item.target {
+        if hot {
+            c.fill(item.rect, bars::hover_color());
+        }
+        let r = item.rect;
+        crate::chrome::arrow(
+            c,
+            r.x + r.w / 2.0,
+            r.y + r.h / 2.0,
+            if right { 3 } else { 2 },
+            INK,
+        );
+        return;
+    }
     let live = match item.target {
         Target::Cmd(cmd) => (look.enabled)(cmd),
         _ => true,
@@ -669,7 +796,7 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
     let on = match item.target {
         Target::Cmd(cmd) => (look.on)(cmd),
         Target::Bar(hit) => bar_on(hit, look),
-        Target::Fold => false,
+        Target::Fold | Target::Scroll(_) => false,
     };
     if on {
         c.fill(item.rect, bars::pressed_color());
@@ -682,15 +809,19 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
     match item.shape {
         Shape::Large => draw_large(c, label, item, color, live),
         Shape::Small => {
-            draw_icon(c, label, item.icon, 16.0, (r.x + 6.0, r.y + 4.0), live);
+            let top = r.y + (r.h - SMALL_ICON) / 2.0;
+            draw_icon(c, label, item.icon, SMALL_ICON, (r.x + 6.0, top), live);
             text(c, label, TAB_TEXT, r.x + 28.0, r.y + 16.0, item.text, color);
         }
         _ => draw_icon(
             c,
             label,
             item.icon,
-            16.0,
-            (r.x + (r.w - 16.0) / 2.0, r.y + 4.0),
+            SMALL_ICON,
+            (
+                r.x + (r.w - SMALL_ICON) / 2.0,
+                r.y + (r.h - SMALL_ICON) / 2.0,
+            ),
             live,
         ),
     }
@@ -702,8 +833,8 @@ fn draw_large(c: &mut Canvas, label: &mut Label, item: &Placed, color: u32, live
         c,
         label,
         item.icon,
-        24.0,
-        (r.x + (r.w - 24.0) / 2.0, r.y + 6.0),
+        LARGE_ICON,
+        (r.x + (r.w - LARGE_ICON) / 2.0, r.y + 4.0),
         live,
     );
     let (first, second) = caption_lines(item.text);
@@ -714,7 +845,7 @@ fn draw_large(c: &mut Canvas, label: &mut Label, item: &Placed, color: u32, live
             label,
             TAB_TEXT,
             r.x + (r.w - w) / 2.0,
-            r.y + 44.0 + 13.0 * i as f32,
+            r.y + 39.0 + 11.0 * i as f32,
             line,
             color,
         );
@@ -758,6 +889,15 @@ mod tests {
             Tab::View,
             Tab::Picture,
         ]
+    }
+
+    fn build(
+        top: f32,
+        state: (Tab, bool, bool),
+        size: (f32, f32),
+        measure: &mut dyn FnMut(f32, &str) -> f32,
+    ) -> Layout {
+        build_scrolled(top, state, size, 0.0, measure)
     }
 
     fn built(tab: Tab) -> Layout {
@@ -827,10 +967,12 @@ mod tests {
     #[test]
     fn home_fits_a_normal_window() {
         let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
-        // With the captions on the Font and Paragraph rows it needs a wide
-        // window; without them it still fits a modest one.
         let wide = build(0.0, (Tab::Home, true, false), (1700.0, 900.0), &mut six);
-        assert!(!wide.plain && end(&wide) <= 1700.0, "{}", end(&wide));
+        assert!(
+            wide.max_scroll == 0.0 && end(&wide) <= 1700.0,
+            "{}",
+            end(&wide)
+        );
         let narrow = built(Tab::Home);
         assert!(
             end(&narrow) < 1400.0,
@@ -880,23 +1022,224 @@ mod tests {
         assert!(state.item_at(5.0, 5.0).is_none());
     }
 
+    fn arrows(l: &Layout) -> Vec<bool> {
+        l.items
+            .iter()
+            .filter_map(|i| match i.target {
+                Target::Scroll(right) => Some(right),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_narrow_window_drops_the_small_captions_and_still_fits() {
+    fn a_narrow_window_scrolls_the_groups_between_arrows() {
         let state = (Tab::Home, false, false);
         let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
         let wide = build(0.0, state, (3000.0, 900.0), &mut six);
-        assert!(!wide.compact);
-        // One point too narrow for the captions.
-        let narrow = build(0.0, state, (end(&wide) - 1.0, 800.0), &mut six);
-        assert!(narrow.plain);
-        assert!(end(&narrow) < end(&wide));
-        // The same buttons, in the same order.
-        assert_eq!(wide.items.len(), narrow.items.len());
+        assert!(arrows(&wide).is_empty() && wide.max_scroll == 0.0);
+        let width = 500.0;
+        // At the start only the right arrow shows, and it comes first, so
+        // it wins where a button runs under it.
+        let start = build_scrolled(0.0, state, (width, width), 0.0, &mut six);
+        assert_eq!(arrows(&start), [true]);
+        assert!(matches!(start.items[0].target, Target::Scroll(true)));
+        assert!(start.max_scroll > 0.0);
+        // The same buttons, in the same order, whatever the scroll.
+        let buttons = |l: &Layout| l.items.len() - arrows(l).len();
+        assert_eq!(buttons(&start), buttons(&wide));
+        // In the middle, both arrows. At the end, only the left one, and
+        // the last group ends at the window's edge.
+        let middle = build_scrolled(0.0, state, (width, width), 30.0, &mut six);
+        assert_eq!(arrows(&middle), [false, true]);
+        assert!((middle.scroll - 30.0).abs() < 0.01);
+        let last = build_scrolled(0.0, state, (width, width), 1.0e6, &mut six);
+        assert_eq!(arrows(&last), [false]);
+        assert_eq!(last.scroll, last.max_scroll);
+        assert!((end(&last) - width).abs() < 0.01, "{}", end(&last));
+        // Moving the groups moved their names and dividers with them.
+        // (Scrolled, the groups also make room for the left arrow.)
+        assert!((end(&start) - end(&last) - (last.scroll - ARROW_W)).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_scroll_arrows_move_the_groups_and_a_new_tab_starts_over() {
+        let mut state = State::default();
+        let build_now = |state: &State| {
+            build_scrolled(
+                0.0,
+                (Tab::Home, false, false),
+                (500.0, 500.0),
+                state.scroll(),
+                &mut six,
+            )
+        };
+        let frames = |state: &State| {
+            let mut n = 0;
+            while state.glide() {
+                state.set_layout(build_now(state));
+                n += 1;
+                assert!(n < 200, "the glide never ends");
+            }
+            n
+        };
+        state.set_layout(build_now(&state));
+        // An arrow sends the groups all the way to that end, over several
+        // frames, not at once.
+        state.scroll_page(true);
+        assert!(state.gliding());
+        assert!(frames(&state) > 3);
+        assert!(!state.gliding());
+        let end = state.layout.borrow().max_scroll;
+        assert!(end > 0.0);
+        assert_eq!(state.scroll(), end);
+        state.scroll_page(false);
+        assert!(frames(&state) > 3);
+        assert_eq!(state.scroll(), 0.0);
+        // A new tab cancels a glide and starts at the first group.
+        state.scroll_page(true);
+        state.glide();
+        state.show_tab(Tab::Layout);
+        assert_eq!(state.scroll(), 0.0);
+        // The arrows have tips.
+        state.set_layout(build_now(&state));
+        let tip = |state: &State| {
+            let index = state
+                .layout
+                .borrow()
+                .items
+                .iter()
+                .position(|i| matches!(i.target, Target::Scroll(_)))
+                .unwrap();
+            state.tip(index).unwrap()
+        };
+        assert_eq!(tip(&state), "Scroll ribbon right");
+    }
+
+    #[test]
+    fn no_tab_reaches_the_fold_arrow_at_any_supported_width() {
+        for width in [480.0, 520.0, 560.0, 900.0] {
+            // The zoom box and its margin take 88 points at the right, or 120
+            // in a wider window.
+            let edge = width - if width < 560.0 { 88.0 } else { 120.0 };
+            for tab in all_tabs() {
+                for folded in [false, true] {
+                    let l = build(0.0, (tab, true, folded), (width, edge), &mut six);
+                    let fold = fold_rect(edge);
+                    // Every tab shows, the Picture tab too.
+                    assert_eq!(l.tabs.len(), Tab::MAIN.len() + 1, "{tab:?} at {width}");
+                    for (t, r) in &l.tabs {
+                        assert!(
+                            r.right() <= fold.x,
+                            "{t:?} at {width}: ends at {}",
+                            r.right()
+                        );
+                    }
+                    // The fold arrow is there, whether folded or not, and a
+                    // click on it is the arrow's, not a tab's.
+                    let (cx, cy) = (fold.x + fold.w / 2.0, fold.y + fold.h / 2.0);
+                    let item = l.item_at(cx, cy).map(|i| l.items[i].target);
+                    assert_eq!(item, Some(Target::Fold), "{tab:?} {folded} {width}");
+                    assert!(l.tabs.iter().all(|(_, r)| !r.contains(cx, cy)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_glide_ends_when_a_layout_takes_its_destination_away() {
+        let state = State::default();
+        let at = |state: &State, width: f32, folded: bool| {
+            build_scrolled(
+                0.0,
+                (Tab::Home, false, folded),
+                (width, width),
+                state.scroll(),
+                &mut six,
+            )
+        };
+        state.set_layout(at(&state, 500.0, false));
+        state.scroll_page(true);
+        assert!(state.gliding());
+        // The window is widened past what the groups need.
+        state.glide();
+        state.set_layout(at(&state, 3000.0, false));
+        assert!(!state.gliding());
+        // Folding the ribbon does the same.
+        state.set_layout(at(&state, 500.0, false));
+        state.scroll_page(true);
+        state.set_layout(at(&state, 500.0, true));
+        assert!(!state.gliding());
+        // A narrower reduction of the end moves the destination to it.
+        state.set_layout(at(&state, 500.0, false));
+        state.scroll_page(true);
+        let wide = at(&state, 700.0, false);
+        let limit = wide.max_scroll;
+        assert!(limit > 0.0);
+        state.set_layout(wide);
+        let mut frames = 0;
+        while state.glide() {
+            state.set_layout(at(&state, 700.0, false));
+            frames += 1;
+            assert!(frames < 200, "the glide never ends");
+        }
+        assert_eq!(state.scroll(), limit);
+    }
+
+    #[test]
+    fn resolve_says_reopen_on_a_resolved_comment() {
+        let mut l = built(Tab::Review);
+        let caption = |l: &Layout| {
+            l.items
+                .iter()
+                .find(|i| i.target == Target::Cmd(Cmd::ResolveAnnotation))
+                .map(|i| i.text)
+        };
+        assert_eq!(caption(&l), Some("Resolve"));
+        l.show_reopen(true);
+        assert_eq!(caption(&l), Some("Reopen"));
     }
 
     #[test]
     fn long_captions_break_once() {
         assert_eq!(caption_lines("Paste"), ("Paste", None));
-        assert_eq!(caption_lines("Page setup"), ("Page", Some("setup")));
+        assert_eq!(caption_lines("Page Setup"), ("Page", Some("Setup")));
+    }
+
+    #[test]
+    fn a_stack_has_two_rows_at_most() {
+        for tab in all_tabs() {
+            for group in ribbon_tabs::groups(tab) {
+                for col in group.cols {
+                    if let Col::Stack(cells) = col {
+                        assert!(cells.len() <= 2, "{tab:?} {}", group.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn captions_and_group_names_are_in_title_case() {
+        let title = |s: &str| {
+            s.split(' ').all(|w| {
+                w == "of"
+                    || w.chars()
+                        .next()
+                        .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
+            })
+        };
+        for tab in all_tabs() {
+            for group in ribbon_tabs::groups(tab) {
+                assert!(title(group.name), "group {:?}", group.name);
+            }
+            for item in &built(tab).items {
+                assert!(
+                    item.text.is_empty() || title(item.text),
+                    "{tab:?}: {:?}",
+                    item.text
+                );
+            }
+        }
     }
 }

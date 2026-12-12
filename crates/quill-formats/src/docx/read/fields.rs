@@ -5,8 +5,8 @@ use super::runs::{flush, insert_object};
 use super::{Part, Reader, descendant};
 use crate::report as notes;
 use crate::xml::Element;
-use quill_core::para::{Paragraph, chars};
-use quill_core::props::CharProps;
+use quill_core::para::{Mark, Paragraph, chars};
+use quill_core::props::{CharProps, StyleId};
 
 /// Where we are inside complex fields: text between "begin" and
 /// "separate" is the field code (skipped); between "separate" and "end" is
@@ -39,6 +39,9 @@ pub(super) struct FieldState {
     pub(super) inner_separated: bool,
     /// The outermost field is a CITATION Quill keeps: the citation's id.
     pub(super) cite: Option<u32>,
+    /// The outermost field is an index or contents entry Quill also wrote
+    /// as its own hidden text (quill:inText), so it is skipped.
+    pub(super) entry_in_text: bool,
 }
 
 /// A field starting (w:fldChar begin).
@@ -58,6 +61,7 @@ pub(super) fn field_begin(x: &Element, field: &mut FieldState) {
         field.known = None;
         field.placed = false;
         field.separated = false;
+        field.entry_in_text = x.attr("inText") == Some("1");
         field.locked = x
             .attr("fldLock")
             .is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -117,18 +121,21 @@ impl Reader<'_, '_> {
         field: &mut FieldState,
     ) {
         if field.depth == 1 {
-            // An index entry becomes Quill's hidden entry.
+            // An index entry becomes Quill's hidden entry, unless Quill
+            // wrote that hidden text beside the field itself.
             if let Some(entry) = crate::docx::write::marked_entry(&field.instr) {
-                flush(p, text, *chp);
-                let at = p.len();
-                p.insert(
-                    at,
-                    &entry,
-                    CharProps {
-                        hidden: true,
-                        ..*chp
-                    },
-                );
+                if !field.entry_in_text {
+                    flush(p, text, *chp);
+                    let at = p.len();
+                    p.insert(
+                        at,
+                        &entry,
+                        CharProps {
+                            hidden: true,
+                            ..*chp
+                        },
+                    );
+                }
             // A field with no stored result.
             } else if let Some(c) = field_kind(&field.instr).filter(|_| !field.separated) {
                 text.push(c);
@@ -291,6 +298,19 @@ pub(crate) fn ruby_brackets(guide: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Mark the run of Bibliography-style paragraphs at the start of `paras` as
+/// the generated entries, for a bibliography Word wrote as a bare
+/// BIBLIOGRAPHY field with no content control round it. Unmarked, Quill
+/// would know the entries only by matching their text against its own, and
+/// Word's wording differs, so saving would drop the field.
+fn mark_field_entries(paras: &mut [Paragraph], style: Option<StyleId>) {
+    let is_entry =
+        |p: &Paragraph| !p.pap.in_table && p.mark == Mark::Paragraph && Some(p.pap.style) == style;
+    for p in paras.iter_mut().take_while(|p| is_entry(p)) {
+        p.bibliography_entry = true;
+    }
+}
+
 impl Reader<'_, '_> {
     /// A field Quill keeps as its current text.
     /// A new citation for a CITATION field instruction, if the file's
@@ -326,6 +346,10 @@ impl Reader<'_, '_> {
         else {
             return;
         };
+        if !paras.iter().any(|p| p.bibliography_entry) {
+            mark_field_entries(&mut doc.main.paras[first..], entry);
+        }
+        let paras = &doc.main.paras;
         let title = first
             .checked_sub(1)
             .map(|i| &paras[i])

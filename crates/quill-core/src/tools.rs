@@ -529,30 +529,12 @@ impl NumFormat {
     }
 }
 
-fn roman(mut n: u32) -> String {
-    const T: [(u32, &str); 13] = [
-        (1000, "m"),
-        (900, "cm"),
-        (500, "d"),
-        (400, "cd"),
-        (100, "c"),
-        (90, "xc"),
-        (50, "l"),
-        (40, "xl"),
-        (10, "x"),
-        (9, "ix"),
-        (5, "v"),
-        (4, "iv"),
-        (1, "i"),
-    ];
-    let mut out = String::new();
-    for (v, s) in T {
-        while n >= v {
-            out.push_str(s);
-            n -= v;
-        }
+/// Lower-case roman numerals; empty for 0, as a list that starts there shows.
+fn roman(n: u32) -> String {
+    if n == 0 {
+        return String::new();
     }
-    out
+    crate::numfmt::roman(n as i32).to_lowercase()
 }
 
 /// Alphabetic numbering: 1 is a, 26 is z, 27 is aa.

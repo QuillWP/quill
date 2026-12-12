@@ -673,6 +673,272 @@ fn comments_keep_their_text_replies_and_resolved_state() {
     }
 }
 
+/// Word keeps the space after a comment's mark in the comment's text, in
+/// the text's format, while the mark has a format of its own. The writers
+/// leave out only a space the readers would put back the same, so this one
+/// is written as text, and the comment reads back as it was.
+#[test]
+fn a_comment_space_in_its_own_format_survives_every_writer() {
+    let mut doc = commented();
+    let mark = chars::ANNOTATION.len_utf8();
+    for p in &mut doc.annotations.paras {
+        if p.text.starts_with(chars::ANNOTATION) {
+            p.format_range(0, mark, &mut |c| c.bold = true);
+        }
+    }
+    let annotations = |d: &Document| -> Vec<String> {
+        common::describe(d)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("annotations"))
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect()
+    };
+    let expected = annotations(&doc);
+    let docx = quill_formats::docx::read(&quill_formats::docx::write(&doc, SECS)).unwrap();
+    assert_eq!(annotations(&docx), expected, "through .docx");
+    let rtf = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    assert_eq!(annotations(&rtf), expected, "through RTF");
+    // ODT has no mark in a comment's text, so the mark's own format (its
+    // first run) has nowhere to go; the space and the text keep theirs.
+    let without_mark = |lines: Vec<String>| -> Vec<String> {
+        lines
+            .into_iter()
+            .filter(|l| !l.contains(" run 00:"))
+            .collect()
+    };
+    let odt = quill_formats::odt_read::read(&quill_formats::odt::write(&doc, SECS)).unwrap();
+    assert_eq!(
+        without_mark(annotations(&odt)),
+        without_mark(expected),
+        "through ODT"
+    );
+    // Quill's own comments still leave the space out.
+    let plain = commented();
+    let body = quill_formats::docx::write(&plain, SECS);
+    let back = quill_formats::docx::read(&body).unwrap();
+    assert_eq!(annotations(&back), annotations(&plain));
+    let package = quill_formats::zip::Archive::open(&body).unwrap();
+    let xml = String::from_utf8(package.read("word/comments.xml").unwrap().unwrap()).unwrap();
+    assert!(xml.contains(">Is this right?<"), "{xml}");
+}
+
+/// An index or contents entry is an XE or TC field in .docx, and reads
+/// back in the format of the field's runs. Those runs carry the entry's
+/// look, so an entry in another size or style than its paragraph's keeps
+/// it, though not as hidden text, which Word's index would skip.
+#[test]
+fn index_and_contents_entries_keep_their_look_through_docx() {
+    let mut doc = quill_core::text::from_plain_text("Cats purr. Dogs bark.");
+    let look = CharProps {
+        size: 30,
+        italic: true,
+        hidden: true,
+        ..doc.main.paras[0].chp_at(0)
+    };
+    doc.insert_text(StoryId::Main, Position::new(0, 10), ".i.Dogs;", look);
+    doc.insert_text(StoryId::Main, Position::new(0, 4), ".c.Cats;", look);
+    let bytes = quill_formats::docx::write(&doc, SECS);
+    let back = quill_formats::docx::read(&bytes).unwrap();
+    let main = |d: &Document| -> Vec<String> {
+        common::describe(d)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("main"))
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect()
+    };
+    assert_eq!(main(&back), main(&doc));
+    let package = quill_formats::zip::Archive::open(&bytes).unwrap();
+    let xml = String::from_utf8(package.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(xml.contains(" XE &quot;Dogs&quot; ") && xml.contains(" TC &quot;Cats&quot;"));
+    assert!(!xml.contains("<w:vanish/></w:rPr><w:instrText"), "{xml}");
+}
+
+/// An entry with no closing ';' runs to the end of its paragraph, visible
+/// text included, which an XE field cannot say. Its own text is written
+/// beside the field, so it reads back as it was, with no ';' added, and
+/// Word still gets the field for its index.
+#[test]
+fn entries_with_no_closing_semicolon_read_back_as_they_were() {
+    let mut doc = quill_core::text::from_plain_text("Fruit here\nMore fruit then more text");
+    let base = doc.main.paras[0].chp_at(0);
+    let hidden = CharProps {
+        hidden: true,
+        ..base
+    };
+    // At the end of its paragraph.
+    let end = doc.main.paras[0].len();
+    doc.insert_text(StoryId::Main, Position::new(0, end), ".i.Fruit", hidden);
+    // Before visible text, which becomes part of the entry.
+    doc.insert_text(StoryId::Main, Position::new(1, 10), ".i.Fruit:more", hidden);
+    let before = doc.index_entries();
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[1].sub.as_deref(), Some("more then more text"));
+    let bytes = quill_formats::docx::write(&doc, SECS);
+    let back = quill_formats::docx::read(&bytes).unwrap();
+    let main = |d: &Document| -> Vec<String> {
+        common::describe(d)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("main"))
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect()
+    };
+    assert_eq!(main(&back), main(&doc));
+    assert_eq!(back.index_entries().len(), 2);
+    let package = quill_formats::zip::Archive::open(&bytes).unwrap();
+    let xml = String::from_utf8(package.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert_eq!(xml.matches(r#"quill:inText="1""#).count(), 2, "{xml}");
+    assert!(xml.contains(" XE &quot;Fruit&quot; "), "{xml}");
+}
+
+/// A .docx with no notes or comments gives its empty notes and comments
+/// paragraphs the file's own styles, not a new document's, so saving one
+/// again does not change their look.
+#[test]
+fn empty_notes_and_comments_take_the_files_styles() {
+    let mut doc = quill_core::text::from_plain_text("No notes here");
+    let times = doc.font_id("Times New Roman");
+    let text = doc.styles.find("footnote text").unwrap();
+    for id in [0, text] {
+        let style = &mut doc.styles.styles[id as usize];
+        style.chp.font = times;
+        style.chp.size = 18;
+    }
+    doc.notes = quill_core::document::blank_notes(&doc.styles);
+    doc.annotations = quill_core::document::blank_annotations(&doc.styles);
+    let back = quill_formats::docx::read(&quill_formats::docx::write(&doc, SECS)).unwrap();
+    let look = |d: &Document| -> Vec<(String, u16, String)> {
+        [&d.notes, &d.annotations]
+            .iter()
+            .flat_map(|s| &s.paras)
+            .map(|p| {
+                let style = d.styles.get(p.pap.style).name.clone();
+                (
+                    style,
+                    p.mark_chp.size,
+                    d.font_name(p.mark_chp.font).to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(look(&back), look(&doc));
+}
+
+/// A reader applies a paragraph's style at `\\s`, so a paragraph that turns
+/// off what its style turns on has to say so in RTF, which has no word to
+/// turn most of these off.
+#[test]
+fn rtf_keeps_paragraphs_that_turn_off_their_styles_format() {
+    let mut doc = quill_core::text::from_plain_text("Styled\nPlain in the same style");
+    let style = &mut doc.styles.styles[0].pap;
+    style.keep_with_next = true;
+    style.keep_together = true;
+    style.page_break_before = true;
+    style.suppress_line_numbers = true;
+    style.contextual_spacing = true;
+    style.line = LineSpacing::Multiple(259);
+    style.shading_color = Some(Rgb(0xF2F2F2));
+    let on = doc.styles.styles[0].pap.clone();
+    doc.main.paras[0].pap = on.clone();
+    doc.main.paras[1].pap = ParaProps {
+        style: on.style,
+        ..ParaProps::default()
+    };
+    let back = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    for (a, b) in doc.main.paras.iter().zip(&back.main.paras) {
+        assert_eq!(b.pap, a.pap, "{:?}", a.text);
+    }
+}
+
+/// RTF has no word for a frame drawn over the text, so Quill writes its
+/// own, as it does in .docx.
+#[test]
+fn rtf_keeps_frames_drawn_over_the_text() {
+    let mut doc = quill_core::text::from_plain_text("Over the text\nAlso over\nBeside it");
+    let over = Frame {
+        h: FrameH::At(1440),
+        v: FrameV::At(720),
+        overlay: true,
+        ..Frame::default()
+    };
+    doc.main.paras[0].pap.frame = Some(over);
+    doc.main.paras[1].pap.frame = Some(Frame {
+        avoid_body: true,
+        ..over
+    });
+    doc.main.paras[2].pap.frame = Some(Frame {
+        overlay: false,
+        ..over
+    });
+    let back = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    for (a, b) in doc.main.paras.iter().zip(&back.main.paras) {
+        assert_eq!(b.pap.frame, a.pap.frame, "{:?}", a.text);
+    }
+}
+
+/// Margins of a section's own, an exact top included, are RTF's \\margXsxn
+/// words; a section with the document's margins has none of its own.
+#[test]
+fn rtf_keeps_each_sections_margins() {
+    let mut doc = quill_core::text::from_plain_text("First section\nSecond\nThird");
+    let own = quill_core::SectionMargins {
+        left: 360,
+        right: 720,
+        top: -400,
+        bottom: 1000,
+        gutter: 180,
+    };
+    for i in 0..2 {
+        let p = &mut doc.main.paras[i];
+        p.mark = quill_core::Mark::SectionBreak;
+        p.section = Some(Box::new(doc.section.clone()));
+    }
+    doc.main.paras[0].section.as_mut().unwrap().margins = Some(own);
+    doc.section.margins = Some(quill_core::SectionMargins { top: 400, ..own });
+    let back = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    let margins = |d: &Document| -> Vec<Option<quill_core::SectionMargins>> {
+        let breaks = d.main.paras.iter().filter_map(|p| p.section.as_ref());
+        breaks
+            .map(|s| s.margins)
+            .chain([d.section.margins])
+            .collect()
+    };
+    assert_eq!(margins(&back), margins(&doc));
+    assert_eq!(margins(&doc)[1], None);
+}
+
+/// Saving a reopened .docx writes the file it came from: its fonts in
+/// their order, unused ones included, character styles past the ninth in
+/// order, and tracked changes numbered from 1 in each file.
+#[test]
+fn a_reopened_docx_saves_the_same_bytes() {
+    use quill_core::character_styles::{CharacterFormat, CharacterNames};
+    let mut doc = quill_core::text::from_plain_text("Tracked text");
+    doc.font_id("Unused Font");
+    let mut names = CharacterNames::of(&doc.styles);
+    for i in 1..=11 {
+        let props = CharProps {
+            size: 20 + i,
+            ..CharProps::default()
+        };
+        let format = CharacterFormat::new(props, CharacterFormat::ALL);
+        names
+            .add(&mut doc.styles, &format!("Style {i}"), format)
+            .unwrap();
+    }
+    doc.props.track_changes = true;
+    doc.insert_text(
+        StoryId::Main,
+        Position::new(0, 0),
+        "New ",
+        CharProps::default(),
+    );
+    let first = quill_formats::docx::write(&doc, SECS);
+    let back = quill_formats::docx::read(&first).unwrap();
+    assert_eq!(back.font_name(doc.font_id("Unused Font")), "Unused Font");
+    let second = quill_formats::docx::write(&back, SECS);
+    assert!(first == second, "the second save writes other bytes");
+}
+
 #[test]
 fn rtf_keeps_tracked_changes() {
     let doc = tracked_changes();

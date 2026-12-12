@@ -119,7 +119,34 @@ impl WinState {
         if self.color_popout_outcome(o) {
             return;
         }
+        if *o == Outcome::Ok
+            && let [
+                ..,
+                (Which::TableProperties(parent), _),
+                (Which::Border(st), d),
+            ] = self.dialogs.as_mut_slice()
+        {
+            if let Some(edit) = crate::border_dialog::read_edit(st, d) {
+                if edit.changed() {
+                    parent.border_edits.push(edit);
+                }
+                self.dialogs.pop();
+            } else if let Some(message) = crate::border_dialog::refusal(st, d) {
+                self.alert(&message, format_dialogs::Alert::Info);
+            }
+            return;
+        }
         match *o {
+            Outcome::Changed("applyto")
+                if let [
+                    ..,
+                    (Which::TableProperties(parent), _),
+                    (Which::Border(st), d),
+                ] = self.dialogs.as_mut_slice() =>
+            {
+                let draft = parent.border_view(&self.view);
+                crate::border_dialog::target_changed(st, d, draft.as_ref().unwrap_or(&self.view));
+            }
             Outcome::Button(id @ ("line_color" | "shading_color")) => self.toggle_color_popout(id),
             Outcome::Button("shading_clear") => {
                 if let Some((Which::Border(st), d)) = self.dialogs.last_mut() {
@@ -218,7 +245,9 @@ impl WinState {
             }
             Outcome::Changed(id) => st.changed(d, id),
             Outcome::Button("border") => {
-                let (d, st) = crate::border_dialog::border_at(&self.view, 2);
+                let draft = st.border_view(&self.view);
+                let (d, st) =
+                    crate::border_dialog::border_at(draft.as_ref().unwrap_or(&self.view), 2);
                 self.dialogs.push((Which::Border(st), d));
             }
             Outcome::Button(id @ ("options" | "positioning")) => match st.options(d, id) {
@@ -237,7 +266,7 @@ impl WinState {
     /// the Table Properties dialog under them.
     pub(super) fn table_options_outcome(&mut self, o: &Outcome) {
         match (o, self.dialogs.as_mut_slice()) {
-            (Outcome::Changed(id @ ("same" | "h_menu" | "v_menu")), [.., (_, d)]) => {
+            (Outcome::Changed(id @ ("same" | "h_menu" | "v_menu" | "v")), [.., (_, d)]) => {
                 crate::table_properties::options_changed(d, id);
             }
             (
@@ -288,6 +317,7 @@ impl WinState {
     }
 
     /// File > Print, and Save as PDF.
+    #[cfg(any(test, target_os = "linux"))]
     pub(super) fn print_outcome(&mut self, o: &Outcome) {
         match *o {
             Outcome::Ok | Outcome::Button("savepdf") => {
@@ -415,6 +445,7 @@ fn refusal_of(which: &mut Which, d: &crate::dialog::Dialog) -> Option<String> {
     match which {
         Which::TableProperties(st) => st.refusal.take(),
         Which::Border(st) => crate::border_dialog::refusal(st, d),
+        Which::Columns => crate::page_dialogs::columns_refusal(d),
         _ => None,
     }
 }

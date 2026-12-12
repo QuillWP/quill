@@ -789,7 +789,6 @@ fn apply_to_cells(b: Borders, st: &BorderState, view: &mut DocView) {
         })
     };
     let last_row = ts.rows.len() - 1;
-    view.doc.begin("Borders and Shading", view.sel);
     for (r, row) in ts.rows.iter().enumerate() {
         let mut p = quill_core::table::row_props(&view.doc.main.paras, row, tw);
         let n = p.cells.len();
@@ -827,8 +826,6 @@ fn apply_to_cells(b: Borders, st: &BorderState, view: &mut DocView) {
     if st.lines_edited() {
         match_neighbors(view, &ts, st, &b);
     }
-    let sel = view.sel;
-    view.doc.commit(sel);
 }
 
 /// A vertical merge draws its diagonals from the top cell. Clear the
@@ -1167,16 +1164,51 @@ pub fn refusal(st: &BorderState, d: &Dialog) -> Option<String> {
     )
 }
 
-/// OK: put the borders and shading on the selected paragraphs. False if
-/// From Text is not a measurement or the Custom width is not a width.
-pub fn apply(st: &BorderState, d: &Dialog, view: &mut DocView) -> bool {
+/// Borders and shading already read and validated by the dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct BorderEdit {
+    state: BorderState,
+    borders: Borders,
+    cells: bool,
+    borders_changed: bool,
+    shading_changed: bool,
+}
+
+impl BorderEdit {
+    pub(crate) fn changed(&self) -> bool {
+        self.borders_changed
+            || self.shading_changed
+            || (self.cells && self.state.target == 1 && self.state.diagonal_edits != 0)
+    }
+
+    /// Apply within the caller's undo step.
+    pub(crate) fn apply(&self, view: &mut DocView) {
+        if !self.changed() {
+            return;
+        }
+        if self.cells {
+            apply_to_cells(self.borders, &self.state, view);
+        } else {
+            view.format_selected_paras(|p| self.format_paragraph(p));
+        }
+    }
+
+    fn format_paragraph(&self, p: &mut quill_core::ParaProps) {
+        if self.borders_changed {
+            apply_border_changes(&mut p.borders, self.borders, self.state.base.0);
+        }
+        if self.shading_changed {
+            p.shading_color = self.state.shading_color;
+        }
+    }
+}
+
+pub(crate) fn read_edit(st: &BorderState, d: &Dialog) -> Option<BorderEdit> {
     if custom_width_refused(d).is_some() {
-        return false;
+        return None;
     }
     let old_space = border_space(st);
-    let Some(space) = typed_space(st, d) else {
-        return false;
-    };
+    let space = typed_space(st, d)?;
     let mut b = st.borders;
     for bit in [TOP, BOTTOM, LEFT, RIGHT, BETWEEN] {
         let old = *side(&mut st.base.0.clone(), bit);
@@ -1189,28 +1221,28 @@ pub fn apply(st: &BorderState, d: &Dialog, view: &mut DocView) -> bool {
             };
         }
     }
-    let shading_color = st.shading_color;
-    let borders_changed = if st.target == 0 {
-        b != st.base.0
-    } else {
-        b != st.base.0 || st.lines_edited()
+    Some(BorderEdit {
+        state: st.clone(),
+        borders: b,
+        cells: d.selected("applyto") > 0 && d.is_enabled("applyto"),
+        borders_changed: b != st.base.0 || (st.target != 0 && st.lines_edited()),
+        shading_changed: st.shading_color != st.base.1,
+    })
+}
+
+/// OK: put the borders and shading on the selected paragraphs or cells.
+pub fn apply(st: &BorderState, d: &Dialog, view: &mut DocView) -> bool {
+    let Some(edit) = read_edit(st, d) else {
+        return false;
     };
-    let shading_changed = shading_color != st.base.1;
-    if d.selected("applyto") > 0 && d.is_enabled("applyto") {
-        if borders_changed || shading_changed || (st.target == 1 && st.diagonal_edits != 0) {
-            apply_to_cells(b, st, view);
+    if edit.changed() {
+        if edit.cells {
+            view.doc.begin("Borders and Shading", view.sel);
+            edit.apply(view);
+            view.doc.commit(view.sel);
+        } else {
+            view.format_paras("Borders and Shading", |p| edit.format_paragraph(p));
         }
-        return true;
-    }
-    if borders_changed || shading_changed {
-        view.format_paras("Borders and Shading", move |p| {
-            if borders_changed {
-                apply_border_changes(&mut p.borders, b, st.base.0);
-            }
-            if shading_changed {
-                p.shading_color = shading_color;
-            }
-        });
     }
     true
 }

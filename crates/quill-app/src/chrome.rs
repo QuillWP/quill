@@ -50,7 +50,7 @@ pub fn scroll_hit(r: Rect, frac: f32, vertical: bool, x: f32, y: f32) -> Option<
 }
 
 /// A small solid triangle pointing up, down, left or right.
-fn arrow(c: &mut Canvas, cx: f32, cy: f32, dir: u8, col: u32) {
+pub(crate) fn arrow(c: &mut Canvas, cx: f32, cy: f32, dir: u8, col: u32) {
     for i in 0..4 {
         let i = i as f32;
         match dir {

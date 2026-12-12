@@ -447,6 +447,9 @@ impl WinState {
             Action::RemoveRecent(index) => return Effect::RemoveRecent(index),
             Action::ClearRecent => return Effect::ClearRecent,
             Action::Zoom(choice) => self.choose_zoom(choice),
+            Action::Cmd(Cmd::ZoomFitWidth) => {
+                self.choose_zoom_in(crate::app_menus::ZOOM_FILL_HORIZONTAL, false);
+            }
             Action::Bar(hit) => return self.apply_bar_hit(hit, clip),
             Action::Cmd(c) => return self.view.exec(c, false, clip),
             Action::FontVariant(name, bold, italic) => {
@@ -519,6 +522,9 @@ impl WinState {
             return true;
         }
         if self.selection_scroll(true) {
+            return true;
+        }
+        if self.toolbar.ribbon.glide() {
             return true;
         }
         if let Some(t) = &mut self.toolbar.tip

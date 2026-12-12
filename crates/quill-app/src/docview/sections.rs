@@ -189,6 +189,26 @@ impl DocView {
         self.doc.commit(sel);
     }
 
+    /// Change the settings of the section the insertion point is in and
+    /// every section after it, as one undoable step.
+    pub fn format_sections_forward(&mut self, f: impl FnMut(&mut SectionProps)) {
+        let last = self.doc.sections().last().map_or(0, |r| *r.end());
+        let sel = self.sel;
+        self.doc.begin("Format Section", sel);
+        self.doc.format_sections(sel.focus.para, last, f);
+        self.doc.commit(sel);
+    }
+
+    /// Change the settings of every section in the document, as one
+    /// undoable step.
+    pub fn format_all_sections(&mut self, f: impl FnMut(&mut SectionProps)) {
+        let last = self.doc.sections().last().map_or(0, |r| *r.end());
+        let sel = self.sel;
+        self.doc.begin("Format Section", sel);
+        self.doc.format_sections(0, last, f);
+        self.doc.commit(sel);
+    }
+
     /// The column band holding continuous y `y`.
     pub(super) fn band_at(&self, y: f32) -> Option<&Band> {
         let y = self.unpad(y);

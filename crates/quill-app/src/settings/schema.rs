@@ -106,7 +106,7 @@ macro_rules! text {
 }
 
 static ENTRIES: &[Entry] = &[
-    heading!("General", Some("Preferences > General")),
+    heading!("General", Some("Settings > General")),
     text!("name", name),
     text!("initials", initials),
     scalar!("unit", |s| s.unit.abbrev().into(), |s, v| {
@@ -120,7 +120,7 @@ static ENTRIES: &[Entry] = &[
     flag!("auto_lists", auto_lists),
     flag!("auto_capitalize", auto_capitalize),
     flag!("formatted_clipboard", formatted_clipboard),
-    heading!("View", Some("Preferences > View")),
+    heading!("View", Some("Settings > View")),
     flag!("show_hidden", show_hidden),
     flag!("table_gridlines", table_gridlines),
     scalar!(
@@ -185,7 +185,7 @@ static ENTRIES: &[Entry] = &[
     scalar!("recent_count", |s| s.recent_count.to_string(), |s, v| s
         .recent_count =
         v.parse().unwrap_or(10usize).clamp(1, 50)),
-    heading!("Advanced", Some("Preferences > Advanced")),
+    heading!("Advanced", Some("Settings > Advanced")),
     scalar!("autosave_secs", |s| s.autosave_secs.to_string(), |s, v| {
         s.autosave_secs = v.parse().unwrap_or(DEFAULT_AUTOSAVE_SECS).min(3600)
     }),
@@ -279,7 +279,7 @@ static ENTRIES: &[Entry] = &[
         |s| format!("#{c:06X}", c = s.ruler_foreground),
         |s, v| { s.ruler_foreground = html_color(v).unwrap_or(s.ruler_foreground) }
     ),
-    heading!("Open and Save", Some("Preferences > Open And Save")),
+    heading!("Open and Save", Some("Settings > Open And Save")),
     flag!("interpret_rtf", interpret_rtf),
     flag!("make_backup", make_backup),
     flag!("foreign_as_quill", foreign_as_quill),
@@ -290,7 +290,7 @@ static ENTRIES: &[Entry] = &[
             .unwrap_or_default()
     }),
     flag!("quit_cleanly", quit_cleanly),
-    heading!("Fonts", Some("Preferences > Fonts; size is in half-points")),
+    heading!("Fonts", Some("Settings > Fonts; size is in half-points")),
     scalar!("font", |s| s.font.clone(), |s, v| {
         if !v.is_empty() {
             s.font = v.into();
@@ -300,7 +300,7 @@ static ENTRIES: &[Entry] = &[
     flag!("font_italic", font_italic),
     scalar!("size", |s| s.size.to_string(), |s, v| s.size =
         v.parse().unwrap_or(24u16).clamp(2, 3276)),
-    heading!("Spelling", Some("Preferences > Spelling")),
+    heading!("Spelling", Some("Settings > Spelling")),
     flag!("always_suggest", always_suggest),
     flag!("spelling_as_you_type", spelling_as_you_type),
     flag!("ignore_uppercase", ignore_uppercase),
@@ -319,7 +319,7 @@ static ENTRIES: &[Entry] = &[
             }
         }
     ),
-    heading!("Toolbar", Some("Preferences > Toolbar")),
+    heading!("Toolbar", Some("Settings > Toolbar")),
     flag!("view_toolbar", view_toolbar),
     flag!("ribbon", ribbon),
     flag!("paragraph_toolbar_tabs", paragraph_toolbar_tabs),

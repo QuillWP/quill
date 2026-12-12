@@ -68,7 +68,7 @@ impl StoryId {
             StoryId::EvenHeader => "Even Header",
             StoryId::EvenFooter => "Even Footer",
             StoryId::Notes => "Footnotes",
-            StoryId::Annotations => "Annotations",
+            StoryId::Annotations => "Comments",
         }
     }
 
@@ -588,6 +588,23 @@ pub fn blank_header(styles: &StyleSheet, id: StoryId) -> Story {
     Story::new(Paragraph::new(st.pap.clone(), st.chp))
 }
 
+/// An empty notes story in the "footnote text" style, as a new document has
+/// and as a file with no notes reads.
+pub fn blank_notes(styles: &StyleSheet) -> Story {
+    let text = styles.find("footnote text").unwrap_or(0);
+    let st = styles.get(text);
+    let mut p = Paragraph::new(st.pap.clone(), st.chp);
+    p.pap.style = text;
+    Story::new(p)
+}
+
+/// An empty comments story in the Normal style, as a new document has and
+/// as a file with no comments reads.
+pub fn blank_annotations(styles: &StyleSheet) -> Story {
+    let normal = styles.get(0);
+    Story::new(Paragraph::new(normal.pap.clone(), normal.chp))
+}
+
 /// The font new documents start in: one every copy of the system has, so a
 /// document opens the same on the machine it came from and on another.
 pub fn default_font() -> &'static str {
@@ -627,14 +644,8 @@ impl Document {
             .iter()
             .map(|&id| blank_header(&styles, id))
             .collect();
-        let notes = Story::new({
-            let text = styles.find("footnote text").unwrap_or(0);
-            let st = styles.get(text);
-            let mut p = Paragraph::new(st.pap.clone(), st.chp);
-            p.pap.style = text;
-            p
-        });
-        let annotations = Story::new(Paragraph::new(normal.pap.clone(), normal.chp));
+        let notes = blank_notes(&styles);
+        let annotations = blank_annotations(&styles);
         Document {
             main: Story::new(first),
             fonts,

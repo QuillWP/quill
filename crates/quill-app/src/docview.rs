@@ -9,6 +9,7 @@ use quill_core::props::CharProps;
 use quill_core::{Document, Position, Selection};
 use quill_layout::paginate::{self, PageStart};
 use quill_layout::{LayoutOptions, ParaLayout};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod cells;
@@ -181,6 +182,7 @@ pub enum DialogId {
     Paragraph,
     SummaryInfo,
     Section,
+    Columns,
     Document,
     Border,
     /// Border with Apply To: Cells chosen.
@@ -303,6 +305,10 @@ pub struct DocView {
     /// The file's name and format were chosen in Save As, so Save may
     /// write there directly even if it is not a .qwp file.
     pub path_chosen: bool,
+    /// The format the file's contents were read as when it was opened, or
+    /// the format of the name it was last saved under. Save asks before
+    /// writing a different one over the file.
+    pub opened_as: Option<quill_formats::Format>,
     /// The file's modified time and size when it was opened or last saved,
     /// so Save can tell when something else changed it since.
     pub disk_stamp: Option<(std::time::SystemTime, u64)>,
@@ -349,6 +355,8 @@ pub struct DocView {
     /// What Markdown cannot carry that the person has already been warned of
     /// on saving as Markdown, so Save does not ask again.
     pub md_warned: Vec<&'static str>,
+    /// Told that RTF keeps a citation as plain text.
+    pub rtf_citations_warned: bool,
     /// Lay out headers and footers even outside Page Layout view (for
     /// Print Preview and printing).
     pub headers_wanted: bool,
@@ -399,7 +407,8 @@ pub struct DocView {
 /// Main-story layouts and the geometry and settings that make them current.
 #[derive(Clone)]
 struct ParagraphCache {
-    layouts: Vec<Option<ParaLayout>>,
+    // Unchanged paragraphs share their glyphs with a formatting preview.
+    layouts: Vec<Option<Arc<ParaLayout>>>,
     /// The paragraphs last drawn, first and past the last: a few ranges,
     /// newest first, for the two panes of a split window and Print Preview.
     drawn: Vec<(usize, usize)>,
@@ -538,6 +547,7 @@ impl DocView {
             path: None,
             chosen_merge_data: None,
             path_chosen: false,
+            opened_as: None,
             disk_stamp: None,
             sel: Selection::default(),
             upstream: false,
@@ -560,6 +570,7 @@ impl DocView {
             page_view: false,
             md_source: None,
             md_warned: Vec::new(),
+            rtf_citations_warned: false,
             headers_wanted: false,
             printing: false,
             print_ligatures: true,

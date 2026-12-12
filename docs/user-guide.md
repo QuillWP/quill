@@ -135,7 +135,7 @@ undoable edit. macOS may ask to enable Dictation the first time it is used.
 ## Tracked changes
 
 Tools > Track Changes (Command-Shift-E) records insertions, deletions and
-character format changes, signed with Preferences' Your Name and dated. Changed
+character format changes, signed with Your Name from Settings, and dated. Changed
 text is shaded in a light tint of its author's color and keeps its own color and
 underline, so a change never looks like a link. Format changes have a lighter
 tint, deletions are also struck through in the author's color, and a bar in the
@@ -145,14 +145,14 @@ through them to accept or reject each one, or all at once.
 When changes are hidden, Left/Right and Shift+Left/Right skip deleted text;
 showing the markup makes those original characters navigable again.
 
-The Review sidebar on the right lists annotations and tracked changes together,
-in the order they come in the text. Each row says what it is (Annotation, Reply,
+The Review sidebar on the right lists comments and tracked changes together,
+in the order they come in the text. Each row says what it is (Comment, Reply,
 Insertion, Deletion or Formatting), who made it and when, and a line of its text.
-All is the default; Annotations and Changes show one kind. Click a row, or the
+All is the default; Comments and Changes show one kind. Click a row, or the
 marked text, to select it: the text is shown and marked a little more strongly,
 a dotted line joins the row to it, and the row opens. An open change shows all
 of its text, everyone who inserted, deleted or formatted it, and Accept and
-Reject. An open annotation shows its text in a field to edit. The other rows stay
+Reject. An open comment shows its text in a field to edit. The other rows stay
 one line, and the arrows beside Review's title move to the previous and next row.
 The list scrolls on its own, apart from the document.
 Drag the divider between the document and Review left or right to adjust their
@@ -160,15 +160,15 @@ widths. The pane keeps its width when switching filters or reopening it in the
 same window.
 The document scrollbar stays at the window's right edge as the divider moves.
 While dragging, the pane follows the divider with its current text wrapping;
-an open annotation rewraps to the new width when you release the mouse.
+an open comment rewraps to the new width when you release the mouse.
 
 Initials badges beside changed lines identify their editors. Hover for full
 names and change types; click to select a change and reveal it in Review.
 Changes sharing a line are grouped in one badge; click again to cycle them.
 A plus sign means the group includes multiple authors. Closing Review keeps the
-badges available, and View > Annotations reopens the pane for comments.
+badges available, and View > Comments reopens the pane.
 Panes always show their text in Normal view. View > Normal, Outline and Page
-Layout given while the annotations, footnote, header or footer pane has the
+Layout given while the comments, footnote, header or footer pane has the
 keyboard change the main text's view, and the pane keeps the keyboard.
 
 Tracked changes are kept in .qwp, .docx and RTF, and Word reads and writes them
@@ -177,15 +177,15 @@ structure are accepted when the file opens, with a note saying so. Tracked moves
 open as a deletion and an insertion. Plain text, the ODT and HTML
 exports and copies to other programs get the text with every change accepted.
 
-## Annotations
+## Comments
 
-Insert > Annotation adds a note in the annotations pane, signed with Preferences'
-initials. With text selected, the annotation is about that text, which is shaded.
-Insert > Reply to Annotation answers one, and Insert > Resolve Annotation marks the
-thread resolved. You can format text while editing an annotation. Edits to
-annotations are never tracked changes, even with Track Changes on.
+Insert > Comments > Add Comment adds a comment in the Comments pane, signed with your
+initials from Settings. With text selected, the comment is about that text, which is shaded.
+Insert > Comments > Reply to Comment answers one, and Resolve Comment marks the
+thread resolved. You can format text while editing a comment. Edits to
+comments are never tracked changes, even with Track Changes on.
 
-Annotations travel with the document. In .docx, RTF and ODT each one keeps the text
+Comments travel with the document. In .docx, RTF and ODT each one keeps the text
 it is about, its author, initials, date and time, its own paragraphs and their
 formatting, and its replies; .docx and ODT keep the resolved state too. Word's RTF
 has no resolved state, so it is kept only when Quill reads the file back. Tracked
@@ -226,7 +226,7 @@ in the document itself.
 
 A document can hold up to 250,000 paragraphs (about 10,000 pages), 32 million
 characters of text, a million changes of character formatting and 250,000 table
-cells, counting its notes, annotations, headers and footers. The limit is the same whatever the format,
+cells, counting its notes, comments, headers and footers. The limit is the same whatever the format,
 so anything Quill opens can be saved as .qwp, .docx or RTF and opened again. A
 larger file is refused with the reason, and so is a paste that would take a
 document past the limit. Before Save replaces a file, Quill reads the result back,
@@ -241,6 +241,13 @@ pictures changed, which the message says first. The file as it was is kept
 beside it with "-backup" after its extension (Report.qwp-backup), even when
 backups are turned off. A document this large is too big for the ODT and HTML exports, which
 say so.
+
+.qwp files saved by Quill 0.35 or later open in every later version. A .qwp file
+saved by a newer version of Quill opens with a warning: this version shows what it
+recognizes but could lose features it doesn't know, so save changes at your own
+risk, or better, upgrade Quill. Quill 0.35.0 itself gives no such warning. A file
+from a much newer version, whose format has changed in ways this version can't
+read correctly, is refused instead.
 
 Measurements a file can't sensibly mean, such as margins wider than the page, are
 brought within range when it opens: margins shrink to leave room for text. Old
@@ -291,13 +298,13 @@ On the Mac, Quill decodes JPEG pictures with the system's Image I/O, which also 
 screen previews of large photos. Saving a document or exporting PDF keeps the picture's
 original JPEG bytes when they are RGB.
 
-## Preferences
+## Settings
 
 Changes remain in a draft while you switch panels. **Save** applies all edited settings and
-keeps Preferences open; **Save and Close** applies them and closes it. **Cancel** or the close
+keeps Settings open; **Save and Close** applies them and closes it. **Cancel** or the close
 button discards changes since the last save.
 
-Smart Quotes starts enabled and can be turned off in Preferences. Advanced lets you choose 1-50 recent documents (default 10).
+Smart Quotes starts enabled and can be turned off in Settings. Advanced lets you choose 1-50 recent documents (default 10).
 Open and Save includes “Save Foreign Files in Quill Format by Default”, enabled and
 recommended. On the first Save of an imported document this opens Save As for a
 `.qwp` copy. Turning it off permits normal Save back to the imported format; an
@@ -319,7 +326,7 @@ to Normal when it leaves the list. Paragraphs in other styles, such as headings,
 List Paragraph is a built-in style that shows in the style list once a document uses it. It is
 Word's own List Paragraph, so a .docx from Word and a list pasted from Word use the same style.
 
-Insert > Numbered List and Insert > Bullet (and their toolbar buttons) put the selected
+The Bullets and Numbers buttons on the ribbon and toolbar put the selected
 paragraphs in a list. Paragraphs right after a list of the same kind join it; paragraphs already
 all in a list of that kind come out of it. Return starts the next item. Return on an empty item
 moves it out a level, and at the top level ends the list. Backspace at the start of an item
@@ -357,7 +364,7 @@ open as lists and save as them; numbers HTML cannot show itself, such as 1.1., a
 the page for browsers, and Markdown keeps bullets and 1, 2, 3 numbering only. Plain text gets
 the numbers and bullets written into the text.
 Lists typed as text in documents from earlier versions of Quill stay text; select them and
-choose Insert > Numbered List to make them lists. Tools > Renumber still numbers paragraphs as
+use the Numbers button to make them lists. Tools > Renumber still numbers paragraphs as
 text, as the original did.
 
 Some Word documents, often text pasted from a web page, use Word's automatic spacing before
@@ -383,7 +390,7 @@ The Fonts panel sets the font, style (the faces the chosen font has, by their ow
 of new documents.
 Until you choose one, new documents use Helvetica on the Mac, Arial on Windows and Liberation Sans
 on Linux. If that font is not installed, the system font is used instead. Fonts the system keeps private (the ones whose names start with a dot, such as the
-Mac's system font) are left out of the font menus unless Preferences > Fonts > Show Private System
+Mac's system font) are left out of the font menus unless Settings > Fonts > Show Private System
 Fonts is on. Text copied from a Mac app in one of them pastes in that font, after a warning that
 the font will not be available on other computers. A font that is not installed shows in the default font, is marked by
 Edit > Missing Fonts > Highlight Missing Fonts and stays in the document, so
@@ -415,6 +422,17 @@ single column of pages. Quill documents remember the view when saved.
 
 Turning facing pages off makes the two margins equal, with the gutter added to
 them, so the text keeps its width and does not reflow.
+
+## Columns
+
+**Format > Columns** sets the number of columns and the space between them.
+Choose One, Two or Three, or type a number of columns, up to 45. Apply To
+sets it for the Whole Document or This Section Forward, from the section the
+insertion point is in to the end; This Section Forward is available only
+when the document has a section break. The same dialog opens from
+More Columns on the Layout tab of the ribbon. Columns are always equal in
+width. Quill does not yet have a line between columns or columns of
+different widths.
 
 ## Section margins
 
@@ -477,19 +495,19 @@ PDF finds the letters too. Ligatures are left out when character spacing is
 not 0, in all caps and small caps, and where the letters differ in font or
 formatting.
 
-To draw every letter on its own, turn off **Ligatures** in **Preferences →
+To draw every letter on its own, turn off **Ligatures** in **Settings →
 Fonts**. The choice belongs to the program, not to a document, and applies to
 the screen, printing and PDF.
 
 ## Platform interface
 
 On the Mac and Linux, document windows open with the ribbon: tabs for Home,
-Insert, Layout, Review, Cite and View, and a Picture tab that appears while a
+Insert, View, Layout, Review and Citations, and a Picture tab that appears while a
 picture is selected. Each tab holds groups of buttons. Click a tab to change
 what the ribbon shows, and click the arrow at the right of the tab bar to fold
 the panel away until you click a tab again. In a narrow window the smaller
 buttons lose their captions and keep their pictures; hold the pointer over one
-to see its name. View > Standard Toolbar shows or hides the ribbon. Settings > Toolbar >
+to see its name. View > Ribbon shows or hides the ribbon. Settings > Toolbar >
 Use the Ribbon switches to the classic toolbars described below, and so does
 Edit > Customize Toolbar. Windows keeps the classic toolbars for now.
 
@@ -546,18 +564,18 @@ zoom editors use the same toolbar layout as on the Mac.
 The Print Preview command, toolbar button and shortcut open the macOS print
 panel, which shows its own preview.
 
-Right-click in a document for editing actions, page/section breaks, Font, and Paragraph.
+Right-click in a document for editing actions, page/section breaks, Character, and Paragraph.
 On macOS, Control-click works too, except on a link (or a picture with a link), where it
 asks whether to open the link. Command-click follows a link on text or on a picture. Quill opens web
 (http and https) and mail (mailto) links. A link to a file on this computer (file:) is never
 opened: Quill says where it goes and, on OK, shows the file selected in the Finder, so a link
 in someone else's document cannot start a program. That question has "Don't show this again",
 and Settings > Advanced > Reset Warnings brings it back. Clicking inside selected text preserves the selection; clicking elsewhere positions
-the insertion point. On a link, the menu has Edit Hyperlink and Remove Hyperlink; on other
+the insertion point. On a link, the menu has Edit Hyperlink and Remove Link; on other
 selected text, it has Hyperlink. In a table it adds Delete (Row, Column, Cell), Insert Cell
 Before and After, Split Cell, and Merge Cells when more than one cell is selected. The
 toolbar's font name previews its face. Beside the font size, the Color pop-up shows the
-selection's color and offers the original's eight colors, the colors named in Preferences >
+selection's color and offers the original's eight colors, the colors named in Settings >
 Colors, and More Colors…, which opens the Character dialog.
 
 Format > Table Properties, also on a table's right-click menu, gathers the table's settings
@@ -620,7 +638,7 @@ is drawn with the padding shrunk to fit, and saved with the padding it had.
 
 A new table has real borders that print, thin and black unless `table_border_color` or
 `table_border_dotted` in the settings file say otherwise. Those are only the starting point:
-the table keeps its borders, and Format > Border changes them. Gridlines are a separate screen
+the table keeps its borders, and Format > Borders and Shading changes them. Gridlines are a separate screen
 guide for cells with no border, as in tables from other programs, and have their own
 `table_gridline_color` and `table_gridline_dotted`.
 
@@ -668,7 +686,6 @@ document, updating the paragraphs that use it, and closes the editor; it does no
 the selection. **Apply** shows the style on the selected paragraphs as a preview, leaving
 the editor open; **Cancel** takes that back. None of these writes the document file: use **Save**. Cancel discards edits
 not yet saved. Page margins are document settings in **File > Document Setup...**.
-**Use As Default** remains unavailable.
 
 **View > Stylesheets** shows the Style Sheets palette: one list of the document's
 paragraph styles (marked with a paragraph sign) and character styles (marked with an A),
@@ -708,7 +725,7 @@ different character style in the **Character Style** menu layers it over the
 paragraph style's character formatting. Choose **Normal Character** again to use the
 paragraph style's own formatting.
 
-**Default Font** in **Preferences > Fonts** sets the font for **Normal Character**
+**Default Font** in **Settings > Fonts** sets the font for **Normal Character**
 in newly created documents. Open and saved documents keep
 their own fonts. To change **Normal Character** in the current document, edit it from
 the **Character** tab of the Stylesheets palette.
@@ -740,7 +757,7 @@ can open the native files as direct formatting but lose named-style identity whe
 saving them.
 
 
-Format > Border shows a live preview. Click a line in the preview or use
+Format > Borders and Shading shows a live preview. Click a line in the preview or use
 its button to add or select it, then choose a style or color or click Remove
 Line. Apply To is Paragraph, Cells or Table. Choose Cells to edit either
 diagonal independently. A cell edge that changes is also set on the cell
@@ -771,7 +788,7 @@ When a document uses fonts that are not installed, the message on opening it can
 which stops the message for that document, or replace them, ten fonts to a page. Edit > Missing Fonts > Replace Missing Fonts does
 the same at any time. Highlight Missing Fonts in that submenu marks the affected text
 on screen. In Replace Missing Fonts, Locate Font... adds a folder, an app or a font file
-as a font source (see Preferences > Font Sources below) and then lists the fonts still
+as a font source (see Settings > Font Sources below) and then lists the fonts still
 missing. A DOCX can name an alternate to display when its original font is unavailable.
 When the alternate is also unavailable, the text uses the default font from Settings.
 Saving keeps the original font name unless you replace it. Replace Missing Fonts can
@@ -789,16 +806,16 @@ Insert > Table of Contents puts the contents at the insertion point, in a sectio
 so a cover page or title page can come before it. The text before it ends one section and the
 text after it starts another, and choosing it again replaces the contents already there.
 
-Insert > TOC Entry marks selected text, as Word's Mark Table of Contents Entry does,
+Insert > Table of Contents Entry marks selected text, as Word's Mark Table of Contents Entry does,
 so a table of contents lists it, among the headings, when its TOC Entries box is ticked
 (Headings and TOC Entries are separate boxes, and both are on by default). Insert > Index
 Entry does the same for the index. Both save in .docx as Word's own TC and XE fields,
 and the index saves as an INDEX field, so Word can update them.
 
-A document opens in the view it was saved in; Preferences > View > In View is for new
-documents. The Custom row of the color palette holds the colors saved in Preferences >
+A document opens in the view it was saved in; Settings > View > In View is for new
+documents. The Custom row of the color palette holds the colors saved in Settings >
 Colors, for every document, and then the colors this document uses. Pointing at a saved
-color shows its name. Preferences > View has Interface Size, and Advanced has Smart Quotes.
+color shows its name. Settings > View has Interface Size, and Advanced has Smart Quotes.
 Advanced also has Reset Warnings, which brings back every message turned off with
 "Don't show this again" and the missing-font warning for documents whose fonts were kept,
 including the autosave failure warning, whose checkbox lasts only until Quill quits.
@@ -812,15 +829,15 @@ a color applies it at once. **New...** makes a color in the color panel, adds it
 saved colors so it is in every palette, and brings the palette back with it marked.
 **Edit...** and **Delete** there work as described below. **More Colors...** on a custom color changes it wherever it is used: in the
 document's text and styles (one Undo step, "Change Color"), or, for a color saved in
-Preferences, in Preferences. On a standard color it makes a new custom color. **Delete**
+Settings, it changes there. On a standard color it makes a new custom color. **Delete**
 takes the chosen custom color out of the palette, and out of the colors saved in
-Preferences if it is one. If the text uses it, Quill asks first: **Keep** leaves the text
+Settings if it is one. If the text uses it, Quill asks first: **Keep** leaves the text
 as it is, **Replace...** opens a Replace Color palette (black to start, with More
 Colors... for a color that is not in it), and Cancel changes nothing. A kept color stays
 out of the palette until the document is closed; opened again, the palette lists it as one
 of the document's colors. The standard colors cannot be deleted.
 
-Preferences > Font Sources loads fonts without installing them. It lists up to eight sources, each as its
+Settings > Font Sources loads fonts without installing them. It lists up to eight sources, each as its
 name over where it is. A source is a folder, an application or a single font file
 (`.ttf`, `.otf`, `.ttc` or `.otc`); a font file loads just that file. Add... chooses a
 new source, Change... replaces the chosen one, and Remove takes it off the list.
@@ -848,7 +865,7 @@ search looks in at most 2,000 folders and takes at most 20,000 font files across
 sources; when it stops early, Font Sources says so. The sources are searched in
 the background, and the new fonts come into use when the search is done.
 
-Preferences > View > Appearance chooses Light, Dark or Auto. Auto, the default, follows
+Settings > View > Appearance chooses Light, Dark or Auto. Auto, the default, follows
 the system's light or dark setting and changes with it while Quill is running. In Dark the
 toolbars, rulers, panes and dialogs go dark, and so does the document: the page turns
 near-black, black and automatic text shows white, white text shows dark, and other colors
@@ -857,7 +874,7 @@ Pictures keep their colors. Only the screen changes: the document keeps its own 
 printing, Save as PDF and every saved format are the same as in Light.
 
 Quill uses near-white bars, quiet dividers, roomier controls, grouped tools and monochrome
-icons, with blue reserved for active tools. Preferences > View > Appearance controls whether
+icons, with blue reserved for active tools. Settings > View > Appearance controls whether
 that interface is Light, Dark or Auto.
 
 ## Building

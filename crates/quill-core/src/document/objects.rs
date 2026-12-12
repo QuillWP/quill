@@ -190,6 +190,7 @@ impl Document {
         out.saved_state = 0;
         out.pruning = false;
         out.forget_unused_citations();
+        out.forget_unused_note_details();
         out.prune_lists();
         out.each_paragraph_mut(&mut |p| {
             let mut at: usize = 0;

@@ -87,9 +87,15 @@ impl Reader<'_, '_> {
         let mut base_pap = ParaProps::default();
         if let Some(d) = e.child("docDefaults") {
             if let Some(rpr) = d.child("rPrDefault").and_then(|r| r.child("rPr")) {
-                base_chp.font = self.doc.font_id("Times New Roman");
+                // Word's default font, taken in only if the defaults name
+                // none, so the document lists no font it does not use.
+                const UNSET: quill_core::props::FontId = quill_core::props::FontId::MAX;
+                base_chp.font = UNSET;
                 let rpr = rpr.clone();
                 self.apply_rpr(&rpr, &mut base_chp);
+                if base_chp.font == UNSET {
+                    base_chp.font = self.doc.font_id("Times New Roman");
+                }
             }
             if let Some(ppr) = d.child("pPrDefault").and_then(|r| r.child("pPr")) {
                 let ppr = ppr.clone();
@@ -189,8 +195,14 @@ impl Reader<'_, '_> {
             }
             self.char_styles.insert(id.clone(), layers);
         }
+        // In the order of their ids, a number at the end by its value, so
+        // Quill's own Quill_Character_2 comes before Quill_Character_10.
         let mut character_names: Vec<_> = char_raw.keys().cloned().collect();
-        character_names.sort();
+        character_names.sort_by_cached_key(|id| {
+            let stem = id.trim_end_matches(|c: char| c.is_ascii_digit());
+            let number = id[stem.len()..].parse::<u64>().ok();
+            (stem.to_string(), number, id.clone())
+        });
         let mut taken = quill_core::character_styles::CharacterNames::of(&self.doc.styles);
         // Keep a real definition as well as the XML layers used to resolve runs.
         for xml_id in character_names {

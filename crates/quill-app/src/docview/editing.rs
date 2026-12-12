@@ -291,6 +291,16 @@ impl DocView {
             r.cells.first().copied()
         } else {
             let props = table::row_props(paras, &row, self.column_twips(row.first));
+            if !self.room_for_action(
+                quill_core::limits::Size {
+                    paragraphs: row.cells.len() + 1,
+                    cells: row.cells.len(),
+                    ..Default::default()
+                },
+                "insert a row",
+            ) {
+                return;
+            }
             self.doc.begin("Insert Row", self.sel);
             self.doc.insert_rows(MAIN, &row, true, 1, &props);
             let sel = Selection::caret(Position::new(row.end + 1, 0));
@@ -688,8 +698,15 @@ impl DocView {
     }
 
     fn format_paras_with(&mut self, label: &'static str, mut f: &mut dyn FnMut(&mut ParaProps)) {
-        let (first, last) = self.selected_paras();
         self.doc.begin(label, self.sel);
+        self.format_selected_paras(&mut f);
+        let sel = self.sel;
+        self.finish_edit(sel);
+    }
+
+    /// Format the selection within the caller's undo step.
+    pub(crate) fn format_selected_paras(&mut self, mut f: impl FnMut(&mut ParaProps)) {
+        let (first, last) = self.selected_paras();
         match self.cell_block() {
             Some(block) => {
                 for (a, b) in block.cells() {
@@ -698,8 +715,6 @@ impl DocView {
             }
             None => self.doc.format_paras(MAIN, first, last, f),
         }
-        let sel = self.sel;
-        self.finish_edit(sel);
     }
 
     /// Formatting commands. Returns false for commands it does not handle.

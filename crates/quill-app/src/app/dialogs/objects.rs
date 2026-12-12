@@ -99,8 +99,12 @@ impl WinState {
             Outcome::Changed(id) => crate::frame_dialog::changed(d, id),
             Outcome::Ok | Outcome::Button("position") => {
                 let base = self.view.current_pap().frame.unwrap_or_default();
-                let Some(f) = crate::frame_dialog::read(d, &base) else {
-                    return;
+                let f = match crate::frame_dialog::read(d, &base) {
+                    Ok(frame) => frame,
+                    Err(message) => {
+                        self.alert(&message, crate::format_dialogs::Alert::Info);
+                        return;
+                    }
                 };
                 let position = *o == Outcome::Button("position");
                 self.dialogs.pop();

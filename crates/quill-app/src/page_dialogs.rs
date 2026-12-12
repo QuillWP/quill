@@ -125,8 +125,6 @@ pub fn document(view: &DocView) -> Dialog {
     );
 
     d.button("usedefault", "Use As Default", 382.0, 16.0, 101.0, false);
-    d.button("fileseries", "File Series…", 382.0, 90.0, 101.0, false);
-    d.disable("fileseries");
     d.action_buttons(&[("cancel", "Cancel", 82.0, false), ("ok", "OK", 82.0, true)]);
     d.focus("left");
     d
@@ -451,13 +449,20 @@ pub fn apply_page_setup(d: &Dialog, view: &mut DocView) -> bool {
     let Some((w, h)) = read_paper(d, &view.doc.props, Some(d.is_on("wide"))) else {
         return false;
     };
-    view.edit_document_props("Page Setup", |p| {
-        p.page_width = w;
-        p.page_height = h;
-        // Margins set for a larger paper shrink to fit this one.
-        p.keep_in_bounds();
-    });
+    set_paper_size(view, w, h);
     true
+}
+
+/// Apply paper dimensions picked in either Page Setup panel.
+pub(crate) fn set_paper_size(view: &mut DocView, width: i32, height: i32) {
+    view.edit_document_props("Page Setup", |p| {
+        if (p.page_width, p.page_height) != (width, height) {
+            p.page_width = width;
+            p.page_height = height;
+            // Margins set for a larger paper shrink to fit this one.
+            p.keep_in_bounds();
+        }
+    });
 }
 
 /// What File > Print was asked for.
@@ -472,6 +477,7 @@ pub struct PrintJob {
 
 /// File > Print (⌘P). The original added its options to the printer driver's
 /// dialog; this is Quill's own, with a Save as PDF… button.
+#[cfg(any(test, target_os = "linux"))]
 pub fn print() -> Dialog {
     let mut d = Dialog::new("Print", 400.0, 156.0);
     d.text("Copies:", 12.0, 12.0);
@@ -492,6 +498,7 @@ pub fn print() -> Dialog {
 }
 
 /// The job the Print dialog describes, or None if a field is not a number.
+#[cfg(any(test, target_os = "linux"))]
 pub fn print_job(d: &Dialog, pdf: bool) -> Option<PrintJob> {
     let copies: u32 = d.field_text("copies").trim().parse().ok()?;
     let pages = if d.is_on("range") {
@@ -509,6 +516,7 @@ pub fn print_job(d: &Dialog, pdf: bool) -> Option<PrintJob> {
 }
 
 /// Typing in From or To picks the range button, as on the Mac.
+#[cfg(any(test, target_os = "linux"))]
 pub fn print_changed(d: &mut Dialog, id: &str) {
     if id == "from" || id == "to" {
         d.set_on("all", false);
@@ -531,6 +539,110 @@ const FORMATS: [(&str, PageNumberFormat); 5] = [
     ("A B C", PageNumberFormat::UpperLetter),
     ("a b c", PageNumberFormat::LowerLetter),
 ];
+
+/// How many columns each preset radio button stands for.
+const COLUMN_PRESETS: [(&str, u16); 3] = [("one", 1), ("two", 2), ("three", 3)];
+
+/// Format > Columns: the number of columns and the space between them, for
+/// the whole document or from the section the insertion point is in to the
+/// end. That choice is open only when the document has a section break.
+pub fn columns(view: &DocView) -> Dialog {
+    let s = view.current_section();
+    let sections = view.doc.sections().len() > 1;
+    let mut d = Dialog::new("Columns", 336.0, 212.0);
+    d.group("Presets", 9.0, 4.0, 318.0, 52.0);
+    d.radio("one", "One", 15.0, 26.0, 1, false);
+    d.radio("two", "Two", 125.0, 26.0, 1, false);
+    d.radio("three", "Three", 235.0, 26.0, 1, false);
+    d.text("Number of columns:", 11.0, 72.0);
+    d.field("columns", &s.columns.to_string(), 141.0, 69.0, 51.0);
+    d.text("Spacing:", 11.0, 97.0);
+    d.field(
+        "spacing",
+        &units::length(s.column_spacing),
+        141.0,
+        94.0,
+        61.0,
+    );
+    d.group("Apply To", 9.0, 124.0, 318.0, 52.0);
+    d.radio("whole", "Whole Document", 15.0, 146.0, 2, !sections);
+    d.radio("section", "This Section Forward", 175.0, 146.0, 2, sections);
+    d.enable("section", sections);
+    d.action_buttons(&[("cancel", "Cancel", 64.0, false), ("ok", "OK", 64.0, true)]);
+    columns_changed(&mut d, "");
+    d.focus("columns");
+    d
+}
+
+/// A preset sets the number, and the number lights the preset it matches
+/// (none for four or more columns).
+pub fn columns_changed(d: &mut Dialog, id: &str) {
+    if let Some(&(_, n)) = COLUMN_PRESETS.iter().find(|p| p.0 == id) {
+        d.set_field("columns", &n.to_string());
+    }
+    let n: Option<u16> = d.field_text("columns").trim().parse().ok();
+    for &(preset, count) in &COLUMN_PRESETS {
+        d.set_on(preset, n == Some(count));
+    }
+}
+
+/// Why OK in the Columns dialog did nothing, when a field is bad.
+pub fn columns_refusal(d: &Dialog) -> Option<String> {
+    let max = quill_core::limits::MAX_COLUMNS;
+    let count: Option<u16> = d.field_text("columns").trim().parse().ok();
+    if !count.is_some_and(|n| (1..=max).contains(&n)) {
+        return Some(format!(
+            "The number of columns must be a whole number from 1 to {max}."
+        ));
+    }
+    match units::parse_length_from(&d.field_text("spacing"), 0) {
+        None => Some("The spacing must be a measurement, such as 0.5 in.".to_owned()),
+        // What the file keeps and Open accepts: more would come back smaller.
+        Some(s) if s.abs() > quill_core::limits::MAX_LENGTH => Some(format!(
+            "The spacing can be at most {} inches.",
+            quill_core::limits::MAX_LENGTH / 1440
+        )),
+        Some(_) => None,
+    }
+}
+
+/// OK in the Columns dialog. False if a field is bad. Only what the person
+/// changed goes to the sections, so sections that differ keep their other
+/// column settings.
+pub fn apply_columns(d: &Dialog, view: &mut DocView) -> bool {
+    let base = view.current_section().clone();
+    let Some(n) = d
+        .field_text("columns")
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (1..=quill_core::limits::MAX_COLUMNS).contains(n))
+    else {
+        return false;
+    };
+    let Some(spacing) = units::parse_length_from(&d.field_text("spacing"), base.column_spacing)
+    else {
+        return false;
+    };
+    if spacing > quill_core::limits::MAX_LENGTH {
+        return false;
+    }
+    let spacing = spacing.max(0);
+    let change = |p: &mut SectionProps| {
+        if n != base.columns {
+            p.columns = n;
+        }
+        if spacing != base.column_spacing {
+            p.column_spacing = spacing;
+        }
+    };
+    if d.radio_on(2) == "whole" {
+        view.format_all_sections(change);
+    } else {
+        view.format_sections_forward(change);
+    }
+    true
+}
 
 pub fn section(view: &DocView) -> Dialog {
     let s = view.current_section();
@@ -861,6 +973,12 @@ mod tests {
         assert_eq!(read_document(&d, &base), Some(base.clone()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn document_dialog_uses_native_controls() {
+        assert!(crate::mac_dialog::supported(&document(&view())));
+    }
+
     #[test]
     fn document_dialog_round_trips_the_settings() {
         let mut v = view();
@@ -939,6 +1057,21 @@ mod tests {
         assert!(job.pdf);
         d.set_field("copies", "lots");
         assert_eq!(print_job(&d, false), None);
+    }
+
+    #[test]
+    fn changing_paper_keeps_room_for_text() {
+        let mut view = view();
+        view.doc.props.margin_left = 4320;
+        view.doc.props.margin_right = 4320;
+        set_paper_size(&mut view, 7200, 10080);
+
+        assert_eq!(view.doc.props.page_width, 7200);
+        assert!(view.doc.props.text_width() >= quill_core::limits::MIN_TEXT);
+        assert_eq!(view.doc.undo_label(), Some("Page Setup"));
+        view.doc.undo().unwrap();
+        assert_eq!(view.doc.props.margin_left, 4320);
+        assert_eq!(view.doc.props.margin_right, 4320);
     }
 
     #[test]
@@ -1032,6 +1165,109 @@ mod tests {
         d.set_on("section_margins", false);
         assert!(apply_section(&d, &mut v));
         assert!(v.doc.nth_section(0).margins.is_none());
+    }
+
+    fn two_sections() -> DocView {
+        let mut v = view();
+        v.type_text("one");
+        v.exec(Cmd::SectionBreak, false, &mut Clipboard::new());
+        v.type_text("two");
+        v.set_selection(Selection::caret(Position::new(0, 0)));
+        v
+    }
+
+    #[test]
+    fn columns_dialog_is_native_and_offers_this_section_only_with_a_break() {
+        let one = columns(&view());
+        assert!(crate::mac_dialog::supported(&one));
+        assert!(!one.is_enabled("section"));
+        assert_eq!(one.radio_on(2), "whole");
+        let two = columns(&two_sections());
+        assert!(crate::mac_dialog::supported(&two));
+        assert!(two.is_enabled("section"));
+        assert_eq!(two.radio_on(2), "section");
+    }
+
+    #[test]
+    fn columns_presets_and_number_follow_each_other() {
+        let mut d = columns(&view());
+        assert_eq!(d.radio_on(1), "one");
+        d.set_on("three", true);
+        columns_changed(&mut d, "three");
+        assert_eq!(d.field_text("columns"), "3");
+        d.set_field("columns", "2");
+        columns_changed(&mut d, "columns");
+        assert_eq!(d.radio_on(1), "two");
+        d.set_field("columns", "5");
+        columns_changed(&mut d, "columns");
+        assert_eq!(d.radio_on(1), "");
+    }
+
+    #[test]
+    fn columns_apply_from_this_section_on_or_to_the_whole_document() {
+        let mut v = two_sections();
+        // From the last section on, only it changes.
+        v.set_selection(Selection::caret(Position::new(
+            v.doc.main.paras.len() - 1,
+            0,
+        )));
+        let mut d = columns(&v);
+        d.set_field("columns", "4");
+        assert!(apply_columns(&d, &mut v));
+        assert_eq!(v.doc.section_props_at(0).columns, 1);
+        assert_eq!(v.doc.section.columns, 4);
+        v.doc.undo();
+        v.set_selection(Selection::caret(Position::new(0, 0)));
+        // From the first section on, every section changes, even with a
+        // selection that starts earlier.
+        let mut d = columns(&v);
+        d.set_field("columns", "2");
+        assert!(apply_columns(&d, &mut v));
+        assert_eq!(v.doc.section_props_at(0).columns, 2);
+        assert_eq!(v.doc.section.columns, 2);
+        v.doc.undo();
+        let mut d = columns(&v);
+        d.set_field("columns", "3");
+        d.set_on("section", false);
+        d.set_on("whole", true);
+        assert!(apply_columns(&d, &mut v));
+        assert_eq!(v.doc.section_props_at(0).columns, 3);
+        assert_eq!(v.doc.section.columns, 3);
+        v.doc.undo();
+        assert_eq!(v.doc.section_props_at(0).columns, 1);
+        assert_eq!(v.doc.section.columns, 1);
+    }
+
+    #[test]
+    fn columns_change_only_what_was_changed_and_refuse_bad_numbers() {
+        let mut v = two_sections();
+        v.format_sections(|s| s.column_spacing = 360);
+        let mut d = columns(&v);
+        d.set_field("columns", "2");
+        d.set_on("section", false);
+        d.set_on("whole", true);
+        assert!(apply_columns(&d, &mut v));
+        // The spacing was not touched, so the last section keeps its own.
+        assert_eq!(v.doc.section_props_at(0).column_spacing, 360);
+        assert_eq!(v.doc.section.column_spacing, 720);
+        for bad in ["0", "46", "x"] {
+            d.set_field("columns", bad);
+            assert!(!apply_columns(&d, &mut v), "{bad}");
+            // And the person is told why.
+            let why = columns_refusal(&d).expect(bad);
+            assert!(why.contains("1 to 45"), "{why}");
+        }
+        d.set_field("columns", "2");
+        assert!(columns_refusal(&d).is_none());
+        d.set_field("spacing", "wide");
+        assert!(!apply_columns(&d, &mut v));
+        assert!(columns_refusal(&d).unwrap().contains("measurement"));
+        // More than a section can hold would come back smaller after a save.
+        d.set_field("spacing", "100 in");
+        assert!(!apply_columns(&d, &mut v));
+        assert!(columns_refusal(&d).unwrap().contains("at most 22 inches"));
+        d.set_field("spacing", "22 in");
+        assert!(columns_refusal(&d).is_none());
     }
 
     #[test]

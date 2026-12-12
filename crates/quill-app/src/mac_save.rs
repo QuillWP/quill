@@ -14,8 +14,18 @@ use std::sync::{Mutex, Once, OnceLock};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+/// `name` for `format`: a suffix of a format Quill knows is swapped, and any
+/// other dot is part of the name, so "Proposal v1.2" becomes "Proposal v1.2.docx"
+/// and not "Proposal v1.docx".
 fn format_path(name: &Path, format: Format) -> PathBuf {
-    name.with_extension(format.extensions()[0])
+    let extension = format.extensions()[0];
+    if Format::from_path(name).is_some() {
+        return name.with_extension(extension);
+    }
+    let mut full = name.as_os_str().to_owned();
+    full.push(".");
+    full.push(extension);
+    PathBuf::from(full)
 }
 
 // The save panel itself is the target; there is no global current-panel
@@ -628,5 +638,18 @@ mod tests {
             format_path(Path::new("Untitled"), Format::Docx),
             Path::new("Untitled.docx")
         );
+    }
+
+    #[test]
+    fn a_dot_in_the_name_is_not_taken_for_an_extension() {
+        for (name, format, expected) in [
+            ("Proposal v1.2", Format::Docx, "Proposal v1.2.docx"),
+            ("Draft.final", Format::Rtf, "Draft.final.rtf"),
+            ("Notes 2026.12.11", Format::Quill, "Notes 2026.12.11.qwp"),
+            ("Proposal v1.2.docx", Format::Rtf, "Proposal v1.2.rtf"),
+            ("Memo.TXT", Format::Docx, "Memo.docx"),
+        ] {
+            assert_eq!(format_path(Path::new(name), format), Path::new(expected));
+        }
     }
 }

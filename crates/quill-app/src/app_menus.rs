@@ -570,7 +570,7 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
                 .checked(crate::settings::with(|s| s.show_hidden)),
             sep(),
             b.cmd("Footnotes", Cmd::ViewFootnotes).key("⌘⇧⌥S"),
-            b.cmd("Annotations…", Cmd::ViewAnnotations),
+            b.cmd("Comments", Cmd::ViewAnnotations),
         ],
     };
     let mut view = view;
@@ -600,10 +600,18 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             }),
             b.cmd("Table…", Cmd::InsertTable),
             b.cmd("Footnote…", Cmd::InsertFootnote),
-            b.cmd("Annotation…", Cmd::InsertAnnotation),
-            b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation),
-            b.cmd("Resolve Annotation", Cmd::ResolveAnnotation),
-            b.cmd("Delete Annotation", Cmd::DeleteAnnotation),
+            b.item("Comments", Action::None).submenu(Menu {
+                title: "Comments".into(),
+                items: vec![
+                    b.cmd("Add Comment", Cmd::InsertAnnotation),
+                    b.cmd("Reply to Comment", Cmd::ReplyToAnnotation)
+                        .enabled(v.annotation_here().is_some()),
+                    b.cmd(v.resolve_comment_label(), Cmd::ResolveAnnotation)
+                        .enabled(v.annotation_here().is_some()),
+                    b.cmd("Delete Comment", Cmd::DeleteAnnotation)
+                        .enabled(v.annotation_here().is_some()),
+                ],
+            }),
             sep(),
             b.cmd("Date", Cmd::InsertDate),
             b.cmd("Page Number", Cmd::InsertPageNumber),
@@ -612,12 +620,10 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Nonbreaking Space", Cmd::NonbreakingSpace),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             b.cmd("Nonbreaking Hyphen", Cmd::NonbreakingHyphen),
-            b.cmd("Bullet", Cmd::Bullet),
-            b.cmd("Numbered List", Cmd::NumberedList),
             sep(),
             b.cmd("Index Entry", Cmd::IndexEntry),
             b.cmd("Index…", Cmd::InsertIndex),
-            b.cmd("TOC Entry", Cmd::TocEntry),
+            b.cmd("Table of Contents Entry", Cmd::TocEntry),
             b.cmd("Table of Contents…", Cmd::InsertToc),
             sep(),
             b.cmd("Citation…", Cmd::InsertCitation),
@@ -628,7 +634,8 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Convert Citations to Text", Cmd::ConvertCitationsToText)
                 .enabled(v.doc.has_citations()),
             sep(),
-            b.cmd("Frame…", Cmd::InsertFrame),
+            b.cmd("Frame", Cmd::InsertFrame)
+                .enabled(v.can_insert_frame()),
             b.cmd("Picture…", Cmd::InsertPicture),
             b.cmd("Drop Cap…", Cmd::DropCap),
         ],
@@ -650,6 +657,7 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Paragraph…", Cmd::ParagraphDialog),
             b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
             b.cmd("Stylesheets…", Cmd::StyleDialog),
+            b.cmd("Columns…", Cmd::ColumnsDialog),
             b.cmd("Section…", Cmd::SectionDialog),
             b.cmd("Borders and Shading…", Cmd::BorderDialog),
             sep(),
@@ -708,7 +716,6 @@ fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Renumber…", Cmd::Renumber),
             b.cmd("Sort", Cmd::Sort).enabled(has_sel),
             b.cmd("Calculate", Cmd::Calculate).enabled(has_sel),
-            sep(),
         ],
     }
 }
@@ -820,9 +827,9 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     }
     // By an annotation or in the text it is about.
     if view.annotation_here().is_some() {
-        toc_items.push(b.cmd("Reply to Annotation", Cmd::ReplyToAnnotation));
-        toc_items.push(b.cmd("Resolve Annotation", Cmd::ResolveAnnotation));
-        toc_items.push(b.cmd("Delete Annotation", Cmd::DeleteAnnotation));
+        toc_items.push(b.cmd("Reply to Comment", Cmd::ReplyToAnnotation));
+        toc_items.push(b.cmd(view.resolve_comment_label(), Cmd::ResolveAnnotation));
+        toc_items.push(b.cmd("Delete Comment", Cmd::DeleteAnnotation));
         toc_items.push(Item::separator());
     }
     // On a picture: its size and crop.
@@ -837,15 +844,15 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     }
     // On a link: change it or take it off. On other selected text: make one.
     // A selection that runs past a link is new text for the dialog, but
-    // Remove Hyperlink still takes off what it holds.
+    // Remove Link still takes off what it holds.
     if view.link_target().link != 0 {
         toc_items.push(b.cmd("Edit Hyperlink\u{2026}", Cmd::Hyperlink));
-        toc_items.push(b.cmd("Remove Hyperlink", Cmd::RemoveHyperlink));
+        toc_items.push(b.cmd("Remove Link", Cmd::RemoveHyperlink));
         toc_items.push(Item::separator());
     } else if selected && view.selected_cells().is_none() {
         toc_items.push(b.cmd("Hyperlink\u{2026}", Cmd::Hyperlink));
         if view.has_link() {
-            toc_items.push(b.cmd("Remove Hyperlink", Cmd::RemoveHyperlink));
+            toc_items.push(b.cmd("Remove Link", Cmd::RemoveHyperlink));
         }
         toc_items.push(Item::separator());
     }
@@ -952,7 +959,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
                     .flatten(),
             )
             .chain([
-                b.cmd("Font…", Cmd::CharacterDialog),
+                b.cmd("Character…", Cmd::CharacterDialog),
                 b.cmd("Paragraph…", Cmd::ParagraphDialog),
             ])
             .collect(),
@@ -1257,11 +1264,7 @@ mod tests {
         use quill_core::{Link, Position, Selection};
         let labels = |view: &DocView| -> Vec<String> {
             let (menu, _) = context_menu(view, false, false);
-            let links = [
-                "Edit Hyperlink\u{2026}",
-                "Hyperlink\u{2026}",
-                "Remove Hyperlink",
-            ];
+            let links = ["Edit Hyperlink\u{2026}", "Hyperlink\u{2026}", "Remove Link"];
             menu.items
                 .iter()
                 .filter(|i| links.contains(&i.label.as_str()))
@@ -1290,14 +1293,14 @@ mod tests {
             quill_core::link::BROWSER_BLUE,
         );
         // The insertion point in the link, and a selection inside it.
-        let on_link = ["Edit Hyperlink\u{2026}", "Remove Hyperlink"];
+        let on_link = ["Edit Hyperlink\u{2026}", "Remove Link"];
         view.sel = Selection::caret(Position::new(0, 8));
         assert_eq!(labels(&view), on_link);
         view.sel = Selection::new(Position::new(0, 7), Position::new(0, 9));
         assert_eq!(labels(&view), on_link);
         // A selection running past the link.
         view.sel = Selection::new(Position::new(0, 2), Position::new(0, 15));
-        assert_eq!(labels(&view), ["Hyperlink\u{2026}", "Remove Hyperlink"]);
+        assert_eq!(labels(&view), ["Hyperlink\u{2026}", "Remove Link"]);
     }
 
     #[test]

@@ -171,6 +171,7 @@ fn set_citing(doc: &Document) -> CitingGuard {
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     let ids = names::style_ids(doc);
     let _citing = set_citing(doc);
+    CHANGE_ID.set(1);
     let mut z = zip::Writer::new(now);
     let parts = header_parts(doc);
     let mut types = CONTENT_TYPES.to_string();
@@ -769,12 +770,16 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
     o
 }
 
-/// Numbers for tracked changes' `w:id`, which must differ within a file.
-static CHANGE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+thread_local! {
+    /// The next tracked change's `w:id`, which must differ within a file.
+    /// Each file numbers its changes from 1, so saving the same document
+    /// twice writes the same ids.
+    static CHANGE_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
 
 /// A tracked change's `w:id`, `w:author` and `w:date` attributes.
 fn change_attrs(by: &quill_core::revision::Stamp) -> String {
-    let id = CHANGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = CHANGE_ID.replace(CHANGE_ID.get().wrapping_add(1));
     let mut s = format!(r#" w:id="{id}" w:author="{}""#, esc(&by.author));
     if !by.date.is_empty() {
         let _ = write!(s, r#" w:date="{}""#, esc(&by.date));
@@ -1090,15 +1095,17 @@ impl RunWriter<'_> {
             {
                 // The marker, entry text and ';' of an index entry are one
                 // XE field. Visible text between them stays in the text.
+                // An entry with no closing ';' runs to the paragraph's end,
+                // which the field cannot say, so its own text is written
+                // too and the field marked as only Word's (see entry_field).
+                let closed = self.p.text[mark.start..mark.end].ends_with(';');
                 if offset + c.len_utf8() >= mark.end {
                     run.flush(out);
                     out.push_str("</w:r>");
-                    if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text) {
-                        out.push_str(&xe);
-                    }
+                    self.entry(mark, chp, !closed, out);
                     run.open(out);
                 }
-                if chp.hidden {
+                if chp.hidden && closed {
                     continue;
                 }
             }
@@ -1110,6 +1117,27 @@ impl RunWriter<'_> {
         }
         run.flush(out);
         out.push_str("</w:r>");
+    }
+
+    /// The XE or TC field for `mark`, its runs in the entry's look so that
+    /// it reads back as it was, but not hidden (see entry_field). `in_text`
+    /// when the entry's own text is written too.
+    fn entry(
+        &self,
+        mark: &quill_core::contents::EntrySpan,
+        chp: &CharProps,
+        in_text: bool,
+        out: &mut String,
+    ) {
+        let shown = CharProps {
+            hidden: false,
+            ..*chp
+        };
+        let props = rpr(self.doc, &shown, self.base);
+        let look = EntryLook { props, in_text };
+        if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text, &look) {
+            out.push_str(&xe);
+        }
     }
 
     /// A citation: the CITATION field in its content control, with the
@@ -1331,8 +1359,8 @@ pub(crate) fn marked_entry(instr: &str) -> Option<String> {
 /// An index or table of contents entry as Word's XE or TC field, in hidden
 /// text as Word makes it. Bold and italic page numbers are the \b and \i
 /// switches. A page range is kept as its first entry, since the range's end
-/// has no field.
-fn entry_field(kind: char, flags: &str, text: &str) -> Option<String> {
+/// has no field. `look` says how the field's runs are written.
+fn entry_field(kind: char, flags: &str, text: &str, look: &EntryLook) -> Option<String> {
     if flags.contains(')') || text.is_empty() {
         return None;
     }
@@ -1353,10 +1381,32 @@ fn entry_field(kind: char, flags: &str, text: &str) -> Option<String> {
     // Not hidden-text formatting: Word shows an XE or TC field's code only
     // with the formatting marks on, and an index or contents update skips
     // an entry whose runs are formatted as hidden text.
+    let r = if look.props.is_empty() {
+        "<w:r>".to_string()
+    } else {
+        format!("<w:r><w:rPr>{}</w:rPr>", look.props)
+    };
+    let in_text = if look.in_text {
+        r#" quill:inText="1""#
+    } else {
+        ""
+    };
     Some(format!(
-        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        r#"{r}<w:fldChar w:fldCharType="begin"{in_text}/></w:r>{r}<w:instrText xml:space="preserve">{}</w:instrText></w:r>{r}<w:fldChar w:fldCharType="end"/></w:r>"#,
         esc(&instr)
     ))
+}
+
+/// How an index or contents entry's field is written.
+struct EntryLook {
+    /// The run properties each of the field's runs gets: the entry's look,
+    /// which the reader gives the entry it reads back.
+    props: String,
+    /// The entry's own hidden text is written beside the field, because
+    /// the field cannot hold it exactly (an entry with no closing ';' runs
+    /// to the paragraph's end). Quill's reader then skips the field, which
+    /// is there for Word's index.
+    in_text: bool,
 }
 
 /// The TOC field instruction for a table of contents made with `o`:

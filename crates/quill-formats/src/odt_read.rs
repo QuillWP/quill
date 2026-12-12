@@ -347,6 +347,10 @@ fn build<'a>(
         r.doc.section.start = SectionStart::NoBreak;
     }
     r.doc.main.paras = paras;
+    // Notes and comments the file leaves out are empty ones in its own
+    // styles, not a new document's.
+    r.doc.notes = quill_core::document::blank_notes(&r.doc.styles);
+    r.doc.annotations = quill_core::document::blank_annotations(&r.doc.styles);
     if let Some(options) = r.bibliography.take() {
         r.doc.props.bibliography = Some(options);
     }

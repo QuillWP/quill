@@ -298,10 +298,11 @@ impl App {
                 };
                 let fits_visible_page = matches!(
                     action,
-                    Action::Zoom(
-                        crate::app_menus::ZOOM_FILL_HORIZONTAL
-                            | crate::app_menus::ZOOM_FILL_VERTICAL
-                    )
+                    Action::Cmd(Cmd::ZoomFitWidth)
+                        | Action::Zoom(
+                            crate::app_menus::ZOOM_FILL_HORIZONTAL
+                                | crate::app_menus::ZOOM_FILL_VERTICAL
+                        )
                 );
                 let effect = w.st.act(action, clip);
                 if let Some(fonts) = self.fonts.as_mut() {

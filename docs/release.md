@@ -69,8 +69,9 @@ None yet.
 ## Each package
 
 - [ ] macOS (.dmg): double-clicking a .docx in the Finder opens it in
-      Quill, whether Quill is running or not (QUILL_OPEN_LOG=<file> records
-      each document opened, for checking).
+      Quill, whether Quill is running or not. Check the window that opens:
+      QUILL_OPEN_LOG works only in debug builds, and the debug package
+      claims no document types.
 - [ ] macOS (.dmg): the app opens from /Applications, finds its language
       data (Tools > Spelling works), opens and saves .docx, .rtf and .txt,
       prints. The release package runs in the App Sandbox (the debug package does
@@ -121,3 +122,5 @@ were set) and which are debug.
 
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
+
+None yet.

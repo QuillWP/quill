@@ -20,7 +20,7 @@ use crate::props::{Align, CharProps, ParaProps};
 use crate::story::Position;
 
 mod paste;
-pub use paste::CitationCopy;
+pub use paste::{CitationCopy, copied_citation_ids};
 
 /// What kind of work a source is. This decides which fields a style uses
 /// and how it lays them out.

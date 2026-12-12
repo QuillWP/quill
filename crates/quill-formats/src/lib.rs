@@ -9,6 +9,8 @@ mod comments;
 mod document_path;
 pub mod docx;
 mod export;
+mod gbk;
+mod gbk_table;
 pub mod html;
 mod html_entities;
 mod html_read;
@@ -492,8 +494,8 @@ fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadErro
     }
 }
 
-/// A file's text: UTF-16 or UTF-8 as it says, otherwise Windows' Western
-/// encoding.
+/// A file's text: UTF-16 or UTF-8 as it says, Simplified Chinese (GBK) when
+/// it is clearly that (see gbk.rs), otherwise Windows' Western encoding.
 fn decode_text(bytes: Vec<u8>) -> String {
     // UTF-16 first: its zero bytes can pass for UTF-8.
     let text = match utf16_form(&bytes) {
@@ -502,16 +504,21 @@ fn decode_text(bytes: Vec<u8>) -> String {
     };
     match text {
         Ok(s) => s,
-        // Otherwise Windows' Western encoding (Windows-1252), which is
-        // Latin-1 with curly quotes, dashes and the euro sign in 0x80-0x9F.
-        Err(e) => e
-            .into_bytes()
-            .iter()
-            .map(|&b| match b {
-                0x80..=0x9F => crate::rtf::read::CP1252[(b - 0x80) as usize],
-                b => b as char,
-            })
-            .collect(),
+        Err(e) => {
+            let bytes = e.into_bytes();
+            if let Some(chinese) = gbk::decode(&bytes) {
+                return chinese;
+            }
+            // Otherwise Windows' Western encoding (Windows-1252), which is
+            // Latin-1 with curly quotes, dashes and the euro sign in 0x80-0x9F.
+            bytes
+                .iter()
+                .map(|&b| match b {
+                    0x80..=0x9F => crate::rtf::read::CP1252[(b - 0x80) as usize],
+                    b => b as char,
+                })
+                .collect()
+        }
     }
 }
 
@@ -571,32 +578,45 @@ fn read_any(
     }
     if bytes.starts_with(b"PK\x03\x04") {
         if native::is_quill(&bytes) {
-            return native::read(&bytes)
-                .map(plain)
+            return native::read_reported(&bytes)
+                .map(|r| read_as(r, Format::Quill))
                 .map_err(|e| document_error(path, "Quill", e));
         }
         if odt::is_odt(&bytes) {
-            return odt_read::read_reported(&bytes).map_err(|e| document_error(path, "ODT", e));
+            return odt_read::read_reported(&bytes)
+                .map(|r| read_as(r, Format::Odt))
+                .map_err(|e| document_error(path, "ODT", e));
         }
-        return docx::read::read_classified(&bytes).map_err(|error| match error {
-            docx::read::ReadError::MissingDocumentPart => LoadError::Unsupported(format!(
-                "\u{201c}{}\u{201d} is a zip archive, not a document {APP_NAME} can open.",
-                name()
-            )),
-            docx::read::ReadError::Invalid(message) => document_error(path, "DOCX", message),
-        });
+        return docx::read::read_classified(&bytes)
+            .map(|r| read_as(r, Format::Docx))
+            .map_err(|error| match error {
+                docx::read::ReadError::MissingDocumentPart => LoadError::Unsupported(format!(
+                    "\u{201c}{}\u{201d} is a zip archive, not a document {APP_NAME} can open.",
+                    name()
+                )),
+                docx::read::ReadError::Invalid(message) => document_error(path, "DOCX", message),
+            });
     }
-    if interpret_rtf && bytes.starts_with(b"{\\rtf") {
-        return rtf::read::read_reported(&bytes).map_err(|e| document_error(path, "RTF", e));
+    // A file named as plain text is text, whatever it looks like: tags and
+    // RTF codes are its characters, so saving Text Only and opening again
+    // gives back what was saved.
+    let named_text = Format::from_path(path) == Some(Format::Text);
+    if !named_text && interpret_rtf && bytes.starts_with(b"{\\rtf") {
+        return rtf::read::read_reported(&bytes)
+            .map(|r| read_as(r, Format::Rtf))
+            .map_err(|e| document_error(path, "RTF", e));
     }
-    if odt_read::is_flat(&bytes) {
-        return odt_read::read_flat_reported(&bytes).map_err(|e| document_error(path, "ODT", e));
+    if !named_text && odt_read::is_flat(&bytes) {
+        return odt_read::read_flat_reported(&bytes)
+            .map(|r| read_as(r, Format::Odt))
+            .map_err(|e| document_error(path, "ODT", e));
     }
-    if html_read::is_html(&bytes) || Format::from_path(path) == Some(Format::Html) {
+    if !named_text && (html_read::is_html(&bytes) || Format::from_path(path) == Some(Format::Html))
+    {
         return html_read::read_file(&bytes)
             .map(|(doc, mut report)| {
                 report.no_page = true;
-                (doc, report)
+                read_as((doc, report), Format::Html)
             })
             .map_err(|e| document_error(path, "HTML", e));
     }
@@ -616,8 +636,17 @@ fn read_any(
     plain_text(path, bytes).map(|doc| {
         let (doc, mut report) = plain(doc);
         report.no_page = true;
-        (doc, report)
+        read_as((doc, report), Format::Text)
     })
+}
+
+/// Record the format a file was read as.
+fn read_as(
+    (doc, mut report): (Document, report::ImportReport),
+    format: Format,
+) -> (Document, report::ImportReport) {
+    report.source = Some(format);
+    (doc, report)
 }
 
 /// How far superscript text of `size` half-points is raised: a third of
@@ -863,13 +892,24 @@ fn save_reading_back(
                 Some(loss) if !accept_loss => return Err(loss.to_string()),
                 _ => {}
             }
+            // What Open will show is the file's contents kept in bounds, so
+            // that must be what was saved too: a value Open would change
+            // is a loss now, not a surprise later.
+            let mut opened = back.clone();
+            opened.keep_in_bounds();
+            match native_loss(doc, &opened) {
+                Some(loss) if !accept_loss => return Err(loss.to_string()),
+                _ => {}
+            }
             read_back = Some(back);
             Ok(())
         }),
-        Format::Docx => docx::read(&bytes).map(drop),
+        // These readers put the text of a row's cells past the 255th into
+        // its last cell, so a wider row would come back with different cells.
+        Format::Docx => docx::read::read_reported(&bytes).and_then(no_wide_rows),
         Format::Rtf => rtf::read(&bytes).map(drop),
-        Format::Odt => odt_read::read(&bytes).map(drop),
-        Format::Html => html_read::read_file(&bytes).map(drop),
+        Format::Odt => odt_read::read_reported(&bytes).and_then(no_wide_rows),
+        Format::Html => html_read::read_file(&bytes).and_then(no_wide_rows),
         // Markdown is read back from a file, so the result must still be
         // within what Quill opens.
         Format::Markdown => match markdown::read(&String::from_utf8_lossy(&bytes), None)
@@ -880,7 +920,15 @@ fn save_reading_back(
             Some(why) => Err(format!("the result is too large: {why}")),
             None => Ok(()),
         },
-        Format::Text => Ok(()),
+        // Text is read back as it is opened: a soft line break in a
+        // paragraph becomes a new one, so the lines can outnumber what Open
+        // allows.
+        Format::Text => {
+            match quill_core::limits::Size::of_text(&String::from_utf8_lossy(&bytes)).too_large() {
+                Some(why) => Err(format!("the result is too large: {why}")),
+                None => Ok(()),
+            }
+        }
     };
     if let Err(e) = back {
         return Err(SaveFailure::ReadBack(format!(
@@ -935,6 +983,16 @@ impl std::fmt::Display for NativeLoss {
         if !self.detail.is_empty() {
             write!(f, " {}", self.detail)?;
         }
+        Ok(())
+    }
+}
+
+/// Refuses a read-back whose reader had to merge the cells of a row wider
+/// than 255 cells.
+fn no_wide_rows((_, report): (Document, report::ImportReport)) -> Result<(), String> {
+    if report.notes().contains(&report::WIDE_ROWS) {
+        Err("a table row has more than 255 cells".into())
+    } else {
         Ok(())
     }
 }

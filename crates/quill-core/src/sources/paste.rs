@@ -25,7 +25,7 @@ pub struct CitationCopy {
 }
 
 /// The ids the citation marks in `paras` name, each once, in text order.
-fn mark_ids<'a>(paras: impl IntoIterator<Item = &'a Paragraph>) -> Vec<u32> {
+pub fn copied_citation_ids<'a>(paras: impl IntoIterator<Item = &'a Paragraph>) -> Vec<u32> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for p in paras {
@@ -95,7 +95,7 @@ impl Document {
         paras: &[Paragraph],
         notes: &[NoteCopy],
     ) -> (Vec<CitationCopy>, Vec<Source>) {
-        let ids = mark_ids(paras.iter().chain(notes.iter().flat_map(|n| &n.paras)));
+        let ids = copied_citation_ids(paras.iter().chain(notes.iter().flat_map(|n| &n.paras)));
         if ids.is_empty() || self.citations.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -134,7 +134,7 @@ impl Document {
         copies: &[CitationCopy],
         sources: &[Source],
     ) {
-        let ids = mark_ids(paras.iter().chain(notes.iter().flat_map(|n| &n.paras)));
+        let ids = copied_citation_ids(paras.iter().chain(notes.iter().flat_map(|n| &n.paras)));
         if ids.is_empty() {
             return;
         }

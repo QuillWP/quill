@@ -106,6 +106,38 @@ fn entities(text: &str) -> String {
     out
 }
 
+/// Where the `>` that ends the tag is, in `tag` (the text after its `<`).
+/// A quote opens a quoted value only straight after `=`, as in a browser:
+/// a quote anywhere else (`dir=&ltr"`) is an ordinary character, so a stray
+/// one cannot swallow the rest of the page.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut after_equals = false;
+    let mut unquoted = false;
+    for (offset, c) in tag.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '>' {
+            return Some(offset);
+        } else if after_equals {
+            if matches!(c, '\'' | '"') {
+                quote = Some(c);
+                after_equals = false;
+            } else if !c.is_ascii_whitespace() {
+                after_equals = false;
+                unquoted = true;
+            }
+        } else if unquoted {
+            unquoted = !c.is_ascii_whitespace();
+        } else if c == '=' {
+            after_equals = true;
+        }
+    }
+    None
+}
+
 fn attributes(mut s: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     while !s.trim_start().is_empty() {
@@ -638,21 +670,7 @@ fn parse(html: &str, limits: &Limits) -> Result<Element, String> {
             i += 1;
             continue;
         }
-        let mut quote = None;
-        let mut end = None;
-        for (offset, c) in rest[1..].char_indices() {
-            if matches!(c, '\'' | '"') {
-                if quote == Some(c) {
-                    quote = None;
-                } else if quote.is_none() {
-                    quote = Some(c);
-                }
-            }
-            if c == '>' && quote.is_none() {
-                end = Some(i + 1 + offset);
-                break;
-            }
-        }
+        let end = tag_end(&rest[1..]).map(|offset| i + 1 + offset);
         let Some(end) = end else {
             if limits.strict {
                 return Err(format!("{what} has an unfinished tag."));
@@ -2263,6 +2281,34 @@ mod tests {
         let page = "<title>First</TITLE><title>Second</title>";
         let (doc, _) = read_file(page.as_bytes()).unwrap();
         assert_eq!(doc.summary.title, "First");
+    }
+
+    #[test]
+    fn a_stray_quote_in_an_unquoted_value_does_not_swallow_the_page() {
+        for body in [
+            "<body dir=&ltr\"><p>Hello world</p>",
+            "<body dir=ltr\"><p>Hello world</p>",
+            "<p class=a\"b>Hello world</p>",
+            "<p \"x>Hello world</p>",
+        ] {
+            let (doc, _) = read_file(format!("<html>{body}</html>").as_bytes()).unwrap();
+            let text: String = doc.main.paras.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(text.trim(), "Hello world", "{body}");
+        }
+        // Quoted values still hold a > and the other quote character.
+        let (doc, _) =
+            read_file(br#"<p title="a > b" class='say "hi"'>Kept</p><p>Next</p>"#).unwrap();
+        assert_eq!(doc.main.paras.len(), 2);
+    }
+
+    #[test]
+    fn tag_end_follows_the_quoting_rules() {
+        assert_eq!(tag_end("a href=\"x>y\">t"), Some(12));
+        assert_eq!(tag_end("a href='x>y'>t"), Some(12));
+        assert_eq!(tag_end("a b=c\">t"), Some(6));
+        assert_eq!(tag_end("a b = \"c d\" e>"), Some(13));
+        assert_eq!(tag_end("a b=>t"), Some(4));
+        assert_eq!(tag_end("a href=\"unfinished>t"), None);
     }
 
     #[test]

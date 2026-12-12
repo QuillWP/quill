@@ -128,12 +128,14 @@ commands! {
     ZoomIn,
     ZoomOut,
     Zoom100,
+    ZoomFitWidth,
     Renumber,
     RepaginateNow,
     // Dialogs
     CharacterDialog,
     ParagraphDialog,
     SectionDialog,
+    ColumnsDialog,
     DocumentDialog,
     BorderDialog,
     /// Borders and shading for the cell the insertion point is in (the
@@ -288,6 +290,7 @@ impl Cmd {
             CharacterDialog
                 | ParagraphDialog
                 | SectionDialog
+                | ColumnsDialog
                 | DocumentDialog
                 | BorderDialog
                 | BorderCells
@@ -364,6 +367,7 @@ impl Cmd {
             CharacterDialog => "Character…",
             ParagraphDialog => "Paragraph…",
             SectionDialog => "Section…",
+            ColumnsDialog => "Columns…",
             DocumentDialog => "Document Setup…",
             BorderDialog => "Borders and Shading…",
             BorderCells => "Borders and Shading…",
@@ -389,7 +393,7 @@ impl Cmd {
             StyleDialog => "Paragraph Styles…",
             CharacterStylesDialog => "Character Styles…",
             DefaultFont => "Default Font…",
-            Preferences => "Preferences…",
+            Preferences => "Settings…",
             Quit => "Quit",
             Undo => "Undo",
             Redo => "Redo",
@@ -426,7 +430,7 @@ impl Cmd {
             SetNumberingValue => "Set Numbering Value…",
             BulletsAndNumbering => "Bullets and Numbering…",
             InsertPicture => "Picture…",
-            InsertFrame => "Frame (Insert)",
+            InsertFrame => "Insert Frame",
             DropCap => "Drop Cap…",
             FrameDialog => "Frame…",
             WordCount => "Word Count…",
@@ -451,6 +455,7 @@ impl Cmd {
             ZoomIn => "Zoom In",
             ZoomOut => "Zoom Out",
             Zoom100 => "Zoom 100%",
+            ZoomFitWidth => "Fit Width",
             Renumber => "Renumber…",
             RepaginateNow => "Repaginate Now",
             ShowMarks => "Show/Hide ¶",
@@ -549,13 +554,13 @@ impl Cmd {
             ResizeInPlace => "Resize in Place",
             Hyperlink => "Hyperlink…",
             RemoveHyperlink => "Remove Link",
-            InsertAnnotation => "Annotation…",
-            ReplyToAnnotation => "Reply to Annotation",
-            ResolveAnnotation => "Resolve Annotation",
-            DeleteAnnotation => "Delete Annotation",
+            InsertAnnotation => "Comment",
+            ReplyToAnnotation => "Reply to Comment",
+            ResolveAnnotation => "Resolve Comment",
+            DeleteAnnotation => "Delete Comment",
             PrintMerge => "Print Merge…",
             PrintMergeHelper => "Print Merge Helper…",
-            ViewAnnotations => "Annotations…",
+            ViewAnnotations => "Comments",
             Spelling => "Spelling…",
             #[cfg(target_os = "macos")]
             Grammar => "Check Grammar…",
@@ -572,7 +577,7 @@ impl Cmd {
             InsertBibliography => "Bibliography…",
             UpdateBibliography => "Update Bibliography",
             IndexEntry => "Index Entry",
-            TocEntry => "TOC Entry",
+            TocEntry => "Table of Contents Entry",
             ViewFootnotes => "Footnotes",
             Tab => "Insert Tab",
             PrevCell => "Previous Cell",

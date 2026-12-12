@@ -20,6 +20,11 @@ newest run. Each failure not already listed is added, as an open item, to
 overnight-test-fails.md in the folder above the repository (beside todo.md),
 so failures are kept apart from the to-do list.
 
+After the documents, tools/interop.py sends a fixed sample of 300 of them
+through headless LibreOffice (--no-interop leaves it out). With --attended
+it also drives Word and a Quill Debug window; see that file for what each
+group checks. Its report is tests/overnight/interop/<run>/report.md.
+
 While it runs, `--pause` lets the work in hand finish and then waits,
 `--resume` carries on, `--stop` ends the run cleanly (report and failures
 written) and `--status` says where it is. The document checkers run at low
@@ -94,7 +99,8 @@ def mail(title: str, body: str) -> str | None:
 
 
 def commit() -> str:
-    p = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %s"],
+    """The full commit ID and subject, so a report can be matched to a release."""
+    p = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%H %s"],
                        capture_output=True, text=True)
     dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
                            capture_output=True, text=True).stdout.strip()
@@ -387,6 +393,13 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60, help="seconds per document, release build")
     parser.add_argument("--debug-timeout", type=float, default=900, help="seconds per document, debug build")
     parser.add_argument("--memory-mb", type=int, default=2048, help="memory per document")
+    parser.add_argument("--no-interop", action="store_true",
+                        help="leave out the LibreOffice interoperability pass (tools/interop.py)")
+    parser.add_argument("--no-preflight", action="store_true",
+                        help="do not ask for the interoperability pass's permissions first")
+    parser.add_argument("--attended", action="store_true",
+                        help="the interoperability pass also drives Word and the Quill Debug window "
+                             "(the Mac must be unlocked and unused)")
     parser.add_argument("--no-fuzz", action="store_true",
                         help="leave out the fuzzing that fills the rest of the night")
     args = parser.parse_args()
@@ -439,6 +452,11 @@ def main() -> int:
         # wakes, which may be the next morning. That is not a night.
         print(f"overnight.py: {args.until} is more than 13 hours away; not starting a run now.")
         return 0
+    if not args.no_interop and not args.no_preflight:
+        # Every permission box the night needs, now, while someone is here.
+        subprocess.run([sys.executable, str(ROOT / "tools/interop.py"), "preflight"]
+                       + (["--attended"] if args.attended else []),
+                       cwd=ROOT)
     deadline = time.monotonic() + seconds
     corpus = args.corpus.resolve()
     if not corpus.is_dir():
@@ -452,15 +470,18 @@ def main() -> int:
     (run / "failures").mkdir()
     latest.write_text(str(run) + "\n")
     ends = (dt.datetime.now() + dt.timedelta(seconds=seconds)).strftime("%H:%M")
+    # Read once: the checkout can move on while the run goes, and the report
+    # must name what was built at the start.
+    tested = commit()
     mail_trouble = [mail(f"Quill overnight: starting ({run.name})",
                          f"The overnight run {run.name} is starting.\n\n"
-                         f"Testing: {commit()}\n"
+                         f"Testing: {tested}\n"
                          f"It starts no new work after {ends}.\n"
                          f"Report, as it goes: {run / 'report.md'}\n\n"
                          f"To pause tonight's run: python3 {ROOT}/tools/overnight.py --pause "
                          f"(--resume carries on).")]
 
-    state = {"started": now(), "phase": "starting", "gate": [], "corpus": str(corpus),
+    state = {"started": now(), "commit": tested, "phase": "starting", "gate": [], "corpus": str(corpus),
              "previous": str(previous) if previous else None, "documents": 0,
              "release_done": 0, "debug_planned": 0, "debug_done": 0, "notes": []}
     release: dict[str, dict] = {}
@@ -478,7 +499,7 @@ def main() -> int:
         dworse, _, _ = compare(before_debug, drows)
         failures = sorted((rel, r) for rel, r in {**rows, **drows}.items() if r["outcome"] in FAILED)
         lines = ["# Quill overnight report", "",
-                 f"Started: {st['started']}  ", f"Phase: {st['phase']}{' (paused)' if st.get('paused') else ''}  ",
+                 f"Started: {st['started']}  ", f"Commit: {st['commit']}  ", f"Phase: {st['phase']}{' (paused)' if st.get('paused') else ''}  ",
                  f"Test documents: {st['corpus']}  ",
                  f"Compared with: {st['previous'] or 'nothing (first run)'}", ""]
         lines += ["## Worse than last time", ""]
@@ -675,6 +696,32 @@ def main() -> int:
     if left:
         note(f"The night ended before {left} documents of the debug sample were opened.")
 
+    # The interoperability pass (tools/interop.py): 300 documents through
+    # headless LibreOffice, and with --attended through Word and the Quill
+    # Debug window too. It has its own report in tests/overnight/interop/.
+    if not args.no_interop and wanted(run) != "stop" and deadline - time.monotonic() > 90 * 60:
+        group = "all" if args.attended else "libreoffice"
+        phase(f"interoperability ({group})")
+        control = ROOT / "tests/overnight/interop/control"
+        control.parent.mkdir(parents=True, exist_ok=True)
+        control.unlink(missing_ok=True)
+        with (run / "logs" / "interop.log").open("w") as log:
+            interop = subprocess.Popen([sys.executable, str(ROOT / "tools/interop.py"), group],
+                                       cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            last = "run"
+            while interop.poll() is None:
+                time.sleep(5)
+                asked = wanted(run)
+                if asked != last:
+                    control.write_text("pause" if asked == "pause" else "stop" if asked == "stop" else "run")
+                    last = asked
+                if time.monotonic() > deadline:
+                    control.write_text("stop")
+        pointer = ROOT / "tests/overnight/interop/latest.txt"
+        if pointer.is_file():
+            note(f"Interoperability report: {pointer.read_text().strip()}/report.md "
+                 f"(exit {interop.returncode}).")
+
     # Fuzzing fills what is left of the night: tools/overnight_fuzz.py with
     # the remaining hours, less time for building its targets. Pause and
     # stop reach every fuzzer process, which run in process groups of their
@@ -744,7 +791,7 @@ def main() -> int:
     gate = [f"{g['name']}: {g['result']}" for g in state["gate"] if g["result"] != "passed"]
     verdict = ("needs a look" if worse or failed or gate_failed else "all clear")
     summary = [f"The overnight run {run.name} {state['phase']}: {verdict}.", "",
-               f"Tested: {commit()}",
+               f"Tested: {tested}",
                f"Gate: {'passed' if not gate_failed else 'FAILED - ' + '; '.join(gate)}",
                f"Documents: {len(release)} opened in the release build "
                f"({sum(r['outcome'] == 'ok' for r in release.values())} opened, "

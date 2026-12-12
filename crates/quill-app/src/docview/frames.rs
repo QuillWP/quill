@@ -192,9 +192,9 @@ impl DocView {
                 chp.size = ((chp.size as f32 * scale).round() as u16).clamp(2, 3276);
             });
             cap.mark_chp.size = ((cap.mark_chp.size as f32 * scale).round() as u16).clamp(2, 3276);
-            self.layout_cache.layouts[i] = Some(layout_paragraph_joined(
+            self.layout_cache.layouts[i] = Some(std::sync::Arc::new(layout_paragraph_joined(
                 &cap, name, fonts, &base_opts, joined,
-            ));
+            )));
         }
     }
 
@@ -429,7 +429,7 @@ impl DocView {
                     ..opts.clone()
                 };
                 self.layout_cache.layouts[i] =
-                    Some(layout_paragraph_joined(&paras[i], &name, fonts, &o, j));
+                    Some(layout_paragraph_joined(&paras[i], &name, fonts, &o, j).into());
                 self.pagination.wraps[i] = want;
                 again = true;
             }

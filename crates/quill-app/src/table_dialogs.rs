@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 
+use crate::build_info::APP_NAME;
 #[cfg(not(test))]
 use crate::build_info::app_text;
 use crate::dialog::{Dialog, units};
@@ -311,6 +312,15 @@ fn insert_too_wide(
     (total > room + 20).then_some((total, room))
 }
 
+fn table_edit_fits(view: &mut DocView, refusal: Option<String>) -> bool {
+    if let Some(why) = refusal {
+        view.status = Some(format!("{APP_NAME} could not change the table: {why}."));
+        false
+    } else {
+        true
+    }
+}
+
 /// OK (or Format…): insert the table. False if a field is bad.
 pub fn insert_apply(st: &InsertState, d: &Dialog, view: &mut DocView) -> bool {
     let (cols, rows, width) = match insert_values(st, d) {
@@ -322,6 +332,27 @@ pub fn insert_apply(st: &InsertState, d: &Dialog, view: &mut DocView) -> bool {
             return false;
         }
     };
+    let how = match d.radio_on(1) {
+        "c_tabs" => Convert::Tabs,
+        "c_commas" => Convert::Commas,
+        "c_side" => Convert::SideBySide,
+        _ => Convert::Paragraphs(cols),
+    };
+    let refusal = if let Some((a, b)) = st.convert {
+        view.doc.table_conversion_refusal(MAIN, a, b, how)
+    } else {
+        let cells = rows.saturating_mul(cols);
+        let split = usize::from(view.sel.focus.offset > 0);
+        view.doc
+            .table_growth_refusal(cells.saturating_add(rows).saturating_add(split), cells)
+    };
+    if !table_edit_fits(view, refusal) {
+        #[cfg(not(test))]
+        if let Some(message) = &view.status {
+            crate::app::alert(app_text!("", " cannot insert this table."), message);
+        }
+        return false;
+    }
     if let Some((total, room)) = insert_too_wide(st, d, view, cols, width) {
         let place = if view.current_pap().in_table {
             "the cell"
@@ -349,12 +380,6 @@ pub fn insert_apply(st: &InsertState, d: &Dialog, view: &mut DocView) -> bool {
     let before = view.doc.main.paras.len();
     let at = match st.convert {
         Some((a, b)) => {
-            let how = match d.radio_on(1) {
-                "c_tabs" => Convert::Tabs,
-                "c_commas" => Convert::Commas,
-                "c_side" => Convert::SideBySide,
-                _ => Convert::Paragraphs(cols),
-            };
             let text_width = view.doc.column_width_at(a);
             view.doc.convert_to_table(MAIN, a, b, how, |n| {
                 if width > 0 {
@@ -490,6 +515,10 @@ pub fn convert_lines(view: &mut DocView, plan: &ConvertPlan, with_neighbors: boo
     } else {
         (plan.first, plan.last)
     };
+    let refusal = view.doc.table_conversion_refusal(MAIN, a, b, plan.how);
+    if !table_edit_fits(view, refusal) {
+        return;
+    }
     let text_width = view.doc.column_width_at(a);
     view.doc.begin("Convert to Table", view.sel);
     let at = view
@@ -683,11 +712,33 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
         "split" => "Split Cell",
         _ => "Merge Cells",
     };
-    view.doc.begin(label, view.sel);
     let first_para = ts.rows[0].first;
-    let paras = &view.doc.main.paras;
-    let all_rows = table::table_rows(paras, first_para);
+    let all_rows = table::table_rows(&view.doc.main.paras, first_para);
     let n = ts.to - ts.from + 1;
+    let growth = match (id, what) {
+        ("insert", "row") => {
+            let cells = ts.rows.len().saturating_mul(ts.rows[0].cells.len());
+            Some((cells.saturating_add(ts.rows.len()), cells))
+        }
+        ("insert" | "after", target) => {
+            let rows = if target == "column" {
+                all_rows.len()
+            } else {
+                ts.rows.len()
+            };
+            let cells = rows.saturating_mul(n);
+            Some((cells, cells))
+        }
+        _ => None,
+    };
+    let refusal =
+        growth.and_then(|(paragraphs, cells)| view.doc.table_growth_refusal(paragraphs, cells));
+    if !table_edit_fits(view, refusal) {
+        return;
+    }
+    if id != "split" {
+        view.doc.begin(label, view.sel);
+    }
     if id == "delete" && view.doc.props.track_changes {
         // Track Changes keeps what is deleted, so Reject All can bring it
         // back: the text of the rows, columns or cells is marked deleted
@@ -714,6 +765,7 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
         view.doc.commit(sel);
         return;
     }
+    let paras = &view.doc.main.paras;
     match (id, what) {
         ("insert", "row") => {
             let row = &ts.rows[0];
@@ -741,12 +793,26 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
                 .filter(|&(r, k)| table::merge_top(paras, &all, r, k, tw).is_some())
                 .collect();
             if merged.is_empty() {
+                let cells = ts
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let p = table::row_props(paras, row, tw);
+                        table::split_cell_count(&p, ts.from, ts.to)
+                    })
+                    .fold(0usize, usize::saturating_add);
+                let refusal = view.doc.table_growth_refusal(cells, cells);
+                if !table_edit_fits(view, refusal) {
+                    return;
+                }
+                view.doc.begin(label, view.sel);
                 for row in ts.rows.iter().rev() {
                     let paras = &view.doc.main.paras;
                     let p = table::row_props(paras, row, tw);
                     view.doc.split_cells(MAIN, row, &p, ts.from, ts.to);
                 }
             } else {
+                view.doc.begin(label, view.sel);
                 for (r, k) in merged {
                     view.doc.unmerge_down(MAIN, &all, r, k, tw);
                 }
@@ -826,6 +892,13 @@ pub fn insert_rows(view: &mut DocView, below: bool) {
     };
     let tw = view.doc.column_width_at(row.first);
     let props = table::row_props(&view.doc.main.paras, &row, tw);
+    let cells = ts.rows.len().saturating_mul(row.cells.len());
+    let refusal = view
+        .doc
+        .table_growth_refusal(cells.saturating_add(ts.rows.len()), cells);
+    if !table_edit_fits(view, refusal) {
+        return;
+    }
     view.doc.begin("Insert Row", view.sel);
     view.doc
         .insert_rows(MAIN, &row, below, ts.rows.len(), &props);
@@ -854,6 +927,11 @@ pub fn insert_columns(view: &mut DocView, right: bool) {
     let row_index = rows.iter().position(|r| r.first <= here && here <= r.end);
     let full = table::is_full_width(&view.doc.main.paras, &rows, tw);
     let n = ts.to - ts.from + 1;
+    let cells = rows.len().saturating_mul(n);
+    let refusal = view.doc.table_growth_refusal(cells, cells);
+    if !table_edit_fits(view, refusal) {
+        return;
+    }
     if !full {
         let paras = &view.doc.main.paras;
         let after: Vec<(usize, Twips)> = rows

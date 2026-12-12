@@ -1,4 +1,4 @@
-//! Insert > Table of Contents, Index, Index Entry and TOC Entry, and line
+//! Insert > Table of Contents, Index, Index Entry and Table of Contents Entry, and line
 //! numbers in the margin (Section > Line Numbers). Page numbers come from
 //! the current pagination; the table of contents is made again once its
 //! own pages are in place, so the numbers after it are right.
@@ -350,7 +350,7 @@ impl DocView {
             if kind == 'i' {
                 "Index Entry"
             } else {
-                "TOC Entry"
+                "Table of Contents Entry"
             },
             self.sel,
         );

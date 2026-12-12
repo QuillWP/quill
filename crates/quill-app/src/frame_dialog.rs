@@ -3,6 +3,7 @@
 
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
+use quill_core::limits::MAX_LENGTH;
 use quill_core::props::{Frame, FrameH, FrameRel, FrameV};
 
 const H_NAMES: [&str; 5] = ["Left", "Center", "Right", "Inside", "Outside"];
@@ -64,18 +65,23 @@ fn length(text: &str, old: Option<i32>) -> Option<i32> {
     }
 }
 
-/// What the position groups say, over `(h, v)` as they were shown. None if
-/// a field is neither a place's name nor a length.
+/// What the position groups say, over `(h, v)` as they were shown. An error if
+/// a field is neither a place's name nor a supported offset.
 pub(crate) fn read_position(
     d: &Dialog,
     (h, v): (FrameH, FrameV),
-) -> Option<((FrameH, FrameRel), FrameV)> {
-    let name_or = |text: String, names: &[&str], old| -> Option<Result<usize, i32>> {
-        let t = text.trim().to_string();
-        if let Some(k) = names.iter().position(|n| n.eq_ignore_ascii_case(&t)) {
-            return Some(Ok(k));
+) -> Result<((FrameH, FrameRel), FrameV), String> {
+    let name_or = |text: String, names: &[&str], old, what| {
+        let t = text.trim();
+        if let Some(k) = names.iter().position(|n| n.eq_ignore_ascii_case(t)) {
+            return Ok(Ok(k));
         }
-        length(&t, old).map(Err)
+        let value = length(t, old);
+        crate::table_dialogs::in_range(what, t, value, -MAX_LENGTH, MAX_LENGTH)
+            .map(Err)
+            .map_err(|message| {
+                message.unwrap_or_else(|| format!("{what} must be a position or a distance."))
+            })
     };
     let old_h = match h {
         FrameH::At(t) => Some(t),
@@ -85,7 +91,7 @@ pub(crate) fn read_position(
         FrameV::At(t) => Some(t),
         _ => None,
     };
-    let h = match name_or(d.field_text("h"), &H_NAMES, old_h)? {
+    let h = match name_or(d.field_text("h"), &H_NAMES, old_h, "The horizontal offset")? {
         Ok(0) => FrameH::Left,
         Ok(1) => FrameH::Center,
         Ok(2) => FrameH::Right,
@@ -93,7 +99,7 @@ pub(crate) fn read_position(
         Ok(_) => FrameH::Outside,
         Err(t) => FrameH::At(t),
     };
-    let v = match name_or(d.field_text("v"), &V_NAMES, old_v)? {
+    let v = match name_or(d.field_text("v"), &V_NAMES, old_v, "The vertical offset")? {
         Ok(0) => FrameV::InLine,
         Ok(1) => FrameV::Top,
         Ok(2) => FrameV::Center,
@@ -101,7 +107,7 @@ pub(crate) fn read_position(
         Err(t) => FrameV::At(t),
     };
     let h_rel = H_REL_VALUES[d.selected("h_rel").min(2)];
-    Some(((h, h_rel), v))
+    Ok(((h, h_rel), v))
 }
 
 /// Format > Frame.
@@ -152,14 +158,14 @@ pub fn changed(d: &mut Dialog, id: &str) {
 }
 
 /// The frame the dialog describes, or None if a field is not valid.
-pub fn read(d: &Dialog, base: &Frame) -> Option<Frame> {
+pub fn read(d: &Dialog, base: &Frame) -> Result<Frame, String> {
     let ((h, h_rel), v) = read_position(d, (base.h, base.v))?;
     let width = match d.field_text("width").trim() {
         w if w.eq_ignore_ascii_case("auto") || w.is_empty() => None,
-        w => Some(length(w, base.width)?.max(144)),
+        w => Some(frame_distance(w, base.width, "The frame width")?.max(144)),
     };
-    let from_text = length(&d.field_text("from"), Some(base.from_text))?.max(0);
-    Some(Frame {
+    let from_text = frame_distance(&d.field_text("from"), Some(base.from_text), "From Text")?;
+    Ok(Frame {
         h,
         h_rel,
         v,
@@ -175,6 +181,11 @@ pub fn read(d: &Dialog, base: &Frame) -> Option<Frame> {
         overlay: base.overlay,
         avoid_body: base.avoid_body,
     })
+}
+
+fn frame_distance(text: &str, old: Option<i32>, what: &str) -> Result<i32, String> {
+    crate::table_dialogs::in_range(what, text, length(text, old), 0, MAX_LENGTH)
+        .map_err(|message| message.unwrap_or_else(|| format!("{what} must be a distance.")))
 }
 
 // ----- Drop Cap -----

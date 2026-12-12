@@ -92,14 +92,15 @@ pub(crate) fn read_classified(data: &[u8]) -> Result<(Document, ImportReport), R
         .get(&main_path)?
         .ok_or(ReadError::MissingDocumentPart)?;
     let mut r = Reader::new(&zip);
+    let file = main_path.rsplit('/').next().unwrap_or("document.xml");
+    let main_rels = parts.get(&format!("{dir}_rels/{file}.rels"))?;
+    let main_rels = main_rels.as_ref();
+    // The font table first, so the document's fonts keep its order.
+    r.read_font_table(&mut parts, main_rels, &dir)?;
     r.read_side_parts(&mut parts, &dir)?;
     let body = document
         .child("body")
         .ok_or_else(|| ReadError::Invalid("the document has no body".into()))?;
-    let file = main_path.rsplit('/').next().unwrap_or("document.xml");
-    let main_rels = parts.get(&format!("{dir}_rels/{file}.rels"))?;
-    let main_rels = main_rels.as_ref();
-    r.read_font_alternates(&mut parts, main_rels, &dir)?;
     r.images = load_images(main_rels, &dir);
     r.links = load_links(main_rels);
     r.read_body(body)?;

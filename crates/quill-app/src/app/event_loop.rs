@@ -492,7 +492,8 @@ impl ApplicationHandler<UserEvent> for App {
         // Holding a scroll arrow or track keeps scrolling; otherwise wake for the
         // caret's blink and sleep the rest of the time.
         let holding = self.windows.iter_mut().any(|(_, w)| {
-            w.st.scroll_press.is_some_and(|p| p.0 != ScrollPart::Thumb)
+            w.st.toolbar.ribbon.gliding()
+                || w.st.scroll_press.is_some_and(|p| p.0 != ScrollPart::Thumb)
                 || w.st
                     .horizontal_press
                     .is_some_and(|p| p.0 != ScrollPart::Thumb)

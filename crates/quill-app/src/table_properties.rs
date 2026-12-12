@@ -56,6 +56,7 @@ pub struct PropsState {
     /// dialog has them now.
     base: Vec<RowProps>,
     draft: Vec<RowProps>,
+    pub(crate) border_edits: Vec<crate::border_dialog::BorderEdit>,
     /// The rows the Row tab is on and the columns the Column tab is on.
     rows: RangeInclusive<usize>,
     columns: RangeInclusive<usize>,
@@ -151,6 +152,7 @@ pub fn table_properties(view: &DocView) -> Option<(Dialog, PropsState)> {
         tab: 0,
         at,
         draft: base.clone(),
+        border_edits: Vec::new(),
         base,
         rows: first..=last,
         columns: ts.from..=ts.to,
@@ -705,6 +707,19 @@ impl PropsState {
         }
     }
 
+    /// A temporary view showing borders already accepted in the child dialog.
+    pub(crate) fn border_view(&self, view: &DocView) -> Option<DocView> {
+        if self.border_edits.is_empty() {
+            return None;
+        }
+        let mut draft = DocView::new(view.doc.snapshot_for_save(), String::new());
+        draft.sel = view.sel;
+        for edit in &self.border_edits {
+            edit.apply(&mut draft);
+        }
+        Some(draft)
+    }
+
     /// OK: write what differs from the table as it opened, as one change.
     pub fn apply(&mut self, d: &Dialog, view: &mut DocView) -> bool {
         if let Err(why) = self.take(d) {
@@ -713,8 +728,7 @@ impl PropsState {
         }
         let paras = &view.doc.main.paras;
         let text_width = view.doc.column_width_at(self.at);
-        // Each row as it is now (Borders and Shading may have changed it
-        // since the dialog opened) with this dialog's changes on top.
+        // Apply only the settings changed in this dialog.
         let changes: Vec<(usize, RowProps)> = table::table_rows(paras, self.at)
             .iter()
             .zip(self.base.iter().zip(&self.draft))
@@ -725,7 +739,7 @@ impl PropsState {
                 (row.end, now)
             })
             .collect();
-        if changes.is_empty() && self.new_text_align.is_none() {
+        if changes.is_empty() && self.new_text_align.is_none() && self.border_edits.is_empty() {
             return true;
         }
         let widths: Vec<(usize, Twips)> =
@@ -741,6 +755,9 @@ impl PropsState {
             // dialog writes is held to them too.
             props.keep_in_bounds();
             view.doc.set_row(StoryId::Main, end, props);
+        }
+        for edit in &self.border_edits {
+            edit.apply(view);
         }
         if let Some(align) = self.new_text_align {
             self.align_text(view, align);

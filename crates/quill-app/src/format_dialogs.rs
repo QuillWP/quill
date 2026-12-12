@@ -52,6 +52,7 @@ pub enum Which {
     TableOptions(crate::table_properties::OptionsFor),
     TableLayout,
     PageSetup,
+    #[cfg(any(test, target_os = "linux"))]
     Print,
     Document,
     Section,
@@ -104,6 +105,7 @@ pub enum Which {
     Alert(Alert),
     Frame,
     DropCap,
+    Columns,
     Toc,
     /// Insert Citation, or Edit Citation on one in the text.
     Citation(crate::source_dialogs::CitationState),
@@ -217,11 +219,13 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
                 page_dialogs::paper_changed(d, id, wide, crate::settings::with(|s| s.unit))
             }
         }
+        Which::Columns => page_dialogs::columns_changed(d, id),
         Which::Section if id == "margin_numbers" => page_dialogs::margin_numbers_changed(d),
         Which::Section if id == "section_margins" => page_dialogs::section_margins_changed(d),
         Which::Toc | Which::Index => crate::contents_dialogs::level_changed(d, id),
         Which::SourceEditor(_) if id == "kind" => crate::source_dialogs::kind_changed(d),
         Which::Citation(st) if id == "search" => crate::source_dialogs::search_changed(st, d, view),
+        #[cfg(any(test, target_os = "linux"))]
         Which::Print => page_dialogs::print_changed(d, id),
         Which::InsertTable(_) => crate::table_dialogs::insert_changed(view, d, id),
         Which::TableLayout => crate::table_dialogs::table_layout_changed(d),
@@ -781,6 +785,8 @@ pub fn summary_info(view: &DocView) -> (Dialog, Which) {
 /// so the dialog can stay open, as the original's does.
 pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
     match which {
+        #[cfg(any(test, target_os = "linux"))]
+        Which::Print => false,
         Which::CharacterStyles => true,
         // OK saves the style; Apply, handled by the window, also applies it.
         Which::Style(st) => crate::style_dialog::save(st, d, view),
@@ -849,8 +855,6 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::TableLayout => true,
         // `table_options_outcome` gives these to the dialog under them.
         Which::TableOptions(_) => false,
-        // The window turns the dialog into a print job itself.
-        Which::Print => true,
         // Preferences take effect as they change.
         Which::Preferences { .. } => true,
         // The milestone 8 dialogs are handled by the window.
@@ -892,6 +896,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         #[cfg(not(target_os = "macos"))]
         Which::Thesaurus(_) => true,
         Which::Section => page_dialogs::apply_section(d, view),
+        Which::Columns => page_dialogs::apply_columns(d, view),
         Which::LineNumbers => crate::contents_dialogs::apply_line_numbers(d, view),
         Which::ManageSources => true,
         Which::SourceEditor(st) => crate::source_dialogs::save_source(st, d, view).is_ok(),

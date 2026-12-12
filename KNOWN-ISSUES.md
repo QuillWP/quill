@@ -47,34 +47,43 @@ what is missing or different today, so you do not have to find it yourself.
   style rather than the style the file names. Citations in headers and
   footers are not supported.
 - Text shaping: letters are placed one at a time with kerning. Standard
-  ligatures (fi, fl, ff) are an experimental option in Preferences.
+  ligatures (fi, fl, ff) are an experimental option in Settings.
   Right-to-left and complex scripts (Arabic, Hebrew, Indic) do not display
   correctly.
 - Tools > Check Grammar is available on macOS. Editing the document clears
   the current results. Run Check Grammar again to refresh them.
-- Use As Default in the Document, Section and Style dialogs.
 - Spelling follows the system. The thesaurus (and hyphenation off the Mac) are
   US English only. The interface is English only.
 - ODT and HTML saves are basic: no headers, footers, columns, frames or
   cropping. Saving to them, or to text or Markdown, keeps what the format can
   hold and the rest is gone once you close the window.
-- Annotations: Word's RTF has no resolved state, so an annotation marked
+- Comments: Word's RTF has no resolved state, so a comment marked
   resolved in Quill opens unresolved in Word from an RTF file (.docx and ODT
-  keep it). An ODT annotation about nothing but a picture anchored to a
+  keep it). An ODT comment about nothing but a picture anchored to a
   character can come back about the text after the picture as well.
 - Some RTF features are dropped on import: shapes and text boxes, highlight,
-  bookmarks, nested tables (flattened) and double-byte code pages. Old `.doc`
+  bookmarks, nested tables (flattened) and double-byte code pages (list text in
+  a Traditional Chinese RTF opens garbled). Old `.doc`
   files are refused.
+- Plain text: only UTF-8, UTF-16, Windows-1252 and Simplified Chinese (GBK,
+  two-byte only) are recognised. Big5, Shift-JIS and EUC-KR text opens as
+  Windows-1252.
+- Tracked changes in an ODT: a deletion that holds a section or frame loses
+  its text on import.
 - Floating tables: ODT and HTML keep a table's floating position for Quill
   only; other programs show it in line with the text. A floating table does
   not break across pages.
-- The `.qwp` format may still change during the beta.
+- The `.qwp` format may still gain fields during the beta. Files from
+  Quill 0.35.0 on keep opening in every later version, but Quill 0.35.0
+  opens a file from a newer version without warning and drops what it
+  does not know when saving it. Later versions warn.
 
 ## Different from other Mac apps
 
 Some Quill keys differ from other Mac apps: Command-Left and Right move by
-word; Command-G is Go To; and Command-M opens the Paragraph dialog. Plain Text
-has no shortcut, and keys cannot be rebound yet.
+word. Go To is Option-Command-G and the Paragraph dialog is Option-Command-M,
+so Command-G stays Find Again. Plain Text has no shortcut, and keys cannot be
+rebound yet.
 
 ## Reporting a problem
 
