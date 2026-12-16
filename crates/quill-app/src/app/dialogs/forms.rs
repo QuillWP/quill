@@ -12,7 +12,7 @@ use crate::format_dialogs::Which;
 
 impl WinState {
     /// OK, Apply, Cancel and changed values in a dialog that applies what
-    /// it shows, and Use As Default.
+    /// it shows, and Use as Default.
     pub(super) fn form_outcome(&mut self, o: &Outcome) {
         let Some((which, d)) = self.dialogs.last_mut() else {
             return;
@@ -266,7 +266,10 @@ impl WinState {
     /// the Table Properties dialog under them.
     pub(super) fn table_options_outcome(&mut self, o: &Outcome) {
         match (o, self.dialogs.as_mut_slice()) {
-            (Outcome::Changed(id @ ("same" | "h_menu" | "v_menu" | "v")), [.., (_, d)]) => {
+            (
+                Outcome::Changed(id @ ("same" | "spaced" | "h_menu" | "v_menu" | "v")),
+                [.., (_, d)],
+            ) => {
                 crate::table_properties::options_changed(d, id);
             }
             (
@@ -446,6 +449,7 @@ fn refusal_of(which: &mut Which, d: &crate::dialog::Dialog) -> Option<String> {
         Which::TableProperties(st) => st.refusal.take(),
         Which::Border(st) => crate::border_dialog::refusal(st, d),
         Which::Columns => crate::page_dialogs::columns_refusal(d),
+        Which::PageBorders(st) => crate::page_border_dialog::refusal(st, d),
         _ => None,
     }
 }

@@ -8,7 +8,7 @@ use crate::format_dialogs::Which;
 use crate::styles_palette::{Entry, Tab};
 
 impl WinState {
-    /// The paragraph style editor, from Paragraph Styles or the Style Sheets
+    /// The paragraph style editor, from the Stylesheet list or the Stylesheet
     /// palette.
     pub(super) fn style_outcome(&mut self, o: &Outcome) {
         // The manual formatting's color box pops out the palette, as in
@@ -102,8 +102,8 @@ impl WinState {
         }
     }
 
-    /// Edit Character Style, from the Character Styles list, the style
-    /// editor or the Style Sheets palette.
+    /// The character style editor, from the Character Styles list, the style
+    /// editor or the Stylesheet palette.
     pub(super) fn character_style_edit_outcome(&mut self, o: &Outcome) {
         if self.color_popout_outcome(o) {
             return;
@@ -122,7 +122,7 @@ impl WinState {
                 let id = *id;
                 let n = self.dialogs.len();
                 let (rest, last) = self.dialogs.split_at_mut(n - 1);
-                // Opened from the Style Sheets palette there is no list
+                // Opened from the Stylesheet palette there is no list
                 // underneath; a stand-in takes the list's refresh.
                 let mut stand_in;
                 let list = match rest.last_mut() {
@@ -156,7 +156,7 @@ impl WinState {
         }
     }
 
-    /// Format > Paragraph Styles: the list of styles.
+    /// Format > Stylesheet: the list of styles.
     pub(super) fn paragraph_styles_outcome(&mut self, o: &Outcome) {
         let Some((Which::ParagraphStyles(st), d)) = self.dialogs.last_mut() else {
             return;

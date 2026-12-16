@@ -12,7 +12,7 @@ pub use ab_glyph;
 pub use ab_glyph::GlyphId;
 pub use fonts::{Catalog, Curve, FaceChoice, FaceId, FaceKey, FontFamilyInfo, FontVariant, Fonts};
 pub use layout::{
-    BorderBox, Clear, Joins, LayoutOptions, ParaLayout, border_width, joins, layout_paragraph,
+    BorderBox, Clear, Joins, LayoutOptions, ParaLayout, joins, layout_paragraph,
     layout_paragraph_joined,
 };
 pub use raster::{GlyphCache, ITALIC_SHEAR, Mask};
@@ -105,9 +105,11 @@ mod tests {
         plain[2].pap.after = 0;
         let l = layout_paragraph_joined(&plain[3], &names, &mut f, &opts, Joins::around(&plain, 3));
         assert_eq!(l.before, 14.0);
-        // A set value is laid out as it is, in a list or not.
+        // A set value is laid out as it is, in a list or not. Between two
+        // paragraphs the larger of the space after one and before the next
+        // is used, so a before past the 14 pt after adds only the excess.
         let mut set = paras.clone();
-        set[1].pap.before = 120;
+        set[1].pap.before = 400;
         let l = layout_paragraph_joined(&set[1], &names, &mut f, &opts, Joins::around(&set, 1));
         assert_eq!(l.before, 6.0);
     }
@@ -142,7 +144,58 @@ mod tests {
         assert!((first.height - text_height - 6.0).abs() < 0.01);
         assert_eq!(next.before, 0.0);
         assert!((next.height - next.lines[0].height - 10.0).abs() < 0.01);
-        assert_eq!(layout(2, &mut f).before, 6.0);
+        // The 6 pt before of a different style is inside the 10 pt after of
+        // the paragraph above: the larger of the two is the space between.
+        assert_eq!(layout(2, &mut f).before, 0.0);
+    }
+
+    #[test]
+    fn a_tab_does_not_make_a_line_with_text_taller() {
+        let Some(mut f) = fonts() else { return };
+        let plain = para("a\tb", ParaProps::default());
+        let mut big_tab = plain.clone();
+        big_tab.format_range(1, 2, &mut |c| c.size = 96);
+        let height = |p: &Paragraph, f: &mut Fonts| lay(p, 400.0, f).lines[0].height;
+        assert_eq!(height(&big_tab, &mut f), height(&plain, &mut f));
+        // A line of only a tab still has the height of the tab's font.
+        let mut alone = para("\t", ParaProps::default());
+        alone.format_range(0, 1, &mut |c| c.size = 96);
+        assert!(height(&alone, &mut f) > height(&plain, &mut f));
+    }
+
+    #[test]
+    fn space_between_paragraphs_is_the_larger_of_after_and_before() {
+        let Some(mut f) = fonts() else { return };
+        let mut paras = [
+            para(
+                "a",
+                ParaProps {
+                    after: 240,
+                    ..Default::default()
+                },
+            ),
+            para(
+                "b",
+                ParaProps {
+                    before: 120,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let layout = |paras: &[Paragraph], f: &mut Fonts| {
+            layout_paragraph_joined(
+                &paras[1],
+                &names,
+                f,
+                &LayoutOptions::default(),
+                Joins::around(paras, 1),
+            )
+        };
+        // 6 pt before inside the 12 pt after: nothing more is added.
+        assert_eq!(layout(&paras, &mut f).before, 0.0);
+        // 18 pt before past a 12 pt after adds 6.
+        paras[1].pap.before = 360;
+        assert_eq!(layout(&paras, &mut f).before, 6.0);
     }
 
     #[test]

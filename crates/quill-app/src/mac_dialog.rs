@@ -7,11 +7,13 @@
 
 use crate::app::UserEvent;
 use crate::dialog::{Dialog, Heading, Kind, Outcome};
+use crate::mac_string::rust_string;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_06::rc::Retained as Retained06;
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
+use quill_core::props::{BorderLine, BorderStyle};
 use std::ffi::{CStr, CString, c_char};
 use std::sync::{Mutex, OnceLock};
 use winit::event_loop::EventLoopProxy;
@@ -727,6 +729,8 @@ pub struct NativeDialog {
     depth: usize,
     title: String,
     modeless: bool,
+    /// Shows the Find window (`Dialog::find_window`).
+    find_window: bool,
     alert_message: Option<String>,
     /// Tab visits the fields in item order (see `Dialog::tab_in_order`).
     tab_in_order: bool,
@@ -745,7 +749,7 @@ impl NativeDialog {
     }
 
     pub fn activate_find(&self) {
-        if self.title != "Find" {
+        if !self.find_window {
             return;
         }
         let panel = Retained::as_ptr(&self.panel) as *mut AnyObject;
@@ -758,16 +762,10 @@ impl NativeDialog {
         }
     }
 
-    /// Expand Find in the same native window, keeping its top-left corner.
+    /// Open or close Find's Replace part in the same native window, keeping
+    /// its top-left corner, and retitle it to match.
     pub fn resize_find(&mut self, depth: usize, dialog: &Dialog) -> bool {
-        if self.depth != depth
-            || !self.modeless
-            || self.title != "Find"
-            || dialog.title != "Find"
-            || !dialog.modeless
-            || !self.controls.iter().any(|c| c.id == "mode")
-            || !dialog.items.iter().any(|i| i.id == "mode")
-        {
+        if self.depth != depth || !self.find_window || !dialog.find_window {
             return false;
         }
         let panel = Retained::as_ptr(&self.panel) as *mut AnyObject;
@@ -792,6 +790,10 @@ impl NativeDialog {
             }
             self.controls.clear();
             let _: () = msg_send![panel, setFrame: frame display: true];
+            // "Find" or "Find and Replace", as the part now showing.
+            let title = NSString::from_str(native_title(dialog));
+            let _: () = msg_send![panel, setTitle: &*title];
+            self.title = native_title(dialog).to_string();
             let content: *mut AnyObject = msg_send![panel, contentView];
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let delegate: *mut AnyObject = msg_send![app, delegate];
@@ -992,6 +994,7 @@ impl NativeDialog {
             depth,
             title: native_title(dialog).to_string(),
             modeless: dialog.modeless,
+            find_window: dialog.find_window,
             alert_message: None,
             tab_in_order: dialog.tab_in_order,
         };
@@ -1012,10 +1015,7 @@ impl NativeDialog {
                     makeFirstResponder: Retained::as_ptr(&control.object)
                 ];
             }
-            if !parent.is_null()
-                && dialog.title == "Find"
-                && dialog.items.iter().any(|i| i.id == "mode")
-            {
+            if !parent.is_null() && dialog.find_window {
                 let parent_frame: NSRect = msg_send![parent, frame];
                 let frame: NSRect = msg_send![panel_ptr, frame];
                 let origin = NSPoint::new(
@@ -1131,6 +1131,7 @@ impl NativeDialog {
             depth,
             title: dialog.title.clone(),
             modeless: false,
+            find_window: false,
             alert_message: Some(message_text),
             tab_in_order: false,
         })
@@ -1966,13 +1967,14 @@ unsafe fn make_control(
                         let _: () = msg_send![menu_item, setHidden: true];
                     }
                 }
-                for (index, width) in item.line_widths.iter().enumerate() {
+                let widths = item.line_widths.iter().map(|&w| line_image(w));
+                let shapes = item.line_shapes.iter().map(|&s| shape_image(s));
+                for (index, image) in widths.chain(shapes).enumerate() {
                     let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: index as isize];
                     if !menu_item.is_null() {
-                        let image = line_image(*width);
                         let _: () = msg_send![menu_item, setImage: image];
-                        let _: () = msg_send![image, release];
                     }
+                    let _: () = msg_send![image, release];
                 }
             }
             Kind::Text | Kind::Note => {
@@ -2053,6 +2055,54 @@ unsafe fn make_control(
 /// A short horizontal line `points` thick, drawn as a template picture so
 /// the system colors it for light and dark.
 unsafe fn line_image(points: f32) -> *mut AnyObject {
+    let thickness = f64::from(points).clamp(0.5, 10.0);
+    let top = (12.0 - thickness) / 2.0;
+    unsafe { picture_image(&[Mark::Bar(0.0, 48.0, top, thickness)]) }
+}
+
+/// A line of `style` for a shape pop-up: thin-thick lines at 2.25 pt, so
+/// their strokes and gaps tell them apart, the others at 1 pt, and dots
+/// 2 pt round.
+unsafe fn shape_image(style: BorderStyle) -> *mut AnyObject {
+    let line = BorderLine {
+        style,
+        width: if BorderStyle::THIN_THICK.contains(&style) {
+            18
+        } else {
+            8
+        },
+        ..Default::default()
+    };
+    let w = f64::from(line.points());
+    let top = (12.0 - w) / 2.0;
+    let marks: Vec<Mark> = match style {
+        BorderStyle::None => Vec::new(),
+        BorderStyle::Dotted => (0..12)
+            .map(|k| Mark::Dot(f64::from(k) * 4.0 + 1.0, 5.0, 2.0))
+            .collect(),
+        BorderStyle::Dashed => (0..6)
+            .map(|k| Mark::Bar(f64::from(k) * 8.0 + 1.0, 5.0, top, w))
+            .collect(),
+        _ => style
+            .strokes(line.points())
+            .as_slice()
+            .iter()
+            .map(|&(at, thick)| Mark::Bar(0.0, 48.0, top + f64::from(at), f64::from(thick)))
+            .collect(),
+    };
+    unsafe { picture_image(&marks) }
+}
+
+/// What a line picture is made of, in points from its top left: a bar
+/// (start and length along, top and thickness across) or a round dot
+/// (left, top and diameter).
+enum Mark {
+    Bar(f64, f64, f64, f64),
+    Dot(f64, f64, f64),
+}
+
+/// A 48 by 12 point template image of black marks.
+unsafe fn picture_image(marks: &[Mark]) -> *mut AnyObject {
     unsafe {
         let size = NSSize::new(48.0, 12.0);
         let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
@@ -2060,15 +2110,25 @@ unsafe fn line_image(points: f32) -> *mut AnyObject {
         if image.is_null() {
             return image;
         }
-        let thickness = f64::from(points).clamp(0.5, 10.0);
         let _: () = msg_send![image, lockFocus];
         let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
         let _: () = msg_send![black, set];
-        let rect = NSRect::new(
-            NSPoint::new(0.0, (size.height - thickness) / 2.0),
-            NSSize::new(size.width, thickness),
-        );
-        let _: () = msg_send![class!(NSBezierPath), fillRect: rect];
+        // AppKit counts up from the bottom.
+        let rect = |x: f64, top: f64, w: f64, h: f64| {
+            NSRect::new(NSPoint::new(x, size.height - top - h), NSSize::new(w, h))
+        };
+        for mark in marks {
+            match *mark {
+                Mark::Bar(x, len, top, thick) => {
+                    let _: () = msg_send![class!(NSBezierPath), fillRect: rect(x, top, len, thick)];
+                }
+                Mark::Dot(x, top, d) => {
+                    let path: *mut AnyObject = msg_send![class!(NSBezierPath),
+                        bezierPathWithOvalInRect: rect(x, top, d, d)];
+                    let _: () = msg_send![path, fill];
+                }
+            }
+        }
         let _: () = msg_send![image, unlockFocus];
         let _: () = msg_send![image, setTemplate: true];
         image
@@ -2715,20 +2775,6 @@ unsafe fn decorate_font_popup(
     }
 }
 
-unsafe fn rust_string(value: *mut AnyObject) -> String {
-    if value.is_null() {
-        return String::new();
-    }
-    let utf8: *const c_char = unsafe { msg_send![value, UTF8String] };
-    if utf8.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(utf8) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2816,7 +2862,7 @@ mod tests {
         let view = crate::docview::DocView::new(quill_core::Document::new(), "t".into());
         let (dialog, _) = crate::style_dialog::list(&view);
         assert!(supported(&dialog));
-        assert_eq!(dialog.title, "Stylesheets");
+        assert_eq!(dialog.title, "Stylesheet");
         assert!(dialog.items.iter().any(|i| i.id == "kinds" && i.segmented));
     }
 

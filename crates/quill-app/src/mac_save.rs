@@ -41,12 +41,10 @@ extern "C" fn format_changed(panel: *mut AnyObject, _: Sel, popup: *mut AnyObjec
             return;
         };
         let name: *mut AnyObject = msg_send![panel, nameFieldStringValue];
-        let utf8: *const c_char = msg_send![name, UTF8String];
-        if utf8.is_null() {
+        let Some(name) = crate::mac_string::ns_string(name) else {
             return;
-        }
-        let name = CStr::from_ptr(utf8).to_string_lossy();
-        let path = format_path(Path::new(name.as_ref()), *format);
+        };
+        let path = format_path(Path::new(&name), *format);
         let name = NSString::from_str(&path.to_string_lossy());
         allow_only(panel, *format);
         let _: () = msg_send![panel, setNameFieldStringValue: &*name];
@@ -102,11 +100,7 @@ fn make_room(screen: f64) {
         let (width, height) = if value.is_null() {
             (880.0, 0.0)
         } else {
-            let utf8: *const c_char = msg_send![value, UTF8String];
-            if utf8.is_null() {
-                return;
-            }
-            match parse_size(&CStr::from_ptr(utf8).to_string_lossy()) {
+            match crate::mac_string::ns_string(value).and_then(|text| parse_size(&text)) {
                 Some(size) => size,
                 None => return,
             }
@@ -552,13 +546,7 @@ pub fn save_file(window: &Window, name: &str, directory: Option<&Path>) -> Optio
                 return None;
             }
             let path: *mut AnyObject = msg_send![url, path];
-            let utf8: *const c_char = msg_send![path, UTF8String];
-            if utf8.is_null() {
-                return None;
-            }
-            Some(PathBuf::from(
-                CStr::from_ptr(utf8).to_string_lossy().into_owned(),
-            ))
+            crate::mac_string::ns_string(path).map(PathBuf::from)
         }
     })
 }

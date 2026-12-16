@@ -217,7 +217,9 @@ fn used(kind: SourceKind, id: &str) -> bool {
         "editors" => kind == BookChapter,
         "container" => matches!(kind, JournalArticle | BookChapter | Conference | Website),
         "month" | "day" => matches!(kind, Website | Conference | Misc),
-        "volume" | "issue" => kind == JournalArticle,
+        "volume" => kind == JournalArticle,
+        // A report's number, as BibTeX keeps it.
+        "issue" => matches!(kind, JournalArticle | Report),
         "pages" => matches!(kind, JournalArticle | BookChapter | Conference),
         "edition" => matches!(kind, Book | BookChapter),
         "publisher" => !matches!(kind, JournalArticle | Website),
@@ -256,6 +258,14 @@ pub fn kind_changed(d: &mut Dialog) {
         d.enable(id, used(kind, id));
     }
     d.set_label("container_label", container_label(kind));
+    d.set_label(
+        "issue_label",
+        if kind == SourceKind::Report {
+            "Number:"
+        } else {
+            "Issue:"
+        },
+    );
 }
 
 /// New Source and Edit Source. `original` is the source to change.
@@ -319,7 +329,8 @@ pub fn source_editor(original: Option<&Source>) -> (Dialog, SourceEdit) {
     small(&mut d, 166.0, 146.0, "Month:", "month", &s.month, 90.0);
     small(&mut d, 166.0, 330.0, "Day:", "day", &s.day, 40.0);
     small(&mut d, 194.0, 12.0, "Volume:", "volume", &s.volume, 64.0);
-    small(&mut d, 194.0, 146.0, "Issue:", "issue", &s.issue, 64.0);
+    d.text_as("issue_label", "Issue:", 146.0, 197.0);
+    d.field("issue", &s.issue, 204.0, 194.0, 64.0);
     small(&mut d, 194.0, 292.0, "Pages:", "pages", &s.pages, 90.0);
     small(&mut d, 222.0, 12.0, "Edition:", "edition", &s.edition, 64.0);
     small(
@@ -458,7 +469,7 @@ fn matches(s: &Source, query: &str) -> bool {
 }
 
 /// A short name for an entry in the note: "Smith 2020, p. 12".
-fn short_entry(view: &DocView, e: &CitationEntry) -> String {
+pub fn short_entry(view: &DocView, e: &CitationEntry) -> String {
     let Some(s) = view.doc.source(&e.tag) else {
         return format!("{}?", e.tag);
     };
@@ -633,7 +644,13 @@ pub fn add_another(st: &mut CitationState, d: &mut Dialog, view: &DocView) {
     st.loaded = None;
     load_entry(d, &CitationEntry::default());
     d.set_field("search", "");
-    refresh_citation(st, d, view, None);
+    // Start on the first source not cited yet, so Enter does not cite the
+    // one just added a second time.
+    let next = sorted_sources(view)
+        .into_iter()
+        .find(|s| st.staged.iter().all(|e| e.tag != s.tag))
+        .map(|s| s.tag.clone());
+    refresh_citation(st, d, view, next.as_deref());
     d.focus("search");
 }
 
@@ -844,6 +861,12 @@ mod tests {
         assert!(d.is_enabled("volume") && d.is_enabled("pages") && d.is_enabled("container"));
         assert!(!d.is_enabled("publisher"));
         assert_eq!(d.item_label("container_label"), "Journal:");
+        assert_eq!(d.item_label("issue_label"), "Issue:");
+        // A report's number goes where a journal's issue does.
+        d.set_selected("kind", SourceKind::Report.code() as usize);
+        kind_changed(&mut d);
+        assert!(d.is_enabled("issue") && !d.is_enabled("volume"));
+        assert_eq!(d.item_label("issue_label"), "Number:");
     }
 
     #[test]
@@ -1006,6 +1029,84 @@ mod tests {
             v.doc.citation_labels()[&id],
             "(Adams, 2015, p. 5; Smith, p. 12)"
         );
+    }
+
+    #[test]
+    fn edit_source_reaches_every_source_of_a_citation() {
+        use crate::app_menus::{Action, context_menu};
+        let mut v = two_sources();
+        let edit_source = |v: &DocView| {
+            let (menu, actions) = context_menu(v, false, false);
+            let item = menu
+                .items
+                .iter()
+                .find(|i| i.label.starts_with("Edit Source"))
+                .cloned()
+                .unwrap();
+            let subs: Vec<_> = item
+                .submenu
+                .map(|m| {
+                    m.items
+                        .iter()
+                        .map(|i| (i.label.clone(), actions[i.id as usize].clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (item.label, subs)
+        };
+        v.insert_citation(Citation {
+            entries: vec![CitationEntry::new("smith20")],
+        })
+        .unwrap();
+        // One source: one plain item.
+        assert_eq!(edit_source(&v), ("Edit Source\u{2026}".to_string(), vec![]));
+        v.insert_citation(Citation {
+            entries: vec![
+                CitationEntry {
+                    pages: "4".into(),
+                    ..CitationEntry::new("smith20")
+                },
+                CitationEntry::new("adams15"),
+            ],
+        })
+        .unwrap();
+        // Two: a submenu with one item for each, by author as the lists
+        // show them, each opening its own source.
+        assert_eq!(
+            edit_source(&v),
+            (
+                "Edit Source".to_string(),
+                vec![
+                    ("Adams 2015\u{2026}".to_string(), Action::EditSource(1)),
+                    (
+                        "Smith 2020, p. 4\u{2026}".to_string(),
+                        Action::EditSource(0)
+                    ),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn add_another_moves_on_to_a_source_not_cited_yet() {
+        let mut v = two_sources();
+        let (mut d, mut st) = citation(&v);
+        d.set_field("search", "smith");
+        search_changed(&mut st, &mut d, &v);
+        add_another(&mut st, &mut d, &v);
+        assert_eq!(st.tags[d.list_selected("list").unwrap()], "adams15");
+        // Enter straight away cites the other source, not Smith twice.
+        assert!(apply_citation(&st, &d, &mut v));
+        let id = v.doc.citation_ids()[0];
+        let tags: Vec<_> = v
+            .doc
+            .citation(id)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.tag.clone())
+            .collect();
+        assert_eq!(tags, ["smith20", "adams15"]);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.36.0.** Beta testers wanted.
+**Status: beta · version 0.37.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -28,27 +28,28 @@ that come out wrong.
 Illustrated page in macOS Light and Dark Mode
 
 <p align="center">
-  <a href="assets/screenshots/quill-light-mode.png"><img src="assets/screenshots/quill-light-mode.png" alt="Introduction to Quill cover with an inserted picture in macOS Light Mode" width="48%"></a>
-  <a href="assets/screenshots/quill-dark-mode.png"><img src="assets/screenshots/quill-dark-mode.png" alt="The same illustrated cover in macOS Dark Mode" width="48%"></a>
+  <a href="assets/screenshots/quill-light-mode.webp"><img src="assets/screenshots/quill-light-mode.webp" alt="Introduction to Quill cover with an inserted picture in macOS Light Mode" width="48%"></a>
+  <a href="assets/screenshots/quill-dark-mode.webp"><img src="assets/screenshots/quill-dark-mode.webp" alt="The same illustrated cover in macOS Dark Mode" width="48%"></a>
 </p>
 
 Table formatting and index references
 
 <p align="center">
-  <a href="assets/screenshots/quill-tables.png"><img src="assets/screenshots/quill-tables.png" alt="A formatted comparison table with a shaded header and alternating row colors" width="48%"></a>
-  <a href="assets/screenshots/quill-index.png"><img src="assets/screenshots/quill-index.png" alt="An index with alphabetical entries and page references" width="48%"></a>
+  <a href="assets/screenshots/quill-tables.webp"><img src="assets/screenshots/quill-tables.webp" alt="A formatted comparison table with a shaded header and alternating row colors" width="48%"></a>
+  <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.36.0
+## New in 0.37.0
 
-- A two-row ribbon that scrolls in a narrow window, with a Format > Columns
-  dialog and comments named comments everywhere.
-- Save asks before writing a different format over a file, and checks that
-  Text Only and .qwp saves reopen as saved.
-- Fixes to .docx, RTF and HTML reading and writing, and plain text in
-  Simplified Chinese opens as Chinese.
-- More testing: the overnight tests now also run a sample of 300 documents
-  through LibreOffice.
+- Quill templates (.qwt): opening one starts a new document from it, and
+  File > Open as Template starts one from any document.
+- Format > Page Borders, Word's thin-thick border lines, and tables drawn
+  as Word draws them: one line where two cells meet, Word's cell spacing,
+  and row heights that match Word's.
+- Page breaks closer to Word's, and a document reopens in the window it
+  was saved from.
+- A Large ribbon in Settings > View > Ribbon Size, and a file that trips
+  a bug in one of Quill's readers is refused instead of closing Quill.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -59,7 +60,7 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **A two-way table of contents.** Headings update the contents. Edit an entry
   and Quill can apply the new name to its heading.
 - **Pictures and page layout.** Resize, crop and position pictures, with frames,
-  borders, shading, sections, columns, headers and footers.
+  borders, shading, page borders, sections, columns, headers and footers.
 - **Long documents.** Footnotes and endnotes, outline view, tables of contents,
   indexes, hyperlinks and page numbering.
 - **Tables.** Nested and floating tables, merged and split cells, Table
@@ -73,8 +74,9 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **Fonts without installing them.** Load fonts from files, folders and Mac apps
   you choose without adding them to the system Fonts folder.
 - **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML and
-  plain text; save as `.qwp`, DOCX, RTF, ODT, HTML or text; and export PDF. Quill warns when a format cannot
-  keep everything.
+  plain text; save as `.qwp`, DOCX, RTF, ODT, HTML or text; and export PDF.
+  Save a document as a template (`.qwt`) to start new ones from it. Quill
+  warns when a format cannot keep everything.
 - **Indexes and contents that Word can update.** Index and table of contents
   entries save in DOCX as Word's own fields, so a document keeps working in
   Word and comes back with its entries.
@@ -85,28 +87,28 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
 | | |
 |---|---|
-| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.png) | ![Quill showing a consolidated income statement as a formatted table, with the Style Sheets pane open beside it](docs/images/table-formatting.png) |
+| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.webp) | ![Quill showing a consolidated income statement as a formatted table, with the Stylesheet pane open beside it](docs/images/table-formatting.webp) |
 | *Normal view: a table of contents with dot leaders and page numbers, a section break, and a title page with a picture and caption.* | *A financial table with a shaded header and total row, indented line items, right-aligned figures and heavier rules between groups. A chart follows below it.* |
 
 **Light and dark**
 
 | | |
 |---|---|
-| ![Quill in light mode showing a title page with a drop cap, a picture and a caption](docs/images/light-mode.png) | ![The same title page in Quill's dark mode](docs/images/dark-mode.png) |
+| ![Quill in light mode showing a title page with a drop cap, a picture and a caption](docs/images/light-mode.webp) | ![The same title page in Quill's dark mode](docs/images/dark-mode.webp) |
 | *Light mode: a centered title, a captioned picture, a chapter heading and a drop cap in Page Layout view.* | *The same document in dark mode. The toolbars, ruler and page follow the system appearance, and the document's colors are adjusted to stay readable.* |
 
 **Long documents and styles**
 
 | | |
 |---|---|
-| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.png) | ![Quill's Style Sheets pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.png) |
-| *A table of contents built from chapter headings, with dot leaders and page numbers that update with the document.* | *The Style Sheets pane lists every paragraph and character style. Create, edit, copy or delete styles, and apply one to the current paragraph with a click.* |
+| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.webp) | ![Quill's Stylesheet pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.webp) |
+| *A table of contents built from chapter headings, with dot leaders and page numbers that update with the document.* | *The Stylesheet pane lists every paragraph and character style. Create, edit, copy or delete styles, and apply one to the current paragraph with a click.* |
 
 **Pictures**
 
 | | |
 |---|---|
-| ![Quill showing a short article with a photograph of a man at a typewriter, inserted and centered between two paragraphs](docs/images/picture-typewriter.png) | ![Quill showing field notes with a photograph of a male lion in profile inserted below the first paragraph](docs/images/picture-lion.png) |
+| ![Quill showing a short article with a photograph of a man at a typewriter, inserted and centered between two paragraphs](docs/images/picture-typewriter.webp) | ![Quill showing field notes with a photograph of a male lion in profile inserted below the first paragraph](docs/images/picture-lion.webp) |
 | *An inserted photograph, centered between paragraphs and scaled to fit the column.* | *A large photograph keeps its shape when it is scaled to fit.* |
 
 Photographs by Tima Miroshnichenko (typewriter) and Elize Bezuidenhout (lion), from [Pexels](https://www.pexels.com/).
@@ -126,8 +128,10 @@ an app to what you give it. It opens and saves only the documents you choose,
 uses the network only when you choose Help > Check for Updates (one request to
 GitHub, with no document data), and remembers what you opened so Open Recent
 works after a restart. (The debug build, and an app you build from source with
-`tools/package.py`, do not run in the sandbox; see Building.) When a Print Merge data document sits in a
-folder you did not choose, it asks you once to allow that folder.
+`tools/package.py`, do not run in the sandbox; see Building.)
+
+When a Print Merge data document sits in a folder you did not choose, it asks
+you once to allow that folder.
 
 Quill is beta software. Keep backups of important documents. The native
 `.qwp` format may still change during the beta.
@@ -203,7 +207,7 @@ Xcode Command Line Tools, Rust and Python 3.11 or newer.
 
 ```sh
 python3 tools/package.py            # target/release/Quill.app on the Mac
-python3 tools/package.py --debug    # debug build (Linux: target/debug/quill-debug)
+python3 tools/package.py --debug    # debug build
 python3 tools/package.py --check    # fmt, clippy and the full test suite first
 python3 tools/package.py --sandbox  # a separate App Sandbox test app beside it
 python3 tools/package.py --dist     # the packages: release in the sandbox, debug without

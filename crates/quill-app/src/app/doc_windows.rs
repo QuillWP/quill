@@ -542,7 +542,6 @@ impl App {
             Some(k) => {
                 // Hand the document to a window that stays open.
                 self.take_doc(k);
-                self.remember_frame(i);
                 #[cfg(target_os = "macos")]
                 crate::mac_text_input::unregister(id);
                 self.windows.retain(|(w, _)| *w != id);
@@ -561,13 +560,50 @@ impl App {
                 }
                 crate::recovery::remove(self.windows[i].1.recovery.take());
                 crate::recovery::discard(self.windows[i].1.recovery_opening.take());
-                self.remember_frame(i);
                 #[cfg(target_os = "macos")]
                 crate::mac_text_input::unregister(id);
                 self.windows.retain(|(w, _)| *w != id);
                 true
             }
         }
+    }
+
+    /// Where to open a window for `doc` (left, top, width, height in
+    /// points): where it was saved from, kept on a connected screen and off
+    /// the corners of other windows than `reused`, the one it opens in.
+    /// None when the document does not say.
+    pub(super) fn saved_place(
+        &self,
+        el: &ActiveEventLoop,
+        doc: &Document,
+        reused: Option<usize>,
+    ) -> Option<[f64; 4]> {
+        let frame = doc.props.window?.frame?;
+        let main = el.primary_monitor();
+        let mut monitors: Vec<_> = el.available_monitors().collect();
+        // The main screen first: a frame on no screen goes there.
+        monitors.sort_by_key(|m| Some(m) != main.as_ref());
+        let screens: Vec<[f64; 4]> = monitors
+            .iter()
+            .map(|m| {
+                let k = m.scale_factor();
+                let at = m.position().to_logical::<f64>(k);
+                let size = m.size().to_logical::<f64>(k);
+                [at.x, at.y, size.width, size.height]
+            })
+            .collect();
+        let taken: Vec<(f64, f64)> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != reused)
+            .filter_map(|(_, (_, w))| {
+                let at = w.window.outer_position().ok()?;
+                let at = at.to_logical::<f64>(w.window.scale_factor());
+                Some((at.x, at.y))
+            })
+            .collect();
+        restore_frame(frame, &screens, &taken)
     }
 
     pub(super) fn new_window(
@@ -592,32 +628,14 @@ impl App {
             .with_title(&title)
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(480.0, 240.0));
+        // A document saved with its window opens where it was; any other
+        // opens at the default size, wherever the system puts it.
         let mut top_left = None;
-        if let Some(frame) = crate::settings::get().window_frame {
-            let screens: Vec<[f64; 4]> = el
-                .available_monitors()
-                .map(|m| {
-                    let k = m.scale_factor();
-                    let at = m.position().to_logical::<f64>(k);
-                    let size = m.size().to_logical::<f64>(k);
-                    [at.x, at.y, size.width, size.height]
-                })
-                .collect();
-            let taken: Vec<(f64, f64)> = self
-                .windows
-                .iter()
-                .filter_map(|(_, w)| {
-                    let at = w.window.outer_position().ok()?;
-                    let at = at.to_logical::<f64>(w.window.scale_factor());
-                    Some((at.x, at.y))
-                })
-                .collect();
-            if let Some([x, y, w, h]) = restore_frame(frame, &screens, &taken) {
-                attrs = attrs
-                    .with_inner_size(LogicalSize::new(w, h))
-                    .with_position(winit::dpi::LogicalPosition::new(x, y));
-                top_left = Some(winit::dpi::LogicalPosition::new(x, y));
-            }
+        if let Some([x, y, w, h]) = self.saved_place(el, &doc, None) {
+            attrs = attrs
+                .with_inner_size(LogicalSize::new(w, h))
+                .with_position(winit::dpi::LogicalPosition::new(x, y));
+            top_left = Some(winit::dpi::LogicalPosition::new(x, y));
         }
         // The Mac takes the icon from the app bundle; elsewhere the window
         // carries it.

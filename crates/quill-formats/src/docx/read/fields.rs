@@ -42,6 +42,8 @@ pub(super) struct FieldState {
     /// The outermost field is an index or contents entry Quill also wrote
     /// as its own hidden text (quill:inText), so it is skipped.
     pub(super) entry_in_text: bool,
+    /// The outermost field began in this paragraph and is a TOC.
+    pub(super) contents: bool,
 }
 
 /// A field starting (w:fldChar begin).
@@ -80,6 +82,12 @@ impl Reader<'_, '_> {
     ) {
         if field.depth == 1 {
             field.separated = true;
+            field.contents = field
+                .instr
+                .split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("TOC"));
+            self.in_contents |= field.contents;
             // A locked field keeps the result Word stored.
             field.known = known_field(&field.instr).filter(|_| !field.locked);
             field.link = hyperlink_field(&field.instr).map_or(0, quill_core::link::intern);
@@ -120,6 +128,12 @@ impl Reader<'_, '_> {
         text: &mut String,
         field: &mut FieldState,
     ) {
+        // A TOC usually ends paragraphs after it began, where this
+        // paragraph's state has no field open.
+        if field.depth == 0 || (field.depth == 1 && field.contents) {
+            self.in_contents = false;
+            field.contents = false;
+        }
         if field.depth == 1 {
             // An index entry becomes Quill's hidden entry, unless Quill
             // wrote that hidden text beside the field itself.

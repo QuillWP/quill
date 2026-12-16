@@ -64,12 +64,13 @@ def source_files(root: Path):
         yield path
     directories = [root / name for name in SOURCE_DIRS]
     # Keep the developer fuzz harness, but not generated corpora/crash artifacts.
+    # It is only in the development repository.
     if (root / "fuzz").is_dir():
-        for name in ("Cargo.toml", "Cargo.lock", "README.md", ".gitignore"):
+        for name in ("Cargo.toml", "Cargo.lock", "README.md", "VALIDATION.md", ".gitignore"):
             path = root / "fuzz" / name
             if path.is_file() and not path.is_symlink():
                 yield path
-        directories.extend([root / "fuzz" / "fuzz_targets", root / "fuzz" / "support"])
+        directories.append(root / "fuzz" / "fuzz_targets")
     for directory in directories:
         if not directory.exists():
             continue
@@ -153,6 +154,8 @@ def build(check: bool, debug: bool, target: str | None = None) -> Path:
         run("cargo", "clippy", "--workspace", "--all-targets",
             "--locked", "--", "-D", "warnings")
         run("cargo", "test", "--workspace", "--locked")
+        # The tools' own tests: packaging, without building anything.
+        run(sys.executable, "-I", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py")
     # Cargo reports the actual executable path, respecting CARGO_TARGET_DIR.
     # A debug build keeps its symbols and overflow checks, so a crash report
     # names the functions involved; it runs more slowly.
@@ -260,6 +263,7 @@ def mac_app(executable: Path, app: Path, version: str, identity: str | None, deb
     icon = "quill-debug.icns" if debug else "quill.icns"
     shutil.copy2(ROOT / "assets" / icon, resources / "Quill.icns")
     shutil.copy2(ROOT / "assets/quill-document.icns", resources / "QuillDocument.icns")
+    shutil.copy2(ROOT / "assets/quill-template.icns", resources / "QuillTemplate.icns")
     info = plistlib.loads((ROOT / "tools/Info.plist").read_bytes())
     info["CFBundleVersion"] = info["CFBundleShortVersionString"] = version
     if debug:

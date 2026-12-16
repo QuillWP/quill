@@ -869,7 +869,7 @@ impl DocView {
         self.finish_edit(sel);
     }
 
-    /// The Style Sheets palette's paragraph "No Style": the selected
+    /// The Stylesheet palette's paragraph "No Style": the selected
     /// paragraphs go back to Normal and lose their character styles, as one
     /// undoable step. Manual formatting stays.
     pub fn clear_styles(&mut self) {

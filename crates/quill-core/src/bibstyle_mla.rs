@@ -3,8 +3,8 @@
 //! with its details, separated by commas.
 
 use crate::bibstyle::{
-    Context, Piece, Rich, curly, edition_text, ends_with_stop, link_text, page_range,
-    plain_first_last, plain_last_first, short_title, title_key,
+    Context, Piece, Rich, Shorten, curly, edition_text, ends_with_stop, link_text,
+    plain_first_last, plain_last_first, short_page_range, short_title, title_key,
 };
 use crate::sources::{CitationEntry, Name, Source, SourceKind};
 
@@ -101,7 +101,7 @@ pub(crate) fn citation(entries: &[(&CitationEntry, Option<&Source>)]) -> String 
             }
         }
         if !e.pages.trim().is_empty() {
-            words.push(page_range(&e.pages));
+            words.push(short_page_range(&e.pages, Shorten::Mla));
         }
         let mut text = words.join(" ");
         let suffix = e.suffix.trim();
@@ -210,7 +210,7 @@ pub(crate) fn entry(_ctx: &Context, s: &Source) -> Vec<Piece> {
                 } else {
                     "p."
                 },
-                &page_range(&s.pages),
+                &short_page_range(&s.pages, Shorten::Mla),
             ));
             items.push(plain(&url));
         }
@@ -232,7 +232,7 @@ pub(crate) fn entry(_ctx: &Context, s: &Source) -> Vec<Piece> {
                 } else {
                     "p."
                 },
-                &page_range(&s.pages),
+                &short_page_range(&s.pages, Shorten::Mla),
             ));
             items.push(plain(&url));
         }
@@ -241,6 +241,14 @@ pub(crate) fn entry(_ctx: &Context, s: &Source) -> Vec<Piece> {
             let same = !by.is_empty() && crate::bibstyle::stop(site) == crate::bibstyle::stop(&by);
             if !site.is_empty() && !same {
                 items.push(vec![Piece::italic(site)]);
+            }
+            // The publisher too, unless it is the site or the author again.
+            let shown = |t: &str| crate::bibstyle::stop(t).to_lowercase();
+            if !publisher.is_empty()
+                && shown(publisher) != shown(site)
+                && shown(publisher) != shown(&by)
+            {
+                items.push(plain(publisher));
             }
             items.push(plain(&date(s, true)));
             items.push(plain(&url));

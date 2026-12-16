@@ -29,7 +29,7 @@ pub enum PaneHit {
     Close,
     /// Insert this field character.
     Field(char),
-    /// Same As Previous: share the section before's headers and footers.
+    /// Same as Previous: share the section before's headers and footers.
     SameAsPrevious,
     /// Panel heading or unused control space; do not move the caret.
     Chrome,
@@ -37,12 +37,12 @@ pub enum PaneHit {
     Text,
 }
 
-/// The Same As Previous button, in the icon row.
+/// The Same as Previous button, in the icon row.
 fn same_box(top: f32) -> Rect {
     Rect::new(402.0, top + TITLE + 5.0, 120.0, 19.0)
 }
 
-/// Labeled field buttons fit beside Same As Previous even at the
+/// Labeled field buttons fit beside Same as Previous even at the
 /// window's minimum width. Drawing and hit testing share their bounds.
 const FIELD_ICONS: [(f32, f32, char, &str, &str); 4] = [
     (8.0, 116.0, chars::FIELD_PAGE, PAGE_ICON, "Page Number"),
@@ -83,7 +83,7 @@ pub fn icons(story: StoryId) -> f32 {
     }
 }
 
-/// What a click at (`cx`, `cy`) hits; `same` is whether Same As Previous
+/// What a click at (`cx`, `cy`) hits; `same` is whether Same as Previous
 /// can be clicked (a later section with headers of its own).
 pub fn hit(bounds: Rect, story: StoryId, same: bool, cx: f32, cy: f32) -> PaneHit {
     let (cx, cy) = (cx - bounds.x, cy - bounds.y);
@@ -167,13 +167,13 @@ pub fn draw(
             color::BLACK,
         );
     }
-    // Same As Previous: for a later section with headers of its own.
+    // Same as Previous: for a later section with headers of its own.
     let mut b = same_box(top);
     b.x += left;
     let ink = if same { color::BLACK } else { color::GRAY_DARK };
     c.fill(b, color::WHITE);
     c.frame(b, 0xCCCCCC);
-    let text = "Same As Previous";
+    let text = "Same as Previous";
     let w = label.width(quill_layout::fonts::UI_FONT, 12.0, true, text);
     label.draw(
         c,

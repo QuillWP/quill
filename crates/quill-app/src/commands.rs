@@ -24,6 +24,7 @@ commands! {
     // File
     New,
     Open,
+    OpenAsTemplate,
     Close,
     Save,
     SaveAs,
@@ -136,6 +137,7 @@ commands! {
     ParagraphDialog,
     SectionDialog,
     ColumnsDialog,
+    PageBordersDialog,
     DocumentDialog,
     BorderDialog,
     /// Borders and shading for the cell the insertion point is in (the
@@ -291,6 +293,7 @@ impl Cmd {
                 | ParagraphDialog
                 | SectionDialog
                 | ColumnsDialog
+                | PageBordersDialog
                 | DocumentDialog
                 | BorderDialog
                 | BorderCells
@@ -356,6 +359,7 @@ impl Cmd {
         match self {
             New => "New",
             Open => "Open…",
+            OpenAsTemplate => "Open as Template…",
             Close => "Close",
             Save => "Save",
             SaveAs => "Save As…",
@@ -368,6 +372,7 @@ impl Cmd {
             ParagraphDialog => "Paragraph…",
             SectionDialog => "Section…",
             ColumnsDialog => "Columns…",
+            PageBordersDialog => "Page Borders…",
             DocumentDialog => "Document Setup…",
             BorderDialog => "Borders and Shading…",
             BorderCells => "Borders and Shading…",
@@ -390,7 +395,7 @@ impl Cmd {
             ConvertToTable => "Convert to Table",
             UpdateToc => "Update Table of Contents",
             MakeTocEditable => "Make Table of Contents Editable",
-            StyleDialog => "Paragraph Styles…",
+            StyleDialog => "Stylesheet…",
             CharacterStylesDialog => "Character Styles…",
             DefaultFont => "Default Font…",
             Preferences => "Settings…",
@@ -503,14 +508,14 @@ impl Cmd {
             FontSizeDown => "Down",
             LargerFontSize => "Larger Font Size",
             SmallerFontSize => "Smaller Font Size",
-            AlignLeft => "Paragraph Aligned Left",
+            AlignLeft => "Left",
             AlignCenter => "Centered",
-            AlignRight => "Paragraph Aligned Right",
+            AlignRight => "Right",
             Justify => "Justified",
             DoubleSpace => "Line Spacing: Double",
             SpaceBefore12 => "Space Before ¶: 12 points",
             NormalParagraph => "Normal Paragraph",
-            RevertToStyle => "Revert To Style",
+            RevertToStyle => "Revert to Style",
             ClearFormatting => "Clear Formatting",
             FirstLineIndent => "First Line Indent",
             HangingIndent => "Hanging Indent",
@@ -880,8 +885,6 @@ pub fn tip_name(cmd: Cmd) -> &'static str {
         PageLayoutView => "Page Layout View",
         InsertTable => "Insert Table",
         InsertPicture => "Insert Picture",
-        AlignLeft => "Align Left",
-        AlignRight => "Align Right",
         Superscript => "Superscript",
         Subscript => "Subscript",
         other => other.name().trim_end_matches('…'),

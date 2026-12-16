@@ -20,7 +20,7 @@ impl Document {
 
     /// A header or footer story to change, for `header_section`. A section
     /// sharing the one before's gets its own copy first, as typing into a
-    /// Same As Previous header does in the original.
+    /// Same as Previous header does in the original.
     pub(super) fn story_mut(&mut self, id: StoryId) -> &mut Story {
         match id {
             StoryId::Main => &mut self.main,
@@ -90,7 +90,7 @@ impl Document {
 
     /// Every header and footer story the document stores, for scans of the
     /// whole document: the first section's, then each later section's own
-    /// set. A section that shows the one before's (Same As Previous) stores
+    /// set. A section that shows the one before's (Same as Previous) stores
     /// none, and a set shared between sections is visited once.
     /// `story` and `header_story` show one section's headers instead.
     pub fn stored_header_stories(&self) -> impl Iterator<Item = &Story> {
@@ -155,7 +155,7 @@ impl Document {
         k == 0 || self.nth_section(k).headers.is_some()
     }
 
-    /// Same As Previous: section `k` gives up its own headers and footers
+    /// Same as Previous: section `k` gives up its own headers and footers
     /// and shows the section before's, as one undoable change.
     pub fn link_headers(&mut self, k: usize) {
         if k == 0 || !self.has_own_headers(k) {

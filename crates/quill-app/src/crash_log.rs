@@ -1,6 +1,7 @@
 //! A record of every panic, kept beside the settings. A Mac app opened from
-//! the Finder has nowhere to print, and a release build stops at once on a
-//! panic, so without this file the message and its source line are lost.
+//! the Finder has nowhere to print, and a panic that is not caught (only a
+//! file reader's is) ends the app, so without this file the message and
+//! its source line are lost.
 
 use crate::build_info::APP_NAME;
 use std::io::Write;

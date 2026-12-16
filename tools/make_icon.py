@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Draw Quill's document icon: a sheet of ruled paper with its corner
 folded and a bold Q, in the flat grays and black of the classic Mac.
+With --template, the template icon: the same sheet on a pad of sheets,
+as the classic Mac drew stationery.
 
-Usage: python3 tools/make_icon.py assets/quill-document.png [size]
+Usage: python3 tools/make_icon.py [--template] assets/quill-document.png [size]
 
 Plain Python (no imaging library): the picture is drawn by testing each
 pixel against a few shapes, four samples a pixel for smooth edges, and
@@ -40,6 +42,10 @@ def stroke(x, y, a, b, w):
 PAGE = [(0.20, 0.08), (0.66, 0.08), (0.82, 0.24), (0.82, 0.92), (0.20, 0.92)]
 FOLD = [(0.66, 0.08), (0.66, 0.24), (0.82, 0.24)]
 SHADOW = [(p[0] + 0.025, p[1] + 0.025) for p in PAGE]
+# The template's pad: two sheets showing below and to the right of the top one.
+SHEETS = [[(p[0] + d, p[1] + d) for p in PAGE] for d in (0.05, 0.025)]
+PAD_SHADOW = [(p[0] + 0.025, p[1] + 0.025) for p in SHEETS[0]]
+TEMPLATE = False
 Q_CENTER = (0.50, 0.52)
 LINES = [0.30 + 0.07 * k for k in range(9)]
 
@@ -61,7 +67,12 @@ def color(x, y):
         if 0.26 < x < 0.76 and any(abs(y - l) < 0.004 for l in LINES):
             return (96, 128, 200, 255)
         return (255, 255, 255, 255)
-    if inside_poly(x, y, SHADOW):
+    if TEMPLATE:
+        for sheet in reversed(SHEETS):
+            if inside_poly(x, y, sheet):
+                edge = any(stroke(x, y, sheet[i], sheet[(i + 1) % 5], 0.014) for i in range(5))
+                return (0, 0, 0, 255) if edge else (255, 255, 255, 255)
+    if inside_poly(x, y, PAD_SHADOW if TEMPLATE else SHADOW):
         return (64, 64, 64, 160)
     return (0, 0, 0, 0)
 
@@ -103,8 +114,13 @@ def png(size, pixels):
 
 
 def main():
-    out = sys.argv[1]
-    size = int(sys.argv[2]) if len(sys.argv) > 2 else 512
+    global TEMPLATE
+    args = sys.argv[1:]
+    if args and args[0] == "--template":
+        TEMPLATE = True
+        args = args[1:]
+    out = args[0]
+    size = int(args[1]) if len(args) > 1 else 512
     with open(out, "wb") as f:
         f.write(png(size, render(size)))
 

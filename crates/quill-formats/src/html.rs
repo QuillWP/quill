@@ -167,8 +167,33 @@ fn paragraph_css(p: &ParaProps) -> String {
             border_css(&line),
             points(line.space)
         );
+        if let Some(word) = word_line_css(edge, &line) {
+            let _ = write!(out, "{word};");
+        }
     }
     out
+}
+
+/// Word's own name for a thin-thick line, beside the CSS double that a
+/// browser draws: Word pastes HTML before RTF, and without it every
+/// thin-thick line arrives as a double, so boxes of the same width merge.
+/// Word writes the width as the whole line, as `BorderLine::points` does.
+fn word_line_css(edge: &str, line: &BorderLine) -> Option<String> {
+    if !BorderStyle::THIN_THICK.contains(&line.style) {
+        return None;
+    }
+    let mut name = String::new();
+    for c in line.style.docx_name().chars() {
+        if c.is_ascii_uppercase() {
+            name.push('-');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    let points = (line.points() * 100.0).round() / 100.0;
+    let color = line.color.0 & 0xFF_FFFF;
+    Some(format!(
+        "mso-border-{edge}-alt:{name} #{color:06x} {points}pt"
+    ))
 }
 
 fn border_css(line: &BorderLine) -> String {
@@ -177,7 +202,7 @@ fn border_css(line: &BorderLine) -> String {
         BorderStyle::Dotted => "dotted",
         BorderStyle::Dashed => "dashed",
         BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
-        BorderStyle::Double => "double",
+        _ => "double",
     };
     // As thick as Quill draws it: its own width, or its style's. A double
     // line's is the whole of it, two strokes and the gap.
@@ -212,6 +237,16 @@ fn cell_css(cell: &quill_core::props::CellProps) -> String {
             ("left", b.left),
         ] {
             let _ = write!(out, ";border-{edge}:{}", border_css(&line));
+        }
+    }
+    for (edge, line) in [
+        ("top", b.top),
+        ("right", b.right),
+        ("bottom", b.bottom),
+        ("left", b.left),
+    ] {
+        if let Some(word) = word_line_css(edge, &line) {
+            let _ = write!(out, ";{word}");
         }
     }
     if let Some(color) = cell.shading_color {
@@ -819,7 +854,32 @@ pub fn write_clipboard(doc: &Document, ends_with_mark: bool) -> String {
 fn open_table(out: &mut String, inline: bool, rows: &[quill_core::RowProps]) {
     out.push_str("<table");
     let mut style = String::new();
-    if inline {
+    let spacing = rows.first().map_or(0, |r| r.cell_spacing);
+    if spacing > 0 {
+        // Word's cell spacing: twice it between the cells and round them,
+        // in a box of the table's outline.
+        let first = &rows[0];
+        let _ = write!(
+            style,
+            "border-collapse:separate;border-spacing:{}pt;mso-cellspacing:{}pt;",
+            points(spacing * 2),
+            points(spacing)
+        );
+        let o = &first.outline;
+        for (edge, line) in [
+            ("top", &o.top),
+            ("left", &o.left),
+            ("bottom", &o.bottom),
+            ("right", &o.right),
+        ] {
+            if !line.is_none() {
+                let _ = write!(style, "border-{edge}:{};", border_css(line));
+                if let Some(word) = word_line_css(edge, line) {
+                    let _ = write!(style, "{word};");
+                }
+            }
+        }
+    } else if inline {
         out.push_str(" cellspacing=\"0\"");
         style.push_str("border-collapse:collapse;border-spacing:0;");
     }
@@ -881,6 +941,47 @@ mod tests {
             assert_eq!(border_css(&l), css);
         }
         assert_eq!(border_css(&line(BorderStyle::None, 12)), "none");
+    }
+
+    #[test]
+    fn thin_thick_lines_carry_words_names_beside_a_double() {
+        let line = BorderLine {
+            style: BorderStyle::ThinThickThinLargeGap,
+            width: 24,
+            color: Rgb(0x00_12_34_56),
+            ..Default::default()
+        };
+        assert_eq!(border_css(&line), "9pt double #123456");
+        assert_eq!(
+            word_line_css("top", &line).as_deref(),
+            Some("mso-border-top-alt:thin-thick-thin-large-gap #123456 9pt")
+        );
+        let mut p = ParaProps::default();
+        p.borders.left = BorderLine {
+            style: BorderStyle::ThickThinSmallGap,
+            ..Default::default()
+        };
+        let css = paragraph_css(&p);
+        assert!(css.contains("border-left:4.5pt double;"), "{css}");
+        assert!(
+            css.contains("mso-border-left-alt:thick-thin-small-gap #000000 4.5pt;"),
+            "{css}"
+        );
+        let mut cell = quill_core::props::CellProps::default();
+        cell.borders.bottom = p.borders.left;
+        let css = cell_css(&cell);
+        assert!(
+            css.contains(";mso-border-bottom-alt:thick-thin-small-gap"),
+            "{css}"
+        );
+        assert!(!css.contains("mso-border-top-alt"), "{css}");
+        for style in [BorderStyle::Single, BorderStyle::Double, BorderStyle::None] {
+            let line = BorderLine {
+                style,
+                ..Default::default()
+            };
+            assert_eq!(word_line_css("top", &line), None);
+        }
     }
 
     #[test]

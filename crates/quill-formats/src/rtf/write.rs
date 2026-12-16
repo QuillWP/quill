@@ -292,16 +292,17 @@ fn border(out: &mut String, side: &str, b: &BorderLine, tables: &Tables) {
 fn border_words(out: &mut String, b: &BorderLine, tables: &Tables) {
     let kind = match b.style {
         BorderStyle::None => return,
-        BorderStyle::Dotted => "\\brdrdot",
-        BorderStyle::Dashed => "\\brdrdash",
-        BorderStyle::Hairline => "\\brdrhair",
-        BorderStyle::Single => "\\brdrs",
-        BorderStyle::Thick => "\\brdrth",
-        BorderStyle::Double => "\\brdrdb",
+        BorderStyle::Dotted => "brdrdot",
+        BorderStyle::Dashed => "brdrdash",
+        BorderStyle::Hairline => "brdrhair",
+        BorderStyle::Single => "brdrs",
+        BorderStyle::Thick => "brdrth",
+        BorderStyle::Double => "brdrdb",
+        style => super::thin_thick_word(style).unwrap_or("brdrdb"),
     };
     // Eighths of a point to twips.
     let width = i32::from(b.eighths()) * 5 / 2;
-    let _ = write!(out, "{kind}\\brdrw{width}\\brsp{}", b.space);
+    let _ = write!(out, "\\{kind}\\brdrw{width}\\brsp{}", b.space);
     let color = tables.index(b.color);
     if color > 0 {
         let _ = write!(out, "\\brdrcf{color}");
@@ -844,6 +845,7 @@ fn border_style(style: BorderStyle) -> u8 {
         BorderStyle::Thick => 4,
         BorderStyle::Double => 5,
         BorderStyle::Dashed => 6,
+        style => crate::native::thin_thick_code(style),
     }
 }
 
@@ -881,6 +883,25 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
     if let Some(float) = &row.float {
         table_float(out, float);
     }
+    // Cell spacing, the same on every side, and the outline round the
+    // cells it sets apart.
+    if row.cell_spacing > 0 {
+        for side in ["l", "t", "b", "r"] {
+            let _ = write!(out, "\\trspd{side}{}\\trspdf{side}3", row.cell_spacing);
+        }
+        let o = &row.outline;
+        for (word, line) in [
+            ("t", &o.top),
+            ("l", &o.left),
+            ("b", &o.bottom),
+            ("r", &o.right),
+        ] {
+            if !line.is_none() {
+                let _ = write!(out, "\\trbrdr{word}");
+                border_words(out, line, tables);
+            }
+        }
+    }
     // Padding above and below the text, in the standard words other
     // programs read; `\quillpad` below carries the rest.
     if row.spacing.pad_top > 0 {
@@ -904,6 +925,9 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
             quill_core::props::VAlign::Top => {}
             quill_core::props::VAlign::Center => out.push_str("\\clvertalc"),
             quill_core::props::VAlign::Bottom => out.push_str("\\clvertalb"),
+        }
+        if cell.hide_mark {
+            out.push_str("\\clhidemark");
         }
         for (word, line) in [
             ("t", &cell.borders.top),
@@ -1371,7 +1395,11 @@ fn collect_tables(doc: &Document) -> Tables {
         note(&p.mark_chp);
         p.runs.iter().for_each(|r| note(&r.chp));
         let cells = p.row.iter().flat_map(|row| &row.cells);
-        for b in std::iter::once(&p.pap.borders).chain(cells.map(|c| &c.borders)) {
+        let outline = p.row.iter().map(|row| &row.outline);
+        let all = std::iter::once(&p.pap.borders)
+            .chain(cells.map(|c| &c.borders))
+            .chain(outline);
+        for b in all {
             line_colors.extend([b.top, b.bottom, b.left, b.right, b.between].map(|l| l.color));
         }
     }

@@ -1710,6 +1710,8 @@ impl Reader {
                 keep_whole: false,
                 alt: None,
                 float: None,
+                cell_spacing: 0,
+                outline: Default::default(),
             }));
             out.push(end);
         }

@@ -44,8 +44,11 @@ fn check(path: &Path) -> String {
             notes,
             String::new(),
         ),
-        Ok(Err(error)) => ("refused", "-".into(), "-", String::new(), error.to_string()),
-        Err(_) => {
+        Ok(Err(error)) if !matches!(error, quill_formats::LoadError::ReaderFault(_)) => {
+            ("refused", "-".into(), "-", String::new(), error.to_string())
+        }
+        // `load_reported` catches a reader's panic itself.
+        Ok(Err(_)) | Err(_) => {
             let message = PANIC.lock().map(|m| m.clone()).unwrap_or_default();
             ("panic", "-".into(), "-", String::new(), message)
         }

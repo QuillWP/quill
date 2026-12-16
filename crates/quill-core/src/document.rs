@@ -224,6 +224,31 @@ pub struct PageBorderLine {
     pub shadow: bool,
 }
 
+impl PageBorderLine {
+    /// A page border side drawn like a paragraph or table line: the same
+    /// styles, in the same eighths of a point.
+    pub fn from_style(
+        style: crate::props::BorderStyle,
+        eighths: u8,
+        color: Option<Rgb>,
+        space: u16,
+        shadow: bool,
+    ) -> Self {
+        PageBorderLine {
+            style: style.docx_name().to_owned(),
+            color,
+            size: u16::from(eighths),
+            space,
+            shadow,
+        }
+    }
+
+    /// The line style, or None for a decorative art border.
+    pub fn line_style(&self) -> Option<crate::props::BorderStyle> {
+        crate::props::BorderStyle::from_docx_name(&self.style)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PageBorders {
     /// Top, left, bottom and right sides, in DOCX order.
@@ -260,7 +285,7 @@ pub struct SectionProps {
     pub line_count_by: u16,
     pub line_from_text: Option<Twips>,
     /// This section's own headers and footers, in `StoryId::HEADERS`
-    /// order, or None for Same As Previous: the nearest section before
+    /// order, or None for Same as Previous: the nearest section before
     /// with its own. The first section's are `Document::headers`, so this
     /// is None there.
     pub headers: Option<std::sync::Arc<Vec<Story>>>,
@@ -341,6 +366,23 @@ pub struct DocumentProps {
     /// The view the document was saved in, to open it in again. None for
     /// a new document, or a file that does not say.
     pub view: Option<SavedView>,
+    /// A template, saved as .qwt: opening it starts a new Untitled copy, and
+    /// the file itself is left as it was.
+    pub template: bool,
+    /// The window the document was saved from, to open it in again. None
+    /// for a new document, or a file that does not say: only .qwp and .qwt
+    /// keep it.
+    pub window: Option<SavedWindow>,
+}
+
+/// Where a document's window was and how it was zoomed when it was saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedWindow {
+    /// Left, top, width and height in points, from the window's outer
+    /// corner. None for a full-screen window, whose size is the screen's.
+    pub frame: Option<[i32; 4]>,
+    /// The zoom, in hundredths of a percent (15000 is 150%).
+    pub zoom: u32,
 }
 
 /// A view a document can be saved in.
@@ -411,6 +453,8 @@ impl Default for DocumentProps {
             citation_style: Default::default(),
             bibliography: None,
             view: None,
+            template: false,
+            window: None,
         }
     }
 }
@@ -480,6 +524,11 @@ pub struct Fragment {
     /// false, the last paragraph is a piece of text that joins whatever it
     /// is pasted into.
     pub ends_with_mark: bool,
+    /// True when the copy ran to the end of its story and so took the
+    /// whole of the last paragraph, whose mark cannot be selected. Pasted
+    /// on an empty paragraph, that paragraph keeps its own format, as a
+    /// Select All copy does in Word.
+    pub to_end: bool,
     /// The pictures its object characters name, by their id in the
     /// document they came from.
     pub objects: Vec<(u32, Object)>,

@@ -280,7 +280,7 @@ fn accent_base(cs: &[char], i: &mut usize) -> Option<char> {
 }
 
 /// `text` split at " and " that is not inside braces.
-fn split_names(text: &str) -> Vec<String> {
+pub(crate) fn split_names(text: &str) -> Vec<String> {
     let cs: Vec<char> = text.chars().collect();
     let (mut parts, mut cur, mut depth, mut i) = (Vec::new(), String::new(), 0i32, 0);
     while i < cs.len() {

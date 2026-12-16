@@ -405,9 +405,13 @@ fn sed_edits_the_document_keeps_formats_and_undoes_in_one_step() {
     assert!(p.chp_of_char(6).bold && p.chp_of_char(11).bold);
     assert_eq!(view.status.as_deref(), Some("4 Changes"));
 
-    // One Undo puts it all back.
+    // One Undo puts it all back, and the count goes with it.
     view.exec(Cmd::Undo, false, &mut clip);
     assert_eq!(paras(&view), before);
+    assert_eq!(view.status, None);
+    view.exec(Cmd::Redo, false, &mut clip);
+    assert_eq!(view.status, None);
+    view.exec(Cmd::Undo, false, &mut clip);
     // Nothing to change is not an undo step.
     let none = crate::advanced::Sed::parse("s/zebra/x/").unwrap();
     assert_eq!(view.sed(&none, false), Ok(0));
@@ -1628,6 +1632,69 @@ fn dragging_a_cell_border_changes_cell_widths_and_row_heights() {
 }
 
 #[test]
+fn a_set_row_height_leaves_out_the_padding_as_word_does() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    // One short line per row, with 5 pt of padding above and 10 pt below.
+    let mut doc = quill_core::text::from_plain_text("p\na\tb\nc\td\ne\tf");
+    doc.convert_to_table(MAIN, 1, 3, quill_core::table::Convert::Tabs, |_| 2000);
+    let sets = [
+        quill_core::RowHeight::AtLeast(1000),
+        quill_core::RowHeight::Exactly(1000),
+        quill_core::RowHeight::AtLeast(100),
+    ];
+    for (r, set) in quill_core::table::table_rows(&doc.main.paras, 1)
+        .iter()
+        .zip(sets)
+    {
+        let row = doc.main.paras[r.end].row.as_mut().unwrap();
+        row.spacing.pad_top = 100;
+        row.spacing.pad_bottom = 200;
+        row.height = set;
+    }
+    let mut v = DocView::new(doc, "T".into());
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let heights = |v: &DocView| -> Vec<f32> {
+        v.layout_cache
+            .blocks
+            .iter()
+            .filter(|b| b.row.is_some())
+            .map(|b| b.height)
+            .collect()
+    };
+    let h = heights(&v);
+    // At least 50 pt is 50 pt of text room and the padding round it;
+    // exactly 50 pt keeps only the padding below on top of it; a minimum
+    // under the text's own height leaves the row as tall as its text.
+    assert_eq!(h[0], 65.0);
+    assert_eq!(h[1], 60.0);
+    assert!(h[2] > 15.0 && h[2] < 40.0, "{h:?}");
+
+    // Dragging the first row's bottom 20 pt down makes it 20 pt taller,
+    // the padding staying out of the setting.
+    let b = v
+        .layout_cache
+        .blocks
+        .iter()
+        .find(|b| b.row.is_some())
+        .unwrap();
+    let x = b.row.as_ref().unwrap().cells[0].2 + 12.0;
+    let (wx, wy) = v.to_window(x, b.top + b.height);
+    assert_eq!(v.border_cursor(wx, wy), Some(BorderKind::Row));
+    v.mouse_down(wx, wy, false, false);
+    v.mouse_drag(wx, wy + 20.0);
+    v.mouse_up();
+    let row = table::row_at_level(&v.doc.main.paras, 1, 1).unwrap();
+    let props = table::row_props(&v.doc.main.paras, &row, 9000);
+    assert_eq!(props.height, quill_core::RowHeight::AtLeast(1400));
+    v.update_layout(&mut fonts);
+    assert_eq!(heights(&v)[0], 85.0);
+}
+
+#[test]
 fn a_break_in_a_table_cell_is_refused_with_a_reason() {
     let mut clip = Clipboard::new();
     let mut v = with_table(&mut clip);
@@ -2183,4 +2250,217 @@ fn undo_brings_back_the_lowercase_letter_the_capital_replaced() {
     // Typing on, in lowercase, is not capitalized again.
     view.type_text("o");
     assert_eq!(view.doc.main.paras[0].text, "One. to");
+}
+
+#[test]
+fn footnotes_that_restart_on_each_page_settle() {
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut view = DocView::new(
+        quill_core::text::from_plain_text("One\nTwo"),
+        "Notes".into(),
+    );
+    view.doc.props.footnote_restart_each_page = true;
+    view.doc.main.paras[1].pap.page_break_before = true;
+    let first = view
+        .doc
+        .insert_note(Position::new(0, 3), Default::default(), None);
+    let second = view
+        .doc
+        .insert_note(Position::new(1, 3), Default::default(), None);
+    view.update_layout(&mut fonts);
+    assert_eq!(view.story_layout.note_labels[&first], "1");
+    assert_eq!(view.story_layout.note_labels[&second], "1");
+    // An edit lays a note's paragraph out again, its page unknown meanwhile.
+    view.set_selection(Selection::caret(Position::new(1, 0)));
+    view.type_text("More ");
+    view.update_layout(&mut fonts);
+    assert_eq!(view.story_layout.note_labels[&second], "1");
+}
+
+#[test]
+fn the_line_between_rows_is_the_heavier_of_the_two() {
+    use quill_core::props::{BorderLine, BorderStyle};
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let mut doc = quill_core::text::from_plain_text("a\tb\nc\td");
+    doc.convert_to_table(MAIN, 0, 1, quill_core::table::Convert::Tabs, |_| 2000);
+    let line = |style, width| BorderLine {
+        style,
+        width,
+        ..Default::default()
+    };
+    let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+    let (upper, lower) = (rows[0].end, rows[1].end);
+    fn cells(doc: &mut quill_core::Document, at: usize) -> &mut Vec<quill_core::props::CellProps> {
+        &mut doc.main.paras[at].row.as_mut().unwrap().cells
+    }
+    // Under a: the upper cell's thin-thick line wins. Under b: the lower
+    // cell's thick-thin line does.
+    cells(&mut doc, upper)[0].borders.bottom = line(BorderStyle::ThinThickSmallGap, 24);
+    cells(&mut doc, lower)[0].borders.top = line(BorderStyle::Single, 8);
+    cells(&mut doc, upper)[1].borders.bottom = line(BorderStyle::Single, 8);
+    cells(&mut doc, lower)[1].borders.top = line(BorderStyle::ThickThinMediumGap, 24);
+    let mut v = DocView::new(doc, "T".into());
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let rows: Vec<&RowGeom> = v
+        .layout_cache
+        .blocks
+        .iter()
+        .filter_map(|b| b.row.as_ref())
+        .collect();
+    assert_eq!(rows[0].yields_below, [None, Some(6.0)]);
+    assert_eq!(rows[1].yields_above, [Some(4.5), None]);
+    assert_eq!(rows[0].yields_above, [None, None]);
+    assert_eq!(rows[1].yields_below, [None, None]);
+}
+
+#[test]
+fn rows_make_room_for_the_lines_between_them_as_word_does() {
+    use quill_core::props::{BorderLine, BorderStyle};
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let mut doc = quill_core::text::from_plain_text("a\nb\nc\nd");
+    doc.convert_to_table(MAIN, 0, 3, quill_core::table::Convert::Tabs, |_| 3000);
+    let line = |style, width| BorderLine {
+        style,
+        width,
+        ..Default::default()
+    };
+    let rows = quill_core::table::table_rows(&doc.main.paras, 0);
+    fn cell(doc: &mut quill_core::Document, at: usize) -> &mut quill_core::props::CellProps {
+        &mut doc.main.paras[at].row.as_mut().unwrap().cells[0]
+    }
+    // No lines between a and b; a 6 pt single under b, given by b only;
+    // a 9 pt thin-thick-thin over d, given by d only, which wins over c's
+    // half-point single.
+    for r in &rows {
+        let b = &mut cell(&mut doc, r.end).borders;
+        (b.top, b.bottom) = (BorderLine::default(), BorderLine::default());
+    }
+    cell(&mut doc, rows[1].end).borders.bottom = line(BorderStyle::Single, 48);
+    cell(&mut doc, rows[2].end).borders.bottom = line(BorderStyle::Single, 4);
+    cell(&mut doc, rows[3].end).borders.top = line(BorderStyle::ThinThickThinLargeGap, 24);
+    let mut v = DocView::new(doc, "T".into());
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let tops: Vec<f32> = rows.iter().map(|r| v.layout_cache.tops[r.first]).collect();
+    let pitch = tops[1] - tops[0];
+    assert!((tops[2] - tops[1] - pitch - 6.0).abs() < 0.01, "{tops:?}");
+    assert!((tops[3] - tops[2] - pitch - 9.0).abs() < 0.01, "{tops:?}");
+}
+
+#[test]
+fn a_row_leaves_out_hidden_empty_end_marks_as_word_does() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    // Row heights of a table of a text row over an empty one, with every
+    // cell set to hide its end mark or not, after a paragraph or at the
+    // start of the document.
+    let heights = |fonts: &mut quill_layout::Fonts, hide: bool, at_start: bool| {
+        let text = if at_start { "\t\na\tb" } else { "p\na\tb\n\t" };
+        let mut doc = quill_core::text::from_plain_text(text);
+        let first = usize::from(!at_start);
+        doc.convert_to_table(
+            MAIN,
+            first,
+            first + 1,
+            quill_core::table::Convert::Tabs,
+            |_| 2000,
+        );
+        for r in quill_core::table::table_rows(&doc.main.paras, first) {
+            let row = doc.main.paras[r.end].row.as_mut().unwrap();
+            row.spacing.pad_top = 0;
+            row.spacing.pad_bottom = 0;
+            for c in &mut row.cells {
+                c.hide_mark = hide;
+            }
+        }
+        let mut v = DocView::new(doc, "T".into());
+        v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        v.update_layout(fonts);
+        v.layout_cache
+            .blocks
+            .iter()
+            .filter(|b| b.row.is_some())
+            .map(|b| b.height)
+            .collect::<Vec<f32>>()
+    };
+    let shown = heights(&mut fonts, false, false);
+    let hidden = heights(&mut fonts, true, false);
+    // The text row keeps its line, which holds text; the empty row loses
+    // its only line.
+    assert!(shown[1] > 5.0);
+    assert_eq!(hidden, [shown[0], 0.0]);
+    // In the row that starts the document an empty cell keeps its line.
+    let at_start = heights(&mut fonts, true, true);
+    assert_eq!(at_start[0], heights(&mut fonts, false, true)[0]);
+    assert!(at_start[0] > 5.0);
+}
+
+#[test]
+fn spaced_cells_stand_in_boxes_of_their_own_as_word_draws_them() {
+    use quill_core::props::{BorderLine, BorderStyle, Borders};
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let mut doc = quill_core::text::from_plain_text("a\tb\nc\td");
+    doc.convert_to_table(MAIN, 0, 1, quill_core::table::Convert::Tabs, |_| 2000);
+    let line = BorderLine {
+        style: BorderStyle::Single,
+        width: 8,
+        ..Default::default()
+    };
+    let boxed = Borders {
+        top: line,
+        bottom: line,
+        left: line,
+        right: line,
+        ..Borders::default()
+    };
+    // Cells 100 pt wide with 3 pt of spacing, so 6 pt between them; no
+    // padding above or below, 5 pt at the sides.
+    for r in quill_core::table::table_rows(&doc.main.paras, 0) {
+        let row = doc.main.paras[r.end].row.as_mut().unwrap();
+        row.cell_spacing = 60;
+        row.outline = boxed;
+        row.gap = 200;
+        row.spacing.pad_top = 0;
+        row.spacing.pad_bottom = 0;
+        for c in &mut row.cells {
+            c.borders = boxed;
+        }
+    }
+    let mut v = DocView::new(doc, "T".into());
+    v.area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    v.update_layout(&mut fonts);
+    let blocks = &v.layout_cache.blocks;
+    let rows: Vec<&RowGeom> = blocks.iter().filter_map(|b| b.row.as_ref()).collect();
+    let x0 = rows[0].cells[0].2;
+    // The first box keeps the cell's left edge, each gives up room for the
+    // gaps, and the outline is 6 pt outside them.
+    let xs: Vec<(f32, f32)> = rows[0].cells.iter().map(|c| (c.2 - x0, c.3 - x0)).collect();
+    assert_eq!(xs, [(0.0, 91.0), (97.0, 188.0)]);
+    let first = rows[0].boxed.unwrap();
+    let last = rows[1].boxed.unwrap();
+    assert_eq!(first.outline_x, (x0 - 6.0, x0 + 194.0));
+    // The first row's boxes are below the outline's 1 pt line and the gap;
+    // the next row's a gap below; the last row ends a gap and the line on.
+    assert_eq!(first.top, 7.0);
+    assert_eq!(last.top, 6.0);
+    assert_eq!((first.tail, last.tail), (0.0, 7.0));
+    assert_eq!(blocks[1].top, blocks[0].top + first.bottom);
+    // The text is inside the box's line and its padding.
+    let a = 0;
+    assert_eq!(v.layout_cache.xs[a], x0 + 1.0 + 5.0);
+    assert_eq!(v.layout_cache.tops[a], blocks[0].top + 7.0 + 1.0);
 }

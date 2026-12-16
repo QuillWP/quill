@@ -4,8 +4,8 @@
 use super::{
     Appearance, AutosaveAlert, DEFAULT_AUTOSAVE_SECS, DEFAULT_FONT_LEVELS, DefaultView, FontFolder,
     MAX_ACCEPTED_DOCUMENTS, MAX_ALLOWED_FOLDERS, MAX_FONT_FOLDERS, MAX_FONT_LEVELS,
-    MAX_NAMED_COLORS, MAX_RECENT_DOCUMENTS, Reopen, Settings, Unit, Warning, escape_path,
-    unescape_path,
+    MAX_NAMED_COLORS, MAX_RECENT_DOCUMENTS, Reopen, RibbonSize, Settings, Unit, Warning,
+    escape_path, unescape_path,
 };
 use quill_core::{PageNumberFormat, SectionStart, Twips, document::FootnotePosition};
 
@@ -245,24 +245,6 @@ static ENTRIES: &[Entry] = &[
             .clamp(10.0, 800.0);
         s.document_zoom = zoom;
     }),
-    entry!(
-        "window_frame",
-        |s, emit| {
-            if let Some([x, y, w, h]) = s.window_frame {
-                emit(format!("{x} {y} {w} {h}"));
-            }
-        },
-        |s, v| {
-            let n: Vec<i32> = v
-                .split_whitespace()
-                .filter_map(|n| n.parse().ok())
-                .collect();
-            s.window_frame = match n[..] {
-                [x, y, w, h] if w > 0 && h > 0 => Some([x, y, w, h]),
-                _ => None,
-            };
-        }
-    ),
     scalar!(
         "interface_scale",
         |s| s.interface_scale.to_string(),
@@ -322,6 +304,16 @@ static ENTRIES: &[Entry] = &[
     heading!("Toolbar", Some("Settings > Toolbar")),
     flag!("view_toolbar", view_toolbar),
     flag!("ribbon", ribbon),
+    scalar!(
+        "ribbon_size",
+        |s| s.ribbon_size.key().to_string(),
+        |s, v| {
+            s.ribbon_size = RibbonSize::ALL
+                .into_iter()
+                .find(|z| z.key() == v)
+                .unwrap_or_default()
+        }
+    ),
     flag!("paragraph_toolbar_tabs", paragraph_toolbar_tabs),
     flag!("show_styles_palette", show_styles_palette),
     flag!("styles_palette_docked", styles_palette_docked),
@@ -452,7 +444,7 @@ static ENTRIES: &[Entry] = &[
     ),
     heading!(
         "Document Defaults",
-        Some("Saved by Use As Default; lengths in twips, 1440 to the inch")
+        Some("Saved by Use as Default; lengths in twips, 1440 to the inch")
     ),
     scalar!(
         "doc.page_width",

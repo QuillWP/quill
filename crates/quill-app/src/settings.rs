@@ -1,5 +1,5 @@
 //! Quill's settings: what the original kept in its settings file. Preferences
-//! changes them, and Use As Default in the Document and Section dialogs
+//! changes them, and Use as Default in the Document and Section dialogs
 //! sets the defaults for new documents.
 //!
 //! They live in one global so anything can read them (the units dialogs
@@ -131,6 +131,37 @@ impl Appearance {
             Appearance::Auto => system_dark,
             Appearance::Light => false,
             Appearance::Dark => true,
+        }
+    }
+}
+
+/// How large the ribbon's text and big icons are (Preferences > View).
+/// Interface Size scales the whole window as well; this is the ribbon alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RibbonSize {
+    /// Smaller text and icons, for more buttons in a narrow window.
+    #[default]
+    Normal,
+    /// Text and icons near the sizes Word's ribbon uses.
+    Large,
+}
+
+impl RibbonSize {
+    pub const ALL: [RibbonSize; 2] = [RibbonSize::Normal, RibbonSize::Large];
+
+    /// The name Preferences shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            RibbonSize::Normal => "Default",
+            RibbonSize::Large => "Large",
+        }
+    }
+
+    /// The name the settings file uses.
+    fn key(self) -> &'static str {
+        match self {
+            RibbonSize::Normal => "default",
+            RibbonSize::Large => "large",
         }
     }
 }
@@ -343,15 +374,14 @@ pub struct Settings {
     pub font_italic: bool,
     /// Half-points.
     pub size: u16,
-    // Use As Default
+    // Use as Default
     pub document: DocumentProps,
     pub section: SectionProps,
-    /// Initial document-view scale as a percentage. This changes only the
-    /// screen presentation, never document measurements or saved font sizes.
+    /// The zoom new documents, and files that do not say theirs, open at,
+    /// as a percentage (Preferences). Zooming a window does not change it.
+    /// This changes only the screen presentation, never document
+    /// measurements or saved font sizes.
     pub document_zoom: f64,
-    /// Where the last document window closed and how big it was, in
-    /// points: left, top, width, height. New windows open there.
-    pub window_frame: Option<[i32; 4]>,
     /// Interface size as a percentage of the platform's usual size, for
     /// trying out sizes by editing the settings file.
     pub interface_scale: u16,
@@ -363,9 +393,10 @@ pub struct Settings {
     /// The ribbon, or the classic toolbars when off. The Mac and Linux
     /// builds only; Windows keeps the classic toolbars for now.
     pub ribbon: bool,
+    pub ribbon_size: RibbonSize,
     /// The tab-type buttons at the end of the paragraph toolbar.
     pub paragraph_toolbar_tabs: bool,
-    /// The Style Sheets palette: shown, docked at the right (not floating),
+    /// The Stylesheet palette: shown, docked at the right (not floating),
     /// and its tab (0 All, 1 Paragraph, 2 Character).
     pub show_styles_palette: bool,
     pub styles_palette_docked: bool,
@@ -427,9 +458,9 @@ impl Default for Settings {
             unit: Unit::Inch,
             view_toolbar: true,
             ribbon: true,
+            ribbon_size: RibbonSize::Normal,
             paragraph_toolbar_tabs: false,
             document_zoom: 150.0,
-            window_frame: None,
             interface_scale: 100,
             ruler_background: 0xFFFFFF,
             ruler_foreground: 0x000000,
@@ -1096,18 +1127,14 @@ mod tests {
         assert_eq!(chp.size, 20);
         assert!(!d.is_modified());
     }
+    /// Settings files from earlier versions remembered the last window's
+    /// frame. Windows now take theirs from the document, and the old line
+    /// is skipped.
     #[test]
-    fn window_frame_round_trips_and_rejects_nonsense() {
-        let s = Settings {
-            window_frame: Some([-1200, 40, 900, 700]),
-            ..Default::default()
-        };
-        let back = Settings::from_text(&s.to_text());
-        assert_eq!(back.window_frame, Some([-1200, 40, 900, 700]));
-        for bad in ["1 2 3", "1 2 0 5", "a b c d"] {
-            let text = format!("window_frame = {bad}\n");
-            assert_eq!(Settings::from_text(&text).window_frame, None);
-        }
+    fn an_old_window_frame_line_is_ignored() {
+        let s = Settings::from_text("window_frame = -1200 40 900 700\ndocument_zoom = 125\n");
+        assert_eq!(s.document_zoom, 125.0);
+        assert!(!s.to_text().contains("window_frame"));
     }
     #[test]
     fn saved_colors_keep_their_names() {
@@ -1171,6 +1198,20 @@ mod tests {
             0x999999
         );
     }
+    #[test]
+    fn ribbon_size_reads_back_and_defaults_to_normal() {
+        assert_eq!(Settings::default().ribbon_size, RibbonSize::Normal);
+        for size in RibbonSize::ALL {
+            let s = Settings {
+                ribbon_size: size,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::from_text(&s.to_text()).ribbon_size, size);
+        }
+        let s = Settings::from_text("ribbon_size = huge\n");
+        assert_eq!(s.ribbon_size, RibbonSize::Normal);
+    }
+
     #[test]
     fn appearance_reads_back_and_defaults_to_auto() {
         assert_eq!(Settings::default().appearance, Appearance::Auto);

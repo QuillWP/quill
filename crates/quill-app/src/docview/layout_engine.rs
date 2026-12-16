@@ -2,7 +2,7 @@
 
 use super::drawing::{Painter, draw_border_box, paint_paragraph};
 use super::{
-    Block, DocView, MAIN, MergedDiagonals, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT,
+    Block, BoxedRow, DocView, MAIN, MergedDiagonals, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT,
     comment_cards, drawing, fields, next_generation, notes,
 };
 use quill_core::document::StoryId;
@@ -425,9 +425,17 @@ impl DocView {
         }
         // Numbers that restart on each page depend on the pages just
         // worked out.
-        if self.doc.props.footnote_restart_each_page && self.update_note_labels() {
+        // A wider number can move its reference to another page, so this
+        // stops after a few rounds like the contents above.
+        if self.doc.props.footnote_restart_each_page
+            && self.note_rounds < 3
+            && self.update_note_labels()
+        {
+            self.note_rounds += 1;
             self.update_layout(fonts);
+            return;
         }
+        self.note_rounds = 0;
     }
 
     /// The header and footer page `k` (from 0) uses.
@@ -778,6 +786,9 @@ impl DocView {
         let mut floats: Vec<Vec<Block>> = Vec::new();
         let mut table_clears: Vec<(quill_layout::Clear, f32)> = Vec::new();
         let mut want_wrap = vec![Vec::new(); n];
+        // The foot of the floating objects on the page being filled.
+        let mut floor = 0.0f32;
+        let mut want_break_pad = Vec::new();
         let end_groups = self.end_note_groups();
         let mut endnotes = Vec::new();
         let mut y = 0.0;
@@ -822,6 +833,7 @@ impl DocView {
             {
                 clears.push(float.clear);
                 table_clears.push((float.clear, y));
+                floor = floor.max(self.foot_on_page(&float.frame, y));
                 i = float.frame.last + 1;
                 frames.push(float.frame);
                 floats.push(float.rows);
@@ -851,6 +863,7 @@ impl DocView {
                 if !paras[i].pap.frame.is_some_and(|f| f.overlay) {
                     clears.push(clear);
                 }
+                floor = floor.max(self.foot_on_page(&f, y));
                 i = f.last + 1;
                 frames.push(f);
                 continue;
@@ -889,6 +902,18 @@ impl DocView {
                 continue;
             }
             let Some(row) = row else {
+                // A forced new page starts below the floating objects of
+                // the one before: positions down the document would
+                // otherwise put their lower part on the next page.
+                if paras[i].pap.page_break_before {
+                    y = y.max(floor);
+                    floor = 0.0;
+                }
+                let layout = self.layout_cache.layouts[i].as_ref();
+                if let Some(bottom) = layout.and_then(|l| l.break_bottom()) {
+                    want_break_pad.push((i, (floor - y - bottom).max(0.0)));
+                    floor = 0.0;
+                }
                 if !clears.is_empty() {
                     want_wrap[i] = clears_over(&clears, y, height(i));
                 }
@@ -947,6 +972,7 @@ impl DocView {
         self.layout_cache.floats = floats;
         self.pagination.frames = frames;
         self.pagination.want_wrap = want_wrap;
+        self.pagination.want_break_pad = want_break_pad;
         self.pagination.placed_frames_on = frames_on;
         self.layout_cache.section_pads = pads;
         self.layout_cache.placed_page_view = self.page_view;
@@ -1049,25 +1075,57 @@ impl DocView {
         // Room above a table, which its first row carries.
         let space_after = props.spacing.after as f32 / 20.0;
         let starts = i == 0 || !paras[i - 1].pap.in_table;
+        let ends = row.end + 1 >= n || !paras[row.end + 1].pap.in_table;
+        let spaced = Spaced::new(&props, starts, ends);
         if starts {
             *y += props.spacing.before as f32 / 20.0;
             // The first row's top lines are centered on its top edge.
-            *y += half_line(&props, |b| b.top);
+            if spaced.is_none() {
+                *y += half_line(&props, |b| b.top);
+            }
         }
+        let lead = spaced.as_ref().map_or(0.0, |s| s.lead);
+        let rooms = if spaced.is_some() {
+            (0.0, 0.0)
+        } else {
+            let near = |r: Option<table::Row>| {
+                r.map(|r| {
+                    let props = table::row_props(paras, &r, text_width);
+                    let lefts = props.lefts(text_width);
+                    (props, lefts)
+                })
+            };
+            let before = (row.first > 0 && paras[row.first - 1].pap.level() >= 1)
+                .then(|| table::row_at_level(paras, row.first - 1, 1))
+                .flatten();
+            let after = (row.end + 1 < n && paras[row.end + 1].pap.level() >= 1)
+                .then(|| table::row_at_level(paras, row.end + 1, 1))
+                .flatten();
+            line_rooms(
+                near(before).as_ref(),
+                (&props, &lefts),
+                near(after).as_ref(),
+            )
+        };
         let mut tallest: f32 = 0.0;
         let mut cells = Vec::new();
         let mut used = Vec::new();
         let mut nested = Vec::new();
         let first_line = |p| self.first_line(p, height);
+        let hidden_mark = |p, alone| self.hidden_mark(p, alone, height);
         let text = CellText {
             paras,
             height,
             first_line: &first_line,
+            hidden_mark: &hidden_mark,
         };
+        let boxes = cell_boxes(&props, &lefts, 0.0);
+        let box_top = *y + lead;
+        let mut room = SetRoom::default();
         for (k, &(a, b)) in row.cells.iter().enumerate() {
-            let x0 = lefts[k] as f32 / 20.0;
-            let x1 = x0 + props.cells[k].width as f32 / 20.0;
-            let cell_pad = props.room(k);
+            let (x0, x1) = boxes[k];
+            let (cell_pad, avail) = cell_room(&props, k, (x0, x1));
+            room.add(cell_pad, rooms);
             let end = place_cell(
                 &text,
                 tops,
@@ -1075,22 +1133,28 @@ impl DocView {
                 (a, b),
                 1,
                 x0 + cell_pad.left as f32 / 20.0,
-                props.cells[k].width - cell_pad.across(),
-                *y + cell_pad.top as f32 / 20.0,
+                avail,
+                box_top + rooms.0 + cell_pad.top as f32 / 20.0,
                 &mut nested,
-            ) + cell_pad.bottom as f32 / 20.0;
-            let wants = row_wants(&props.cells[k], (first_line(a), cell_pad), end - *y);
+            ) + cell_pad.bottom as f32 / 20.0
+                + rooms.1
+                - hides(&props.cells[k], &text, (a, b), row.first == 0);
+            let first = first_line(a) + rooms.0;
+            let wants = row_wants(&props.cells[k], (first, cell_pad), end - box_top);
             tallest = tallest.max(wants);
-            used.push(end - *y);
+            used.push(end - box_top);
             cells.push((a, b, x0, x1));
         }
-        let h = match props.height {
-            quill_core::RowHeight::Auto => tallest,
-            quill_core::RowHeight::AtLeast(t) => tallest.max(t as f32 / 20.0),
-            quill_core::RowHeight::Exactly(t) => t as f32 / 20.0,
-        };
+        let (h, over) = room.height(props.height, tallest);
         align_cells(&props, &cells, &used, h, tops, &mut nested);
-        let hang_below = half_line(&props, |b| b.bottom);
+        let hang_below = if spaced.is_some() {
+            0.0
+        } else {
+            half_line(&props, |b| b.bottom)
+        };
+        let boxed = spaced.map(|s| s.boxed(&props, &boxes, h));
+        let row_height = boxed.as_ref().map_or(h, |b| b.bottom + b.tail);
+        let over_setting = over + row_height - h;
         let mut props = props;
         let block = blocks.len();
         let above = match blocks.last_mut() {
@@ -1103,7 +1167,9 @@ impl DocView {
             height: h,
             block,
         };
-        let joined_above = join_merges(spans, &placed, &mut props, above);
+        let mut above = above;
+        let joined_above = join_merges(spans, &placed, &mut props, above.as_deref_mut());
+        let yields_above = share_row_edges(above, &cells, &props, &joined_above);
         tops[row.end] = *y;
         xs[row.end] = cells.last().map_or(0.0, |c| c.3) + pad;
         let joined_below = vec![false; cells.len()];
@@ -1111,17 +1177,21 @@ impl DocView {
             first: row.first,
             last: row.end,
             top: *y,
-            height: h,
+            height: row_height,
             row: Some(RowGeom {
                 cells,
                 props,
                 nested,
+                yields_below: vec![None; yields_above.len()],
                 joined_below,
                 joined_above,
+                yields_above,
                 merged_diagonals: Vec::new(),
+                boxed,
+                over_setting,
             }),
         });
-        *y += h;
+        *y += row_height;
         // Room below a table, which its last row carries.
         if row.end + 1 >= n || !paras[row.end + 1].pap.in_table {
             *y += hang_below + space_after;
@@ -1134,6 +1204,19 @@ impl DocView {
             .as_ref()
             .and_then(|l| l.lines.first().map(|line| line.top + line.height))
             .unwrap_or_else(|| height(p))
+    }
+
+    /// How much of paragraph `p`'s height its last line takes, with the
+    /// space below it, when that line holds no text: an empty paragraph,
+    /// or the line a closing line break leaves. Nothing otherwise, nor
+    /// when `keep_first` and the line is the paragraph's first.
+    fn hidden_mark(&self, p: usize, keep_first: bool, height: &dyn Fn(usize) -> f32) -> f32 {
+        self.layout_cache.layouts[p]
+            .as_ref()
+            .filter(|l| !keep_first || l.lines.len() > 1)
+            .and_then(|l| l.lines.last())
+            .filter(|line| line.start == line.end)
+            .map_or(0.0, |line| (height(p) - line.top).max(0.0))
     }
 
     /// The block holding continuous y `y`.
@@ -1246,8 +1329,11 @@ impl DocView {
                 first: line == 0,
                 last: true,
                 hard_break: false,
+                break_only: false,
+                spare: 0.0,
                 column_break: false,
                 notes: 0.0,
+                before: 0.0,
             });
         }
         units
@@ -1508,15 +1594,44 @@ fn place_cell(
             if let Some(last) = above {
                 cy += end_nested_merges(&mut spans, carries_on, nested, last, tops);
             }
+            let deeper = |q: usize| (a..=b).contains(&q) && paras[q].pap.level() > level;
+            let starts = row.first == 0 || !deeper(row.first - 1);
+            let spaced = Spaced::new(&props, starts, !deeper(row.end + 1));
+            let lead = spaced.as_ref().map_or(0.0, |s| s.lead);
+            let rooms = if spaced.is_some() {
+                (0.0, 0.0)
+            } else {
+                let near = |r: Option<table::Row>| {
+                    r.map(|r| {
+                        let props = fitted_row(paras, &r, avail);
+                        let lefts = props.lefts(avail);
+                        (props, lefts)
+                    })
+                };
+                let before = (row.first > 0 && deeper(row.first - 1))
+                    .then(|| table::row_at_level(paras, row.first - 1, level + 1))
+                    .flatten();
+                let after = deeper(row.end + 1)
+                    .then(|| table::row_at_level(paras, row.end + 1, level + 1))
+                    .flatten();
+                line_rooms(
+                    near(before).as_ref(),
+                    (&props, &lefts),
+                    near(after).as_ref(),
+                )
+            };
             let pad = props.gap as f32 / 40.0;
             let mark = nested.len();
             let mut tallest: f32 = 0.0;
             let mut cells = Vec::new();
             let mut used = Vec::new();
+            let boxes = cell_boxes(&props, &lefts, left);
+            let box_top = cy + lead;
+            let mut set_room = SetRoom::default();
             for (k, &(ia, ib)) in row.cells.iter().enumerate() {
-                let x0 = left + lefts[k] as f32 / 20.0;
-                let x1 = x0 + props.cells[k].width as f32 / 20.0;
-                let cell_pad = props.room(k);
+                let (x0, x1) = boxes[k];
+                let (cell_pad, room) = cell_room(&props, k, (x0, x1));
+                set_room.add(cell_pad, rooms);
                 let end = place_cell(
                     text,
                     tops,
@@ -1524,30 +1639,31 @@ fn place_cell(
                     (ia, ib),
                     level + 1,
                     x0 + cell_pad.left as f32 / 20.0,
-                    props.cells[k].width - cell_pad.across(),
-                    cy + cell_pad.top as f32 / 20.0,
+                    room,
+                    box_top + rooms.0 + cell_pad.top as f32 / 20.0,
                     nested,
-                ) + cell_pad.bottom as f32 / 20.0;
-                let first = (text.first_line)(ia);
-                let wants = row_wants(&props.cells[k], (first, cell_pad), end - cy);
+                ) + cell_pad.bottom as f32 / 20.0
+                    + rooms.1
+                    - hides(&props.cells[k], text, (ia, ib), false);
+                let first = (text.first_line)(ia) + rooms.0;
+                let wants = row_wants(&props.cells[k], (first, cell_pad), end - box_top);
                 tallest = tallest.max(wants);
-                used.push(end - cy);
+                used.push(end - box_top);
                 cells.push((ia, ib, x0, x1));
             }
-            let h = match props.height {
-                quill_core::RowHeight::Auto => tallest,
-                quill_core::RowHeight::AtLeast(t) => tallest.max(t as f32 / 20.0),
-                quill_core::RowHeight::Exactly(t) => t as f32 / 20.0,
-            };
+            let (h, over) = set_room.height(props.height, tallest);
             align_cells(&props, &cells, &used, h, tops, &mut nested[mark..]);
+            let boxed = spaced.map(|s| s.boxed(&props, &boxes, h));
+            let row_height = boxed.as_ref().map_or(h, |b| b.bottom + b.tail);
             let placed = RowCells {
                 cells: &cells,
                 used: &used,
                 height: h,
                 block: mark,
             };
-            let geom = above.map(|last| &mut nested[last].geom);
-            let joined_above = join_merges(&mut spans, &placed, &mut props, geom);
+            let mut geom = above.map(|last| &mut nested[last].geom);
+            let joined_above = join_merges(&mut spans, &placed, &mut props, geom.as_deref_mut());
+            let yields_above = share_row_edges(geom, &cells, &props, &joined_above);
             let joined_below = vec![false; cells.len()];
             tops[row.end] = cy;
             xs[row.end] = cells.last().map_or(left, |c| c.3) + pad;
@@ -1561,19 +1677,23 @@ fn place_cell(
                     last: row.end,
                     level: level + 1,
                     top: cy,
-                    height: h,
+                    height: row_height,
                     geom: RowGeom {
                         cells,
                         props,
                         nested: Vec::new(),
+                        yields_below: vec![None; yields_above.len()],
                         joined_below,
                         joined_above,
+                        yields_above,
                         merged_diagonals: Vec::new(),
+                        boxed,
+                        over_setting: over + row_height - h,
                     },
                 },
             );
             above = Some(mark);
-            cy += h;
+            cy += row_height;
             j = row.end + 1;
         } else {
             if let Some(last) = above.take() {
@@ -1625,12 +1745,166 @@ struct CellText<'a> {
     paras: &'a [Paragraph],
     height: &'a dyn Fn(usize) -> f32,
     first_line: &'a dyn Fn(usize) -> f32,
+    /// What `hidden_mark` gives.
+    hidden_mark: &'a dyn Fn(usize, bool) -> f32,
 }
 
 /// What a cell asks of its row's height, `used` being all its contents
 /// take. The top of a vertical merge has the rows below for its text: it
 /// asks of this row only its first line, and the last row of the merge
 /// grows for the rest, as in the original.
+/// What a row with cell spacing keeps above and below its cells' boxes.
+struct Spaced {
+    /// From the row's top to its boxes: the gap, and on a table's first
+    /// row the outline's top line too.
+    lead: f32,
+    /// Below its boxes: on a table's last row, the gap and the outline's
+    /// bottom line.
+    tail: f32,
+    first: bool,
+    last: bool,
+}
+
+impl Spaced {
+    fn new(props: &RowProps, first: bool, last: bool) -> Option<Spaced> {
+        if props.cell_spacing <= 0 {
+            return None;
+        }
+        let gap = props.cell_gap();
+        let line = |l: &quill_core::props::BorderLine| if l.is_none() { 0.0 } else { l.points() };
+        Some(Spaced {
+            lead: gap + if first { line(&props.outline.top) } else { 0.0 },
+            tail: if last {
+                gap + line(&props.outline.bottom)
+            } else {
+                0.0
+            },
+            first,
+            last,
+        })
+    }
+
+    /// Where the row's boxes and outline sit, `height` being the boxes'.
+    fn boxed(self, props: &RowProps, boxes: &[(f32, f32)], height: f32) -> BoxedRow {
+        let gap = props.cell_gap();
+        let (left, right) = match (boxes.first(), boxes.last()) {
+            (Some(a), Some(b)) => (a.0 - gap, b.1 + gap),
+            _ => (0.0, 0.0),
+        };
+        BoxedRow {
+            top: self.lead,
+            bottom: self.lead + height,
+            tail: self.tail,
+            outline_x: (left, right),
+            first: self.first,
+            last: self.last,
+        }
+    }
+}
+
+/// Each cell's left and right edges, from `left`: where the cell's
+/// columns are, or with cell spacing its box, as Word draws it. The first
+/// box stays where the first cell would be and the outline goes round it
+/// twice the spacing further out; each box gives up room for the gaps, so
+/// the table keeps its width.
+fn cell_boxes(props: &RowProps, lefts: &[Twips], left: f32) -> Vec<(f32, f32)> {
+    let gap = if props.cell_spacing > 0 {
+        props.cell_gap()
+    } else {
+        0.0
+    };
+    let n = props.cells.len().min(lefts.len());
+    (0..n)
+        .map(|k| {
+            let x0 = left + lefts[k] as f32 / 20.0;
+            let x1 = x0 + props.cells[k].width as f32 / 20.0;
+            if gap == 0.0 {
+                return (x0, x1);
+            }
+            let x0 = if k == 0 { x0 } else { x0 - gap / 2.0 };
+            let x1 = x1 - gap * if k + 1 == n { 2.0 } else { 1.5 };
+            (x0, x1.max(x0 + 1.0))
+        })
+        .collect()
+}
+
+/// The room round cell `k`'s text and the width left for it, in twips:
+/// `(x0, x1)` is the cell's box when the row has cell spacing.
+fn cell_room(props: &RowProps, k: usize, (x0, x1): (f32, f32)) -> (Padding, Twips) {
+    if props.cell_spacing <= 0 {
+        let pad = props.room(k);
+        return (pad, props.cells[k].width - pad.across());
+    }
+    let pad = props.boxed_room(k);
+    let width = ((x1 - x0) * 20.0).round() as Twips;
+    (
+        pad,
+        (width - pad.across()).max(quill_core::props::MIN_CELL_TEXT),
+    )
+}
+
+/// The room a row keeps for the lines along its top and bottom edges, as
+/// Word gives them: each line takes its whole width, half in the row on
+/// either side of it, so the text clears it. `before` and `after` are the
+/// rows above and below in the same table, with their cells' left edges.
+fn line_rooms(
+    before: Option<&(RowProps, Vec<Twips>)>,
+    (props, lefts): (&RowProps, &Vec<Twips>),
+    after: Option<&(RowProps, Vec<Twips>)>,
+) -> (f32, f32) {
+    let this = (props, lefts.as_slice());
+    let above = before.map(|(p, l)| (p, l.as_slice()));
+    let below = after.map(|(p, l)| (p, l.as_slice()));
+    (
+        edge_line(above, Some(this)) / 2.0,
+        edge_line(Some(this), below) / 2.0,
+    )
+}
+
+/// The thickest line drawn along the edge between rows `upper` and
+/// `lower`, either of which may be missing at a table's top or bottom:
+/// where two cells meet edge to edge, the line that wins (`stronger`),
+/// none under a cell merged down, and elsewhere each cell's own.
+fn edge_line(upper: Option<(&RowProps, &[Twips])>, lower: Option<(&RowProps, &[Twips])>) -> f32 {
+    use quill_core::VMerge;
+    let span = |(p, l): (&RowProps, &[Twips]), k: usize| (l[k], l[k] + p.cells[k].width);
+    let count = |r: Option<(&RowProps, &[Twips])>| r.map_or(0, |(p, l)| p.cells.len().min(l.len()));
+    let mut widest: f32 = 0.0;
+    let mut matched = vec![false; count(upper)];
+    for k in 0..count(lower) {
+        let lower = lower.expect("counted");
+        let cell = &lower.0.cells[k];
+        let at = span(lower, k);
+        let j = upper.and_then(|u| {
+            (0..count(upper)).find(|&j| {
+                let s = span(u, j);
+                (s.0 - at.0).abs() < 10 && (s.1 - at.1).abs() < 10
+            })
+        });
+        if let Some(j) = j {
+            matched[j] = true;
+        }
+        if cell.vmerge == VMerge::Continue {
+            continue;
+        }
+        let line = match (upper, j) {
+            (Some(u), Some(j)) => {
+                super::drawing::stronger(u.0.cells[j].borders.bottom, cell.borders.top)
+            }
+            _ => cell.borders.top,
+        };
+        widest = widest.max(line.points());
+    }
+    if let Some(u) = upper {
+        for (j, done) in matched.iter().enumerate() {
+            if !done {
+                widest = widest.max(u.0.cells[j].borders.bottom.points());
+            }
+        }
+    }
+    widest
+}
+
 /// Half the thickest line `side` picks from a row's cells: how far lines
 /// centered on the row's edge reach beyond it.
 fn half_line(
@@ -1642,6 +1916,55 @@ fn half_line(
         .iter()
         .map(|c| side(&c.borders).points() / 2.0)
         .fold(0.0, f32::max)
+}
+
+/// The room a row's cells keep round their text, which a height set for
+/// the row does not include. Word draws a row of at least some height
+/// that much and its padding above and below, and the lines along its
+/// edges; a row of an exact height that much and its padding below.
+#[derive(Default)]
+struct SetRoom {
+    /// The most padding and line room above and below any cell's text.
+    padded: f32,
+    /// The most padding below any cell's text.
+    below: f32,
+}
+
+impl SetRoom {
+    /// Take in a cell's padding and the row's line rooms above and below.
+    fn add(&mut self, pad: Padding, (above, under): (f32, f32)) {
+        let pt = |t: Twips| t as f32 / 20.0;
+        self.padded = self
+            .padded
+            .max(above + under + pt(pad.top) + pt(pad.bottom));
+        self.below = self.below.max(pt(pad.bottom));
+    }
+
+    /// The row's height, `tallest` being what its cells ask, and how much
+    /// taller than a height setting it is drawn: with a minimum, which
+    /// an automatic row takes when its edge is dragged, or an exact one.
+    fn height(&self, set: quill_core::RowHeight, tallest: f32) -> (f32, f32) {
+        match set {
+            quill_core::RowHeight::Auto => (tallest, self.padded),
+            quill_core::RowHeight::AtLeast(t) => {
+                (tallest.max(t as f32 / 20.0 + self.padded), self.padded)
+            }
+            quill_core::RowHeight::Exactly(t) => (t as f32 / 20.0 + self.below, self.below),
+        }
+    }
+}
+
+/// How much of the cell holding paragraphs `a..=b` its row leaves out:
+/// its last line, when the cell is set to hide its end mark (Word's
+/// `hideMark`) and that line holds only the mark. Even a cell's only line
+/// goes, so a row of empty cells is as tall as their padding, except in
+/// the row that starts the document (`at_start`), where Word keeps it.
+fn hides(cell: &CellProps, text: &CellText, (a, b): (usize, usize), at_start: bool) -> f32 {
+    if cell.hide_mark {
+        (text.hidden_mark)(b, at_start && a == b)
+    } else {
+        0.0
+    }
 }
 
 fn row_wants(cell: &CellProps, (first_line, pad): (f32, Padding), used: f32) -> f32 {
@@ -1735,6 +2058,50 @@ fn join_merges(
         }
     }
     joined_above
+}
+
+/// Where a cell sits right under a cell of the row above, edge to edge,
+/// the line between them is one line, as in Word: the heavier of the upper
+/// cell's bottom and the lower cell's top, drawn by its own cell. Records
+/// which side gives way, in `above` and in the result for this row.
+fn share_row_edges(
+    above: Option<&mut RowGeom>,
+    cells: &[(usize, usize, f32, f32)],
+    props: &RowProps,
+    joined_above: &[bool],
+) -> Vec<Option<f32>> {
+    let mut yields = vec![None; cells.len()];
+    let Some(above) = above else {
+        return yields;
+    };
+    // Cells set apart share no edges.
+    if props.cell_spacing > 0 || above.props.cell_spacing > 0 {
+        return yields;
+    }
+    for (k, c) in cells.iter().enumerate() {
+        if joined_above[k] {
+            continue;
+        }
+        let Some(j) = above
+            .cells
+            .iter()
+            .position(|u| (u.2 - c.2).abs() < 0.5 && (u.3 - c.3).abs() < 0.5)
+        else {
+            continue;
+        };
+        if above.joined_below.get(j) == Some(&true) {
+            continue;
+        }
+        let upper = above.props.cells[j].borders.bottom;
+        let lower = props.cells[k].borders.top;
+        let line = super::drawing::stronger(upper, lower);
+        if line == upper {
+            yields[k] = Some(line.points());
+        } else {
+            above.yields_below[j] = Some(line.points());
+        }
+    }
+    yields
 }
 
 /// Take the merges the next row does not continue out of `spans`, with how

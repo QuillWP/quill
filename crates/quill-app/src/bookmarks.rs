@@ -6,18 +6,21 @@
 //! still stood does. They are kept in a file beside the settings. Off the Mac
 //! these do nothing.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "macos", test))]
+use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
 /// The most bookmarks kept. Each is about 1 KB, and Quill wants at most a
 /// hundred recent documents, eight font sources, fifty allowed folders and a
 /// dictionary.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 const MAX: usize = 300;
 
 /// Each path as Quill knows it, with the system's bookmark for it, newest
 /// first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 static STORE: Mutex<Vec<(PathBuf, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// Remember a file or folder the person chose or opened, so Quill can open
@@ -68,7 +71,7 @@ pub fn restore() {
 }
 
 /// The paths the settings name, which are the ones worth a bookmark.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn wanted() -> std::collections::HashSet<PathBuf> {
     crate::settings::with(|s| {
         s.recent_documents
@@ -85,7 +88,7 @@ fn wanted() -> std::collections::HashSet<PathBuf> {
 /// Bring `store` down to `MAX`, dropping the oldest the settings no longer
 /// name first, so a long session of other documents cannot push out a
 /// font folder or the dictionary.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn trim(store: &mut Vec<(PathBuf, Vec<u8>)>, wanted: &std::collections::HashSet<PathBuf>) {
     while store.len() > MAX {
         let at = store
@@ -96,12 +99,12 @@ fn trim(store: &mut Vec<(PathBuf, Vec<u8>)>, wanted: &std::collections::HashSet<
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn file() -> Option<PathBuf> {
     crate::settings::sibling("Bookmarks", "Quill Bookmarks.txt", "bookmarks")
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn write(store: &[(PathBuf, Vec<u8>)]) {
     if let Some(file) = file() {
         let _ = crate::settings::write_user_file(&file, to_text(store).as_bytes());
@@ -110,7 +113,7 @@ fn write(store: &[(PathBuf, Vec<u8>)]) {
 
 /// One line each: the bookmark in base64, a tab, and the path written as the
 /// settings file writes paths.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn to_text(store: &[(PathBuf, Vec<u8>)]) -> String {
     let mut out =
         String::from("# Quill's bookmarks for the files it remembers. Not for editing.\n");
@@ -123,7 +126,7 @@ fn to_text(store: &[(PathBuf, Vec<u8>)]) -> String {
     out
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn from_text(text: &str) -> Vec<(PathBuf, Vec<u8>)> {
     text.lines()
         .filter(|line| !line.starts_with('#'))

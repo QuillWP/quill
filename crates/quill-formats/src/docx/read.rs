@@ -152,6 +152,12 @@ struct Reader<'a, 'data> {
     styles: HashMap<String, StyleId>,
     /// Character styles: id -> their rPr, resolved through basedOn.
     char_styles: HashMap<String, Vec<Element>>,
+    /// The ids of the Hyperlink and FollowedHyperlink character styles.
+    link_styles: HashSet<String>,
+    /// Inside the result of a TOC field, which can run over many
+    /// paragraphs: Word draws its links without the Hyperlink style's
+    /// color and underline there.
+    in_contents: bool,
     character_ids: HashMap<String, u16>,
     rpr_depth: u8,
     theme: Theme,
@@ -245,6 +251,8 @@ impl<'a, 'data> Reader<'a, 'data> {
             stamps: HashSet::new(),
             styles: HashMap::new(),
             char_styles: HashMap::new(),
+            link_styles: HashSet::new(),
+            in_contents: false,
             character_ids: HashMap::new(),
             rpr_depth: 0,
             theme: Theme::default(),
@@ -659,6 +667,93 @@ mod tests {
     }
 
     #[test]
+    fn thin_thick_borders_are_as_thick_as_words() {
+        // Measured in Word 16.115: a 3 pt double line is two 3 pt strokes
+        // 3 pt apart (9 pt); a 3 pt thin-thick line with a small gap is the
+        // 3 pt stroke, a 0.75 pt gap and a 0.75 pt stroke (4.5 pt).
+        let para = |val: &str| {
+            format!(
+                r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="{val}" w:sz="24" w:space="1"/></w:pBdr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#
+            )
+        };
+        let body: String = ["single", "double", "thinThickSmallGap", "thickThinSmallGap"]
+            .map(para)
+            .concat();
+        let mut zip = crate::zip::Writer::new(0);
+        let xml = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        zip.add("word/document.xml", xml.as_bytes());
+        let doc = read(&zip.finish()).unwrap();
+        let widths: Vec<_> = doc
+            .main
+            .paras
+            .iter()
+            .map(|p| (p.pap.borders.bottom.style, p.pap.borders.bottom.points()))
+            .collect();
+        assert_eq!(
+            widths,
+            [
+                (BorderStyle::Single, 3.0),
+                (BorderStyle::Double, 9.0),
+                (BorderStyle::ThinThickSmallGap, 4.5),
+                (BorderStyle::ThickThinSmallGap, 4.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn contents_links_lose_the_hyperlink_style_look() {
+        // Word draws the links of a TOC field's result without the
+        // Hyperlink style's blue and underline, but keeps direct
+        // formatting and draws links outside the field as usual.
+        let link = |text: &str, direct: &str| {
+            format!(
+                r#"<w:hyperlink w:anchor="_Toc1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/>{direct}</w:rPr><w:t>{text}</w:t></w:r></w:hyperlink>"#
+            )
+        };
+        let body = [
+            format!("<w:p>{}</w:p>", link("before", "")),
+            format!(
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \o "1-3" \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}</w:p>"#,
+                link("first", "")
+            ),
+            format!("<w:p>{}</w:p>", link("red", r#"<w:color w:val="FF0000"/>"#)),
+            format!(
+                r#"<w:p>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+                link("last", "")
+            ),
+            format!("<w:p>{}</w:p>", link("after", "")),
+        ]
+        .concat();
+        let mut zip = crate::zip::Writer::new(0);
+        let xml = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        zip.add("word/document.xml", xml.as_bytes());
+        zip.add("word/styles.xml", br#"<w:styles xmlns:w="w"><w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="single"/></w:rPr></w:style></w:styles>"#);
+        let doc = read(&zip.finish()).unwrap();
+        let looks: Vec<_> = doc
+            .main
+            .paras
+            .iter()
+            .map(|p| {
+                let c = p.chp_of_char(0);
+                (c.color, c.underline != quill_core::props::Underline::None)
+            })
+            .collect();
+        let blue = Rgb(0x0000FF);
+        let plain = doc.main.paras[1].chp_of_char(0).color;
+        assert_ne!(plain, blue);
+        assert_eq!(
+            looks,
+            [
+                (blue, true),
+                (plain, false),
+                (Rgb(0xFF0000), false),
+                (plain, false),
+                (blue, true),
+            ]
+        );
+    }
+
+    #[test]
     fn recursive_character_style_properties_are_bounded() {
         let mut zip = crate::zip::Writer::new(0);
         zip.add("word/document.xml", br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:rPr><w:rStyle w:val="Loop"/></w:rPr><w:t>kept</w:t></w:r></w:p></w:body></w:document>"#);
@@ -760,6 +855,22 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_font_name_is_not_a_font() {
+        let mut zip = crate::zip::Writer::new(0);
+        zip.add("word/document.xml", br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="" w:hAnsi=""/></w:rPr><w:t>Example</w:t></w:r></w:p></w:body></w:document>"#);
+        let mut imported = read(&zip.finish()).unwrap();
+        assert!(imported.fonts.iter().all(|f| !f.is_empty()));
+        // One that got in some other way is not written either.
+        imported.main.paras[0].runs[0].chp.font = imported.font_id("");
+        let bytes = crate::docx::write::write(&imported, 0);
+        let parts = crate::zip::Archive::open(&bytes).unwrap();
+        for name in ["word/document.xml", "word/fontTable.xml"] {
+            let xml = String::from_utf8(parts.read(name).unwrap().unwrap()).unwrap();
+            assert!(!xml.contains(r#"w:ascii="""#) && !xml.contains(r#"w:name="""#));
+        }
+    }
+
+    #[test]
     fn repeat_header_flags_survive_qwp_and_docx_saves() {
         let row = |flag: &str| {
             format!(
@@ -785,6 +896,135 @@ mod tests {
         assert_eq!(flags(&qwp), [true, false]);
         let saved = read(&crate::docx::write::write(&qwp, 0)).unwrap();
         assert_eq!(flags(&saved), [true, false]);
+    }
+
+    #[test]
+    fn cell_spacing_boxes_each_cell_inside_the_outline_in_every_format() {
+        let line = |side: &str, color: &str| {
+            format!(r#"<w:{side} w:val="single" w:sz="4" w:color="{color}"/>"#)
+        };
+        let borders: String = [
+            ("top", "FF0000"),
+            ("left", "FF0000"),
+            ("bottom", "FF0000"),
+            ("right", "FF0000"),
+            ("insideH", "0000FF"),
+            ("insideV", "00FF00"),
+        ]
+        .iter()
+        .map(|(side, color)| line(side, color))
+        .collect();
+        let cell = r#"<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>"#;
+        let input = docx(&format!(
+            concat!(
+                r#"<w:tbl><w:tblPr><w:tblCellSpacing w:w="15" w:type="dxa"/><w:tblBorders>{}</w:tblBorders></w:tblPr>"#,
+                r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#,
+                r#"<w:tr>{c}{c}</w:tr>"#,
+                r#"<w:tr><w:trPr><w:tblCellSpacing w:w="30" w:type="dxa"/></w:trPr>{c}{c}</w:tr>"#,
+                r#"</w:tbl><w:p/>"#
+            ),
+            borders,
+            c = cell
+        ));
+        let rows = |doc: &Document| -> Vec<quill_core::RowProps> {
+            doc.main
+                .paras
+                .iter()
+                .filter_map(|p| p.row.as_deref().cloned())
+                .collect()
+        };
+        let imported = read(&input).unwrap();
+        let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
+        let docx_back = read(&crate::docx::write::write(&qwp, 0)).unwrap();
+        let rtf_back = crate::rtf::read(&crate::rtf::write(&qwp)).unwrap();
+        let red = Rgb(0xFF0000);
+        for (name, doc) in [
+            ("docx", &imported),
+            ("qwp", &qwp),
+            ("docx saved", &docx_back),
+            ("rtf", &rtf_back),
+        ] {
+            let rows = rows(doc);
+            assert_eq!(rows.len(), 2, "{name}");
+            assert_eq!(
+                rows.iter().map(|r| r.cell_spacing).collect::<Vec<_>>(),
+                [15, 30],
+                "{name}"
+            );
+            for row in &rows {
+                let o = &row.outline;
+                for side in [o.top, o.bottom, o.left, o.right] {
+                    assert_eq!(
+                        (side.style, side.color),
+                        (BorderStyle::Single, red),
+                        "{name}"
+                    );
+                }
+                // Every cell is boxed in the inside lines, edge cells too.
+                for c in &row.cells {
+                    let b = &c.borders;
+                    assert_eq!([b.top.color, b.bottom.color], [Rgb(0xFF); 2], "{name}");
+                    assert_eq!([b.left.color, b.right.color], [Rgb(0xFF00); 2], "{name}");
+                }
+            }
+        }
+        // HTML keeps the spacing in Word's own name for it.
+        let html = String::from_utf8(crate::html::write(&qwp)).unwrap();
+        assert!(html.contains("mso-cellspacing:0.75pt"), "{html}");
+        let (html_back, _) = crate::html_read::read_file(html.as_bytes()).unwrap();
+        assert_eq!(rows(&html_back)[0].cell_spacing, 15);
+        let clip = crate::html::write_clipboard(&qwp, false);
+        let clip_back = crate::html_read::read_clipboard(&clip).unwrap();
+        assert_eq!(rows(&clip_back)[0].cell_spacing, 15);
+        // OpenDocument has no spacing: the outline goes on the edge cells.
+        let odt_back = crate::odt_read::read(&crate::odt::write(&qwp, 0)).unwrap();
+        let first = &rows(&odt_back)[0];
+        assert_eq!(first.cell_spacing, 0);
+        assert_eq!(first.cells[0].borders.top.color, red);
+        assert_eq!(first.cells[0].borders.left.color, red);
+        assert_eq!(first.cells[0].borders.right.color, Rgb(0xFF00));
+    }
+
+    #[test]
+    fn a_cells_hidden_end_mark_is_kept_in_every_format() {
+        let cell = |hide: &str| format!(r#"<w:tc><w:tcPr>{hide}</w:tcPr><w:p/></w:tc>"#);
+        let input = docx(&format!(
+            concat!(
+                r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#,
+                r#"<w:tr>{}{}</w:tr></w:tbl><w:p/>"#
+            ),
+            cell("<w:hideMark/>"),
+            cell(""),
+        ));
+        let imported = read(&input).unwrap();
+        let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
+        let docx_back = read(&crate::docx::write::write(&qwp, 0)).unwrap();
+        let rtf_back = crate::rtf::read(&crate::rtf::write(&qwp)).unwrap();
+        for (name, doc) in [
+            ("docx", &imported),
+            ("qwp", &qwp),
+            ("docx saved", &docx_back),
+            ("rtf", &rtf_back),
+        ] {
+            let row = doc
+                .main
+                .paras
+                .iter()
+                .find_map(|p| p.row.as_deref())
+                .unwrap();
+            let hidden: Vec<bool> = row.cells.iter().map(|c| c.hide_mark).collect();
+            assert_eq!(hidden, [true, false], "{name}");
+        }
+        // Word's own RTF names it \clhidemark.
+        let rtf = br"{\rtf1 \trowd\clhidemark\cellx2000\cellx4000 \pard\intbl a\cell b\cell\row \pard end\par}";
+        let doc = crate::rtf::read(rtf).unwrap();
+        let row = doc
+            .main
+            .paras
+            .iter()
+            .find_map(|p| p.row.as_deref())
+            .unwrap();
+        assert!(row.cells[0].hide_mark && !row.cells[1].hide_mark);
     }
 
     #[test]
@@ -820,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn page_borders_are_reported_once_and_left_out_of_both_sections() {
+    fn page_borders_are_read_per_section_and_survive_a_round_trip() {
         let input = docx(concat!(
             r#"<w:p><w:r><w:t>First page of section one</w:t><w:br w:type="page"/></w:r></w:p>"#,
             r#"<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:pgBorders w:display="firstPage" w:offsetFrom="page">"#,
@@ -837,16 +1077,28 @@ mod tests {
             r#"</w:pgBorders></w:sectPr>"#
         ));
         let (imported, report) = read_reported(&input).unwrap();
-        assert_eq!(report.notes(), [crate::report::PAGE_BORDERS]);
+        assert!(report.notes().is_empty());
         let qwp = crate::native::read(&crate::native::write(&imported, 0)).unwrap();
         let (exported, report) = read_reported(&crate::docx::write::write(&qwp, 0)).unwrap();
         assert!(report.notes().is_empty());
         for doc in [&imported, &qwp, &exported] {
             assert_eq!(doc.section_props_iter().count(), 2);
-            assert!(
-                doc.section_props_iter()
-                    .all(|section| section.page_borders.is_none())
+            let first = doc.nth_section(0).page_borders.as_ref().unwrap();
+            assert_eq!(
+                first.display,
+                quill_core::document::PageBorderDisplay::First
             );
+            assert!(first.from_page_edge && !first.behind_text);
+            assert!(first.sides.iter().all(Option::is_some));
+            let top = first.sides[0].as_ref().unwrap();
+            assert_eq!(
+                (top.size, top.space, top.color),
+                (24, 18, Some(Rgb(0xC02020)))
+            );
+            let second = doc.nth_section(1).page_borders.as_ref().unwrap();
+            assert!(second.behind_text);
+            assert!(second.sides[0].is_some() && second.sides[2].is_none());
+            assert_eq!(second.sides[1].as_ref().unwrap().style, "dashed");
             assert_eq!(doc.nth_section(1).effective_margins(&doc.props).left, 2000);
         }
     }

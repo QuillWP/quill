@@ -199,7 +199,7 @@ impl Reader<'_, '_> {
     }
 
     /// Each section's headers and footers, from the parts its sectPr names.
-    /// A section naming none shares the one before's (Same As Previous);
+    /// A section naming none shares the one before's (Same as Previous);
     /// one naming some keeps the before's for the kinds it leaves out, as
     /// Word does.
     pub(super) fn read_headers_and_footers(

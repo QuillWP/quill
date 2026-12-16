@@ -1,4 +1,4 @@
-//! The Style Sheets palette's window on the Mac: a tool window, as other
+//! The Stylesheet palette's window on the Mac: a tool window, as other
 //! Mac programs' palettes are. It floats above the document windows while
 //! Quill is in front and goes away with Quill, and its title bar is the
 //! thin one tool windows have, with only a small close button.

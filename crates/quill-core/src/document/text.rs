@@ -290,11 +290,15 @@ impl Document {
     pub fn copy(&self, story: StoryId, start: Position, end: Position) -> Fragment {
         let (start, end) = (start.min(end), start.max(end));
         let paras = &self.story(story).paras;
+        let to_end = end.para + 1 == paras.len()
+            && end.offset == paras[end.para].len()
+            && (start.para < end.para || start.offset == 0);
         if start.para == end.para {
             let p = &paras[start.para];
             return self.with_objects(Fragment {
                 paras: vec![p.slice(start.offset, end.offset)],
                 ends_with_mark: false,
+                to_end,
                 ..Default::default()
             });
         }
@@ -315,6 +319,7 @@ impl Document {
         self.with_objects(Fragment {
             paras: out,
             ends_with_mark,
+            to_end,
             ..Default::default()
         })
     }
@@ -427,6 +432,9 @@ impl Document {
         }
         if frag.paras.len() == 1 && !frag.ends_with_mark {
             let piece = &frag.paras[0];
+            if target.is_empty() {
+                keep_last_format(&mut target, frag);
+            }
             let mut offset = at.offset;
             for (s, e, chp) in piece.run_bounds() {
                 target.insert(offset, &piece.text[s..e], *chp);
@@ -460,11 +468,29 @@ impl Document {
             out.push(tail);
         } else {
             let offset = join_tail(&mut out, &tail);
+            if at.offset == 0 && tail.is_empty() {
+                let last = out.last_mut().expect("a paste has a paragraph");
+                keep_last_format(last, frag);
+            }
             end = Position::new(at.para + out.len() - 1, offset);
         }
         self.splice(story, at.para, 1, out);
         end
     }
+}
+
+/// A copy that ran to the end of its story brings its last paragraph's
+/// format to the empty paragraph it lands on, outside a table, where the
+/// paragraph's mark would otherwise give it the target's.
+fn keep_last_format(target: &mut Paragraph, frag: &Fragment) {
+    let Some(last) = frag.paras.last() else {
+        return;
+    };
+    if !frag.to_end || target.mark != Mark::Paragraph || target.pap.in_table || last.pap.in_table {
+        return;
+    }
+    target.pap = last.pap.clone();
+    target.mark_chp = last.mark_chp;
 }
 
 /// The text after a paste joins the last pasted paragraph, which takes the

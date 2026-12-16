@@ -488,7 +488,7 @@ impl WinState {
                 self.close_pane();
                 let v = &mut self.view;
                 let sel = v.sel;
-                v.doc.begin("Same As Previous", sel);
+                v.doc.begin("Same as Previous", sel);
                 v.doc.link_headers(section);
                 v.doc.commit(sel);
                 self.open_pane_in(story, section);

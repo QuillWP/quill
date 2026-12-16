@@ -134,6 +134,31 @@ fn toolbar_and_formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
             .as_ref()
             .is_some_and(|menu| !menu.items.is_empty())
     );
+    // A clipped control is named as its tooltip names it.
+    for hit in [Hit::ColorPopup, Hit::Bold, Hit::Subscript] {
+        let name = crate::bars::control(hit).0;
+        assert!(
+            menu.items.iter().any(|item| item.label == name),
+            "{hit:?} as {name}"
+        );
+    }
+}
+
+#[test]
+fn overflow_items_that_open_a_dialog_end_in_an_ellipsis() {
+    use crate::app_menus::overflow_label;
+    // As in the menus: a command that opens a dialog carries "…".
+    for (tool, label) in [
+        ("Hyperlink", "Hyperlink…"),
+        ("Change Case", "Change Case…"),
+        ("Border", "Borders and Shading…"),
+        ("Insert Picture", "Insert Picture…"),
+    ] {
+        assert_eq!(overflow_label(Hit::Tool(tool)), label);
+    }
+    // One that acts at once, or opens a palette, does not.
+    assert_eq!(overflow_label(Hit::Bold), "Bold");
+    assert_eq!(overflow_label(Hit::ColorPopup), "Font Color");
 }
 
 #[test]
@@ -145,6 +170,15 @@ fn a_toolbar_overflow_action_uses_the_same_formatting_path() {
     assert!(state.view.current_chp().bold);
     state.act(Action::Bar(Hit::SpaceBefore(true)), &mut clip);
     assert_eq!(state.view.current_pap().before, 240);
+    state.act(
+        Action::Bar(Hit::Align(quill_core::Align::Center)),
+        &mut clip,
+    );
+    assert_eq!(state.view.current_pap().align, quill_core::Align::Center);
+    // Font Color from the overflow menu opens the color palette, as its
+    // button does.
+    state.act(Action::Bar(Hit::ColorPopup), &mut clip);
+    assert!(state.toolbar.color_palette.is_some());
 }
 use quill_core::{Position, Selection};
 
@@ -1516,6 +1550,25 @@ fn application_menu_actions_escape_the_portable_window() {
 }
 
 #[test]
+fn find_and_replace_are_one_window_titled_for_the_part_showing() {
+    let view = DocView::new(Document::new(), "Find".into());
+    let (mut d, mut st) = crate::find_dialog::dialog(&view, false);
+    assert_eq!(d.title, "Find");
+    assert!(d.find_window);
+    d.origin = (40.0, 60.0);
+    crate::find_dialog::switch_mode(&mut st, &mut d, &view, true);
+    assert_eq!(d.title, "Find and Replace");
+    assert!(d.find_window);
+    assert_eq!(d.origin, (40.0, 60.0), "the same window, where it was");
+    crate::find_dialog::switch_mode(&mut st, &mut d, &view, false);
+    assert_eq!(d.title, "Find");
+    // Edit > Replace... opens it with Replace showing.
+    let (d, _) = crate::find_dialog::dialog(&view, true);
+    assert_eq!(d.title, "Find and Replace");
+    assert!(d.items.iter().any(|i| i.id == "with"));
+}
+
+#[test]
 fn collapsed_replace_cannot_change_document_from_stale_actions() {
     let mut state = WinState::new(DocView::new(Document::new(), "Find".into()));
     state.view.insert_text("cat dog cat");
@@ -2512,7 +2565,7 @@ fn a_shared_document_moves_between_windows() {
     assert_eq!(bp.sel.focus, Position::new(0, 8));
 }
 #[test]
-fn remembered_window_frames_stay_on_a_connected_screen() {
+fn saved_window_frames_stay_on_a_connected_screen() {
     let laptop = [0.0, 0.0, 1512.0, 982.0];
     let monitor = [1512.0, -200.0, 2560.0, 1440.0];
     // On the laptop: as remembered.
@@ -2520,9 +2573,17 @@ fn remembered_window_frames_stay_on_a_connected_screen() {
         restore_frame([100, 50, 900, 700], &[laptop], &[]),
         Some([100.0, 50.0, 900.0, 700.0])
     );
-    // Left on the monitor, which is now unplugged: the default place.
-    assert_eq!(restore_frame([2000, 100, 900, 700], &[laptop], &[]), None);
-    assert!(restore_frame([2000, 100, 900, 700], &[laptop, monitor], &[]).is_some());
+    // Left on the monitor, which is now unplugged: the main screen's top
+    // left corner, at the saved size.
+    assert_eq!(
+        restore_frame([2000, 100, 900, 700], &[laptop], &[]),
+        Some([0.0, 0.0, 900.0, 700.0])
+    );
+    assert_eq!(
+        restore_frame([2000, 100, 900, 700], &[monitor, laptop], &[]),
+        Some([2000.0, 100.0, 900.0, 700.0])
+    );
+    assert_eq!(restore_frame([2000, 100, 900, 700], &[], &[]), None);
     // Too big for the screen now: shrunk to fit.
     assert_eq!(
         restore_frame([0, 0, 3000, 2000], &[laptop], &[]),
@@ -3776,7 +3837,7 @@ fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
     let ribbon_top = state.toolbar_top();
     assert_eq!(
         state.ribbon_height(),
-        crate::ribbon::TAB_H + crate::ribbon::PANEL_H
+        crate::ribbon::TAB_H + crate::ribbon::panel_height()
     );
     assert_eq!(state.ruler_top(), ribbon_top + state.ribbon_height());
 

@@ -273,6 +273,31 @@ pub enum BorderStyle {
     Thick,
     Double,
     Dashed,
+    /// Word's thin-thick lines: two or three strokes of different weights.
+    /// `BorderStyle::parts` gives each one's shape.
+    ThinThickSmallGap,
+    ThickThinSmallGap,
+    ThinThickThinSmallGap,
+    ThinThickMediumGap,
+    ThickThinMediumGap,
+    ThinThickThinMediumGap,
+    ThinThickLargeGap,
+    ThickThinLargeGap,
+    ThinThickThinLargeGap,
+}
+
+/// The strokes of a border line across its thickness, from its top or left
+/// edge: each an offset and a thickness, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Strokes {
+    list: [(f32, f32); 3],
+    len: usize,
+}
+
+impl Strokes {
+    pub fn as_slice(&self) -> &[(f32, f32)] {
+        &self.list[..self.len]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -288,6 +313,57 @@ pub struct BorderLine {
 }
 
 impl BorderStyle {
+    /// The name .docx gives the line style (`w:val`). Page borders keep
+    /// these names, so tables, paragraphs and pages share one vocabulary.
+    pub fn docx_name(self) -> &'static str {
+        match self {
+            BorderStyle::None => "nil",
+            BorderStyle::Dotted => "dotted",
+            BorderStyle::Dashed => "dashed",
+            BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "single",
+            BorderStyle::Double => "double",
+            BorderStyle::ThinThickSmallGap => "thinThickSmallGap",
+            BorderStyle::ThickThinSmallGap => "thickThinSmallGap",
+            BorderStyle::ThinThickThinSmallGap => "thinThickThinSmallGap",
+            BorderStyle::ThinThickMediumGap => "thinThickMediumGap",
+            BorderStyle::ThickThinMediumGap => "thickThinMediumGap",
+            BorderStyle::ThinThickThinMediumGap => "thinThickThinMediumGap",
+            BorderStyle::ThinThickLargeGap => "thinThickLargeGap",
+            BorderStyle::ThickThinLargeGap => "thickThinLargeGap",
+            BorderStyle::ThinThickThinLargeGap => "thinThickThinLargeGap",
+        }
+    }
+
+    /// The thin-thick styles, in the order the Borders dialog lists them.
+    pub const THIN_THICK: [BorderStyle; 9] = [
+        BorderStyle::ThinThickSmallGap,
+        BorderStyle::ThickThinSmallGap,
+        BorderStyle::ThinThickThinSmallGap,
+        BorderStyle::ThinThickMediumGap,
+        BorderStyle::ThickThinMediumGap,
+        BorderStyle::ThinThickThinMediumGap,
+        BorderStyle::ThinThickLargeGap,
+        BorderStyle::ThickThinLargeGap,
+        BorderStyle::ThinThickThinLargeGap,
+    ];
+
+    /// The line style a .docx name stands for, or None for a name with no
+    /// style of ours (the decorative art borders).
+    pub fn from_docx_name(name: &str) -> Option<BorderStyle> {
+        Some(match name {
+            "nil" | "none" => BorderStyle::None,
+            "single" | "thick" => BorderStyle::Single,
+            "dotted" => BorderStyle::Dotted,
+            "dashed" => BorderStyle::Dashed,
+            "double" => BorderStyle::Double,
+            name => {
+                return BorderStyle::THIN_THICK
+                    .into_iter()
+                    .find(|style| style.docx_name() == name);
+            }
+        })
+    }
+
     /// The thickness a line of this style has when it names no width, in
     /// eighths of a point. For a double line it is the thickness of each
     /// of its two strokes.
@@ -300,7 +376,73 @@ impl BorderStyle {
             | BorderStyle::Single
             | BorderStyle::Double => 8,
             BorderStyle::Thick => 16,
+            // Word's own width for these lines.
+            _ => 24,
         }
+    }
+
+    /// The strokes and gaps of a line of this style, outside in from its
+    /// top or left edge, alternating: each is `fixed + times * w` points,
+    /// where `w` is the width the line names. These are Word's sizes,
+    /// measured from its PDFs (Word 16.115): a small gap is 0.75 pt, a
+    /// medium gap half the width, a large gap the width itself.
+    fn parts(self) -> &'static [(f32, f32)] {
+        const W: (f32, f32) = (0.0, 1.0);
+        const HALF: (f32, f32) = (0.0, 0.5);
+        const THIN: (f32, f32) = (0.75, 0.0);
+        const THICK: (f32, f32) = (1.5, 0.0);
+        match self {
+            BorderStyle::None => &[],
+            BorderStyle::Double => &[W, W, W],
+            BorderStyle::ThinThickSmallGap => &[W, THIN, THIN],
+            BorderStyle::ThickThinSmallGap => &[THIN, THIN, W],
+            BorderStyle::ThinThickThinSmallGap => &[THIN, THIN, W, THIN, THIN],
+            BorderStyle::ThinThickMediumGap => &[W, HALF, HALF],
+            BorderStyle::ThickThinMediumGap => &[HALF, HALF, W],
+            BorderStyle::ThinThickThinMediumGap => &[HALF, HALF, W, HALF, HALF],
+            BorderStyle::ThinThickLargeGap => &[THICK, W, THIN],
+            BorderStyle::ThickThinLargeGap => &[THIN, W, THICK],
+            BorderStyle::ThinThickThinLargeGap => &[THIN, W, THICK, W, THIN],
+            _ => &[W],
+        }
+    }
+
+    /// How thick a line of this style is in all when it names `w` points.
+    fn total(self, w: f32) -> f32 {
+        self.parts()
+            .iter()
+            .map(|(fixed, times)| fixed + times * w)
+            .sum()
+    }
+
+    /// Whether the line is drawn as more than one stroke.
+    pub fn is_multiple(self) -> bool {
+        self.parts().len() > 1
+    }
+
+    /// The strokes of a line of this style `total` points thick in all,
+    /// as `BorderLine::points` gives it: the drawing code knows only that.
+    pub fn strokes(self, total: f32) -> Strokes {
+        let (fixed, times) = self
+            .parts()
+            .iter()
+            .fold((0.0, 0.0), |(f, t), &(pf, pt)| (f + pf, t + pt));
+        let w = if times > 0.0 {
+            ((total - fixed) / times).max(0.0)
+        } else {
+            0.0
+        };
+        let mut out = Strokes::default();
+        let mut at = 0.0;
+        for (i, &(fixed, times)) in self.parts().iter().enumerate() {
+            let size = fixed + times * w;
+            if i % 2 == 0 {
+                out.list[out.len] = (at, size);
+                out.len += 1;
+            }
+            at += size;
+        }
+        out
     }
 
     /// The thickness a line of this style has when it names no width, in
@@ -341,15 +483,11 @@ impl BorderLine {
         };
     }
 
-    /// How thick the line is drawn, in points: a double line is two strokes
-    /// with a stroke's width between them.
+    /// How thick the line is drawn in all, in points: a double line is two
+    /// strokes with a stroke's width between them, and a thin-thick line
+    /// adds its fixed strokes and gaps to the width (`BorderStyle::parts`).
     pub fn points(&self) -> f32 {
-        let stroke = f32::from(self.eighths()) / 8.0;
-        match self.style {
-            BorderStyle::None => 0.0,
-            BorderStyle::Double => stroke * 3.0,
-            _ => stroke,
-        }
+        self.style.total(f32::from(self.eighths()) / 8.0)
     }
 }
 
@@ -393,6 +531,10 @@ pub struct CellProps {
     pub vmerge: VMerge,
     /// Padding of this cell's own, over the table's.
     pub pad: CellPad,
+    /// The row's height leaves out the cell's last line when that line
+    /// holds nothing but the end of the cell (Word's `hideMark`): an empty
+    /// last paragraph, or the line after a line break that ends it.
+    pub hide_mark: bool,
 }
 
 /// A cell's own padding on each side. A side left as None takes the table's:
@@ -491,6 +633,14 @@ pub struct RowProps {
     /// Set when text flows around the table: where the table sits. Every
     /// row of a table carries the same.
     pub float: Option<TableFloat>,
+    /// Word's cell spacing: the cells stand apart, each in a box of its
+    /// own, twice this far from each other and from the table's outline.
+    /// Zero, the usual, has the cells share their edges.
+    pub cell_spacing: Twips,
+    /// The table's own outside lines, drawn round its cells when they have
+    /// spacing (top, bottom, left and right; the rest is unused). Without
+    /// spacing the cells along the edge carry them, and this is empty.
+    pub outline: Borders,
 }
 
 /// A table taken out of the text and placed on the page, as a frame is.
@@ -540,6 +690,9 @@ impl TableAlt {
     }
 }
 
+/// The most cell spacing a table keeps: 2 in, past anything Word offers.
+pub const MAX_CELL_SPACING: Twips = 2880;
+
 /// The original's Space Between Columns: 0.11 in.
 pub const TABLE_GAP: Twips = 158;
 
@@ -567,6 +720,8 @@ impl RowProps {
             keep_whole: false,
             alt: None,
             float: None,
+            cell_spacing: 0,
+            outline: Default::default(),
         }
     }
 
@@ -598,18 +753,40 @@ impl RowProps {
         pad
     }
 
+    /// The room round the text of cell `k` when the row has cell spacing:
+    /// each cell's lines are drawn inside its box, so the text keeps its
+    /// padding inside them, as in Word.
+    pub fn boxed_room(&self, k: usize) -> Padding {
+        let mut pad = self.padding(k);
+        if let Some(cell) = self.cells.get(k) {
+            let full = |line: &BorderLine| (line.points() * 20.0).ceil() as Twips;
+            let b = &cell.borders;
+            pad.left += full(&b.left);
+            pad.top += full(&b.top);
+            pad.right += full(&b.right);
+            pad.bottom += full(&b.bottom);
+        }
+        pad
+    }
+
+    /// The room between cells and round them, in points, when the row has
+    /// cell spacing: twice the spacing, as Word draws it.
+    pub fn cell_gap(&self) -> f32 {
+        f32::from(self.cell_spacing.clamp(0, MAX_CELL_SPACING) as u16) * 2.0 / 20.0
+    }
+
     /// The room round the text of cell `k`: its padding, but never less than
-    /// half the thickness of the line on each side, since lines are centered
-    /// on the cell's edges and must not run over the text.
+    /// half the thickness of the line on its left and right, since lines are
+    /// centered on the cell's edges and must not run over the text. Above
+    /// and below, the layout adds the room for the lines to the padding, as
+    /// Word does, since the line there may be the neighboring row's.
     pub fn room(&self, k: usize) -> Padding {
         let mut pad = self.padding(k);
         if let Some(cell) = self.cells.get(k) {
             let half = |line: &BorderLine| (line.points() * 10.0).ceil() as Twips;
             let b = &cell.borders;
             pad.left = pad.left.max(half(&b.left));
-            pad.top = pad.top.max(half(&b.top));
             pad.right = pad.right.max(half(&b.right));
-            pad.bottom = pad.bottom.max(half(&b.bottom));
         }
         pad
     }
@@ -944,6 +1121,50 @@ mod tests {
         assert_eq!(line(BorderStyle::Double, 16).points(), 6.0);
         assert_eq!(line(BorderStyle::None, 12).points(), 0.0);
         assert_eq!(line(BorderStyle::Single, 200).points(), 12.0, "capped");
+        assert_eq!(line(BorderStyle::ThinThickSmallGap, 24).points(), 4.5);
+        assert_eq!(line(BorderStyle::ThinThickThinLargeGap, 8).points(), 5.0);
+    }
+
+    #[test]
+    fn thin_thick_lines_have_words_strokes_and_gaps() {
+        // Word 16.115's PDFs, for lines that name 3 pt and 1/2 pt.
+        let strokes = |style: BorderStyle, eighths| {
+            let line = BorderLine {
+                style,
+                width: eighths,
+                ..Default::default()
+            };
+            style.strokes(line.points()).as_slice().to_vec()
+        };
+        assert_eq!(
+            strokes(BorderStyle::ThinThickSmallGap, 24),
+            [(0.0, 3.0), (3.75, 0.75)]
+        );
+        assert_eq!(
+            strokes(BorderStyle::ThickThinSmallGap, 4),
+            [(0.0, 0.75), (1.5, 0.5)]
+        );
+        assert_eq!(
+            strokes(BorderStyle::ThinThickThinMediumGap, 24),
+            [(0.0, 1.5), (3.0, 3.0), (7.5, 1.5)]
+        );
+        assert_eq!(
+            strokes(BorderStyle::ThinThickLargeGap, 24),
+            [(0.0, 1.5), (4.5, 0.75)]
+        );
+        assert_eq!(
+            strokes(BorderStyle::ThinThickThinLargeGap, 4),
+            [(0.0, 0.75), (1.25, 1.5), (3.25, 0.75)]
+        );
+        assert_eq!(strokes(BorderStyle::Double, 8), [(0.0, 1.0), (2.0, 1.0)]);
+        assert_eq!(strokes(BorderStyle::Single, 12), [(0.0, 1.5)]);
+    }
+
+    #[test]
+    fn thin_thick_lines_keep_their_docx_names() {
+        for style in BorderStyle::THIN_THICK {
+            assert_eq!(BorderStyle::from_docx_name(style.docx_name()), Some(style));
+        }
     }
 
     #[test]

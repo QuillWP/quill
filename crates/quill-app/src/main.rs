@@ -57,6 +57,8 @@ mod mac_color_panel;
 #[cfg(target_os = "macos")]
 mod mac_dialog;
 #[cfg(target_os = "macos")]
+mod mac_file_icon;
+#[cfg(target_os = "macos")]
 mod mac_hyphen;
 #[cfg(target_os = "macos")]
 mod mac_licenses;
@@ -65,6 +67,8 @@ mod mac_lookup;
 #[cfg(target_os = "macos")]
 mod mac_open;
 #[cfg(target_os = "macos")]
+mod mac_open_panel;
+#[cfg(target_os = "macos")]
 mod mac_palette;
 #[cfg(target_os = "macos")]
 mod mac_print;
@@ -72,6 +76,10 @@ mod mac_print;
 mod mac_save;
 #[cfg(target_os = "macos")]
 mod mac_speech;
+#[cfg(target_os = "macos")]
+mod mac_start_access;
+#[cfg(target_os = "macos")]
+mod mac_string;
 #[cfg(target_os = "macos")]
 mod mac_text_input;
 #[cfg(target_os = "macos")]
@@ -83,6 +91,7 @@ mod merge_dialogs;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod outline_bar;
+mod page_border_dialog;
 mod page_dialogs;
 mod palette;
 mod pane;
@@ -224,6 +233,8 @@ fn main() {
     mac_dialog::install(event_loop.create_proxy());
     #[cfg(target_os = "macos")]
     mac_widgets::install(event_loop.create_proxy());
+    #[cfg(target_os = "macos")]
+    mac_start_access::install(event_loop.create_proxy());
     let mut app = app::App::new(fonts, files, proxy);
     crate::ev!("running the event loop");
     if let Err(e) = event_loop.run_app(&mut app) {

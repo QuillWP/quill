@@ -1,8 +1,9 @@
 //! The .qwp compatibility promise (docs/qwp-compatibility.md): files that
 //! released versions of Quill wrote keep opening as they were.
 //!
-//! Each `qwp-baseline/*.qwp` was written by the release it is named for,
-//! from code at that release's tag, and is never regenerated. Its `.txt`
+//! Each `qwp-baseline/*.qwp` and `*.qwt` was written by Quill, by the
+//! first release to write its format version (docs/qwp-compatibility.md),
+//! and is never regenerated. Its `.txt`
 //! describes what it must read as. Set `QUILL_BLESS_BASELINE=1` to rewrite
 //! the descriptions, only when the description itself changes (the model
 //! gains a field, or `common` describes documents differently), and read
@@ -18,7 +19,7 @@ fn baseline() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "qwp"))
+        .filter(|p| p.extension().is_some_and(|e| e == "qwp" || e == "qwt"))
         .collect();
     files.sort();
     files
@@ -35,7 +36,10 @@ fn description(doc: &quill_core::Document) -> String {
 #[test]
 fn files_from_released_versions_open_as_they_were() {
     let files = baseline();
-    assert!(files.len() >= 4, "the 0.35 baseline files are missing");
+    assert!(
+        files.len() >= 5,
+        "the 1.14 or 1.15 baseline files are missing"
+    );
     let bless = std::env::var_os("QUILL_BLESS_BASELINE").is_some();
     let mut failed = Vec::new();
     for path in files {

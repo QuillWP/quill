@@ -26,6 +26,20 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Quill Template</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.quillwp.template</string>
+			</array>
+			<key>CFBundleTypeIconFile</key>
+			<string>QuillTemplate</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Quill Document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
@@ -93,6 +107,7 @@
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>qwp-backup</string>
+				<string>qwt-backup</string>
 				<string>docx-backup</string>
 				<string>rtf-backup</string>
 				<string>odt-backup</string>
@@ -135,6 +150,25 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
+			<string>com.quillwp.template</string>
+			<key>UTTypeDescription</key>
+			<string>Quill Template</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.quillwp.document</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>qwt</string>
+				</array>
+			</dict>
+			<key>UTTypeIconFile</key>
+			<string>QuillTemplate</string>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
 			<string>com.quillwp.backup</string>
 			<key>UTTypeDescription</key>
 			<string>Quill Backup</string>
@@ -147,6 +181,7 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>qwp-backup</string>
+					<string>qwt-backup</string>
 					<string>docx-backup</string>
 					<string>rtf-backup</string>
 					<string>odt-backup</string>

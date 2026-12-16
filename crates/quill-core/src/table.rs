@@ -7,7 +7,7 @@
 use crate::document::{Document, StoryId};
 use crate::limits::MAX_TABLE_LEVEL;
 use crate::para::{Mark, Paragraph, chars};
-use crate::props::{RowProps, Twips, VMerge};
+use crate::props::{Borders, RowProps, Twips, VMerge};
 use crate::story::Position;
 
 /// One row: its paragraphs from `first` to its end mark at `end`, and each
@@ -1139,6 +1139,62 @@ impl Document {
         mark.row = Some(Box::new(props));
         new.push(mark);
         self.splice(story, row.first, row.end - row.first + 1, new);
+    }
+}
+
+/// Puts the outline of a table's rows with cell spacing onto the cells
+/// along its edge, and clears it: how such a table is kept without its
+/// spacing. `rows` is the whole table, first row to last.
+pub fn fold_outline(rows: &mut [RowProps]) {
+    let n = rows.len();
+    for (r, row) in rows.iter_mut().enumerate() {
+        if row.cell_spacing <= 0 {
+            continue;
+        }
+        let o = std::mem::take(&mut row.outline);
+        let cells = row.cells.len();
+        for (k, cell) in row.cells.iter_mut().enumerate() {
+            let b = &mut cell.borders;
+            for (on, line, side) in [
+                (r == 0, &mut b.top, o.top),
+                (r + 1 == n, &mut b.bottom, o.bottom),
+                (k == 0, &mut b.left, o.left),
+                (k + 1 == cells, &mut b.right, o.right),
+            ] {
+                if on && !side.is_none() {
+                    *line = side;
+                }
+            }
+        }
+    }
+}
+
+/// Gives a table's rows `spacing` between their cells. Rows that gain it
+/// take their outline from the cells along the table's edge, as the table
+/// looked; rows that lose it put their outline back on those cells.
+pub fn set_cell_spacing(rows: &mut [RowProps], spacing: Twips) {
+    if spacing <= 0 {
+        fold_outline(rows);
+    } else {
+        let edge = |row: Option<&RowProps>,
+                    pick: fn(&RowProps) -> Option<crate::props::BorderLine>| {
+            row.and_then(pick).unwrap_or_default()
+        };
+        let outline = Borders {
+            top: edge(rows.first(), |r| r.cells.first().map(|c| c.borders.top)),
+            bottom: edge(rows.last(), |r| r.cells.first().map(|c| c.borders.bottom)),
+            left: edge(rows.first(), |r| r.cells.first().map(|c| c.borders.left)),
+            right: edge(rows.first(), |r| r.cells.last().map(|c| c.borders.right)),
+            ..Borders::default()
+        };
+        for row in rows.iter_mut().filter(|r| r.cell_spacing <= 0) {
+            if row.outline.is_none() {
+                row.outline = outline;
+            }
+        }
+    }
+    for row in rows {
+        row.cell_spacing = spacing.max(0);
     }
 }
 

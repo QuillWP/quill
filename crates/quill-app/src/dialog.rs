@@ -205,6 +205,9 @@ pub struct Item {
     /// beside each choice on the Mac, in the order of the choices. Choices
     /// past the list have none.
     pub line_widths: Vec<f32>,
+    /// A pop-up of line shapes: the shape drawn beside each choice on the
+    /// Mac, in the order of the choices, as `line_widths` does for widths.
+    pub line_shapes: Vec<quill_core::props::BorderStyle>,
     /// A pop-up whose last choice stands for values that differ. It shows
     /// when the dialog's owner picks it and the menu does not offer it,
     /// except on Windows, where the owner ignores it.
@@ -257,6 +260,7 @@ impl Item {
             sample: None,
             unset: false,
             line_widths: Vec::new(),
+            line_shapes: Vec::new(),
             mixed_last: false,
         }
     }
@@ -389,6 +393,10 @@ pub struct Dialog {
     /// A platform window title when the classic dialog deliberately has no
     /// title bar of its own (for example Go To).
     pub native_title: Option<String>,
+    /// The Find window, whether or not its Replace part shows. It is placed
+    /// and kept as one window when that part opens or closes, though its
+    /// title changes with it.
+    pub find_window: bool,
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,
@@ -449,6 +457,7 @@ impl Dialog {
         Dialog {
             title: title.to_string(),
             native_title: None,
+            find_window: false,
             width,
             height,
             items: Vec::new(),
@@ -565,7 +574,6 @@ impl Dialog {
     }
 
     /// The displayed label for an item, when it exists.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn item_label(&self, id: &str) -> &str {
         self.item(id).map_or("", |item| item.label.as_str())
     }
@@ -730,6 +738,14 @@ impl Dialog {
     pub fn line_previews(&mut self, id: &str, widths: &[f32]) {
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             item.line_widths = widths.to_vec();
+        }
+    }
+
+    /// Have the choices of pop-up `id` show a line of shape `shapes[k]`
+    /// beside choice `k` where the platform can draw one.
+    pub fn shape_previews(&mut self, id: &str, shapes: &[quill_core::props::BorderStyle]) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.line_shapes = shapes.to_vec();
         }
     }
 
@@ -1301,7 +1317,6 @@ impl Dialog {
 
     /// The field which should become first responder when a platform-native
     /// dialog is presented.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn focused_id(&self) -> Option<&'static str> {
         self.focus.map(|index| self.items[index].id)
     }
@@ -1431,7 +1446,7 @@ impl Dialog {
         if y < min_y && min_y + h <= window_h {
             y = min_y;
         }
-        if self.title == "Find" && self.items.iter().any(|i| i.id == "mode") {
+        if self.find_window {
             y = ((window_h - h) / 2.0).max(0.0);
         }
         self.origin = (((window_w - w) / 2.0).max(0.0).round(), y.round());

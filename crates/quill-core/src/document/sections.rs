@@ -211,7 +211,7 @@ impl Document {
         head.section = Some(Box::new(props));
         self.splice(StoryId::Main, at.para, 1, vec![head, tail]);
         // The new section after the break shows the one before's headers
-        // and footers (Same As Previous), as in the original.
+        // and footers (Same as Previous), as in the original.
         self.format_sections(at.para + 1, at.para + 1, |s| s.headers = None);
         Position::new(at.para + 1, 0)
     }

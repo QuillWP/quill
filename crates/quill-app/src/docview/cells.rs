@@ -219,6 +219,7 @@ fn paste_grid(content: Clip, doc: &mut Document) -> Vec<Vec<Piece>> {
                         let piece = Fragment {
                             paras,
                             ends_with_mark: false,
+                            to_end: false,
                             objects: fragment.objects.clone(),
                             notes,
                             citations,

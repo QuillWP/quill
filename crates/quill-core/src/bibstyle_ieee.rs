@@ -213,7 +213,10 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
                 .filter(|b| !b.is_empty())
                 .map(str::to_string)
                 .collect();
-            bits.push("Rep.".into());
+            bits.push(match s.issue.trim() {
+                "" => "Rep.".into(),
+                n => format!("Rep. {n}"),
+            });
             if !date.is_empty() {
                 bits.push(date.clone());
             }

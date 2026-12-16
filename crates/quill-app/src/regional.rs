@@ -72,14 +72,7 @@ fn mac_region() -> Option<(String, bool)> {
             return None;
         }
         let country: *mut AnyObject = msg_send![locale, countryCode];
-        if country.is_null() {
-            return None;
-        }
-        let utf8: *const std::ffi::c_char = msg_send![country, UTF8String];
-        if utf8.is_null() {
-            return None;
-        }
-        let country = std::ffi::CStr::from_ptr(utf8).to_str().ok()?.to_string();
+        let country = crate::mac_string::ns_string(country)?;
         let metric: bool = msg_send![locale, usesMetricSystem];
         Some((country, metric))
     }

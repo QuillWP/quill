@@ -257,7 +257,7 @@ impl Document {
         }
     }
 
-    /// Revert To Style: drop hand formatting from paragraphs `first..=last`
+    /// Revert to Style: drop hand formatting from paragraphs `first..=last`
     /// so they look exactly like their style.
     pub fn revert_to_style(&mut self, story: StoryId, first: usize, last: usize) {
         let paras = &self.story(story).paras;

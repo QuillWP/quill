@@ -602,6 +602,11 @@ def main() -> int:
         step("clippy", ["cargo", "clippy", "-p", "quill-core", "-p", "quill-layout", "-p", "quill-app",
                         "--", "-D", "warnings"], 1800)
         step("tests", ["cargo", "test", "--workspace"], 3600)
+        # The fuzz crate is outside the workspace, so nothing above builds it.
+        # It is only in the development repository.
+        if (ROOT / "fuzz/Cargo.toml").is_file():
+            step("fuzz targets", ["cargo", "check", "--manifest-path", "fuzz/Cargo.toml",
+                                  "--all-targets", "--locked"], 1800)
         step("winit patch", ["cargo", "run", "-q", "-p", "quill-app", "--example", "modal_events"], 600,
              expect="back in the handler without a crash")
         running = subprocess.run(["pgrep", "-f", "Quill Debug.app/Contents/MacOS/quill"],
@@ -613,6 +618,9 @@ def main() -> int:
             step("smoke test", [sys.executable, "tools/smoketest.py", "--app",
                                 str(ROOT / "target/debug/Quill Debug.app")], 600)
     phase("building the document checker")
+    # tools/interop.py opens documents with the release app, which nothing else
+    # here builds: without this it tests whatever was built last.
+    step("release app", ["cargo", "build", "--release", "-p", "quill-app"], 1800)
     built = (step("checker, release", ["cargo", "build", "--release", "-p", "quill-formats",
                                         "--example", "open_check"], 1800)
              and step("checker, debug", ["cargo", "build", "-p", "quill-formats",
@@ -727,12 +735,13 @@ def main() -> int:
     # stop reach every fuzzer process, which run in process groups of their
     # own. libFuzzer counts time by the clock, so a pause shortens fuzzing.
     left = deadline - time.monotonic()
-    if not args.no_fuzz and left > 45 * 60 and wanted(run) != "stop":
+    fuzzer = ROOT / "tools/overnight_fuzz.py"
+    if not args.no_fuzz and fuzzer.is_file() and left > 45 * 60 and wanted(run) != "stop":
         hours = max(0.25, (left - 25 * 60) / 3600)
         phase(f"fuzzing ({hours:.1f} hours)")
         env = dict(os.environ, QUILL_TEST_CASES=str(corpus))
         with (run / "logs" / "fuzz.log").open("w") as log:
-            fuzz = subprocess.Popen([sys.executable, str(ROOT / "tools/overnight_fuzz.py"),
+            fuzz = subprocess.Popen([sys.executable, str(fuzzer),
                                      "--hours", f"{hours:.2f}"], cwd=ROOT, env=env,
                                     stdout=log, stderr=subprocess.STDOUT)
             paused = False

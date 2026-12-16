@@ -130,8 +130,11 @@ fn main() {
                 format!("ok\t{ext}\t{}ms\t{paras}\t{cover}\t{notes}", t.as_millis())
             }
             Ok((Ok(Ok((_, false, _, _))), _)) => format!("quill-roundtrip-fail\t{ext}"),
+            // `load_reported` catches a reader's panic itself.
+            Ok((Ok(Err(quill_formats::LoadError::ReaderFault(_))) | Err(_), _)) => {
+                format!("PANIC\t{ext}")
+            }
             Ok((Ok(Err(e)), _)) => format!("error\t{ext}\t{}", e.to_string().replace('\n', " ")),
-            Ok((Err(_), _)) => format!("PANIC\t{ext}"),
             Err(_) => format!("TIMEOUT\t{ext}"),
         };
         println!("{line}\t{}", f.display());

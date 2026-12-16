@@ -78,10 +78,10 @@ const HOME: &[Group] = &[
         "Paragraph",
         &[Col::Stack(&[
             Cell::Icons(&[
-                bar("align-left", "Align Left", Hit::Align(Align::Left)),
-                bar("align-center", "Center", Hit::Align(Align::Center)),
-                bar("align-right", "Align Right", Hit::Align(Align::Right)),
-                bar("align-justify", "Justify", Hit::Align(Align::Justify)),
+                bar("align-left", "Left", Hit::Align(Align::Left)),
+                bar("align-center", "Centered", Hit::Align(Align::Center)),
+                bar("align-right", "Right", Hit::Align(Align::Right)),
+                bar("align-justify", "Justified", Hit::Align(Align::Justify)),
                 cmd("line-spacing", "Spacing", Cmd::ParagraphDialog),
             ]),
             Cell::Icons(&[
@@ -96,7 +96,7 @@ const HOME: &[Group] = &[
         "Styles",
         &[Col::Stack(&[
             Cell::Fields(&[(Hit::StylePopup, 120.0)]),
-            small("font", "Style Sheet", Cmd::StyleDialog),
+            small("font", "Stylesheet", Cmd::StyleDialog),
         ])],
     ),
     group(
@@ -220,7 +220,7 @@ const CITE: &[Group] = &[
     group(
         "Citations",
         &[
-            big("citation", "Insert Citation", Cmd::InsertCitation),
+            big("citation", "Add Citation", Cmd::InsertCitation),
             big("sources", "Sources", Cmd::ManageSources),
         ],
     ),

@@ -70,10 +70,12 @@ impl App {
         if let Some(preferences) = &mut self.preferences
             && preferences.owns(panel)
         {
-            let old_scale = crate::settings::with(|s| s.interface_scale);
+            // Sizes that change how every window draws.
+            let sizes = || crate::settings::with(|s| (s.interface_scale, s.ribbon_size));
+            let old_sizes = sizes();
             let clip = self.clipboard.get_or_insert_with(Clipboard::new);
             preferences.action(id, choice, clip);
-            if crate::settings::with(|s| s.interface_scale) != old_scale {
+            if sizes() != old_sizes {
                 for (_, w) in &self.windows {
                     w.window.request_redraw();
                 }
@@ -89,7 +91,9 @@ impl App {
             return;
         };
         let clip = self.clipboard.get_or_insert_with(Clipboard::new);
-        let old_scale = crate::settings::with(|s| s.interface_scale);
+        // Sizes that change how every window draws, not only this one.
+        let sizes = || crate::settings::with(|s| (s.interface_scale, s.ribbon_size));
+        let old_sizes = sizes();
         let w = &mut self.windows[i].1;
         let Some(native) = w.dialog.as_ref() else {
             return;
@@ -120,8 +124,7 @@ impl App {
         w.st.dialog_outcome(outcome, clip);
         w.window.request_redraw();
         self.sync_appearance();
-        let scale_changed = crate::settings::with(|s| s.interface_scale) != old_scale;
-        if scale_changed {
+        if sizes() != old_sizes {
             for (j, (_, w)) in self.windows.iter().enumerate() {
                 if j != i {
                     w.window.request_redraw();

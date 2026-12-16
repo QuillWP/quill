@@ -658,10 +658,11 @@ mod tests {
         b.exec(Cmd::Bullet, false, &mut clip);
         b.set_selection(Selection::caret(Position::new(1, 0)));
         b.exec(Cmd::Paste, false, &mut clip);
-        // The copied list comes in as a numbered list of its own. The last
-        // paragraph, copied without its mark, takes the format of the one
-        // it lands in, as in Word.
-        assert_eq!(shown(&b), ["\u{2022}\tDot", "1.\tOne", "Two"]);
+        // The copied list comes in as a numbered list of its own. The copy
+        // ran to the end of its document, so its last paragraph keeps its
+        // format on the empty line it lands on, as a Select All copy does
+        // in Word.
+        assert_eq!(shown(&b), ["\u{2022}\tDot", "1.\tOne", "2.\tTwo"]);
         // Within one document, a copy stays in its list and counts on.
         a.set_selection(Selection::caret(Position::new(1, 3)));
         a.exec(Cmd::NewParagraph, false, &mut clip);

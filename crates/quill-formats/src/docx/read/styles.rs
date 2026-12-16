@@ -181,6 +181,11 @@ impl Reader<'_, '_> {
     /// and Quill's own character styles.
     fn character_styles(&mut self, char_raw: &HashMap<String, RawStyle>) {
         for (id, style) in char_raw {
+            if ["hyperlink", "followedhyperlink"]
+                .contains(&style.name.replace(' ', "").to_ascii_lowercase().as_str())
+            {
+                self.link_styles.insert(id.clone());
+            }
             let mut layers = Vec::new();
             let mut cur = Some(style);
             let mut depth = 0;

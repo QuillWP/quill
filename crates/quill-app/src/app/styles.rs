@@ -1,4 +1,4 @@
-//! The Style Sheets palette in a window: where it sits, its clicks and its
+//! The Stylesheet palette in a window: where it sits, its clicks and its
 //! buttons. The list and drawing are in `styles_palette`.
 
 use super::{Env, WinState};
@@ -11,7 +11,7 @@ use crate::styles_palette::{self as sp, Button, Entry, Hit, Tab};
 use std::time::{Duration, Instant};
 
 impl WinState {
-    /// Whether the palette is showing in this window (View > Stylesheets
+    /// Whether the palette is showing in this window (View > Stylesheet
     /// is for every window).
     pub(super) fn palette_shown() -> bool {
         crate::settings::with(|s| s.show_styles_palette)

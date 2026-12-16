@@ -286,8 +286,11 @@ def main():
         try:
             path = write_samples(outside)[0]
             png, why = snapshot("outside", ["--open", path])
+            # The refusal reads "Operation not permitted" or, in macOS's own
+            # words, "You do not have permission to open".
+            refused = "not permitted" in why or "do not have permission" in why
             r.check("a document outside the container is refused",
-                    png is None and "not permitted" in why, why or "it opened")
+                    png is None and refused, why or "it opened")
         finally:
             shutil.rmtree(outside, ignore_errors=True)
 

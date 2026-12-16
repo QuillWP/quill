@@ -374,6 +374,8 @@ impl RowProps {
             }
             borders(&mut c.borders);
         }
+        self.cell_spacing = self.cell_spacing.clamp(0, crate::props::MAX_CELL_SPACING);
+        borders(&mut self.outline);
         if let Some(float) = &mut self.float {
             if let FrameH::At(x) = &mut float.h {
                 *x = length(*x);

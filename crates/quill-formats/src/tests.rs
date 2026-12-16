@@ -59,6 +59,53 @@ fn a_qwp_save_must_read_back_unchanged() {
 }
 
 #[test]
+fn a_reader_that_panics_refuses_its_file_and_reading_goes_on() {
+    let path = Path::new("/nowhere/Broken.rtf");
+    let read = quill_core::revision::strict(|| {
+        caught(path, || -> Result<(), LoadError> { panic!("a reader bug") })
+    });
+    let Ok(Err(LoadError::ReaderFault(message))) = read else {
+        panic!("{read:?}");
+    };
+    assert!(message.contains("\u{201c}Broken.rtf\u{201d}"), "{message}");
+    // The next file reads as usual.
+    let dir = std::env::temp_dir().join(format!("quill-fault-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("Good.rtf");
+    std::fs::write(&good, br"{\rtf1 Fine\par}").unwrap();
+    assert_eq!(load(&good).unwrap().main.paras[0].text, "Fine");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_small_text_file_with_a_line_break_or_a_stray_control_opens() {
+    let dir = std::env::temp_dir().join(format!("quill-controls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Word's Text Only writes a manual line break as a vertical tab.
+    let path = dir.join("break.txt");
+    std::fs::write(&path, "\n\nZufahrt f\u{fc}r \u{000B}Rollstuhlfahrer \n\n").unwrap();
+    let doc = load(&path).unwrap();
+    assert!(
+        doc.main
+            .paras
+            .iter()
+            .any(|p| p.text == "Zufahrt f\u{fc}r \u{000B}Rollstuhlfahrer ")
+    );
+    // A few stray control characters do not make a short file binary.
+    let path = dir.join("stray.txt");
+    std::fs::write(&path, "One\u{1}two\u{1b}three").unwrap();
+    assert_eq!(
+        load(&path).unwrap().main.paras[0].text,
+        "One\u{1}two\u{1b}three"
+    );
+    // Many of them, with no zero byte, still do.
+    let path = dir.join("noise.dat");
+    std::fs::write(&path, [1u8, 2, 3, 4, 5, 6, 7, 8, 14, 15, b'a', b'b']).unwrap();
+    assert!(load(&path).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_text_file_opens_as_its_own_characters_whatever_they_look_like() {
     let dir = std::env::temp_dir().join(format!("quill-literal-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -582,6 +629,8 @@ fn bounded_file_read_refuses_oversized_input() {
     assert!(matches!(error, LoadError::Io { ref source, .. }
         if source.kind() == std::io::ErrorKind::NotFound));
     assert!(error.to_string().contains("missing.qwp"), "{error}");
+    assert!(error.to_string().contains("could not be found"), "{error}");
+    assert!(!error.to_string().contains("os error"), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -3378,5 +3427,33 @@ fn a_large_photo_saves_to_qwp_and_reopens_unchanged() {
     save(&doc, &path, Format::Quill).expect("a large photo must save as .qwp");
     let (back, _) = load_reported(&path, true).unwrap();
     assert!(back.objects == doc.compact_for_save().objects);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A .qwt is a .qwp marked as a template; only a .qwt is marked, so saving
+/// the copy a template opened as, as .qwp, makes an ordinary document.
+#[test]
+fn a_template_is_a_marked_qwp_and_only_a_qwt_is_marked() {
+    let dir = std::env::temp_dir().join(format!("quill-template-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = quill_core::text::from_plain_text("Dear");
+    let template = dir.join("Letter.qwt");
+    assert_eq!(Format::from_path(&template), Some(Format::Template));
+    save_checked(&doc, &template, Format::Template).unwrap();
+    let opened = load(&template).unwrap();
+    assert!(opened.props.template);
+    assert_eq!(opened.main.paras[0].text, "Dear");
+    // The same bytes read as a template whatever the file is called.
+    let renamed = dir.join("Letter copy.qwp");
+    std::fs::copy(&template, &renamed).unwrap();
+    assert!(load(&renamed).unwrap().props.template);
+    // Saved as .qwp, the copy is a document.
+    let document = dir.join("Letter to Ann.qwp");
+    save_checked(&opened, &document, Format::Quill).unwrap();
+    assert!(!load(&document).unwrap().props.template);
+    // Save Anyway keeps a .qwt a template.
+    let back = save_anyway(&doc, &template).unwrap();
+    assert!(back.props.template);
+    assert!(load(&template).unwrap().props.template);
     let _ = std::fs::remove_dir_all(&dir);
 }

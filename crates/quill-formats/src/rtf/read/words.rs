@@ -1043,8 +1043,18 @@ impl Reader {
             "brdrbtw" => self.st.border = Some(4),
             "box" => self.st.border = Some(5),
             "brdrsh" => self.pap_mut().borders.shadow = true,
-            "brdrs" | "brdrth" | "brdrdb" | "brdrdot" | "brdrhair" | "brdrdash" | "brdrw"
-            | "brsp" => {
+            _ if matches!(
+                w,
+                "brdrs"
+                    | "brdrth"
+                    | "brdrdb"
+                    | "brdrdot"
+                    | "brdrhair"
+                    | "brdrdash"
+                    | "brdrw"
+                    | "brsp"
+            ) || super::super::thin_thick_style(w).is_some() =>
+            {
                 let style = match w {
                     "brdrs" => Some(BorderStyle::Single),
                     "brdrth" => Some(BorderStyle::Thick),
@@ -1052,7 +1062,7 @@ impl Reader {
                     "brdrdot" => Some(BorderStyle::Dotted),
                     "brdrdash" => Some(BorderStyle::Dashed),
                     "brdrhair" => Some(BorderStyle::Hairline),
-                    _ => None,
+                    _ => super::super::thin_thick_style(w),
                 };
                 let side = self.st.border;
                 let b = &mut self.pap_mut().borders;

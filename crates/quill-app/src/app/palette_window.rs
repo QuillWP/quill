@@ -1,4 +1,4 @@
-//! The Style Sheets palette in a window of its own, for when it is not
+//! The Stylesheet palette in a window of its own, for when it is not
 //! docked. It is an ordinary small window with the system's title bar, so it
 //! can be dragged anywhere on the screen, outside the document window too.
 //! What it shows and does belongs to the document window in front.
@@ -77,7 +77,7 @@ impl App {
         let ui = ui_scale(scale as f32) as f64;
         let (w, h) = sp::WINDOW_SIZE;
         let mut attrs = Window::default_attributes()
-            .with_title("Style Sheets")
+            .with_title("Stylesheet")
             .with_inner_size(LogicalSize::new(w as f64 * ui, h as f64 * ui))
             .with_min_inner_size(LogicalSize::new(
                 sp::WINDOW_MIN.0 as f64 * ui,
@@ -133,7 +133,7 @@ impl App {
         let surface = match window_surface(&window) {
             Ok(surface) => surface,
             Err(e) => {
-                eprintln!("quill: cannot draw the Style Sheets window: {e}");
+                eprintln!("quill: cannot draw the Stylesheet window: {e}");
                 return;
             }
         };

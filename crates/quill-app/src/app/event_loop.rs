@@ -174,6 +174,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FontsFound => {}
             UserEvent::UpdateChecked(result) => self.finish_update_check(result),
             #[cfg(target_os = "macos")]
+            UserEvent::StartChoice(index) => self.startup_choice(el, index),
+            #[cfg(target_os = "macos")]
+            UserEvent::StartMenu(index) => self.startup_menu(index, None),
+            #[cfg(target_os = "macos")]
             UserEvent::DockStylesPalette => {
                 if let Some(i) = self.front_index() {
                     let w = &mut self.windows[i].1;
@@ -333,8 +337,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.recovery_serial = serial;
                 // A batch still being written means this one waits a tick.
+                let paths: Vec<_> = jobs.iter().map(|j| j.path.clone()).collect();
                 if jobs.is_empty() || crate::recovery::start(jobs) {
                     self.last_recovery = now;
+                    for (_, w) in &mut self.windows {
+                        if w.recovery.as_ref().is_some_and(|p| paths.contains(p)) {
+                            w.st.autosaving = true;
+                            w.window.request_redraw();
+                        }
+                    }
                 }
             }
             for (_, w) in &mut self.windows {
@@ -535,6 +546,12 @@ impl ApplicationHandler<UserEvent> for App {
             })
             .min();
         let next = tip.map_or(next, |t| t.min(next));
+        let notice = self
+            .windows
+            .iter()
+            .filter_map(|(_, w)| w.st.autosaved.map(|t| t + super::AUTOSAVE_NOTICE))
+            .min();
+        let next = notice.map_or(next, |t| t.min(next));
         let spelling = self
             .windows
             .iter()

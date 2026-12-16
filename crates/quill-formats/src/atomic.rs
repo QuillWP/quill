@@ -208,38 +208,51 @@ pub(crate) fn through_links(path: &Path) -> PathBuf {
 /// access control list. The modification time is not copied, since the
 /// file has changed. This is best effort: a file system without them, or
 /// an owner this user may not give, leaves the save as it was.
-#[allow(unused_variables)]
-#[cfg_attr(target_os = "macos", allow(unsafe_code))]
 pub(crate) fn keep_metadata(from: &Path, tmp: &Path, file: &std::fs::File) {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(m) = std::fs::metadata(from)
-            && let Ok(own) = file.metadata()
-            && (m.uid(), m.gid()) != (own.uid(), own.gid())
-        {
-            let _ = std::os::unix::fs::fchown(file, Some(m.uid()), Some(m.gid()));
-        }
-    }
+    keep_owner(from, file);
     #[cfg(target_os = "macos")]
+    keep_attributes(from, tmp);
+    // Linux has no attributes to copy here, and Windows keeps neither.
+    #[cfg(not(target_os = "macos"))]
+    let _ = tmp;
+    #[cfg(not(unix))]
+    let _ = (from, file);
+}
+
+/// The owner and group of `from`, when they differ from the new file's.
+#[cfg(unix)]
+fn keep_owner(from: &Path, file: &std::fs::File) {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(m) = std::fs::metadata(from)
+        && let Ok(own) = file.metadata()
+        && (m.uid(), m.gid()) != (own.uid(), own.gid())
     {
-        use std::os::unix::ffi::OsStrExt;
-        let (Ok(from), Ok(to)) = (
-            std::ffi::CString::new(from.as_os_str().as_bytes()),
-            std::ffi::CString::new(tmp.as_os_str().as_bytes()),
-        ) else {
-            return;
-        };
-        // SAFETY: both are valid NUL-terminated paths, and a null state is
-        // allowed. Only attributes and the ACL are copied, never data.
-        unsafe {
-            libc::copyfile(
-                from.as_ptr(),
-                to.as_ptr(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
-            );
-        }
+        let _ = std::os::unix::fs::fchown(file, Some(m.uid()), Some(m.gid()));
+    }
+}
+
+/// The Mac's extended attributes and access control list of `from`.
+#[cfg(target_os = "macos")]
+// The crate denies unsafe code; copyfile is a C call with no safe wrapper.
+#[allow(unsafe_code)]
+fn keep_attributes(from: &Path, tmp: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(from), Ok(to)) = (
+        std::ffi::CString::new(from.as_os_str().as_bytes()),
+        std::ffi::CString::new(tmp.as_os_str().as_bytes()),
+    ) else {
+        return;
+    };
+    // SAFETY: both are valid NUL-terminated paths, and a null state is
+    // allowed. Only attributes and the ACL are copied, never data.
+    unsafe {
+        libc::copyfile(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        );
     }
 }
 

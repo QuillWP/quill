@@ -365,6 +365,7 @@ impl<'a> Reader<'a> {
             }
             r.cells.push(CellProps {
                 pad: own,
+                hide_mark: false,
                 width,
                 borders: cp.map(borders).unwrap_or_default(),
                 diagonal_down: Default::default(),
@@ -454,6 +455,8 @@ impl<'a> Reader<'a> {
             keep_whole,
             alt: None,
             float: None,
+            cell_spacing: 0,
+            outline: Default::default(),
         }));
         self.budget.add_paragraph(&row_end);
         out.push(row_end);

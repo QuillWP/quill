@@ -420,7 +420,7 @@ impl WinState {
         if lines.len() > MOST_LINES {
             lines.truncate(MOST_LINES);
             if let Some(last) = lines.last_mut() {
-                *last = fit(label, &format!("{last}..."), w, false);
+                *last = fit(label, &format!("{last}…"), w, false);
             }
         }
         lines
@@ -913,8 +913,8 @@ impl WinState {
         }
         let out = out.trim();
         if out.chars().count() > MOST {
-            let cut: String = out.chars().take(MOST - 3).collect();
-            format!("{}...", cut.trim_end())
+            let cut: String = out.chars().take(MOST - 1).collect();
+            format!("{}…", cut.trim_end())
         } else {
             out.to_string()
         }
@@ -1134,7 +1134,7 @@ fn push_button(c: &mut Canvas, label: &mut Label, r: Rect, text: &str, hover: bo
     centered(c, label, r, 12.0, false, text, TEXT);
 }
 
-/// `text` cut short with "..." to fit `width` at 12 points (11 when
+/// `text` cut short with "…" to fit `width` at 12 points (11 when
 /// `small`), or as it is when it fits.
 fn fit(label: &mut Label, text: &str, width: f32, small: bool) -> String {
     let font = quill_layout::fonts::UI_FONT;
@@ -1145,7 +1145,7 @@ fn fit(label: &mut Label, text: &str, width: f32, small: bool) -> String {
     let mut cut: String = text.to_string();
     while !cut.is_empty() {
         cut.pop();
-        let candidate = format!("{}...", cut.trim_end());
+        let candidate = format!("{}…", cut.trim_end());
         if label.width(font, size, false, &candidate) <= width {
             return candidate;
         }

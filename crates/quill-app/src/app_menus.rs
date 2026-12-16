@@ -39,7 +39,7 @@ pub enum Action {
     ToggleParagraphToolbar,
     ToggleToolbar,
     ToggleRuler,
-    /// Show or hide the Style Sheets palette.
+    /// Show or hide the Stylesheet palette.
     ToggleStylesPalette,
     /// Edit the toolbar where it is, with a palette of controls under it.
     EditToolbar,
@@ -69,6 +69,9 @@ pub enum Action {
     Window(usize),
     /// Line up the selected cells' text: an index into CELL_ALIGNMENTS.
     CellAlign(usize),
+    /// Edit Source on a citation of several sources: the n-th source it
+    /// names.
+    EditSource(usize),
 }
 
 /// Installed language and math coverage families with many separate names.
@@ -143,6 +146,38 @@ pub struct MenuContext<'a> {
 
 struct Builder {
     actions: Vec<Action>,
+}
+
+/// Edit Source on a citation. A citation of several sources gets one item
+/// per source, so each can be reached, not only the first.
+fn edit_source_item(b: &mut Builder, view: &DocView, citation: u32) -> Item {
+    let entries = view
+        .doc
+        .citation(citation)
+        .map(|c| c.entries.as_slice())
+        .unwrap_or_default();
+    if entries.len() < 2 {
+        return b.cmd("Edit Source…", Cmd::EditCitationSource);
+    }
+    // In the order the source lists show them, by author and year, which
+    // is also the order APA and Chicago print them in.
+    let order: Vec<&str> = crate::source_dialogs::sorted_sources(view)
+        .iter()
+        .map(|s| s.tag.as_str())
+        .collect();
+    let mut entries: Vec<_> = entries.iter().enumerate().collect();
+    entries.sort_by_key(|(_, e)| order.iter().position(|t| *t == e.tag));
+    let items = entries
+        .into_iter()
+        .map(|(i, e)| {
+            let name = crate::source_dialogs::short_entry(view, e);
+            b.item(format!("{name}\u{2026}"), Action::EditSource(i))
+        })
+        .collect();
+    b.item("Edit Source", Action::None).submenu(Menu {
+        title: "Edit Source".into(),
+        items,
+    })
 }
 
 impl Builder {
@@ -341,6 +376,7 @@ fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
     if crate::settings::with(|settings| settings.recent_files) {
         file_items.push(open_recent(b, cx));
     }
+    file_items.push(b.cmd("Open as Template…", Cmd::OpenAsTemplate));
     file_items.extend([
         b.cmd("Close", Cmd::Close),
         b.cmd("Save", Cmd::Save),
@@ -372,19 +408,11 @@ fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
 /// the list.
 fn open_recent(b: &mut Builder, cx: &MenuContext) -> Item {
     let sep = Item::separator;
-    let shown = crate::settings::with(|s| s.recent_count.clamp(1, 50));
-    let name_of = |path: &std::path::Path| {
-        path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    };
-    let mut items: Vec<Item> = cx
-        .recent
+    let names = crate::recent::names(crate::recent::shown(cx.recent));
+    let mut items: Vec<Item> = names
         .iter()
-        .take(shown)
         .enumerate()
-        .map(|(index, path)| b.item(name_of(path), Action::Recent(index)))
+        .map(|(index, name)| b.item(name.clone(), Action::Recent(index)))
         .collect();
     if items.is_empty() {
         items.push(b.item("No Recent Documents", Action::None).enabled(false));
@@ -392,12 +420,10 @@ fn open_recent(b: &mut Builder, cx: &MenuContext) -> Item {
     items.push(sep());
     // Quill remembers more documents than the menu shows. Taking one out
     // here lets the next one in line move up into view.
-    let removals: Vec<Item> = cx
-        .recent
+    let removals: Vec<Item> = names
         .iter()
-        .take(shown)
         .enumerate()
-        .map(|(index, path)| b.item(name_of(path), Action::RemoveRecent(index)))
+        .map(|(index, name)| b.item(name.clone(), Action::RemoveRecent(index)))
         .collect();
     items.push(
         b.item("Remove from List", Action::None)
@@ -541,7 +567,7 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             b.item("Paragraph Toolbar", Action::ToggleParagraphToolbar)
                 .enabled(!crate::settings::ribbon_enabled())
                 .checked(!crate::settings::ribbon_enabled() && cx.show_paragraph_toolbar),
-            b.item("Stylesheets", Action::ToggleStylesPalette)
+            b.item("Stylesheet", Action::ToggleStylesPalette)
                 .checked(crate::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
                 .key(if cfg!(target_os = "macos") {
@@ -656,10 +682,11 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Character…", Cmd::CharacterDialog),
             b.cmd("Paragraph…", Cmd::ParagraphDialog),
             b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
-            b.cmd("Stylesheets…", Cmd::StyleDialog),
+            b.cmd("Stylesheet…", Cmd::StyleDialog),
             b.cmd("Columns…", Cmd::ColumnsDialog),
             b.cmd("Section…", Cmd::SectionDialog),
             b.cmd("Borders and Shading…", Cmd::BorderDialog),
+            b.cmd("Page Borders…", Cmd::PageBordersDialog),
             sep(),
             b.cmd("Table Properties…", Cmd::TableProperties)
                 .enabled(in_table),
@@ -674,7 +701,7 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd("Picture…", Cmd::PictureProperties)
                 .enabled(v.selected_picture().is_some()),
             sep(),
-            b.cmd("Revert To Style", Cmd::RevertToStyle),
+            b.cmd("Revert to Style", Cmd::RevertToStyle),
             b.cmd("Clear Formatting", Cmd::ClearFormatting),
             sep(),
             b.cmd("Change Case…", Cmd::ChangeCase).enabled(has_sel),
@@ -819,9 +846,9 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         toc_items.push(Item::separator());
     }
     // On a citation: change it or its source, or make it plain text.
-    if view.citation_here().is_some() {
+    if let Some((id, _)) = view.citation_here() {
         toc_items.push(b.cmd("Edit Citation…", Cmd::InsertCitation));
-        toc_items.push(b.cmd("Edit Source…", Cmd::EditCitationSource));
+        toc_items.push(edit_source_item(&mut b, view, id));
         toc_items.push(b.cmd("Convert Citation to Text", Cmd::ConvertCitationToText));
         toc_items.push(Item::separator());
     }
@@ -1045,56 +1072,6 @@ pub fn toolbar_overflow(items: &[(String, Option<Cmd>, bool, bool)]) -> (Menu, V
     )
 }
 
-fn bar_command(hit: BarHit) -> Option<Cmd> {
-    Some(match hit {
-        BarHit::Bold => Cmd::Bold,
-        BarHit::Italic => Cmd::Italic,
-        BarHit::Underline => Cmd::Underline,
-        BarHit::Superscript => Cmd::Superscript,
-        BarHit::Subscript => Cmd::Subscript,
-        BarHit::Align(quill_core::Align::Left) => Cmd::AlignLeft,
-        BarHit::Align(quill_core::Align::Center) => Cmd::AlignCenter,
-        BarHit::Align(quill_core::Align::Right) => Cmd::AlignRight,
-        BarHit::Align(quill_core::Align::Justify) => Cmd::Justify,
-        BarHit::Tool(name) => crate::bars::tool_command(name)?,
-        _ => return None,
-    })
-}
-
-fn bar_label(hit: BarHit) -> &'static str {
-    match hit {
-        BarHit::FontPopup => "Font",
-        BarHit::SizePopup => "Font Size",
-        BarHit::ColorPopup => "Font Color...",
-        BarHit::StylePopup => "Style",
-        BarHit::Bold => "Bold",
-        BarHit::Italic => "Italic",
-        BarHit::Underline => "Underline",
-        BarHit::Superscript => "Superscript",
-        BarHit::Subscript => "Subscript",
-        BarHit::Columns(1) => "One Column",
-        BarHit::Columns(2) => "Two Columns",
-        BarHit::Columns(_) => "Three Columns",
-        BarHit::Align(quill_core::Align::Left) => "Align Left",
-        BarHit::Align(quill_core::Align::Center) => "Centered",
-        BarHit::Align(quill_core::Align::Right) => "Align Right",
-        BarHit::Align(quill_core::Align::Justify) => "Justified",
-        BarHit::Spacing(0) => "Single Spacing",
-        BarHit::Spacing(1) => "1.5 Line Spacing",
-        BarHit::Spacing(_) => "Double Spacing",
-        BarHit::SpaceBefore(false) => "No Space Before",
-        BarHit::SpaceBefore(true) => "12 pt Space Before",
-        BarHit::TabType(quill_core::TabAlign::Left) => "Left Tab",
-        BarHit::TabType(quill_core::TabAlign::Center) => "Center Tab",
-        BarHit::TabType(quill_core::TabAlign::Right) => "Right Tab",
-        BarHit::TabType(quill_core::TabAlign::Decimal) => "Decimal Tab",
-        BarHit::TabType(quill_core::TabAlign::Bar) => "Vertical Line Tab",
-        BarHit::Scale => "Normal Scale",
-        BarHit::Tool(name) => name,
-        BarHit::FormattingOverflow | BarHit::ParagraphOverflow => "More Toolbar Items",
-    }
-}
-
 fn bar_checked(cx: &MenuContext, hit: BarHit, tab_type: quill_core::TabAlign) -> bool {
     let chp = cx.view.current_chp();
     let pap = cx.view.current_pap();
@@ -1138,6 +1115,18 @@ fn bar_checkable(hit: BarHit) -> bool {
 /// Controls clipped from a formatting or paragraph toolbar. Font, Size and
 /// Style keep their ordinary checked submenus; every other item invokes the
 /// same operation as its toolbar button.
+/// A clipped toolbar control's name in the overflow menu: its tooltip
+/// name, with the "…" its menu command carries when it opens a dialog.
+pub fn overflow_label(hit: BarHit) -> String {
+    let (name, command) = crate::bars::control(hit);
+    match command {
+        Some(c) if c.name().ends_with('…') && !name.ends_with('…') => {
+            format!("{name}…")
+        }
+        _ => name.to_string(),
+    }
+}
+
 pub fn bar_overflow(
     cx: &MenuContext,
     hits: &[BarHit],
@@ -1156,7 +1145,10 @@ pub fn bar_overflow(
         };
         if let Some((menu, actions)) = popup {
             let submenu = b.absorb(menu, &actions);
-            items.push(b.item(bar_label(hit), Action::None).submenu(submenu));
+            items.push(
+                b.item(crate::bars::control(hit).0, Action::None)
+                    .submenu(submenu),
+            );
             continue;
         }
         let (action, enabled) = if let BarHit::Tool(name) = hit {
@@ -1174,11 +1166,11 @@ pub fn bar_overflow(
         } else {
             (Action::Bar(hit), true)
         };
-        let mut item = b.item(bar_label(hit), action).enabled(enabled);
+        let mut item = b.item(overflow_label(hit), action).enabled(enabled);
         if bar_checkable(hit) {
             item = item.checked(bar_checked(cx, hit, tab_type));
         }
-        if let Some(command) = bar_command(hit) {
+        if let Some(command) = crate::bars::control(hit).1 {
             item = item.key(shortcut_label(command));
         }
         items.push(item);
@@ -1203,7 +1195,7 @@ pub fn style_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
     };
     let doc = &cx.view.doc;
     let current = cx.view.current_pap().style;
-    // The same styles the Stylesheets palette lists for this document.
+    // The same styles the Stylesheet palette lists for this document.
     let mut used = crate::document_styles::paragraph_styles(doc, Some(current));
     // No Style first, Normal next, then the rest by name.
     used.retain(|&id| id != 0);
@@ -1817,15 +1809,15 @@ mod tests {
         assert_eq!(action("Format", "Paragraph Styles…"), None);
         assert_eq!(action("Format", "Character Styles…"), None);
         assert_eq!(
-            action("Format", "Stylesheets…"),
+            action("Format", "Stylesheet…"),
             Some(Action::Cmd(Cmd::StyleDialog))
         );
         assert_eq!(
-            action("View", "Stylesheets"),
+            action("View", "Stylesheet"),
             Some(Action::ToggleStylesPalette)
         );
         assert_eq!(action("Window", "Style Sheets"), None);
-        assert_eq!(action("Window", "Stylesheets"), None);
+        assert_eq!(action("Window", "Stylesheet"), None);
         let split = menu("Window")
             .items
             .iter()

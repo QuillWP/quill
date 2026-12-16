@@ -302,7 +302,7 @@ impl PropsState {
         d.heading("Text Alignment", Heading::Section, LEFT, 184.0, 200.0);
         d.segmented(
             "halign",
-            ["Left", "Center", "Right", "Justified"]
+            ["Left", "Centered", "Right", "Justified"]
                 .map(String::from)
                 .to_vec(),
             self.shown_text_align(),
@@ -808,6 +808,8 @@ fn carry_over(base: &RowProps, draft: &RowProps, now: &mut RowProps) {
     carry!(base.alt, draft.alt, now.alt);
     carry!(base.float, draft.float, now.float);
     carry!(base.gap, draft.gap, now.gap);
+    carry!(base.cell_spacing, draft.cell_spacing, now.cell_spacing);
+    carry!(base.outline, draft.outline, now.outline);
     carry!(
         base.spacing.before,
         draft.spacing.before,
@@ -832,6 +834,8 @@ fn carry_over(base: &RowProps, draft: &RowProps, now: &mut RowProps) {
         carry!(base.width, draft.width, now.width);
         carry!(base.valign, draft.valign, now.valign);
         carry!(base.pad, draft.pad, now.pad);
+        // Cell spacing taken away puts the outline on the edge cells.
+        carry!(base.borders, draft.borders, now.borders);
     }
 }
 
@@ -1383,6 +1387,53 @@ mod tests {
         assert!(st.take_options(&sub, which));
         assert!(st.apply(&d, &mut v));
         assert_eq!(rows(&v)[0].cells[0].pad, Default::default());
+    }
+
+    #[test]
+    fn cell_spacing_is_turned_on_changed_and_off_in_table_options() {
+        let mut v = view();
+        let before = v.doc.main.paras.clone();
+        let edge = rows(&v)[0].cells[0].borders.top;
+        let (mut d, mut st) = table_properties(&v).unwrap();
+        let (mut sub, which) = options(&mut st, &mut d, 0);
+        assert!(!sub.is_on("spaced") && !sub.is_enabled("spacing"));
+        // Checking the box offers Word's usual spacing.
+        sub.set_on("spaced", true);
+        options_changed(&mut sub, "spaced");
+        assert!(sub.is_enabled("spacing"));
+        assert_eq!(sub.field_text("spacing"), units::length(29));
+        assert!(st.take_options(&sub, which));
+        assert!(st.apply(&d, &mut v));
+        let after = rows(&v);
+        assert!(after.iter().all(|p| p.cell_spacing == 29));
+        // The outline is the table's edge as it was.
+        assert_eq!(after[0].outline.top, edge);
+
+        // OK with the spacing shown changes nothing; a new one is taken.
+        let (mut d, mut st) = table_properties(&v).unwrap();
+        let (sub, which) = options(&mut st, &mut d, 0);
+        assert!(sub.is_on("spaced") && st.take_options(&sub, which));
+        assert!(st.apply(&d, &mut v));
+        assert!(rows(&v).iter().all(|p| p.cell_spacing == 29));
+        let (mut d, mut st) = table_properties(&v).unwrap();
+        let (mut sub, which) = options(&mut st, &mut d, 0);
+        sub.set_field("spacing", &units::length(72));
+        assert!(st.take_options(&sub, which));
+        assert!(st.apply(&d, &mut v));
+        assert!(rows(&v).iter().all(|p| p.cell_spacing == 72));
+        let (mut d, mut st) = table_properties(&v).unwrap();
+        let (mut sub, which) = options(&mut st, &mut d, 0);
+        sub.set_field("spacing", "30 in");
+        assert!(!st.take_options(&sub, which), "too much spacing is refused");
+
+        // Unchecked, the outline goes back on the edge cells.
+        let (mut d, mut st) = table_properties(&v).unwrap();
+        let (mut sub, which) = options(&mut st, &mut d, 0);
+        sub.set_on("spaced", false);
+        options_changed(&mut sub, "spaced");
+        assert!(st.take_options(&sub, which));
+        assert!(st.apply(&d, &mut v));
+        assert_eq!(v.doc.main.paras, before);
     }
 
     #[test]

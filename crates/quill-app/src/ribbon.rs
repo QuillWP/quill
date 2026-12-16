@@ -23,29 +23,93 @@ const INK: u32 = icon::INK;
 const DIM: u32 = 0xB3B7BE;
 const ACCENT: u32 = 0x2F6FD0;
 const STRIP: u32 = 0xE4E7EB;
-pub(crate) const TEXT_SCALE: f32 = 10.0 / 12.0;
-const TAB_TEXT: f32 = 12.0 * TEXT_SCALE;
-const GROUP_TEXT: f32 = 11.0 * TEXT_SCALE;
 
 /// The tab strip's height.
 pub const TAB_H: f32 = 28.0;
-/// The panel under it: a gap, two rows of buttons and the group names.
-pub const PANEL_H: f32 = 78.0;
-const ROW: f32 = 24.0;
 const ROWS_TOP: f32 = TAB_H + 4.0;
-/// A large button stands a little taller than the two rows beside it, for
-/// its icon and a caption of two lines.
-const LARGE_H: f32 = 2.0 * ROW + 8.0;
-/// Where a stack's first row starts, so two rows centre against a large one.
-const STACK_TOP: f32 = ROWS_TOP + (LARGE_H - 2.0 * ROW) / 2.0;
+/// Where a stack's first row starts, so two rows centre against a large
+/// button (`Sizes::large_h`).
+const STACK_TOP: f32 = ROWS_TOP + 4.0;
 const GROUP_PAD: f32 = 8.0;
 const COL_GAP: f32 = 2.0;
 const ICON_BTN: f32 = 26.0;
 const SMALL_ICON: f32 = 16.0;
-const LARGE_ICON: f32 = 23.0;
 const LARGE_MIN: f32 = 52.0;
 /// The width of the arrow that scrolls a ribbon wider than its window.
 const ARROW_W: f32 = 16.0;
+
+/// The sizes Settings > View > Ribbon Size chooses between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sizes {
+    /// Text against the classic toolbars' 12 points.
+    text_scale: f32,
+    /// The panel under the tab strip: a gap, two rows of buttons and the
+    /// group names.
+    panel: f32,
+    /// One row of small buttons.
+    row: f32,
+    large_icon: f32,
+}
+
+const NORMAL: Sizes = Sizes {
+    text_scale: 10.0 / 12.0,
+    panel: 78.0,
+    row: 24.0,
+    large_icon: 23.0,
+};
+
+/// Near Word's ribbon: 12-point captions and 30-point large icons.
+const LARGE: Sizes = Sizes {
+    text_scale: 1.0,
+    panel: 88.0,
+    row: 26.0,
+    large_icon: 30.0,
+};
+
+impl Sizes {
+    fn now() -> Sizes {
+        match crate::settings::with(|s| s.ribbon_size) {
+            crate::settings::RibbonSize::Normal => NORMAL,
+            crate::settings::RibbonSize::Large => LARGE,
+        }
+    }
+
+    fn tab_text(self) -> f32 {
+        12.0 * self.text_scale
+    }
+
+    fn group_text(self) -> f32 {
+        11.0 * self.text_scale
+    }
+
+    /// A large button stands a little taller than the two rows beside it,
+    /// for its icon and a caption of two lines.
+    fn large_h(self) -> f32 {
+        2.0 * self.row + 8.0
+    }
+
+    /// A small button's caption baseline, from the button's top.
+    fn small_base(self) -> f32 {
+        self.row - 8.0
+    }
+
+    /// A large button's first caption baseline, from its top, and the
+    /// step to the second line.
+    fn caption(self) -> (f32, f32) {
+        (self.large_icon + 16.0, 13.2 * self.text_scale)
+    }
+}
+
+/// The panel's height under the tab strip, at the chosen Ribbon Size.
+pub fn panel_height() -> f32 {
+    Sizes::now().panel
+}
+
+/// The ribbon's text size against the classic toolbars', for controls
+/// drawn on it.
+pub(crate) fn text_scale() -> f32 {
+    Sizes::now().text_scale
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -194,7 +258,11 @@ impl Default for State {
 impl State {
     /// The ribbon's height, tabs included.
     pub fn height(&self) -> f32 {
-        if self.folded { TAB_H } else { TAB_H + PANEL_H }
+        if self.folded {
+            TAB_H
+        } else {
+            TAB_H + panel_height()
+        }
     }
 
     /// The tab to show: the picture tab goes when there is no picture.
@@ -368,6 +436,7 @@ pub fn build_scrolled(
     scroll: f32,
     measure: &mut dyn FnMut(f32, &str) -> f32,
 ) -> Layout {
+    let z = Sizes::now();
     let mut out = Layout::default();
     let shown: Vec<Tab> = Tab::MAIN
         .iter()
@@ -375,7 +444,7 @@ pub fn build_scrolled(
         .chain(picture.then_some(Tab::Picture))
         .collect();
     // Tabs squeeze together before they would run under the fold arrow.
-    let text: f32 = shown.iter().map(|t| measure(TAB_TEXT, t.name())).sum();
+    let text: f32 = shown.iter().map(|t| measure(z.tab_text(), t.name())).sum();
     let room = (fold_rect(edge).x - 8.0 - text) / shown.len() as f32;
     let pad = room.clamp(6.0, 26.0);
     let mut x = 8.0;
@@ -383,7 +452,7 @@ pub fn build_scrolled(
     // is never a tab's and the arrow's both.
     let stop = fold_rect(edge).x - 2.0;
     for t in shown {
-        let w = (measure(TAB_TEXT, t.name()) + pad).min(stop - x);
+        let w = (measure(z.tab_text(), t.name()) + pad).min(stop - x);
         if w < 8.0 {
             break;
         }
@@ -400,8 +469,16 @@ pub fn build_scrolled(
     let first = out.items.len();
     let mut end = 4.0;
     if !folded {
-        for group in ribbon_tabs::groups(tab) {
-            end = place_group(&mut out, group, end, measure);
+        // In a narrow window the groups give up their small buttons'
+        // captions one at a time from the right, as Word's do, until they
+        // fit; only then do they scroll.
+        let groups = ribbon_tabs::groups(tab);
+        let mut bare_from = groups.len();
+        while bare_from > 0 && groups_end(groups, bare_from, measure) > width {
+            bare_from -= 1;
+        }
+        for (i, group) in groups.iter().enumerate() {
+            end = place_group(&mut out, group, (end, i >= bare_from), measure);
         }
         if end > width {
             scroll_groups(&mut out, first, (end, width), scroll);
@@ -415,6 +492,7 @@ pub fn build_scrolled(
 /// range) and add the arrows at the ends that hide some. `end` is where
 /// the groups end, `width` the window's.
 fn scroll_groups(out: &mut Layout, first: usize, (end, width): (f32, f32), scroll: f32) {
+    let z = Sizes::now();
     let max = end - (width - ARROW_W);
     let scroll = scroll.clamp(0.0, max);
     let left = if scroll > 0.5 { ARROW_W } else { 0.0 };
@@ -431,9 +509,9 @@ fn scroll_groups(out: &mut Layout, first: usize, (end, width): (f32, f32), scrol
     }
     out.scroll = scroll;
     out.max_scroll = max;
-    out.clip = Some(Rect::new(left, TAB_H, width - left - right, PANEL_H));
+    out.clip = Some(Rect::new(left, TAB_H, width - left - right, z.panel));
     let arrow = |x, right| Placed {
-        rect: Rect::new(x, ROWS_TOP, ARROW_W, LARGE_H),
+        rect: Rect::new(x, ROWS_TOP, ARROW_W, z.large_h()),
         shape: Shape::Icon,
         icon: "",
         text: "",
@@ -448,42 +526,61 @@ fn scroll_groups(out: &mut Layout, first: usize, (end, width): (f32, f32), scrol
     }
 }
 
+/// Where `groups` end, the ones from `bare_from` on without captions on
+/// their small buttons.
+fn groups_end(
+    groups: &[Group],
+    bare_from: usize,
+    measure: &mut dyn FnMut(f32, &str) -> f32,
+) -> f32 {
+    let mut scratch = Layout::default();
+    groups.iter().enumerate().fold(4.0, |end, (i, group)| {
+        place_group(&mut scratch, group, (end, i >= bare_from), measure)
+    })
+}
+
+/// Lay out a group from `start`; `bare` shows its small buttons as icons
+/// only, their captions left to the tooltips. Returns where it ends.
 fn place_group(
     out: &mut Layout,
     group: &Group,
-    start: f32,
+    (start, bare): (f32, bool),
     measure: &mut dyn FnMut(f32, &str) -> f32,
 ) -> f32 {
+    let z = Sizes::now();
     let mut x = start + GROUP_PAD;
     for col in group.cols {
-        x += place_col(out, col, x, measure) + COL_GAP;
+        x += place_col(out, col, (x, bare), measure) + COL_GAP;
     }
     x += GROUP_PAD - COL_GAP;
-    let name_w = measure(GROUP_TEXT, group.name);
+    let name_w = measure(z.group_text(), group.name);
     let (left, right) = (start + GROUP_PAD, x - GROUP_PAD);
     let name_x = left + ((right - left) - name_w).max(0.0) / 2.0;
     out.names.push((
         group.name,
-        Rect::new(name_x, TAB_H + PANEL_H - 16.0, name_w, 14.0),
+        Rect::new(name_x, TAB_H + z.panel - 16.0, name_w, 14.0),
     ));
     out.dividers.push(x);
     x
 }
 
-/// Lay out one column at `x`; returns its width.
+/// Lay out one column at `x`, bare or not as `place_group` says; returns
+/// its width.
 fn place_col(
     out: &mut Layout,
     col: &Col,
-    x: f32,
+    (x, bare): (f32, bool),
     measure: &mut dyn FnMut(f32, &str) -> f32,
 ) -> f32 {
+    let z = Sizes::now();
     match col {
         Col::Large(btn) => {
             let (first, second) = caption_lines(btn.label);
-            let text = measure(TAB_TEXT, first).max(second.map_or(0.0, |s| measure(TAB_TEXT, s)));
+            let text =
+                measure(z.tab_text(), first).max(second.map_or(0.0, |s| measure(z.tab_text(), s)));
             let w = (text + 14.0).max(LARGE_MIN);
             out.items.push(placed(
-                Rect::new(x, ROWS_TOP, w, LARGE_H),
+                Rect::new(x, ROWS_TOP, w, z.large_h()),
                 Shape::Large,
                 btn,
             ));
@@ -492,10 +589,20 @@ fn place_col(
         Col::Stack(cells) => {
             let width = cells
                 .iter()
-                .map(|c| cell_width(c, measure))
+                .map(|c| match c {
+                    Cell::Btn(_) if bare => ICON_BTN,
+                    _ => cell_width(c, measure),
+                })
                 .fold(0.0, f32::max);
             for (row, cell) in cells.iter().take(2).enumerate() {
-                place_cell(out, cell, (x, STACK_TOP + row as f32 * ROW), width);
+                let y = STACK_TOP + row as f32 * z.row;
+                match cell {
+                    Cell::Btn(b) if bare => {
+                        let r = Rect::new(x, y, ICON_BTN, z.row);
+                        out.items.push(placed(r, Shape::Icon, b));
+                    }
+                    _ => place_cell(out, cell, (x, y), width),
+                }
             }
             width
         }
@@ -516,22 +623,24 @@ fn placed(rect: Rect, shape: Shape, btn: &Btn) -> Placed {
 }
 
 fn cell_width(cell: &Cell, measure: &mut dyn FnMut(f32, &str) -> f32) -> f32 {
+    let z = Sizes::now();
     match cell {
-        Cell::Btn(b) => 6.0 + SMALL_ICON + 6.0 + measure(TAB_TEXT, b.label) + 10.0,
+        Cell::Btn(b) => 6.0 + SMALL_ICON + 6.0 + measure(z.tab_text(), b.label) + 10.0,
         Cell::Icons(list) => list.len() as f32 * ICON_BTN,
         Cell::Fields(list) => list.iter().map(|f| f.1 + 4.0).sum::<f32>() - 4.0,
     }
 }
 
 fn place_cell(out: &mut Layout, cell: &Cell, (x, y): (f32, f32), width: f32) {
+    let z = Sizes::now();
     match cell {
         Cell::Btn(b) => {
             out.items
-                .push(placed(Rect::new(x, y, width, ROW), Shape::Small, b));
+                .push(placed(Rect::new(x, y, width, z.row), Shape::Small, b));
         }
         Cell::Icons(list) => {
             for (i, b) in list.iter().enumerate() {
-                let r = Rect::new(x + i as f32 * ICON_BTN, y, ICON_BTN, ROW);
+                let r = Rect::new(x + i as f32 * ICON_BTN, y, ICON_BTN, z.row);
                 out.items.push(placed(r, Shape::Icon, b));
             }
         }
@@ -539,7 +648,7 @@ fn place_cell(out: &mut Layout, cell: &Cell, (x, y): (f32, f32), width: f32) {
             let mut fx = x;
             for &(hit, w) in *list {
                 out.items.push(Placed {
-                    rect: Rect::new(fx, y + 1.0, w, ROW - 2.0),
+                    rect: Rect::new(fx, y + 1.0, w, z.row - 2.0),
                     shape: Shape::Field,
                     icon: "",
                     text: "",
@@ -690,6 +799,7 @@ pub fn draw(
     view: (Tab, bool, f32),
     look: &Look,
 ) {
+    let z = Sizes::now();
     let (tab, folded, width) = view;
     let top = layout.top;
     draw_strip(c, label, layout, tab, width);
@@ -702,14 +812,14 @@ pub fn draw(
         return;
     }
     let panel = top + TAB_H;
-    c.fill(Rect::new(0.0, panel, width, PANEL_H), bars::background());
+    c.fill(Rect::new(0.0, panel, width, z.panel), bars::background());
     // Scrolled groups show only between the arrows.
     let clip = layout.clip.map(|r| c.set_clip(r));
     for &x in &layout.dividers {
-        c.vline(x, panel + 8.0, panel + PANEL_H - 6.0, bars::line_color());
+        c.vline(x, panel + 8.0, panel + z.panel - 6.0, bars::line_color());
     }
     for &(name, r) in &layout.names {
-        text(c, label, GROUP_TEXT, r.x, r.y + 11.0, name, 0x7B8492);
+        text(c, label, z.group_text(), r.x, r.y + 11.0, name, 0x7B8492);
     }
     let (arrows, buttons): (Vec<_>, Vec<_>) = layout
         .items
@@ -725,10 +835,11 @@ pub fn draw(
     for item in arrows {
         draw_item(c, label, item, look);
     }
-    c.hline(0.0, width, panel + PANEL_H - c.hair(), bars::line_color());
+    c.hline(0.0, width, panel + z.panel - c.hair(), bars::line_color());
 }
 
 fn draw_strip(c: &mut Canvas, label: &mut Label, layout: &Layout, tab: Tab, width: f32) {
+    let z = Sizes::now();
     let top = layout.top;
     c.fill(Rect::new(0.0, top, width, TAB_H), STRIP);
     c.hline(0.0, width, top + TAB_H - c.hair(), bars::line_color());
@@ -754,12 +865,12 @@ fn draw_strip(c: &mut Canvas, label: &mut Label, layout: &Layout, tab: Tab, widt
             (true, _) => 0x1B1F24,
             _ => 0x4A5260,
         };
-        let name_w = label.width(FONT, TAB_TEXT, false, t.name());
+        let name_w = label.width(FONT, z.tab_text(), false, t.name());
         let clip = c.set_clip(r);
         text(
             c,
             label,
-            TAB_TEXT,
+            z.tab_text(),
             r.x + ((r.w - name_w) / 2.0).max(0.0),
             top + TAB_H / 2.0 + 4.0,
             t.name(),
@@ -770,6 +881,7 @@ fn draw_strip(c: &mut Canvas, label: &mut Label, layout: &Layout, tab: Tab, widt
 }
 
 fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
+    let z = Sizes::now();
     let hot = item.rect.contains(look.pointer.0, look.pointer.1);
     if item.shape == Shape::Field {
         draw_field(c, label, item, look, hot);
@@ -811,7 +923,15 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
         Shape::Small => {
             let top = r.y + (r.h - SMALL_ICON) / 2.0;
             draw_icon(c, label, item.icon, SMALL_ICON, (r.x + 6.0, top), live);
-            text(c, label, TAB_TEXT, r.x + 28.0, r.y + 16.0, item.text, color);
+            text(
+                c,
+                label,
+                z.tab_text(),
+                r.x + 28.0,
+                r.y + z.small_base(),
+                item.text,
+                color,
+            );
         }
         _ => draw_icon(
             c,
@@ -828,24 +948,25 @@ fn draw_item(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look) {
 }
 
 fn draw_large(c: &mut Canvas, label: &mut Label, item: &Placed, color: u32, live: bool) {
+    let z = Sizes::now();
     let r = item.rect;
     draw_icon(
         c,
         label,
         item.icon,
-        LARGE_ICON,
-        (r.x + (r.w - LARGE_ICON) / 2.0, r.y + 4.0),
+        z.large_icon,
+        (r.x + (r.w - z.large_icon) / 2.0, r.y + 4.0),
         live,
     );
     let (first, second) = caption_lines(item.text);
     for (i, line) in [Some(first), second].into_iter().flatten().enumerate() {
-        let w = label.width(FONT, TAB_TEXT, false, line);
+        let w = label.width(FONT, z.tab_text(), false, line);
         text(
             c,
             label,
-            TAB_TEXT,
+            z.tab_text(),
             r.x + (r.w - w) / 2.0,
-            r.y + 39.0 + 11.0 * i as f32,
+            r.y + z.caption().0 + z.caption().1 * i as f32,
             line,
             color,
         );
@@ -857,8 +978,9 @@ fn draw_field(c: &mut Canvas, label: &mut Label, item: &Placed, look: &Look, hot
         return;
     };
     let clip = c.set_clip(item.rect);
-    if !bars::draw_formatting_control(c, label, item.rect, hit, look.formatting, hot, TEXT_SCALE) {
-        bars::draw_paragraph_control(c, label, item.rect, hit, look.paragraph, hot, TEXT_SCALE);
+    if !bars::draw_formatting_control(c, label, item.rect, hit, look.formatting, hot, text_scale())
+    {
+        bars::draw_paragraph_control(c, label, item.rect, hit, look.paragraph, hot, text_scale());
     }
     c.restore_clip(clip);
 }
@@ -938,6 +1060,14 @@ mod tests {
 
     #[test]
     fn items_stay_inside_the_panel_and_do_not_overlap() {
+        for size in crate::settings::RibbonSize::ALL {
+            crate::settings::update(|s| s.ribbon_size = size);
+            items_stay_inside_the_panel_at_this_size();
+        }
+        crate::settings::update(|s| *s = crate::settings::Settings::default());
+    }
+
+    fn items_stay_inside_the_panel_at_this_size() {
         for tab in all_tabs() {
             let layout = built(tab);
             let panel: Vec<_> = layout
@@ -948,7 +1078,7 @@ mod tests {
             for (n, a) in panel.iter().enumerate() {
                 let r = a.rect;
                 assert!(
-                    r.y >= TAB_H && r.bottom() <= TAB_H + PANEL_H - 16.0,
+                    r.y >= TAB_H && r.bottom() <= TAB_H + panel_height() - 16.0,
                     "{tab:?} {:?}",
                     a.text
                 );
@@ -962,6 +1092,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ribbon_size_sets_the_panel_and_its_text() {
+        crate::settings::update(|s| s.ribbon_size = crate::settings::RibbonSize::Large);
+        assert_eq!((panel_height(), text_scale()), (88.0, 1.0));
+        let standard = built(Tab::Insert);
+        crate::settings::update(|s| *s = crate::settings::Settings::default());
+        assert_eq!((panel_height(), text_scale()), (78.0, 10.0 / 12.0));
+        let compact = built(Tab::Insert);
+        // The same buttons, larger.
+        assert_eq!(compact.items.len(), standard.items.len());
+        let large = |l: &Layout| {
+            l.items
+                .iter()
+                .find(|i| i.shape == Shape::Large)
+                .unwrap()
+                .rect
+        };
+        assert!(large(&standard).h > large(&compact).h);
+        assert!(large(&standard).w >= large(&compact).w);
     }
 
     #[test]
@@ -1060,6 +1211,36 @@ mod tests {
         // Moving the groups moved their names and dividers with them.
         // (Scrolled, the groups also make room for the left arrow.)
         assert!((end(&start) - end(&last) - (last.scroll - ARROW_W)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_narrower_window_drops_captions_one_group_at_a_time_from_the_right() {
+        let state = (Tab::Home, false, false);
+        let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
+        let captioned = |l: &Layout| {
+            l.items
+                .iter()
+                .filter(|i| i.shape == Shape::Small)
+                .map(|i| i.text)
+                .collect::<Vec<_>>()
+        };
+        let wide = build(0.0, state, (3000.0, 900.0), &mut six);
+        let full = end(&wide);
+        let all = captioned(&wide);
+        assert!(all.len() >= 4, "{all:?}");
+        // A little narrower: the last groups lose their captions and the
+        // first keep theirs, and nothing scrolls.
+        let some = build(0.0, state, (full - 20.0, 900.0), &mut six);
+        let kept = captioned(&some);
+        assert!(!kept.is_empty() && kept.len() < all.len(), "{kept:?}");
+        assert_eq!(kept, all[..kept.len()]);
+        assert!(arrows(&some).is_empty() && end(&some) <= full - 20.0);
+        // The same buttons either way, the bare ones as icons.
+        assert_eq!(some.items.len(), wide.items.len());
+        // Narrower than every group bare: no captions, and it scrolls.
+        let narrow = build(0.0, state, (300.0, 300.0), &mut six);
+        assert!(captioned(&narrow).is_empty());
+        assert!(!arrows(&narrow).is_empty());
     }
 
     #[test]
@@ -1173,13 +1354,13 @@ mod tests {
         // A narrower reduction of the end moves the destination to it.
         state.set_layout(at(&state, 500.0, false));
         state.scroll_page(true);
-        let wide = at(&state, 700.0, false);
+        let wide = at(&state, 600.0, false);
         let limit = wide.max_scroll;
         assert!(limit > 0.0);
         state.set_layout(wide);
         let mut frames = 0;
         while state.glide() {
-            state.set_layout(at(&state, 700.0, false));
+            state.set_layout(at(&state, 600.0, false));
             frames += 1;
             assert!(frames < 200, "the glide never ends");
         }

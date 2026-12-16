@@ -1,4 +1,4 @@
-//! The Style Sheets palette: one list of the document's paragraph and
+//! The Stylesheet palette: one list of the document's paragraph and
 //! character styles, with tabs to show All, only Paragraph or only
 //! Character styles, and a row of buttons to make, change, copy and delete
 //! them. It docks against the right side of the document window, or comes
@@ -439,7 +439,7 @@ pub fn draw(
             LabelFont::new(font, 10.0, true),
             b.x + 8.0,
             l.title.y + 15.0,
-            "STYLE SHEETS",
+            "STYLESHEET",
             0x55555C,
         );
     }

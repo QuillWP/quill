@@ -38,6 +38,21 @@ fn picture_wins(text: Option<&str>) -> bool {
                 .any(|p| text.starts_with(p)))
 }
 
+/// The picture a copy holds when it is that one picture and nothing else,
+/// which programs that paste only pictures can take too.
+fn lone_picture(frag: &Fragment) -> Option<&quill_core::Picture> {
+    let [para] = frag.paras.as_slice() else {
+        return None;
+    };
+    if para.text != quill_core::para::chars::OBJECT.to_string() {
+        return None;
+    }
+    match frag.objects.as_slice() {
+        [(_, quill_core::Object::Picture(pic))] => Some(pic),
+        _ => None,
+    }
+}
+
 /// Standard clipboard representations plus an exact in-process selection.
 pub struct Clipboard {
     system: Option<arboard::Clipboard>,
@@ -211,6 +226,9 @@ impl Clipboard {
                 let rtf =
                     quill_formats::rtf::write_clipboard(&doc, content.fragment.ends_with_mark);
                 let _ = crate::system_clipboard::put_rtf(&rtf);
+                if let Some(pic) = lone_picture(&content.fragment) {
+                    let _ = crate::system_clipboard::put_image(&pic.data, pic.format);
+                }
             }
         }
         self.rich = Some(Cached {
@@ -310,6 +328,26 @@ impl Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_copy_of_one_picture_offers_the_picture_alone() {
+        // A PNG header is all the picture needs here.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 40, 0, 0, 0, 20, 8, 2, 0, 0, 0, 1, 2, 3, 4]);
+        let pic = quill_core::Picture::from_bytes(png).unwrap();
+        let object = quill_core::para::chars::OBJECT.to_string();
+        let frag = |texts: &[&str]| Fragment {
+            paras: texts
+                .iter()
+                .map(|t| quill_core::text::from_plain_text(t).main.paras[0].clone())
+                .collect(),
+            objects: vec![(1, quill_core::Object::Picture(pic.clone()))],
+            ..Fragment::default()
+        };
+        assert!(lone_picture(&frag(&[&object])).is_some());
+        assert!(lone_picture(&frag(&[&format!("a{object}")])).is_none());
+        assert!(lone_picture(&frag(&[&object, ""])).is_none());
+    }
 
     #[test]
     fn private_clipboard_keeps_rich_content_without_system_ownership() {

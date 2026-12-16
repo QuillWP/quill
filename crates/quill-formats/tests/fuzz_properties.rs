@@ -1,7 +1,7 @@
-#[path = "../../../fuzz/support/editing.rs"]
+#[path = "support/editing.rs"]
 mod editing;
 use editing::round_trip;
-#[path = "../../../fuzz/support/table_spacing.rs"]
+#[path = "support/table_spacing.rs"]
 mod table_spacing;
 
 #[test]
@@ -186,4 +186,26 @@ e\header\quillchardirect2a",
         doc.keep_in_bounds();
         round_trip::check_imported(&doc);
     }
+}
+
+/// An input the rtf target found, shrunk: a font named "\0" over a style
+/// set in Symbol. XML cannot carry the name, and an empty one read back as
+/// no font, so the text came back from .docx in Symbol, and the font
+/// table listed a font with no name, which Word cannot open.
+#[test]
+fn a_font_named_with_control_characters_saves_to_docx_in_the_normal_font() {
+    let input = br"{\rtf\deff3a{\fonttbl{\f1Symbol;s\f3}{\stylesheet{\f1f}}{ \'00}}{\pard\plain ad";
+    let mut doc = quill_formats::rtf::read(input).unwrap();
+    doc.keep_in_bounds();
+    let bytes = quill_formats::docx::write(&doc, 0);
+    let docx = quill_formats::docx::read(&bytes).unwrap();
+    let normal = docx.font_name(docx.styles.get(0).chp.font).to_string();
+    for para in &docx.main.paras {
+        for (a, b, c) in para.run_bounds() {
+            assert_eq!(docx.font_name(c.font), normal, "{:?}", &para.text[a..b]);
+        }
+    }
+    let zip = quill_formats::zip::Archive::open(&bytes).unwrap();
+    let table = zip.read("word/fontTable.xml").unwrap().unwrap();
+    assert!(!String::from_utf8_lossy(&table).contains(r#"w:name="""#));
 }

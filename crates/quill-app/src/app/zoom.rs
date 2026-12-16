@@ -17,6 +17,13 @@ const CUSTOM: usize = PRESETS.len();
 pub(super) const MIN: f64 = 10.0;
 pub(super) const MAX: f64 = 800.0;
 
+/// The scale `doc` was saved at, kept within the zoom box's range. None if
+/// it does not say.
+pub(super) fn saved_zoom(doc: &quill_core::Document) -> Option<f32> {
+    let percent = f64::from(doc.props.window?.zoom) / 100.0;
+    Some((percent.clamp(MIN, MAX) / 100.0) as f32)
+}
+
 pub(super) struct Edit {
     text: String,
     anchor: usize,
@@ -107,7 +114,19 @@ impl WinState {
         self.view.status = None;
         let new = self.zoom.scale;
         self.main_view_mut().zoom_around_center(old, new);
-        crate::settings::update(|s| s.document_zoom = percent);
+    }
+
+    /// The zoom to save with the document, in hundredths of a percent.
+    pub(super) fn zoom_hundredths(&self) -> u32 {
+        (self.zoom.scale as f64 * 10000.0).round() as u32
+    }
+
+    /// Open at the zoom the document was saved at, if it says one; else
+    /// the window keeps the Preferences zoom it started with.
+    pub(super) fn open_at_saved_zoom(&mut self) {
+        if let Some(scale) = saved_zoom(&self.view.doc) {
+            self.zoom.scale = scale;
+        }
     }
 
     /// Zoom In (`step` 1) or Out (-1) to the next 10% mark, or back to
@@ -124,8 +143,8 @@ impl WinState {
 
     /// Zoom by `factor` about the middle of the window, as a pinch or
     /// ⌘-scroll does: the part of the document in the middle of the window
-    /// stays there. `save` keeps the new zoom for next time; a gesture saves
-    /// once, at its end.
+    /// stays there. `save` is the end of a gesture, which settles the zoom
+    /// as the zoom box does.
     pub(super) fn zoom_by(&mut self, factor: f64, save: bool) {
         let old = self.zoom.scale;
         let percent = (old as f64 * 100.0 * factor).clamp(MIN, MAX);
@@ -356,7 +375,7 @@ impl WinState {
         // The ribbon's controls are square.
         let square = self.ribbon_height() > 0.0;
         let size = if square {
-            12.0 * crate::ribbon::TEXT_SCALE
+            12.0 * crate::ribbon::text_scale()
         } else {
             12.0
         };
@@ -433,6 +452,32 @@ mod tests {
         assert_eq!(percent_text(63.75), "63.75%");
     }
 
+    /// A document saved at a zoom opens at it, kept within the zoom box's
+    /// range, and opening it into an empty window takes it too. One that
+    /// does not say keeps the window's zoom.
+    #[test]
+    fn a_document_opens_at_its_saved_zoom() {
+        let at = |zoom| {
+            let mut doc = quill_core::text::from_plain_text("Zoomed");
+            doc.props.window = Some(quill_core::document::SavedWindow { frame: None, zoom });
+            doc
+        };
+        let state = WinState::new(DocView::new(at(12550), "Zoom".into()));
+        assert_eq!(state.zoom_hundredths(), 12550);
+        for (zoom, percent) in [(0, MIN), (500, MIN), (99_999_999, MAX)] {
+            let state = WinState::new(DocView::new(at(zoom), "Zoom".into()));
+            assert_eq!(state.zoom_hundredths(), (percent * 100.0) as u32, "{zoom}");
+        }
+        let mut state = WinState::new(DocView::new(Document::new(), "Untitled1".into()));
+        state.zoom.scale = 0.9;
+        state.view = DocView::new(at(20000), "Zoom".into());
+        state.open_at_saved_zoom();
+        assert_eq!(state.zoom_hundredths(), 20000);
+        state.view = DocView::new(Document::new(), "Plain".into());
+        state.open_at_saved_zoom();
+        assert_eq!(state.zoom_hundredths(), 20000);
+    }
+
     #[test]
     fn toolbar_zoom_editing_does_not_change_document_or_its_undo_history() {
         let mut state = WinState::new(DocView::new(
@@ -447,11 +492,7 @@ mod tests {
         state.zoom_key(DKey::Char, Some("125.5%"));
         state.zoom_key(DKey::Return, None);
         assert!((state.zoom.scale - 1.255).abs() < 0.00001);
-        let saved = crate::settings::get().to_text();
-        assert_eq!(
-            crate::settings::Settings::from_text(&saved).document_zoom,
-            125.5
-        );
+        assert_eq!(state.zoom_hundredths(), 12550);
         state.begin_zoom_edit();
         state.act(Action::Cmd(Cmd::SelectAll), &mut clip);
         state.zoom_text("9%");
@@ -495,8 +536,6 @@ mod tests {
             percent_text(expected)
         );
         assert_eq!(state.view.visible_page(), 3);
-        let restored = crate::settings::Settings::from_text(&crate::settings::get().to_text());
-        assert_eq!(restored.document_zoom, expected);
         state.zoom.scale = 1.25;
         state.view.area.w = 400.0;
         let (width, _) = state.view.page_size();

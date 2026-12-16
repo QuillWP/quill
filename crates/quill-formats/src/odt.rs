@@ -268,10 +268,30 @@ fn border_value(line: &BorderLine) -> String {
         BorderStyle::Dotted => "dotted",
         BorderStyle::Dashed => "dashed",
         BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
-        BorderStyle::Double => "double",
+        _ => "double",
     };
     let points = (line.points() * 100.0).round() / 100.0;
     format!("{points}pt {kind} #{:06x}", line.color.0 & 0xFF_FFFF)
+}
+
+/// `style:border-line-width` for a line of two strokes: the inner stroke,
+/// the gap and the outer stroke, so a thin-thick line keeps its weights.
+/// None for other lines; a three-stroke line has no ODF form and is
+/// written as a plain double line.
+fn line_widths(edge: &str, line: &BorderLine) -> Option<String> {
+    let strokes = line.style.strokes(line.points());
+    let &[first, second] = strokes.as_slice() else {
+        return None;
+    };
+    let gap = second.0 - (first.0 + first.1);
+    // The top and left lines start outside; the bottom and right inside.
+    let (inner, outer) = if matches!(edge, "top" | "left") {
+        (second.1, first.1)
+    } else {
+        (first.1, second.1)
+    };
+    let pt = |v: f32| (v * 100.0).round() / 100.0;
+    Some(format!("{}pt {}pt {}pt", pt(inner), pt(gap), pt(outer)))
 }
 
 struct Writer<'a> {
@@ -488,6 +508,9 @@ impl Writer<'_> {
             ("right", b.right),
         ] {
             let _ = write!(props, r#" fo:border-{edge}="{}""#, border_value(&line));
+            if let Some(widths) = line_widths(edge, &line) {
+                let _ = write!(props, r#" style:border-line-width-{edge}="{widths}""#);
+            }
         }
         // The padding the cell has, own or the table's, on each side.
         let _ = write!(
@@ -852,10 +875,13 @@ impl Writer<'_> {
     /// spans one or more of them.
     fn table(&mut self, paras: &[Paragraph], rows: Vec<Row>, level: u8, out: &mut String) {
         let text_width = self.doc.props.text_width();
-        let all: Vec<_> = rows
+        let mut all: Vec<_> = rows
             .iter()
             .map(|r| quill_core::table::row_props(paras, r, text_width))
             .collect();
+        // OpenDocument has no cell spacing: the outline round spaced cells
+        // is kept on the cells along the table's edge.
+        quill_core::table::fold_outline(&mut all);
         let grid = Grid::new(&all, text_width);
         let name = self.id("Table");
         let style = self.table_style(&all, &grid);

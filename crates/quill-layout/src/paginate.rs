@@ -3,7 +3,7 @@
 //! Works on the continuous Normal-view layout: each paragraph's lines with
 //! their heights. A page holds lines until the next one would overflow the
 //! text height, with the original's rules on top: manual page breaks, Page Break
-//! Before, Keep Lines Together, Keep With Next, and widow control (no
+//! Before, Keep Lines Together, Keep with Next, and widow control (no
 //! paragraph leaves a single line alone at the bottom or top of a page).
 
 use crate::layout::ParaLayout;
@@ -57,10 +57,19 @@ pub struct Unit {
     pub last: bool,
     /// The line ends with a manual page break.
     pub hard_break: bool,
+    /// Room at the bottom that a line multiple added. As in Word, it does
+    /// not have to fit on the page.
+    pub spare: f32,
+    /// The line holds only the break, so it takes no room and never needs a
+    /// page of its own.
+    pub break_only: bool,
     /// That break is a column break.
     pub column_break: bool,
     /// Room the footnotes referenced on this line need on its page.
     pub notes: f32,
+    /// The space before a paragraph's first line. It is dropped at the top
+    /// of a page, as Word does.
+    pub before: f32,
 }
 
 /// A paragraph's lines as units, the paragraph's top at `top`.
@@ -84,8 +93,11 @@ pub fn line_units(para: usize, l: &ParaLayout, top: f32) -> Vec<Unit> {
             first: li == 0,
             last: li + 1 == n,
             hard_break: line.hard_break,
+            spare: line.spare,
+            break_only: line.hard_break && line.end - line.start == 1,
             column_break: line.column_break,
             notes: 0.0,
+            before: if li == 0 { l.space_before } else { 0.0 },
         })
         .collect()
 }
@@ -213,6 +225,15 @@ enum End {
 /// `end`, keeping room for the footnotes of the lines it holds (and
 /// `note_sep` above them). Returns the first unit of the next column and
 /// why it stopped.
+/// What else decides where a column ends.
+#[derive(Clone, Copy)]
+struct ColumnFlags {
+    next_section_on_new_page: bool,
+    /// The column starts a page, so its first paragraph's space before is
+    /// not drawn and takes no room.
+    drop_before: bool,
+}
+
 fn column_end(
     units: &[Unit],
     keeps: &[Keeps],
@@ -220,8 +241,12 @@ fn column_end(
     end: usize,
     height: f32,
     note_sep: f32,
-    next_section_on_new_page: bool,
+    flags: ColumnFlags,
 ) -> (usize, End) {
+    let ColumnFlags {
+        next_section_on_new_page,
+        drop_before,
+    } = flags;
     let first_of = |i: usize| {
         let p = units[i].para;
         let mut j = i;
@@ -230,7 +255,12 @@ fn column_end(
         }
         j
     };
-    let top = units[first].top;
+    let top = units[first].top
+        + if drop_before {
+            units[first].before
+        } else {
+            0.0
+        };
     let mut notes = 0.0;
     for i in first..end {
         let u = &units[i];
@@ -240,7 +270,7 @@ fn column_end(
         }
         notes += u.notes;
         let sep = if notes > 0.0 { note_sep } else { 0.0 };
-        if u.bottom - top + notes + sep > height && i > first {
+        if u.bottom - u.spare - top + notes + sep > height && i > first && !u.break_only {
             // Only the marker's own line may be left off the page: a
             // paragraph of one line with no footnotes. A line with text in
             // it, or its notes, must still be placed.
@@ -345,8 +375,19 @@ pub fn paginate_with_section_heights(
 ) -> Vec<Band> {
     let body_height = |p, s| page_height(p, s).max(36.0);
     let mut bands: Vec<Band> = Vec::new();
+    // Space before the first paragraph of a page is not drawn, as in Word,
+    // so it takes no room. The document's first page and the first page of
+    // a section keep it.
+    let drops_before = |i: usize| {
+        i > 0 && units[i].first && !sections.iter().any(|s| s.first_para == units[i].para)
+    };
     let band = |i: usize, end: usize, page, section, x, top, w, header| Band {
-        y: units[i].top,
+        y: units[i].top
+            + if top == 0.0 && drops_before(i) {
+                units[i].before
+            } else {
+                0.0
+            },
         end: if end < units.len() {
             units[end].top
         } else {
@@ -429,6 +470,7 @@ pub fn paginate_with_section_heights(
                         .fold(top, f32::max);
                     col = 0;
                     if top > 0.0
+                        && !units[i].break_only
                         && units[i].bottom - units[i].top > body_height(page, page_section) - top
                     {
                         (page, top) = (page + 1, 0.0);
@@ -463,7 +505,10 @@ pub fn paginate_with_section_heights(
                 end,
                 room - header_height,
                 note_sep,
-                next_section_on_new_page,
+                ColumnFlags {
+                    next_section_on_new_page,
+                    drop_before: top == 0.0 && drops_before(i),
+                },
             );
             let mut placed = band(
                 i,
@@ -529,7 +574,18 @@ fn balance(
         for _ in 0..cols {
             let header = header_for(&units[j], headers, room, note_sep);
             let used = header.map_or(0.0, RepeatedHeader::height);
-            let (next, why) = column_end(units, keeps, j, end, h - used, note_sep, false);
+            let (next, why) = column_end(
+                units,
+                keeps,
+                j,
+                end,
+                h - used,
+                note_sep,
+                ColumnFlags {
+                    next_section_on_new_page: false,
+                    drop_before: false,
+                },
+            );
             out.push((j, next, header));
             j = next;
             if j >= end || why == End::Page {
@@ -618,6 +674,7 @@ mod tests {
                 end: 0,
                 top: 10.0 * k as f32,
                 height: 10.0,
+                spare: 0.0,
                 baseline: 8.0,
                 end_x: 0.0,
                 left: 0.0,
@@ -669,6 +726,64 @@ mod tests {
             bands.iter().map(|band| band.para).collect::<Vec<_>>(),
             [0, 4, 10]
         );
+    }
+
+    #[test]
+    fn space_before_is_dropped_at_the_top_of_a_page_but_not_on_the_first() {
+        // Each paragraph is 30 pt with 10 pt of that space before it.
+        let mut paras: Vec<_> = (0..4).map(|_| para(2)).collect();
+        for p in &mut paras {
+            p.lines.iter_mut().for_each(|l| l.top += 10.0);
+            p.height = 30.0;
+            p.before = 10.0;
+            p.space_before = 10.0;
+        }
+        let mut tops = Vec::new();
+        for i in 0..paras.len() {
+            tops.push(30.0 * i as f32);
+        }
+        let units: Vec<_> = paras
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| line_units(i, l, tops[i]))
+            .collect();
+        let bands = paginate_sections(&units, &[], &[SectionLayout::default()], &[50.0], 0.0);
+        assert_eq!(bands[0].y, 0.0);
+        let starts: Vec<_> = bands.iter().skip(1).filter(|b| b.line == 0).collect();
+        assert!(bands.len() > 2 && !starts.is_empty());
+        // A page that starts on a paragraph's first line begins 10 pt into
+        // the paragraph, below its space before.
+        for b in starts {
+            assert_eq!(b.y, tops[b.para] + 10.0);
+        }
+    }
+
+    #[test]
+    fn a_line_of_only_a_page_break_never_needs_room_of_its_own() {
+        // Two 20 pt lines fill a 40 pt page; the break line after them
+        // takes no room, so it stays on that page and the text after it
+        // starts the next one.
+        let mut units: Vec<_> = (0..3)
+            .flat_map(|i| line_units(i, &para(1), 20.0 * i as f32))
+            .collect();
+        units[2].break_only = true;
+        units[2].hard_break = true;
+        let bands = paginate_sections(&units, &[], &[SectionLayout::default()], &[40.0], 0.0);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].page, 0);
+    }
+
+    #[test]
+    fn the_room_a_line_multiple_adds_may_hang_past_the_page() {
+        let mut units: Vec<_> = (0..2)
+            .flat_map(|i| line_units(i, &para(1), 40.0 * i as f32))
+            .collect();
+        let page = |units: &[Unit]| {
+            paginate_sections(units, &[], &[SectionLayout::default()], &[45.0], 0.0).len()
+        };
+        assert_eq!(page(&units), 2);
+        units[1].spare = 10.0;
+        assert_eq!(page(&units), 1);
     }
 
     #[test]

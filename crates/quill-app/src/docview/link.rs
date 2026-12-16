@@ -314,10 +314,10 @@ const FILE_VIEWER: &str = "File Explorer";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const FILE_VIEWER: &str = "file manager";
 
-/// `text` cut to `max` characters, with "..." where it was cut.
+/// `text` cut to `max` characters, with "…" where it was cut.
 fn shortened(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}...", &text[..at]),
+        Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
     }
 }
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(path("file://server/share/a.txt"), None);
         assert_eq!(path("file:///a%2"), None);
         assert_eq!(path("https://example.com/a"), None);
-        assert_eq!(shortened("abcdef", 3), "abc...");
+        assert_eq!(shortened("abcdef", 3), "abc…");
         assert_eq!(shortened("abc", 3), "abc");
     }
 

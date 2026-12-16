@@ -9,32 +9,40 @@
 pub type Paper = (String, i32, i32);
 
 /// The system's paper sizes, smallest first. Empty if none can be read.
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn system_papers() -> Vec<Paper> {
-    #[cfg(all(target_os = "macos", not(test)))]
-    {
-        use std::sync::OnceLock;
-        // Asking the print system is slow the first time, and the list does
-        // not change while Quill runs.
-        static LIST: OnceLock<Vec<Paper>> = OnceLock::new();
-        return LIST.get_or_init(mac::read).clone();
-    }
-    #[allow(unreachable_code)]
+    use std::sync::OnceLock;
+    // Asking the print system is slow the first time, and the list does
+    // not change while Quill runs.
+    static LIST: OnceLock<Vec<Paper>> = OnceLock::new();
+    LIST.get_or_init(mac::read).clone()
+}
+
+/// No system paper sizes off the Mac (and in tests, which must not ask
+/// the print system): the caller uses its own table.
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn system_papers() -> Vec<Paper> {
     Vec::new()
 }
 
 /// The custom sizes defined in the system (the Mac's "Manage Custom Sizes"),
 /// sorted like the standard ones. Empty if there are none.
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn custom_papers() -> Vec<Paper> {
-    #[cfg(all(target_os = "macos", not(test)))]
-    return mac::read_custom();
-    #[allow(unreachable_code)]
+    mac::read_custom()
+}
+
+/// No custom sizes off the Mac, or in tests.
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn custom_papers() -> Vec<Paper> {
     Vec::new()
 }
 
 /// Compare names the way the Print panel lists them: ignoring case, with
 /// runs of digits compared as numbers ("A4" before "A10", "4 x 6" before
 /// "8.5 x 13").
-pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+#[cfg(any(test, target_os = "macos"))]
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (a, b): (Vec<char>, Vec<char>) = (
         a.to_lowercase().chars().collect(),
@@ -78,7 +86,7 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// Sort, drop repeats and anything unusable for a page. Printers list the
 /// same size several times (borderless, with and without a tray).
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg(any(test, target_os = "macos"))]
 fn tidy(raw: Vec<(String, f64, f64)>) -> Vec<Paper> {
     let mut out: Vec<Paper> = Vec::new();
     for (name, w, h) in raw {
@@ -123,6 +131,8 @@ fn tidy_custom(raw: Vec<(String, f64, f64)>) -> Vec<Paper> {
 }
 
 #[cfg(target_os = "macos")]
+// Tests never ask the print system for the list (`system_papers` is empty
+// there), so only the one test that reads it directly uses this module.
 #[cfg_attr(test, allow(dead_code))]
 mod mac {
     use super::{Paper, tidy};
@@ -244,11 +254,9 @@ mod mac {
                 if !ok.as_bool() {
                     continue;
                 }
-                let c: *const c_char = msg_send![name, UTF8String];
-                if c.is_null() {
+                let Some(name) = crate::mac_string::ns_string(name) else {
                     continue;
-                }
-                let name = std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned();
+                };
                 if let (Some(w), Some(h)) = (number(get("width")), number(get("height"))) {
                     raw.push((name, w, h));
                 }

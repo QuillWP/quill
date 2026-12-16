@@ -41,9 +41,10 @@ pub(crate) fn ask(message: &str, detail: &str, yes: &str) -> bool {
         || matches!(answer, rfd::MessageDialogResult::Ok)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 /// Ask whether to include more than was selected: Some(true) for yes,
 /// Some(false) for the selection only, None for Cancel.
+// Its one caller asks only outside tests, which cannot show a message box.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ask_include(message: &str, detail: &str, yes: &str, no: &str) -> Option<bool> {
     let answer = message_box(
         rfd::MessageLevel::Info,

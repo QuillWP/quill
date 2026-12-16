@@ -10,7 +10,6 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{class, msg_send, sel};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::{CStr, c_char};
 use std::sync::{Mutex, OnceLock};
 use winit::event_loop::EventLoopProxy;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -153,11 +152,7 @@ unsafe fn plain_text(string: *mut AnyObject) -> Option<String> {
         } else {
             string
         };
-        if s.is_null() {
-            return None;
-        }
-        let utf8: *const c_char = msg_send![s, UTF8String];
-        (!utf8.is_null()).then(|| CStr::from_ptr(utf8).to_string_lossy().into_owned())
+        crate::mac_string::ns_string(s)
     }
 }
 

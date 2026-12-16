@@ -400,6 +400,23 @@ impl DocView {
         }
     }
 
+    /// The foot of the floating object `f`, anchored at document `y`, or
+    /// nothing when it does not fit on the page it is anchored to.
+    pub(super) fn foot_on_page(&self, f: &FrameBox, y: f32) -> f32 {
+        let (page, start) = if self.pagination.pages.is_empty() {
+            (0, 0.0)
+        } else {
+            let page = self.on_page(y).0;
+            (page, self.doc_y_on_page(page, 0.0))
+        };
+        let foot = f.y + f.h;
+        if f.drop || foot - start > self.page_body_height(page) + 0.5 {
+            0.0
+        } else {
+            foot
+        }
+    }
+
     /// Place the paragraphs, then lay out again the ones a frame now
     /// pushes aside, until nothing changes.
     pub(super) fn place_and_wrap(&mut self, fonts: &mut Fonts, opts: &LayoutOptions) {
@@ -432,6 +449,15 @@ impl DocView {
                     Some(layout_paragraph_joined(&paras[i], &name, fonts, &o, j).into());
                 self.pagination.wraps[i] = want;
                 again = true;
+            }
+            for &(i, pad) in &self.pagination.want_break_pad {
+                let Some(layout) = &mut self.layout_cache.layouts[i] else {
+                    continue;
+                };
+                if (layout.break_pad - pad).abs() > 0.5 {
+                    std::sync::Arc::make_mut(layout).set_break_pad(pad);
+                    again = true;
+                }
             }
             if !again {
                 break;
@@ -642,6 +668,29 @@ mod tests {
         assert_eq!(moved.v, FrameV::At(2200));
         assert_eq!(moved.h_rel, FrameRel::Page);
         assert_eq!(moved.v_rel, FrameRel::Page);
+    }
+
+    #[test]
+    fn a_frame_low_on_a_page_ended_by_a_break_stays_on_that_page() {
+        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+            return;
+        };
+        let text = "Frame content\nTitle\u{000C}\nNext page";
+        let mut view = DocView::new(quill_core::text::from_plain_text(text), "Break".into());
+        view.doc.main.paras[0].pap.frame = Some(Frame {
+            h: FrameH::At(1440),
+            // Far below the one line of text before the break.
+            v: FrameV::At(8000),
+            h_rel: FrameRel::Page,
+            v_rel: FrameRel::Page,
+            width: Some(2880),
+            ..Default::default()
+        });
+        view.page_view = true;
+        view.area = Rect::new(0.0, 0.0, 900.0, 700.0);
+        view.update_layout(&mut fonts);
+        assert_eq!(view.page_frames(0).len(), 1);
+        assert!(view.page_frames(1).is_empty());
     }
 
     #[test]

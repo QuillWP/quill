@@ -20,8 +20,9 @@ class PackageTests(unittest.TestCase):
             (self.root / name).write_text("fixture\n")
         for name in ["assets/quill.png", "data/language.dat", "data/licenses/notice.txt",
                      "tests/visual/example.png", "crates/new-uncommitted.rs", "tools/quill.desktop",
-                     "fuzz/fuzz_targets/example.rs", "fuzz/support/oracle.rs", "fuzz/Cargo.toml",
-                     "assets/quill.icns", "assets/quill-debug.icns", "assets/quill-document.icns", "assets/quill-about.jpg",
+                     "fuzz/fuzz_targets/example.rs", "fuzz/Cargo.toml",
+                     "assets/quill.icns", "assets/quill-debug.icns", "assets/quill-document.icns",
+                     "assets/quill-template.icns", "assets/quill-about.jpg",
                      "assets/quill.ico", "assets/quill-document.ico", "assets/quill-document.png",
                      "tools/quill-mime.xml", "tools/install-linux.sh"]:
             path = self.root / name
@@ -46,7 +47,7 @@ class PackageTests(unittest.TestCase):
             names = set(bundle.namelist())
             for name in ["assets/quill.png", "tests/visual/example.png", "data/language.dat",
                          "data/licenses/notice.txt", "crates/new-uncommitted.rs", "Cargo.lock",
-                         "fuzz/fuzz_targets/example.rs", "fuzz/support/oracle.rs",
+                         "fuzz/fuzz_targets/example.rs",
                          "BUILD_INSTRUCTIONS_MAC.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
                          "SECURITY.md", "VERSION-HISTORY.md"]:
                 self.assertIn("Quill/" + name, names)
@@ -101,7 +102,7 @@ class PackageTests(unittest.TestCase):
         self.assertIs(kinds[-1]["NSIsRelatedItemType"], True)
         self.assertNotIn("UTExportedTypeDeclarations", info)
         self.assertEqual([t["UTTypeIdentifier"] for t in info["UTImportedTypeDeclarations"]],
-                         ["com.quillwp.document", "com.quillwp.backup"])
+                         ["com.quillwp.document", "com.quillwp.template", "com.quillwp.backup"])
 
     def test_mac_bundle_uses_separate_app_and_document_icons_and_qwp_type(self):
         import plistlib
@@ -117,15 +118,24 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(info["CFBundleIdentifier"], "com.quillwp.Quill")
         self.assertEqual(info["CFBundleExecutable"], "quill")
         self.assertNotIn("UTImportedTypeDeclarations", info)
+        # A template has its own icon, so it comes first; Quill documents next.
         self.assertEqual(info["CFBundleDocumentTypes"][0]["LSItemContentTypes"],
+                         ["com.quillwp.template"])
+        self.assertEqual(info["CFBundleDocumentTypes"][0]["CFBundleTypeIconFile"], "QuillTemplate")
+        self.assertEqual(info["CFBundleDocumentTypes"][1]["LSItemContentTypes"],
                          ["com.quillwp.document"])
         native = info["UTExportedTypeDeclarations"][0]["UTTypeTagSpecification"]
         self.assertEqual(native["public.filename-extension"], ["qwp"])
+        # A template is a Quill document, so the same document type opens it.
+        template = info["UTExportedTypeDeclarations"][1]
+        self.assertEqual(template["UTTypeConformsTo"], ["com.quillwp.document"])
+        self.assertEqual(template["UTTypeTagSpecification"]["public.filename-extension"], ["qwt"])
+        self.assertEqual(template["UTTypeIconFile"], "QuillTemplate")
         # Backups beside a document are Quill's too, as related items.
         backup = info["CFBundleDocumentTypes"][-1]
         self.assertIs(backup["NSIsRelatedItemType"], True)
         self.assertIn("qwp-backup", backup["CFBundleTypeExtensions"])
-        for name in ["Quill.icns", "QuillDocument.icns"]:
+        for name in ["Quill.icns", "QuillDocument.icns", "QuillTemplate.icns"]:
             self.assertTrue((contents / "Resources" / name).is_file())
 
     def test_sandbox_build_is_its_own_app_signed_with_the_entitlements(self):

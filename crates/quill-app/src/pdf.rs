@@ -425,6 +425,37 @@ impl Surface for Page<'_> {
         0.6
     }
 
+    fn dot(&mut self, (x, y): (f32, f32), diameter: f32, color: u32) {
+        let r = diameter / 2.0;
+        if r <= 0.0 || self.hidden(Rect::new(x - r, y - r, diameter, diameter)) {
+            return;
+        }
+        self.end_text();
+        self.text.color = None;
+        // Four Bezier quarters, the usual way to draw a circle in PDF.
+        let k = r * 0.552_284_8;
+        let y = self.height - y;
+        let p = |a: f32, b: f32| format!("{} {}", n(a), n(b));
+        let _ = writeln!(
+            self.out,
+            "{} rg {} m {} {} {} c {} {} {} c {} {} {} c {} {} {} c f",
+            rgb(color),
+            p(x + r, y),
+            p(x + r, y + k),
+            p(x + k, y + r),
+            p(x, y + r),
+            p(x - k, y + r),
+            p(x - r, y + k),
+            p(x - r, y),
+            p(x - r, y - k),
+            p(x - k, y - r),
+            p(x, y - r),
+            p(x + k, y - r),
+            p(x + r, y - k),
+            p(x + r, y),
+        );
+    }
+
     fn glyph(
         &mut self,
         fonts: &Fonts,

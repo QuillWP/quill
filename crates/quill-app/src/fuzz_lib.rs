@@ -29,6 +29,11 @@ pub mod build_info {
 #[path = "docview/clipboard_rich.rs"]
 pub mod clipboard_rich;
 pub mod image;
+// regional.rs reads NSStrings through this; the library has no use for
+// its other helper, rust_string.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod mac_string;
 pub use quill_formats::png;
 pub mod regional;
 pub mod settings;

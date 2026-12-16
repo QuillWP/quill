@@ -389,9 +389,18 @@ fn rpr(doc: &Document, c: &CharProps, base: &CharProps) -> String {
 
 fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> String {
     let mut o = String::new();
-    if c.font != base.font || force & (1 << 0) != 0 {
-        let f = esc(doc.font_name(c.font));
-        let _ = write!(o, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
+    if (c.font != base.font || force & (1 << 0) != 0) && !doc.font_name(c.font).is_empty() {
+        // XML cannot carry control characters, so a name made of nothing
+        // else would be written empty, and an empty name reads back as no
+        // font: the text would take its style's font, Symbol perhaps.
+        // Name the Normal style's font instead.
+        let mut f = esc(doc.font_name(c.font));
+        if f.is_empty() {
+            f = esc(doc.font_name(doc.styles.get(0).chp.font));
+        }
+        if !f.is_empty() {
+            let _ = write!(o, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
+        }
     }
     on_off(
         &mut o,
@@ -498,10 +507,7 @@ fn border(out: &mut String, tag: &str, b: &BorderLine, shadow: bool) {
             let _ = write!(out, r#"<w:{tag} w:val="nil"/>"#);
             return;
         }
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "single",
-        BorderStyle::Double => "double",
+        _ => b.style.docx_name(),
     };
     let sz = b.eighths();
     let shadow = if shadow { r#" w:shadow="1""# } else { "" };
@@ -2080,9 +2086,10 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
     if let Some(f) = &first.float {
         float_pr(&mut float, f);
     }
+    let (spacing, outline) = spacing_pr(first);
     let _ = write!(
         out,
-        r#"<w:tbl><w:tblPr{space}>{float}<w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>{alt}</w:tblPr><w:tblGrid>"#,
+        r#"<w:tbl><w:tblPr{space}>{float}<w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/>{spacing}<w:tblInd w:w="{}" w:type="dxa"/>{outline}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>{alt}</w:tblPr><w:tblGrid>"#,
         edges[0],
         first.spacing.pad_top,
         first.gap / 2,
@@ -2102,6 +2109,13 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         // aligned left again; Word ignores it. A row whose cells are
         // further apart or closer than the first row's says so.
         let mut own = String::new();
+        if props.cell_spacing != first.cell_spacing {
+            let _ = write!(
+                own,
+                r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#,
+                props.cell_spacing
+            );
+        }
         if props.align != quill_core::Align::Left {
             let _ = write!(
                 own,
@@ -2204,6 +2218,9 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
                 quill_core::props::VAlign::Center => out.push_str(r#"<w:vAlign w:val="center"/>"#),
                 quill_core::props::VAlign::Bottom => out.push_str(r#"<w:vAlign w:val="bottom"/>"#),
             }
+            if cell.hide_mark {
+                out.push_str("<w:hideMark/>");
+            }
             out.push_str("</w:tcPr>");
             blocks_at(doc, ids, &paras[a..=b], outer + 1, out);
             out.push_str("</w:tc>");
@@ -2211,6 +2228,29 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         out.push_str("</w:tr>");
     }
     out.push_str("</w:tbl>");
+}
+
+/// A table's w:tblCellSpacing and, round the cells it sets apart, its
+/// outline as w:tblBorders. Both empty without spacing.
+fn spacing_pr(first: &quill_core::RowProps) -> (String, String) {
+    let (mut spacing, mut outline) = (String::new(), String::new());
+    if first.cell_spacing > 0 {
+        let _ = write!(
+            spacing,
+            r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#,
+            first.cell_spacing
+        );
+        let o = &first.outline;
+        if !o.is_none() {
+            outline.push_str("<w:tblBorders>");
+            border(&mut outline, "top", &o.top, false);
+            border(&mut outline, "left", &o.left, false);
+            border(&mut outline, "bottom", &o.bottom, false);
+            border(&mut outline, "right", &o.right, false);
+            outline.push_str("</w:tblBorders>");
+        }
+    }
+    (spacing, outline)
 }
 
 fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps) {
@@ -2363,7 +2403,10 @@ fn settings_xml(doc: &Document) -> String {
 fn font_table_xml(doc: &Document) -> String {
     let mut out =
         format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts {W_NS}>"#);
-    for f in &doc.fonts {
+    // Word cannot open a file that lists a font with no name, which other
+    // formats and older .qwp files may hold. A name of control characters
+    // alone is empty once written, as XML cannot carry them.
+    for f in doc.fonts.iter().filter(|f| !esc(f).is_empty()) {
         if let Some(alternate) = doc.font_alternates.get(&f.to_lowercase()) {
             let _ = write!(
                 out,

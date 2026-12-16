@@ -13,7 +13,6 @@
 use crate::app::UserEvent;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{msg_send, sel};
-use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -63,14 +62,8 @@ extern "C" fn open_urls(
                 continue;
             }
             let path: *mut AnyObject = msg_send![url, path];
-            if path.is_null() {
-                continue;
-            }
-            let utf8: *const c_char = msg_send![path, UTF8String];
-            if !utf8.is_null() {
-                paths.push(PathBuf::from(
-                    CStr::from_ptr(utf8).to_string_lossy().into_owned(),
-                ));
+            if let Some(path) = crate::mac_string::ns_string(path) {
+                paths.push(PathBuf::from(path));
             }
         }
     }

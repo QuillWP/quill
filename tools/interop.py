@@ -458,24 +458,31 @@ def group_word(run_: Run, docs: list[str]):
         return
     # Documents opened for a test must be closed again. Word 16.115 rejects
     # AppleScript's close command here, so find out before opening hundreds.
+    problem = word_problem()
+    if problem:
+        run_.add("word", "(start)", "skipped", 0, f"Word cannot open and close a test document: {problem}")
+        return
+    log(f"word {text.strip()}: {sum(1 for d in docs if not run_.done('word', d))} documents")
+    try:
+        _word_documents(run_, docs)
+    finally:
+        word_cleanup()
+
+
+def word_problem() -> str:
+    """Open, read and close a one-word document. "" if Word can, else what it
+    said. An alert left open by an earlier file makes this fail."""
     WORD_HOME.mkdir(parents=True, exist_ok=True)
     probe = WORD_HOME / "probe.rtf"
     probe.write_text(r"{\rtf1\ansi probe\par}")
     code, text = osa(f'''tell application "Microsoft Word"
   open POSIX file "{probe}"
   set d to active document
+  set t to content of text object of d
   close d saving no
-end tell''', [], 120)
-    if code != 0:
-        run_.add("word", "(start)", "skipped", 0, f"Word cannot close the documents the test opens: {text.strip()[-160:]}")
-        word_cleanup()
-        return
+end tell''', [], 60)
     word_cleanup()
-    log(f"word {text.strip()}: {sum(1 for d in docs if not run_.done('word', d))} documents")
-    try:
-        _word_documents(run_, docs)
-    finally:
-        word_cleanup()
+    return "" if code == 0 else text.strip()[-160:] or "no answer"
 
 
 def _word_documents(run_: Run, docs: list[str]):
@@ -490,10 +497,20 @@ def _word_documents(run_: Run, docs: list[str]):
             outcome, detail = word_one(rel, folder)
         except Exception as e:  # noqa: BLE001
             outcome, detail = "fail", f"the test itself failed: {e!r}"
+        # A file can leave Word showing an alert, and then every one after it
+        # fails too. Stop there, so the night's report names the place.
+        stuck = outcome == "fail" and word_problem() != ""
+        if stuck:
+            detail = ("Word stopped working here (this file or the one before it), so the rest "
+                      "were not tried. Answer any alert, quit Word, then --resume. " + detail)
+            log("word:", rel, "- Word stopped working; the rest were not tried")
         run_.add("word", rel, outcome, int((time.time() - started) * 1000), detail)
         shutil.rmtree(folder / "home", ignore_errors=True)
         if outcome == "ok":
             shutil.rmtree(folder, ignore_errors=True)
+        if stuck:
+            run_.report(PLAN)
+            return
         if len(run_.rows) % 5 == 0:
             run_.report(PLAN)
 

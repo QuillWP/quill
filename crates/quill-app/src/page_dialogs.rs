@@ -124,7 +124,7 @@ pub fn document(view: &DocView) -> Dialog {
         67.0,
     );
 
-    d.button("usedefault", "Use As Default", 382.0, 16.0, 101.0, false);
+    d.button("usedefault", "Use as Default", 382.0, 16.0, 101.0, false);
     d.action_buttons(&[("cancel", "Cancel", 82.0, false), ("ok", "OK", 82.0, true)]);
     d.focus("left");
     d
@@ -266,7 +266,7 @@ pub fn apply_document(d: &Dialog, view: &mut DocView) -> bool {
     true
 }
 
-/// The Document dialog's settings, for Use As Default.
+/// The Document dialog's settings, for Use as Default.
 pub fn document_defaults(d: &Dialog, view: &DocView) -> Option<DocumentProps> {
     read_document(d, &view.doc.props)
 }
@@ -763,7 +763,7 @@ pub fn section(view: &DocView) -> Dialog {
     d.check("section_bottom_exact", "Exact", 292.0, 248.0, m.bottom < 0);
     section_margins_changed(&mut d);
 
-    d.button("usedefault", "Use As Default", 367.0, 40.0, 110.0, false);
+    d.button("usedefault", "Use as Default", 367.0, 40.0, 110.0, false);
     d.button("linenumbers", "Line Numbers…", 367.0, 142.0, 110.0, false);
     d.action_buttons(&[
         ("cancel", "Cancel", 90.0, false),

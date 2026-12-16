@@ -317,7 +317,17 @@ pub fn tool_command(name: &str) -> Option<Cmd> {
 
 /// A toolbar control's tooltip, with its shortcut if it has one.
 pub fn tip(hit: Hit) -> Option<String> {
-    let (name, cmd) = match hit {
+    let (name, cmd) = control(hit);
+    Some(crate::commands::tip(name, cmd))
+}
+
+/// What a toolbar control is called and the command it runs, if one does.
+/// The one table for its tooltip, its row in the overflow menu and its
+/// click (`apply_bar_hit`), so a control clipped into the overflow menu
+/// reads and acts as its button does. Controls without a command (the
+/// pop-ups, columns, spacing, tab kinds) are handled by the click itself.
+pub fn control(hit: Hit) -> (&'static str, Option<Cmd>) {
+    match hit {
         Hit::FormattingOverflow | Hit::ParagraphOverflow => ("More Toolbar Items", None),
         Hit::FontPopup => ("Font", None),
         Hit::SizePopup => ("Font Size", None),
@@ -331,9 +341,9 @@ pub fn tip(hit: Hit) -> Option<String> {
         Hit::Columns(1) => ("One Column", None),
         Hit::Columns(2) => ("Two Columns", None),
         Hit::Columns(_) => ("Three Columns", None),
-        Hit::Align(Align::Left) => ("Align Left", Some(Cmd::AlignLeft)),
+        Hit::Align(Align::Left) => ("Left", Some(Cmd::AlignLeft)),
         Hit::Align(Align::Center) => ("Centered", Some(Cmd::AlignCenter)),
-        Hit::Align(Align::Right) => ("Align Right", Some(Cmd::AlignRight)),
+        Hit::Align(Align::Right) => ("Right", Some(Cmd::AlignRight)),
         Hit::Align(Align::Justify) => ("Justified", Some(Cmd::Justify)),
         Hit::Spacing(0) => ("Single Spacing", None),
         Hit::Spacing(1) => ("1.5 Line Spacing", None),
@@ -344,14 +354,13 @@ pub fn tip(hit: Hit) -> Option<String> {
         Hit::TabType(TabAlign::Center) => ("Center Tab", None),
         Hit::TabType(TabAlign::Right) => ("Right Tab", None),
         Hit::TabType(TabAlign::Decimal) => ("Decimal Tab", None),
-        Hit::TabType(TabAlign::Bar) => ("Vertical Line", None),
+        Hit::TabType(TabAlign::Bar) => ("Vertical Line Tab", None),
         Hit::Scale => ("Normal Scale", None),
         Hit::Tool(name) => match tool_command(name) {
             Some(c) => (crate::commands::tip_name(c), Some(c)),
             None => (name, None),
         },
-    };
-    Some(crate::commands::tip(name, cmd))
+    }
 }
 
 pub fn formatting_toolbar_hit(top: f32, width: f32, x: f32, y: f32) -> Option<Hit> {

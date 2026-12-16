@@ -93,7 +93,20 @@ impl DocView {
             let k = pages.partition_point(|b| b.y <= y).saturating_sub(1);
             pages.get(k).map_or(0, |b| b.page)
         };
-        let labels = self.doc.note_labels(Some(&page_of));
+        // Numbers that restart on each page cannot be worked out while a
+        // paragraph with a note waits to be laid out again: its page is not
+        // known. Keep the numbers shown until the pages are worked out, or
+        // each pass would undo the one before and layout would never settle.
+        let pages_unknown = self.doc.props.footnote_restart_each_page
+            && refs.iter().any(|r| {
+                !matches!(layouts.get(r.1), Some(Some(_)))
+                    && self.story_layout.note_labels.contains_key(&r.0)
+            });
+        let labels = if pages_unknown {
+            (*self.story_layout.note_labels).clone()
+        } else {
+            self.doc.note_labels(Some(&page_of))
+        };
         // Annotation marks show their writer's initials and the comment's
         // number, counting from the top of the text: the same in the text and
         // in the comments pane, so each can be found from the other.
@@ -590,8 +603,11 @@ impl DocView {
                     first: false,
                     last: false,
                     hard_break: false,
+                    break_only: false,
+                    spare: 0.0,
                     column_break: false,
                     notes: 0.0,
+                    before: 0.0,
                 });
                 line += 1;
             };

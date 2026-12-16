@@ -150,6 +150,8 @@ pub struct Line {
     /// Top of the line from the top of the paragraph.
     pub top: f32,
     pub height: f32,
+    /// The part of `height` a line multiple added.
+    pub spare: f32,
     /// Baseline, from the top of the line.
     pub baseline: f32,
     /// Where the caret goes at the end of the line.
@@ -212,14 +214,12 @@ pub struct BorderBox {
     pub right_line: BorderStyle,
     /// Those lines' colors: top, bottom, left, right.
     pub colors: [quill_core::props::Rgb; 4],
+    /// Those lines' thicknesses in points, in the same order: each side's
+    /// own width, or its style's when the side names none.
+    pub widths: [f32; 4],
     pub shading_color: Option<quill_core::props::Rgb>,
     /// Shadow preset: the right and bottom lines are drawn heavier.
     pub shadow: bool,
-}
-
-/// How thick a border line is, in points.
-pub fn border_width(style: BorderStyle) -> f32 {
-    style.points()
 }
 
 /// Whether two neighboring paragraphs share a border box.
@@ -245,6 +245,9 @@ pub struct Joins {
     /// spacing after one paragraph and before the next is one space, not
     /// two, as on a web page.
     pub auto_above: bool,
+    /// The space after the paragraph above, in twips. Word puts the larger
+    /// of that and this paragraph's space before between them.
+    pub after_above: i32,
     pub same_style_above: bool,
     pub same_style_below: bool,
 }
@@ -275,6 +278,11 @@ impl Joins {
             list_above: i > 0 && same_list(i - 1),
             list_below: i + 1 < paras.len() && same_list(i + 1),
             auto_above: i > 0 && paras[i - 1].pap.auto_after(),
+            after_above: if i > 0 && !pap.in_table && !paras[i - 1].pap.in_table {
+                paras[i - 1].pap.after
+            } else {
+                0
+            },
         }
     }
 }
@@ -289,6 +297,9 @@ pub struct FieldGlyph {
 
 #[derive(Clone, Debug, Default)]
 pub struct ParaLayout {
+    /// Room left after a manual page break, so the floating objects of the
+    /// page it ends stay on that page. See `set_break_pad`.
+    pub break_pad: f32,
     /// The glyphs of each field's value, by the field's offset in the
     /// text, in order. Kept by offset rather than numbered in the glyph, so
     /// a paragraph can have any number and a glyph stays small.
@@ -302,6 +313,9 @@ pub struct ParaLayout {
     pub rules: Vec<Rule>,
     /// Space before the first line.
     pub before: f32,
+    /// Of that, the paragraph's own space before: what is left out at the
+    /// top of a page, as opposed to the room its border takes.
+    pub space_before: f32,
     /// Total height including space before and after.
     pub height: f32,
     /// Bar tab positions, drawn as vertical lines through each line.
@@ -316,6 +330,9 @@ pub struct ParaLayout {
     pub card_text: f32,
     /// The list number or bullet on the first line, before its text.
     pub label: Option<LabelLayout>,
+    /// The line the label is drawn on: the first, unless that line holds
+    /// only a page or column break, when it is the line after, as in Word.
+    pub label_line: usize,
 }
 
 /// A list paragraph's number or bullet as placed: not part of the text,
@@ -375,7 +392,7 @@ pub fn layout_paragraph_joined(
     {
         0
     } else {
-        pap.before
+        (pap.before - joins.after_above).max(0)
     };
     let after = if (pap.contextual_spacing && joins.same_style_below)
         || (pap.auto_after() && joins.list_below)
@@ -386,6 +403,7 @@ pub fn layout_paragraph_joined(
     };
     let mut out = ParaLayout {
         before: pt(before) + above,
+        space_before: pt(before),
         card_text: if para.text.starts_with(chars::ANNOTATION)
             && opts
                 .annotation_labels
@@ -475,6 +493,20 @@ pub fn layout_paragraph_joined(
 
         let (height, baseline) =
             line_height(&items[line_start..end], &out.styles, mark_vm, pap.line);
+        // The room a line multiple adds, which may hang past the foot of
+        // a page.
+        let spare = match pap.line {
+            LineSpacing::Multiple(m) if m > 240 => {
+                let single = line_height(
+                    &items[line_start..end],
+                    &out.styles,
+                    mark_vm,
+                    LineSpacing::Auto,
+                );
+                height - single.0
+            }
+            _ => 0.0,
+        };
         // Where the line's text starts and ends in the paragraph.
         let offset = |k: usize| items.get(k).map_or(para.len(), |it| it.offset as usize);
         let (line_left, end_x, hard_break, column_break) =
@@ -486,6 +518,7 @@ pub fn layout_paragraph_joined(
             end: offset(end),
             top: y,
             height,
+            spare,
             baseline,
             end_x,
             left: line_left,
@@ -495,7 +528,15 @@ pub fn layout_paragraph_joined(
         });
         y += height;
         last_height = height;
-        first_line = false;
+        // A first line of only a break leaves the list label (and the
+        // indent that goes with it) for the line after the break.
+        let break_only =
+            out.lines.len() == 1 && hard_break && offset(end) - offset(line_start) == 1;
+        if break_only && out.label.is_some() {
+            out.label_line = 1;
+        } else {
+            first_line = false;
+        }
         i = end;
         // A paragraph that ends with a line or page break has one more,
         // empty line after it, where the text goes on and the caret sits.
@@ -530,7 +571,7 @@ fn border_room(pap: &ParaProps, joins: Joins, boxed: bool) -> (f32, f32) {
         return (0.0, 0.0);
     }
     let b = &pap.borders;
-    let edge = |l: &BorderLine| border_width(l.style) + l.space as f32 / 20.0;
+    let edge = |l: &BorderLine| l.points() + l.space as f32 / 20.0;
     let above = if joins.above {
         edge(&b.between)
     } else {
@@ -747,8 +788,12 @@ fn line_height(
     // a picture on the line at its own height, as Word does.
     let (mut text_asc, mut text_desc, mut text_gap) = (0.0f32, 0.0f32, 0.0f32);
     let mut has_object = false;
+    // A tab counts only on a line with nothing else to measure.
+    let only_tabs = items
+        .iter()
+        .all(|i| matches!(i.kind, Kind::Tab(_) | Kind::Hidden));
     for item in items {
-        if item.kind == Kind::Hidden {
+        if item.kind == Kind::Hidden || (matches!(item.kind, Kind::Tab(_)) && !only_tabs) {
             continue;
         }
         let raise = styles[item.style as usize].raise;
@@ -763,7 +808,22 @@ fn line_height(
             text_gap = text_gap.max(item.gap);
         }
     }
-    if asc == 0.0 && desc == 0.0 {
+    let has_text = text_asc + text_desc + text_gap > 0.0;
+    let mark_line = mark.ascent + mark.descent + mark.line_gap;
+    if has_object && has_text {
+        // Text beside a picture, as Word measures it: the picture or the
+        // text with its line gap above it, whichever is taller, and the
+        // text's descent below.
+        asc = asc.max(text_asc + text_gap);
+        gap = 0.0;
+    } else if has_object {
+        // Only pictures: nothing goes below them but a caption, as in
+        // Word, and the line is never shorter than the font's.
+        if asc + desc < mark_line {
+            asc = mark_line - desc;
+        }
+        gap = 0.0;
+    } else if asc == 0.0 && desc == 0.0 {
         asc = mark.ascent;
         desc = mark.descent;
         gap = mark.line_gap;
@@ -775,11 +835,12 @@ fn line_height(
         LineSpacing::Exactly(t) => t as f32 / 20.0,
         LineSpacing::Multiple(m) => {
             let k = m as f32 / 240.0;
-            if text_asc + text_desc + text_gap > 0.0 {
+            if has_text {
                 natural + (text_asc + text_desc + text_gap) * (k - 1.0)
             } else if has_object {
-                // Only pictures: nothing to scale.
-                natural
+                // Only pictures: they keep their height and the font's
+                // line is what grows, as in Word.
+                natural + mark_line * (k - 1.0)
             } else {
                 // Nothing shows: the paragraph mark's line.
                 natural * k
@@ -815,27 +876,28 @@ fn line_extent(line: &[Glyph], empty: f32) -> (f32, f32, bool, bool) {
 fn border_box(pap: &ParaProps, joins: Joins, left: f32, right_edge: f32, height: f32) -> BorderBox {
     let pt = |t: i32| t as f32 / 20.0;
     let b = &pap.borders;
-    let (top_line, top, top_color) = if joins.above {
-        let line = b.between;
-        (line.style, border_width(line.style), line.color)
+    let top_line = if joins.above { b.between } else { b.top };
+    let bottom_line = if joins.below {
+        BorderLine::default()
     } else {
-        (b.top.style, border_width(b.top.style), b.top.color)
-    };
-    let (bottom_line, bottom) = if joins.below {
-        (BorderStyle::None, height)
-    } else {
-        (b.bottom.style, height - border_width(b.bottom.style))
+        b.bottom
     };
     BorderBox {
         left: left.min(left + pt(pap.first)) - pt(b.left.space),
         right: right_edge + pt(b.right.space),
-        top,
-        bottom,
-        top_line,
-        bottom_line,
+        top: top_line.points(),
+        bottom: height - bottom_line.points(),
+        top_line: top_line.style,
+        bottom_line: bottom_line.style,
         left_line: b.left.style,
         right_line: b.right.style,
-        colors: [top_color, b.bottom.color, b.left.color, b.right.color],
+        colors: [top_line.color, b.bottom.color, b.left.color, b.right.color],
+        widths: [
+            top_line.points(),
+            bottom_line.points(),
+            b.left.points(),
+            b.right.points(),
+        ],
         shading_color: pap.shading_color,
         shadow: b.shadow,
     }
@@ -1243,15 +1305,16 @@ fn measure(
             let mut descent = vm.descent;
             if kind == Kind::Object {
                 // A picture sits on the baseline and the line grows to hold
-                // it, and its caption under it. Unknown objects get a small
-                // box.
+                // it, and its caption under it: the picture's own height
+                // and caption, as `line_height` weighs them against the
+                // text. Unknown objects get a small box.
                 let (w, h, below) = (chp.object as usize)
                     .checked_sub(1)
                     .and_then(|i| opts.objects.get(i).copied())
                     .unwrap_or((size, size, 0.0));
                 advance = w;
-                ascent = ascent.max(h);
-                descent = descent.max(below);
+                ascent = h;
+                descent = below;
             }
             let mut break_after = false;
             if kind == Kind::Field {
@@ -1594,6 +1657,33 @@ fn push_rule(
 }
 
 impl ParaLayout {
+    /// The first line that ends in a manual page break, when text follows.
+    fn break_line(&self) -> Option<usize> {
+        let k = self
+            .lines
+            .iter()
+            .position(|l| l.hard_break && !l.column_break)?;
+        (k + 1 < self.lines.len()).then_some(k)
+    }
+
+    /// Where the page that this paragraph breaks ends, from its top, before
+    /// any room added after the break.
+    pub fn break_bottom(&self) -> Option<f32> {
+        let line = &self.lines[self.break_line()?];
+        Some(line.top + line.height)
+    }
+
+    /// Leave `pad` points between the page break and the text after it.
+    pub fn set_break_pad(&mut self, pad: f32) {
+        let Some(k) = self.break_line() else {
+            return;
+        };
+        let delta = pad - self.break_pad;
+        self.lines[k + 1..].iter_mut().for_each(|l| l.top += delta);
+        self.height += delta;
+        self.break_pad = pad;
+    }
+
     /// Drop the glyphs, keeping what pagination needs.
     pub fn strip(&mut self) {
         self.glyphs = Vec::new();
@@ -1695,6 +1785,30 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_border_takes_its_own_width() {
+        use quill_core::props::BorderLine;
+        let line = |width| {
+            let mut l = BorderLine {
+                style: BorderStyle::Dotted,
+                ..Default::default()
+            };
+            l.set_width(width);
+            l
+        };
+        let mut pap = ParaProps::default();
+        pap.borders.top = line(48);
+        pap.borders.bottom = line(4);
+        pap.borders.left = line(24);
+        pap.borders.right = line(8);
+        let alone = Joins::default();
+        // 6 pt above the text and half a point below, not 1 pt each.
+        assert_eq!(border_room(&pap, alone, true), (6.0, 0.5));
+        let b = border_box(&pap, alone, 0.0, 100.0, 30.0);
+        assert_eq!(b.widths, [6.0, 0.5, 3.0, 1.0]);
+        assert_eq!((b.top, b.bottom), (6.0, 29.5));
+    }
+
+    #[test]
     fn a_line_multiple_scales_the_text_and_not_a_picture() {
         let styles = [GlyphStyle {
             size: 12.0,
@@ -1711,11 +1825,28 @@ mod tests {
         let text = [item(Kind::Text, 10.0, 2.0)];
         assert_eq!(line_height(&text, &styles, mark, double).0, 24.0);
         // A picture 100 high with text beside it: the picture is not doubled.
-        let both = [item(Kind::Text, 10.0, 2.0), item(Kind::Object, 100.0, 2.0)];
+        let both = [item(Kind::Text, 10.0, 2.0), item(Kind::Object, 100.0, 0.0)];
         assert_eq!(line_height(&both, &styles, mark, double).0, 114.0);
-        // A picture alone keeps its height.
-        let pic = [item(Kind::Object, 100.0, 2.0)];
-        assert_eq!(line_height(&pic, &styles, mark, double).0, 102.0);
+        // A picture alone keeps its height, with nothing under it, and the
+        // font's line is what doubles.
+        let pic = [item(Kind::Object, 100.0, 0.0)];
+        assert_eq!(line_height(&pic, &styles, mark, double).0, 112.0);
+        assert_eq!(
+            line_height(&pic, &styles, mark, LineSpacing::Auto),
+            (100.0, 100.0)
+        );
+        // A caption goes under it.
+        let captioned = [item(Kind::Object, 100.0, 20.0)];
+        assert_eq!(
+            line_height(&captioned, &styles, mark, LineSpacing::Auto),
+            (120.0, 100.0)
+        );
+        // A small picture sits in the font's line.
+        let small = [item(Kind::Object, 5.0, 0.0)];
+        assert_eq!(
+            line_height(&small, &styles, mark, LineSpacing::Auto),
+            (12.0, 12.0)
+        );
         // An empty line is the paragraph mark's, doubled.
         assert_eq!(line_height(&[], &styles, mark, double).0, 24.0);
     }

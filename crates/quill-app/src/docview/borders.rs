@@ -28,7 +28,8 @@ struct BorderHit {
     end: usize,
     /// Where the boundary is, across.
     x: f32,
-    /// The row's height now, in points.
+    /// The row's height now, in points: for a row's bottom, the height
+    /// its setting would need to draw it as it is.
     height: f32,
 }
 
@@ -110,13 +111,14 @@ impl DocView {
                     height,
                 });
             }
-            // The bottom of the row, along its width.
+            // The bottom of the row, along its width. The drag sets the
+            // row's height, which is less than it is drawn.
             if (y - (top + height)).abs() <= GRAB && x >= first_x - GRAB && x <= last_x + GRAB {
                 return Some(BorderHit {
                     kind: BorderKind::Row,
                     end,
                     x,
-                    height,
+                    height: height - geom.over_setting,
                 });
             }
         }

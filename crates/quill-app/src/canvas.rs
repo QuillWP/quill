@@ -773,6 +773,15 @@ pub trait Surface {
     );
     /// The thinnest line worth drawing, in points.
     fn hair(&self) -> f32;
+    /// A filled circle `diameter` points across, centered on `center`.
+    /// Surfaces that cannot draw curves fill its square.
+    fn dot(&mut self, center: (f32, f32), diameter: f32, color: u32) {
+        let r = diameter / 2.0;
+        self.fill(
+            Rect::new(center.0 - r, center.1 - r, diameter, diameter),
+            color,
+        );
+    }
     /// One device pixel, in points: the finest line the surface can show.
     fn pixel(&self) -> f32 {
         self.hair()
@@ -899,6 +908,26 @@ impl Surface for Canvas<'_> {
 
     fn hair(&self) -> f32 {
         Canvas::hair(self)
+    }
+
+    fn dot(&mut self, center: (f32, f32), diameter: f32, color: u32) {
+        let r = diameter / 2.0;
+        let (x0, y0) = (center.0 - r, center.1 - r);
+        let s = self.scale;
+        let (cx0, cx1) = (self.clip.x0 as f32 / s, self.clip.x1 as f32 / s);
+        let (cy0, cy1) = (self.clip.y0 as f32 / s, self.clip.y1 as f32 / s);
+        if x0 > cx1 || x0 + diameter < cx0 || y0 > cy1 || y0 + diameter < cy0 {
+            return;
+        }
+        // Enough corners that the edge looks round at this size in pixels.
+        let corners = ((diameter * s * 1.5).ceil() as usize).clamp(8, 48);
+        let circle: Vec<_> = (0..corners)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / corners as f32;
+                (center.0 + r * a.cos(), center.1 + r * a.sin())
+            })
+            .collect();
+        self.polygon(&circle, color);
     }
 
     fn pixel(&self) -> f32 {
@@ -1033,6 +1062,32 @@ impl Label<'_> {
             w += self.fonts.advance(f, g, size);
         }
         w
+    }
+
+    /// The baseline that centres a line of `font` in a band `height` tall
+    /// starting at `top`, from the face's ascent and descent, so labels
+    /// stay centred at any font or size.
+    pub fn baseline(&mut self, font: LabelFont, top: f32, height: f32) -> f32 {
+        let face = self.fonts.resolve(font.family, font.bold, font.italic);
+        let m = self.fonts.vmetrics(face, font.size);
+        top + (height + m.ascent - m.descent) / 2.0
+    }
+
+    /// `text` cut to fit `max` points, ending in an ellipsis when cut.
+    pub fn fit(&mut self, font: LabelFont, text: &str, max: f32) -> String {
+        let width = |l: &mut Self, t: &str| l.width(font.family, font.size, font.bold, t);
+        if width(self, text) <= max {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let cut: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+            if width(self, &cut) <= max {
+                return cut;
+            }
+        }
+        "…".to_string()
     }
 
     /// Draw `text` in `font` with its baseline at `y`. Returns the width.

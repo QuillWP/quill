@@ -403,7 +403,7 @@ impl WinState {
             zoom: super::zoom::percent_text(self.zoom.scale as f64 * 100.0) + " ▾",
             paragraphs: chrome::count_label(main.status_count.paragraphs, "paragraph"),
             characters: chrome::count_label(main.status_count.characters, "character"),
-            message: self.view.status.clone(),
+            message: self.view.status.clone().or_else(|| self.autosave_notice()),
         }
     }
 

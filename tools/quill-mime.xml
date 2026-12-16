@@ -3,6 +3,7 @@
   <mime-type type="application/x-quillwp">
     <comment>Quill Document</comment>
     <glob pattern="*.qwp"/>
+    <glob pattern="*.qwt"/>
     <icon name="application-x-quillwp"/>
     <sub-class-of type="application/zip"/>
   </mime-type>

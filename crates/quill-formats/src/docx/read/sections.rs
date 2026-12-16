@@ -3,7 +3,9 @@
 
 use super::{Reader, twips_or};
 use crate::xml::Element;
-use quill_core::document::{FootnotePosition, SavedView};
+use quill_core::document::{
+    FootnotePosition, PageBorderDisplay, PageBorderLine, PageBorders, SavedView,
+};
 use quill_core::{PageNumberFormat, SectionProps, SectionStart, StoryId};
 
 fn report_page_format(sect: &Element, report: &mut crate::report::ImportReport) {
@@ -15,14 +17,61 @@ fn report_page_format(sect: &Element, report: &mut crate::report::ImportReport) 
     }) {
         report.note(crate::report::PAGE_GRID);
     }
-    if sect.child("pgBorders").is_some_and(|borders| {
-        ["top", "left", "bottom", "right"]
-            .into_iter()
-            .filter_map(|side| borders.child(side))
-            .any(|side| !matches!(side.attr("val"), Some("nil" | "none")))
-    }) {
+    let art = read_page_borders(sect).is_some_and(|borders| {
+        borders
+            .sides
+            .iter()
+            .flatten()
+            .any(|side| side.line_style().is_none())
+    });
+    if art {
         report.note(crate::report::PAGE_BORDERS);
     }
+}
+
+/// A section's page borders. A side with no line (nil or none) is left
+/// out, and none at all means no borders. The names of decorative art
+/// borders are kept so they save again, but are drawn as plain lines.
+fn read_page_borders(sect: &Element) -> Option<Box<PageBorders>> {
+    let e = sect.child("pgBorders")?;
+    let mut borders = PageBorders {
+        display: match e.attr("display") {
+            Some("firstPage") => PageBorderDisplay::First,
+            Some("notFirstPage") => PageBorderDisplay::ExceptFirst,
+            _ => PageBorderDisplay::All,
+        },
+        from_page_edge: e.attr("offsetFrom") == Some("page"),
+        behind_text: e.attr("zOrder") == Some("back"),
+        ..Default::default()
+    };
+    for (slot, name) in borders
+        .sides
+        .iter_mut()
+        .zip(["top", "left", "bottom", "right"])
+    {
+        let Some(side) = e.child(name) else { continue };
+        let style = side.attr("val").unwrap_or("single");
+        if matches!(style, "nil" | "none") {
+            continue;
+        }
+        *slot = Some(PageBorderLine {
+            style: style.to_owned(),
+            color: side
+                .attr("color")
+                .filter(|v| *v != "auto")
+                .and_then(super::formatting::parse_color),
+            size: side.int("sz").map_or(4, |n| n.clamp(1, 96) as u16),
+            space: side.int("space").map_or(0, |n| n.clamp(0, 31) as u16),
+            shadow: side
+                .attr("shadow")
+                .is_some_and(|v| matches!(v, "1" | "true" | "on")),
+        });
+    }
+    borders
+        .sides
+        .iter()
+        .any(Option::is_some)
+        .then(|| Box::new(borders))
 }
 
 /// Page sizes are still document-wide.
@@ -139,6 +188,7 @@ pub(super) fn section_settings(
             .max(1);
         sec.column_spacing = twips_or(c, "space", sec.column_spacing);
     }
+    sec.page_borders = read_page_borders(e);
     sec.different_first_page = e.child("titlePg").is_some_and(|t| t.on());
     if let Some(l) = e.child("lnNumType")
         && let Some(n) = l.int("countBy").filter(|n| *n > 0)

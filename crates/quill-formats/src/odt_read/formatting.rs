@@ -75,16 +75,60 @@ pub(super) fn border(v: Option<&str>, padding: Option<&str>) -> BorderLine {
     line
 }
 
+/// A double line with its `style:border-line-width` (inner stroke, gap,
+/// outer stroke): the double or thin-thick line with those strokes, or the
+/// line as it was when none has them.
+fn two_strokes(edge: &str, line: BorderLine, widths: &str) -> BorderLine {
+    let sizes: Vec<f32> = widths
+        .split_whitespace()
+        .filter_map(length)
+        .map(|twips| twips as f32 / 20.0)
+        .collect();
+    let &[inner, gap, outer] = sizes.as_slice() else {
+        return line;
+    };
+    // From the top or left edge, as `BorderStyle::strokes` counts.
+    let (first, second) = if matches!(edge, "top" | "left") {
+        (outer, inner)
+    } else {
+        (inner, outer)
+    };
+    let want = [(0.0, first), (first + gap, second)];
+    let styles = std::iter::once(BorderStyle::Double).chain(BorderStyle::THIN_THICK);
+    styles
+        .flat_map(|style| (1..=BorderLine::MAX_WIDTH).map(move |w| (style, w)))
+        .map(|(style, w)| {
+            let mut found = BorderLine { style, ..line };
+            found.set_width(i32::from(w));
+            found
+        })
+        .find(|found| {
+            let strokes = found.style.strokes(found.points());
+            strokes.as_slice().len() == 2
+                && strokes
+                    .as_slice()
+                    .iter()
+                    .zip(want)
+                    .all(|(a, b)| (a.0 - b.0).abs() < 0.06 && (a.1 - b.1).abs() < 0.06)
+        })
+        .unwrap_or(line)
+}
+
 /// The four borders of a set of properties, with `fo:border` filling in
 /// any side not given its own.
 pub(super) fn borders(e: &Element) -> Borders {
     let all = e.attr("border");
     let pad = e.attr("padding");
+    let widths = e.attr("border-line-width");
     let side = |s: &str| {
-        border(
+        let line = border(
             e.attr(&format!("border-{s}")).or(all),
             e.attr(&format!("padding-{s}")).or(pad),
-        )
+        );
+        match e.attr(&format!("border-line-width-{s}")).or(widths) {
+            Some(w) if line.style == BorderStyle::Double => two_strokes(s, line, w),
+            _ => line,
+        }
     };
     Borders {
         top: side("top"),

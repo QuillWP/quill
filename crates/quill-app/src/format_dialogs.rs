@@ -34,7 +34,7 @@ pub enum Which {
     /// Paragraph formatting staged inside the Style dialog.
     StyleParagraph(ParaProps),
     StyleNumbering(Vec<Option<crate::list_dialog::StyleList>>),
-    /// Edit Character Style for style `id`, or a new style when None.
+    /// The character style editor for style `id`, or a new style when None.
     CharacterStyleEdit(Option<u16>),
     SummaryInfo,
     /// The tabs as they were, the dialog's working copy (shown on the
@@ -56,9 +56,9 @@ pub enum Which {
     Print,
     Document,
     Section,
-    /// The style editor, from Paragraph Styles or the Style Sheets palette.
+    /// The style editor, from the Stylesheet list or the Stylesheet palette.
     Style(crate::style_dialog::StyleState),
-    /// Format > Paragraph Styles: the list of styles.
+    /// Format > Stylesheet: the list of styles.
     ParagraphStyles(crate::style_dialog::ListState),
     /// Deleting a style that is in use: what its paragraphs become.
     DeleteStyle {
@@ -106,6 +106,7 @@ pub enum Which {
     Frame,
     DropCap,
     Columns,
+    PageBorders(crate::page_border_dialog::PageBorderState),
     Toc,
     /// Insert Citation, or Edit Citation on one in the text.
     Citation(crate::source_dialogs::CitationState),
@@ -143,15 +144,20 @@ pub enum Alert {
     DropDescription(quill_core::Position, Box<quill_core::Picture>),
 }
 
-/// Use As Default in the Document or Section dialog: make the dialog's
+/// Use as Default in the Document or Section dialog: make the dialog's
 /// settings the defaults for new documents, and apply them here too.
 /// False if a field is bad.
 pub fn use_as_default(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
     match which {
         Which::Document => {
-            let Some(p) = page_dialogs::document_defaults(d, view) else {
+            let Some(mut p) = page_dialogs::document_defaults(d, view) else {
                 return false;
             };
+            // What belongs to this file (its view, window and template
+            // flag) is not a default for new documents.
+            p.view = None;
+            p.window = None;
+            p.template = false;
             crate::settings::update(|s| s.document = p);
         }
         Which::Section => {
@@ -220,6 +226,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
             }
         }
         Which::Columns => page_dialogs::columns_changed(d, id),
+        Which::PageBorders(_) => crate::page_border_dialog::changed(d, id),
         Which::Section if id == "margin_numbers" => page_dialogs::margin_numbers_changed(d),
         Which::Section if id == "section_margins" => page_dialogs::section_margins_changed(d),
         Which::Toc | Which::Index => crate::contents_dialogs::level_changed(d, id),
@@ -664,9 +671,9 @@ pub fn paragraph(view: &DocView) -> (Dialog, Which) {
 
 const PARA_ALIGNMENTS: [(Align, &str); 4] = [
     (Align::Left, "Left"),
-    (Align::Center, "Center"),
+    (Align::Center, "Centered"),
     (Align::Right, "Right"),
-    (Align::Justify, "Justify"),
+    (Align::Justify, "Justified"),
 ];
 
 pub fn paragraph_properties(p: &ParaProps) -> Dialog {
@@ -702,7 +709,7 @@ pub fn paragraph_properties(p: &ParaProps) -> Dialog {
         98.0,
         p.page_break_before,
     );
-    d.check("keepnext", "Keep With Next", 166.0, 116.0, p.keep_with_next);
+    d.check("keepnext", "Keep with Next", 166.0, 116.0, p.keep_with_next);
     d.check(
         "keeplines",
         "Keep Lines Together",
@@ -897,6 +904,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::Thesaurus(_) => true,
         Which::Section => page_dialogs::apply_section(d, view),
         Which::Columns => page_dialogs::apply_columns(d, view),
+        Which::PageBorders(st) => crate::page_border_dialog::apply(st, d, view),
         Which::LineNumbers => crate::contents_dialogs::apply_line_numbers(d, view),
         Which::ManageSources => true,
         Which::SourceEditor(st) => crate::source_dialogs::save_source(st, d, view).is_ok(),
@@ -961,6 +969,30 @@ mod tests {
             Position::new(0, text.len()),
         ));
         v
+    }
+
+    /// Use as Default in the Document dialog of a template saved with its
+    /// window makes the page the default, but not the template flag, the
+    /// view or the window: those belong to that file.
+    #[test]
+    fn use_as_default_leaves_the_files_own_settings_out() {
+        let mut v = view("Letter");
+        v.doc.props.template = true;
+        v.doc.props.view = Some(quill_core::document::SavedView::Outline);
+        v.doc.props.window = Some(quill_core::document::SavedWindow {
+            frame: Some([10, 20, 900, 700]),
+            zoom: 20000,
+        });
+        v.doc.props.margin_left = 1000;
+        let mut d = crate::page_dialogs::document(&v);
+        assert!(use_as_default(&mut Which::Document, &mut d, &mut v));
+        let defaults = crate::settings::get().document;
+        assert_eq!(defaults.margin_left, 1000);
+        assert!(!defaults.template);
+        assert_eq!(defaults.view, None);
+        assert_eq!(defaults.window, None);
+        assert!(v.doc.props.template);
+        assert!(v.doc.props.window.is_some());
     }
 
     #[test]

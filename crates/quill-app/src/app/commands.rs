@@ -238,18 +238,16 @@ impl App {
                     crate::mac_window_geometry::move_to(&self.windows[i].1.window);
                 }
             }
-            (Action::Recent(index), _) => {
-                if let Some(path) = self.recent.get(index).cloned() {
-                    self.open_files(el, &[path]);
-                }
-            }
+            (Action::Recent(index), _) => self.open_recent(el, index),
             (Action::RemoveRecent(index), _) => {
                 crate::recent::remove(&mut self.recent, index);
                 self.sync_menus();
+                self.startup_list_changed();
             }
             (Action::ClearRecent, _) => {
                 crate::recent::clear(&mut self.recent);
                 self.sync_menus();
+                self.startup_list_changed();
             }
             (Action::Window(n), _) => {
                 if let Some((_, w)) = self.windows.get(n) {
@@ -259,7 +257,8 @@ impl App {
             (Action::Cmd(Cmd::New), None) => {
                 self.new_window(el, crate::settings::get().new_document(), None);
             }
-            (Action::Cmd(Cmd::Open), None) => self.open_dialog(el, None),
+            (Action::Cmd(Cmd::Open), None) => self.open_dialog(el, None, false),
+            (Action::Cmd(Cmd::OpenAsTemplate), None) => self.open_dialog(el, None, true),
             (Action::Cmd(Cmd::Close), None) if self.startup.is_some() => self.close_startup(el),
             (Action::Cmd(Cmd::Quit), None) => {
                 crate::settings::update(|s| {

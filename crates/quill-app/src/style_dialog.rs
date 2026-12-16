@@ -1,4 +1,4 @@
-//! Format > Paragraph Styles (⌘T): a list of the document's paragraph
+//! Format > Stylesheet (⌘T): a list of the document's paragraph
 //! styles, or of every style, with New, Edit and Delete beside it. New and
 //! Edit open the style editor, which shows a style's description, Based On
 //! and Next Style; Paragraph and Character there edit the pending
@@ -71,10 +71,10 @@ fn entries(view: &DocView) -> Vec<Option<StyleId>> {
         .collect()
 }
 
-// ----- the Stylesheets list -----
+// ----- the Stylesheet list -----
 
-/// What the Stylesheets list shows: which kind of style, the styles in use
-/// or all of them, and what each row is. The rows are the Style Sheets
+/// What the Stylesheet list shows: which kind of style, the styles in use
+/// or all of them, and what each row is. The rows are the Stylesheet
 /// palette's own (`styles_palette::entries`), less its fixed "No Style" and
 /// "Clear Formatting" rows, which the buttons below the list stand in for.
 #[derive(Clone, Debug)]
@@ -84,9 +84,9 @@ pub struct ListState {
     pub rows: Vec<Entry>,
 }
 
-/// Format > Stylesheets: the list, on the current paragraph's style.
+/// Format > Stylesheet: the list, on the current paragraph's style.
 pub fn list(view: &DocView) -> (Dialog, ListState) {
-    let mut d = Dialog::new("Stylesheets", 460.0, 380.0);
+    let mut d = Dialog::new("Stylesheet", 460.0, 380.0);
     let kinds = Tab::ALL.map(|tab| tab.name().to_string()).to_vec();
     let kinds = kinds.into_iter().enumerate().map(|(i, name)| {
         if i == 0 {
@@ -1193,7 +1193,7 @@ fn describe_component(
         &mut parts,
         pap.keep_with_next,
         bp.keep_with_next,
-        "Keep With Next",
+        "Keep with Next",
     );
     flag(
         &mut parts,
@@ -1364,7 +1364,7 @@ mod tests {
         );
         assert_eq!(v.doc.main.paras[0].pap.style, loud);
         assert_eq!(v.doc.main.paras[0].pap.left, 720);
-        // Paragraph Styles: the whole paragraph goes back to plain Normal.
+        // Stylesheet: the whole paragraph goes back to plain Normal.
         let (mut d, mut st) = list(&v);
         list_button(&mut st, &mut d, &mut v, "clear");
         assert_eq!(v.current_pap().style, 0);
@@ -1506,7 +1506,7 @@ mod tests {
     fn the_list_shows_the_documents_styles_or_all_of_them() {
         let v = view();
         let (mut d, mut st) = list(&v);
-        assert_eq!(d.title, "Stylesheets");
+        assert_eq!(d.title, "Stylesheet");
         let few = st.rows.len();
         assert_eq!(
             list_selected(&st, &d),

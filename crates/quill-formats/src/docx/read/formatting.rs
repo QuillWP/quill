@@ -21,10 +21,15 @@ pub(super) fn parse_color(v: &str) -> Option<Rgb> {
 }
 
 pub(super) fn read_border(e: &Element) -> (BorderLine, bool) {
+    let val = e.attr("val").unwrap_or("single");
     let sz = e.int("sz").unwrap_or(4);
-    let style = match e.attr("val").unwrap_or("single") {
+    let thin_thick = BorderStyle::THIN_THICK
+        .into_iter()
+        .find(|style| style.docx_name() == val);
+    let style = match val {
         "nil" | "none" => BorderStyle::None,
-        "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => BorderStyle::Double,
+        "double" | "triple" => BorderStyle::Double,
+        _ if thin_thick.is_some() => thin_thick.unwrap_or(BorderStyle::Double),
         "dotted" => BorderStyle::Dotted,
         "dashed" | "dotDash" | "dotDotDash" | "dashSmallGap" => BorderStyle::Dashed,
         "thick" => BorderStyle::Thick,
@@ -178,12 +183,14 @@ impl Reader<'_, '_> {
         // Only the Latin fonts count. An rFonts naming just the East Asian
         // or complex-script font leaves Latin text in the font it inherits,
         // as in Word.
-        let name = rfonts
-            .attr("ascii")
-            .or_else(|| rfonts.attr("hAnsi"))
+        // An empty name names no font: the run keeps the one it inherits.
+        // Written back as a font, Word cannot open the file.
+        let named = |key| rfonts.attr(key).filter(|n| !n.is_empty());
+        let name = named("ascii")
+            .or_else(|| named("hAnsi"))
             .map(str::to_string)
-            .or_else(|| rfonts.attr("asciiTheme").and_then(theme))
-            .or_else(|| rfonts.attr("hAnsiTheme").and_then(theme))?;
+            .or_else(|| named("asciiTheme").and_then(theme))
+            .or_else(|| named("hAnsiTheme").and_then(theme))?;
         Some(self.doc.font_id(&name))
     }
 
@@ -254,6 +261,7 @@ impl Reader<'_, '_> {
         }
         self.rpr_depth += 1;
         if let Some(st) = e.child("rStyle").and_then(|s| s.attr("val"))
+            && !(self.in_contents && self.link_styles.contains(st))
             && let Some(layers) = self.char_styles.get(st).cloned()
         {
             // Bold, italic, caps and the like toggle in Word: a character

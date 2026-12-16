@@ -2,8 +2,8 @@
 //! reference list of Author. Year. Title. Place: Publisher.
 
 use crate::bibstyle::{
-    Context, Piece, Rich, curly, edition_text, ends_with_stop, link_text, page_range,
-    plain_first_last, plain_last_first, short_title, stop, title_key,
+    Context, Piece, Rich, Shorten, curly, edition_text, ends_with_stop, link_text,
+    plain_first_last, plain_last_first, short_page_range, short_title, stop, title_key,
 };
 use crate::sources::{CitationEntry, Name, Source, SourceKind};
 
@@ -100,7 +100,7 @@ pub(crate) fn citation(ctx: &Context, entries: &[(&CitationEntry, Option<&Source
         }
         let mut text = head.join(" ");
         if !e.pages.trim().is_empty() {
-            text = format!("{text}, {}", page_range(&e.pages));
+            text = format!("{text}, {}", short_page_range(&e.pages, Shorten::Chicago));
         }
         let suffix = e.suffix.trim();
         if !suffix.is_empty() {
@@ -149,7 +149,7 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
             _ => String::new(),
         }
     };
-    let pages = page_range(&s.pages);
+    let pages = short_page_range(&s.pages, Shorten::Chicago);
     match s.kind {
         SourceKind::Book | SourceKind::Report | SourceKind::Misc => {
             if !title_done && !title.is_empty() {
@@ -196,10 +196,21 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
                 if s.kind == SourceKind::BookChapter && !s.editors.is_empty() {
                     r.t(&format!(", edited by {}", editors(&s.editors)));
                 }
+                let ed = edition_text(&s.edition);
+                if s.kind == SourceKind::BookChapter && !ed.is_empty() {
+                    r.t(&format!(", {ed}"));
+                }
                 if !pages.is_empty() {
                     r.t(&format!(", {pages}"));
                 }
-                r.t(".");
+                // "2nd ed." already ends with its period.
+                if !r
+                    .0
+                    .last()
+                    .is_some_and(|p| !p.italic && ends_with_stop(&p.text))
+                {
+                    r.t(".");
+                }
             }
             if !place.is_empty() {
                 r.t(&format!(" {}", stop(&place)));

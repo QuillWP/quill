@@ -47,11 +47,7 @@ impl App {
             Effect::Licenses => licenses(),
             Effect::ReplaceFonts => self.replace_missing_fonts(id),
             Effect::LocateFont => self.locate_font(id),
-            Effect::OpenRecent(index) => {
-                if let Some(path) = self.recent.get(index).cloned() {
-                    self.open_files(el, &[path]);
-                }
-            }
+            Effect::OpenRecent(index) => self.open_recent(el, index),
             Effect::RemoveRecent(index) => {
                 crate::recent::remove(&mut self.recent, index);
                 self.sync_menus();
@@ -64,7 +60,8 @@ impl App {
                 self.new_window(el, crate::settings::get().new_document(), None);
             }
             Effect::Dialog(d) => self.dialog_effect(id, d),
-            Effect::Open => self.open_dialog(el, Some(id)),
+            Effect::Open => self.open_dialog(el, Some(id), false),
+            Effect::OpenAsTemplate => self.open_dialog(el, Some(id), true),
             Effect::FindAgain => self.on_window(id, |st| st.find_again(false)),
             Effect::FindPrevious => self.on_window(id, |st| st.find_again(true)),
             Effect::Split => self.on_window(id, |st| st.toggle_split()),

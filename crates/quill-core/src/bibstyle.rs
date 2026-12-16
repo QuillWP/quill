@@ -218,6 +218,53 @@ pub(crate) fn page_range(p: &str) -> String {
     out
 }
 
+/// Which way a style shortens the second number of a page range.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Shorten {
+    /// The Chicago Manual's rule (9.64): in full under 100 or from a
+    /// multiple of 100 (96-117, 100-104); only the changed digits from 101
+    /// to 109 of a hundred (101-8, 1103-4); two digits or more from 110 to
+    /// 199 (321-28, 1496-500).
+    Chicago,
+    /// MLA's: in full under 100, else the last two digits or more if more
+    /// change (395-401, 2042-45).
+    Mla,
+}
+
+/// `page_range`, with the second number of each range shortened as the
+/// style asks. A range that is not two plain numbers, the first smaller,
+/// with as many digits, stays in full.
+pub(crate) fn short_page_range(p: &str, rule: Shorten) -> String {
+    page_range(p)
+        .split(", ")
+        .map(|part| match part.split_once(EN_DASH) {
+            Some((a, b)) => format!("{a}{EN_DASH}{}", shorten(a, b, rule)),
+            None => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn shorten(a: &str, b: &str, rule: Shorten) -> String {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+    if !digits(a) || !digits(b) || a.len() != b.len() {
+        return b.to_string();
+    }
+    let (Ok(first), Ok(second)) = (a.parse::<u64>(), b.parse::<u64>()) else {
+        return b.to_string();
+    };
+    if second <= first || first < 100 || (rule == Shorten::Chicago && first % 100 == 0) {
+        return b.to_string();
+    }
+    let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let keep = if rule == Shorten::Chicago && first % 100 < 10 {
+        1
+    } else {
+        2
+    };
+    b[same.min(b.len() - keep)..].to_string()
+}
+
 /// "p. 5" or "pp. 5-10" for a citation.
 fn page_label(p: &str) -> String {
     let p = page_range(p);
@@ -566,6 +613,17 @@ fn apa_citation(ctx: &Context, entries: &[(&CitationEntry, Option<&Source>)]) ->
 }
 
 /// "2nd ed." from "2", "2nd" or "2nd ed.".
+/// "Report No. 12" for a report with a number (kept in the issue field,
+/// where BibTeX's number goes).
+fn report_number(s: &Source) -> String {
+    let n = s.issue.trim();
+    if s.kind == SourceKind::Report && !n.is_empty() {
+        format!("Report No. {n}")
+    } else {
+        String::new()
+    }
+}
+
 pub(crate) fn edition_text(e: &str) -> String {
     let e = e.trim();
     if e.is_empty() {
@@ -685,8 +743,13 @@ fn apa_entry(ctx: &Context, s: &Source) -> Vec<Piece> {
         SourceKind::Book | SourceKind::Report | SourceKind::Misc => {
             if !title_done && !title.is_empty() {
                 e.italic(title);
-                if !edition.is_empty() {
-                    e.join(Piece::plain(&format!(" ({edition})")));
+                let number = report_number(s);
+                let notes: Vec<&str> = [edition.as_str(), number.as_str()]
+                    .into_iter()
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                if !notes.is_empty() {
+                    e.join(Piece::plain(&format!(" ({})", notes.join(", "))));
                 }
                 e.close();
             }
@@ -1151,6 +1214,118 @@ mod tests {
 
     fn cited(style: BibStyle, ctx: &Context, e: CitationEntry, s: &Source) -> String {
         citation_text(style, ctx, &[(&e, Some(s))])
+    }
+
+    /// The style guides' own examples.
+    #[test]
+    fn entries_match_the_style_guides_examples() {
+        // MLA Handbook 9: a web page with a publisher apart from the site.
+        let web = Source {
+            tag: "r".into(),
+            kind: SourceKind::Website,
+            authors: vec![Name::person("Romano", "Aja")],
+            title: "The Year in Streaming".into(),
+            container: "Vox".into(),
+            publisher: "Vox Media".into(),
+            day: "12".into(),
+            month: "January".into(),
+            year: "2021".into(),
+            url: "https://www.vox.com/streaming".into(),
+            ..Source::default()
+        };
+        assert_eq!(
+            entry_of(BibStyle::Mla, &Context::default(), &web),
+            "Romano, Aja. \u{201C}The Year in Streaming.\u{201D} Vox, Vox Media, 12 Jan. 2021, www.vox.com/streaming."
+        );
+        // IEEE Reference Guide: a report with its number.
+        let report = Source {
+            tag: "reber".into(),
+            kind: SourceKind::Report,
+            authors: vec![
+                Name::person("Reber", "E. E."),
+                Name::person("Michell", "R. L."),
+                Name::person("Carter", "C. J."),
+            ],
+            title: "Oxygen absorption in the atmosphere".into(),
+            publisher: "Aerospace Corp.".into(),
+            city: "Los Angeles, CA, USA".into(),
+            issue: "TR-0200 (4230-46)-3".into(),
+            year: "1988".into(),
+            ..Source::default()
+        };
+        assert_eq!(
+            entry_of(BibStyle::Ieee, &ctx_of(&["reber"]), &report),
+            "[1] E. E. Reber, R. L. Michell, and C. J. Carter, \u{201C}Oxygen absorption in the atmosphere,\u{201D} Aerospace Corp., Los Angeles, CA, USA, Rep. TR-0200 (4230-46)-3, 1988."
+        );
+        assert_eq!(
+            entry_of(BibStyle::Apa, &Context::default(), &report),
+            "Reber, E. E., Michell, R. L., & Carter, C. J. (1988). Oxygen absorption in the atmosphere (Report No. TR-0200 (4230-46)-3). Aerospace Corp."
+        );
+        // Chicago Manual 17, 15.36: a chapter, its pages shortened.
+        let essay = Source {
+            tag: "t".into(),
+            kind: SourceKind::BookChapter,
+            authors: vec![Name::person("Thoreau", "Henry David")],
+            editors: vec![Name::person("D'Agata", "John")],
+            title: "Walking".into(),
+            container: "The Making of the American Essay".into(),
+            pages: "167-195".into(),
+            year: "2016".into(),
+            publisher: "Graywolf Press".into(),
+            city: "Minneapolis".into(),
+            ..Source::default()
+        };
+        let chicago = |s: &Source| entry_of(BibStyle::Chicago, &Context::default(), s);
+        assert_eq!(
+            chicago(&essay),
+            format!(
+                "Thoreau, Henry David. 2016. \u{201C}Walking.\u{201D} In The Making of the American Essay, edited by John D'Agata, 167{EN_DASH}95. Minneapolis: Graywolf Press."
+            )
+        );
+        let second = Source {
+            edition: "2".into(),
+            ..essay
+        };
+        assert!(
+            chicago(&second).contains(&format!("D'Agata, 2nd ed., 167{EN_DASH}95.")),
+            "{}",
+            chicago(&second)
+        );
+    }
+
+    #[test]
+    fn page_ranges_shorten_as_each_style_asks() {
+        let chicago = |p: &str| short_page_range(p, Shorten::Chicago).replace(EN_DASH, "-");
+        let mla = |p: &str| short_page_range(p, Shorten::Mla).replace(EN_DASH, "-");
+        // Chicago Manual 9.64's own examples.
+        for (full, short) in [
+            ("3-10", "3-10"),
+            ("71-72", "71-72"),
+            ("96-117", "96-117"),
+            ("100-104", "100-104"),
+            ("1100-1113", "1100-1113"),
+            ("101-108", "101-8"),
+            ("808-833", "808-33"),
+            ("1103-1104", "1103-4"),
+            ("321-328", "321-28"),
+            ("498-532", "498-532"),
+            ("1087-1089", "1087-89"),
+            ("1496-1500", "1496-500"),
+            ("11564-11615", "11564-615"),
+            ("12991-13001", "12991-3001"),
+            ("xi-xv", "xi-xv"),
+            ("12, 130-139", "12, 130-39"),
+        ] {
+            assert_eq!(chicago(full), short, "{full}");
+        }
+        for (full, short) in [
+            ("21-32", "21-32"),
+            ("395-401", "395-401"),
+            ("2042-2045", "2042-45"),
+            ("101-108", "101-08"),
+        ] {
+            assert_eq!(mla(full), short, "{full}");
+        }
     }
 
     #[test]

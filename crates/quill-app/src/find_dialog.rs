@@ -78,9 +78,12 @@ pub fn dialog(view: &DocView, replace: bool) -> (Dialog, FindState) {
     } else if search.dir == SELECTION {
         search.dir = DOWN;
     }
-    let title = "Find";
+    // One window for both: Replace... opens it with its Replace part showing,
+    // and the title says which part shows.
+    let title = if replace { "Find and Replace" } else { "Find" };
     let h = if replace { 238.0 } else { 142.0 };
     let mut d = Dialog::new(title, 465.0, h);
+    d.find_window = true;
     d.modeless = true;
     d.close_box = true;
     let lx = 8.0;

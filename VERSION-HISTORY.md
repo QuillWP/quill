@@ -6,6 +6,220 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.37.0 - 2026-12-16
+
+This beta adds Quill templates (.qwt) and Format > Page Borders, and draws
+tables, borders and pages much more as Word does: Word's thin-thick lines,
+one line where two cells meet, Word's cell spacing and row heights, and
+page breaks closer to Word's. A document reopens in the window it was saved
+from. Settings > View > Ribbon Size adds a Large ribbon near Word's size,
+and a file that trips a bug in one of Quill's readers is refused instead of
+closing Quill. Files saved by this version are .qwp format 1.15. Intel
+builds are made but have not been run on an Intel Mac.
+
+### Templates and documents
+
+- Templates: Save As offers Quill Template (.qwt). Opening a .qwt opens a
+  new Untitled copy, leaving the template as it was, and the copy saves as
+  a new document. File > Open as Template, or Open as Copy in the Mac's
+  Open dialog, opens any document as a new Untitled copy. Files saved by
+  this version are .qwp format 1.15, so Quill 0.36.0 warns that they come
+  from a newer Quill. On the Mac, a template shows in the Finder as a pad
+  of pages.
+- A .qwp or .qwt document reopens where its window was when it was saved,
+  at the same size and zoom. A window saved on a display that is no longer
+  connected opens at the top left of the main screen. New documents and
+  other formats open at the default size and the zoom chosen in
+  Preferences: Quill no longer carries the last window's size and zoom
+  over to every new window.
+- Use as Default in the Document dialog no longer makes the document's
+  template flag or view the default for new documents.
+- The document center that opens when Quill starts without a file has an
+  Open... tile before New Document. Left and Right arrows move between the
+  two tiles, and Tab steps through both and the recent documents. Its
+  recent list shows each document's name with the icon the Finder shows for
+  its kind of file, and no longer the folder it is in; a name too long for
+  the row ends in an ellipsis. It lists the same documents as File > Open
+  Recent, as many as Settings > Advanced asks for, where it used to stop at
+  10. Past 10 documents the list scrolls, with the wheel or trackpad and
+  as the arrow keys and Tab move through it. In both, two documents with
+  the same name show the folder each is in after it, written from the home
+  folder (`Letter.qwp - ~/Documents/Work`), or in full outside it.
+  A recent document that cannot be found (moved, deleted, or on a disk
+  that is not connected) shows greyed with an amber warning beside it.
+  Right-clicking a recent row offers Open, Remove from Recent and Clear
+  Recent, and Delete takes the picked row off the list. The window's text
+  is in the system font. VoiceOver reads the tiles and recent rows,
+  follows the arrow keys and Tab, and opens a choice with VO-Space
+  (experimental, not yet tried by a VoiceOver user).
+- Opening a recent document that is no longer there says it could not be
+  found and may have been moved, renamed or deleted, and offers Remove from
+  Recent, where it used to show the system's "os error 2".
+- The status bar says "Autosaving..." while a recovery copy is written and
+  "Autosaved" for a few seconds after. A changed document with no file yet
+  says to save the file.
+
+### Tables, borders and page layout
+
+- Format > Page Borders sets page borders for the whole document or by
+  section, and .docx page borders now open.
+- Borders and Shading and Page Borders offer Word's nine thin-thick
+  lines (Thin-Thick, Thick-Thin and Thin-Thick-Thin, with a small, medium
+  or large gap), each shown beside its name on the Mac. They are drawn
+  with Word's own strokes and gaps, measured from its PDFs, as shapes
+  that stay sharp at any zoom and in print. They open from and save to
+  .docx, RTF and .qwp; .odt keeps the two-stroke ones and saves the
+  three-stroke ones as double lines. A .docx thin-thick border used to
+  open as a double line. They need .qwp format 1.15: Quill 0.36.0 opens
+  such a file without those lines.
+- Dotted borders are round dots as wide as the line, about one dot's width
+  apart and spread so a dot sits on each corner, on screen, in print and
+  in PDF. They used to be one-pixel dots at every width.
+- Where two table cells meet, side by side or one above the other, the
+  edge has one line, chosen as Word chooses it: a solid line over a
+  dotted or dashed one, then the heavier (its width times its style's
+  weight), and the other cell's lines stop at it. Where a page cuts a table, each row keeps its own line. Both cells' lines used
+  to be drawn on top of each other, which looked muddled when they
+  differed. A cell's double and thin-thick lines now meet at its corners
+  like a paragraph box's, and the on-screen gridlines are hidden where a
+  border is drawn.
+- Table rows make room for the lines along their top and bottom, as
+  Word does: each line takes its whole width, on top of the cell
+  padding, so the text clears it. A heavy line between two rows used to
+  run over the text of the row it did not come from.
+- Word's cell spacing: a table whose cells Word sets apart, as in many
+  forms and SOP templates, now opens with each cell in a box of its own
+  inside the table's outline, spaced and placed as Word draws it, and
+  keeps it through .qwp, .docx, RTF and HTML. Quill used to draw such a
+  table as an ordinary grid of shared lines. Table Properties > Table >
+  Options has Allow spacing between cells, as Word's Table Options does.
+- A row's height set as At least or Exactly is the room for its text,
+  as in Word: at least that height and the cells' padding above and
+  below it, or exactly that height and the padding below. Quill used to
+  count the padding inside the height, so such rows in tables with top
+  or bottom cell margins came out shorter than Word's (8 pt short in
+  tdf123104.docx). Dragging a row's bottom still moves it with the
+  pointer.
+- Rows from Word that are set to hide their cells' end marks (`hideMark`,
+  common in tables pasted from web pages into Word) are as tall as Word
+  draws them: a cell's last line is left out when it is empty, as after
+  a closing line break or below empty paragraphs. Quill used to draw
+  such rows a line taller, and much taller with space after. Kept in
+  .qwp, .docx and RTF.
+- Paragraph borders are drawn at each side's own width, and the text
+  makes room for them. They were drawn at the style's usual width (1 pt
+  for a solid line) whatever width the dialog or the file gave.
+- The strokes of a double or thin-thick paragraph border meet the next
+  side's strokes at the corners, as in Word, instead of crossing them.
+- A double page border is as thick as Word draws it, three times its
+  width (9 pt for 3 pt), where Quill drew it as thick as the width.
+- Page layout is closer to Word's: space before a paragraph is left out at the
+  top of a page, the space between two paragraphs is the larger of the space
+  after one and before the next (not the sum), and a tab no longer makes a
+  line taller than its text. A paragraph that starts with a
+  page break no longer needs room for that break, so a full page does not
+  push it onto a page of its own, and its list number is drawn on the line
+  after the break. With more than single line spacing, the
+  extra room under the last line of a page may hang into the margin.
+- Floating pictures and text boxes on a page that ends at a manual page
+  break stay on that page instead of moving to the next one.
+- A line holding only a picture is as tall as the picture, with no room
+  for the font's descent under it, and line spacing adds the font's line
+  as Word does; beside text, the font's line gap no longer adds to it.
+  Documents with large inline pictures now break pages where Word does.
+
+### Ribbon, menus and dialogs
+
+- Settings > View > Ribbon Size: Large draws the ribbon's captions at 12
+  points and its large icons at 30, near Word's ribbon; Default, as its
+  name says, keeps the smaller ribbon of earlier versions. The Settings
+  window is one row taller to hold it.
+- In a narrower window the ribbon drops its small buttons' captions one
+  group at a time, from the right, before it scrolls.
+- The style list and palette are named Stylesheet everywhere: Format >
+  Stylesheet..., View > Stylesheet, the Home ribbon, the palette's header
+  and its own window. Editing a character style opens "Character Style:"
+  and the style's name, as a paragraph style's editor already did.
+- Alignment is named Left, Right, Centered and Justified everywhere: the
+  toolbar, the ribbon, the Paragraph dialog, Table Properties and the
+  shortcut list. Labels no longer capitalize short words inside them:
+  Revert to Style, Use as Default, Keep with Next, Same as Previous,
+  Distance from Text.
+- A toolbar control clipped into the toolbar's overflow menu is named
+  there as its tooltip names it, with the same shortcut, and runs the same
+  command: Font Color no longer shows as "Font Color...", and the bar tab
+  is "Vertical Line Tab" in both places.
+- Toolbar overflow items that open a dialog end in "…" (Hyperlink…,
+  Change Case…, Insert Picture…, Borders and Shading…), as in the menus.
+- The Find window is titled Find and Replace while its Replace part shows,
+  including when Edit > Replace... opens it, and Find again when that part
+  is hidden. It stays one window either way.
+- Text cut short to fit (change and comment excerpts in the review panes,
+  link tooltips) ends in an ellipsis character instead of three periods,
+  as menus already do.
+- Undo and Redo clear a status bar message such as Replace All's "2
+  Changes", which no longer described the text, so the counts show again.
+- The Citations ribbon tab's big button reads Add Citation. It opens the
+  same Citation dialog as Insert > Citation.
+
+### Citations
+
+- A citation of several sources offers Edit Source for each of them on
+  its right-click menu, where it used to open only the first.
+- After Add Another in the Citation dialog, the list moves on to a source
+  not yet in the citation, so pressing Enter no longer cites the same one
+  twice.
+- Bibliographies follow the style guides' examples more closely: Chicago
+  and MLA shorten page ranges as their manuals do (167-95); Chicago
+  chapters show the book's edition; MLA web pages name a publisher that
+  is not the site itself; and a report has a Number field in the source
+  editor, which APA ("Report No. 12") and IEEE ("Rep. 12") print.
+
+### Opening, saving and other programs
+
+- A file that trips a bug in one of Quill's readers no longer closes Quill
+  with every open window. That file alone is refused, with a message
+  saying so, and the bug is written to the crash log. The app is about
+  1 MB larger for it (8.3 MB).
+- An RTF file whose list number (`\listtext`) runs on past the end of its
+  paragraph no longer crashes Quill as it opens. Found by fuzzing.
+- Plain text that Word saved with manual line breaks (which it writes as
+  vertical tabs) opens, each break as a line break, and a short text file
+  with one or two stray control characters is no longer refused as "not a
+  document Quill can read".
+- A .docx file that names a font with an empty name no longer saves as a file
+  Word cannot open.
+- A font whose name is only control characters (from a damaged RTF file)
+  no longer comes back from .docx in its style's font, Symbol perhaps,
+  and no longer lists a nameless font, which Word cannot open. The text
+  is saved in the Normal style's font.
+- Fixed a crash on opening a document whose footnote numbers restart on each
+  page, with footnotes on more than one page.
+- Links in a .docx table of contents are drawn plain, as Word draws them,
+  where Quill drew them blue and underlined in the Hyperlink style.
+- After Select All, Copy and Paste on an empty line, the last paragraph
+  keeps its own format, as in Word. It used to take the empty line's,
+  losing its border, list number or alignment.
+- Copying a single picture puts the picture itself on the Mac clipboard
+  too, so programs that paste only pictures (Preview, image editors) can
+  take it. Word still pastes it with its link, as before.
+- Copying thin-thick borders and pasting them into Word keeps them: the
+  HTML on the clipboard, which Word pastes first, now names each line
+  for Word beside the double line a browser draws. Word used to paste
+  them all as double lines, and joined paragraphs of the same width into
+  one box.
+
+### Testing
+
+- Four hours of fuzzing on 2026-12-16 found one bug, the control-character
+  font name above; the overnight run of 2026-12-15 found the RTF list
+  number crash and the plain text refusals. The overnight Word pass stops
+  when Word stops responding, and the overnight run builds the fuzz
+  targets and the release app.
+- The fuzz targets and their tools stay in the development repository:
+  the published source no longer carries them. The document generators
+  they share with the tests are in `crates/quill-formats/tests/support`.
+
 ## 0.36.0 - 2026-12-12
 
 This beta redoes the ribbon and menus: the ribbon is two rows tall, scrolls

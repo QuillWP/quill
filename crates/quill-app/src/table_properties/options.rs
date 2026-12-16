@@ -4,7 +4,7 @@
 //! under it, so its OK writes them and its Cancel drops them.
 
 use quill_core::FrameRel;
-use quill_core::props::{CellPad, Padding, TableFloat, Twips};
+use quill_core::props::{CellPad, MAX_CELL_SPACING, Padding, TableFloat, Twips};
 
 use super::{CELL_TAB, PropsState, Refused, cells_in, shared};
 use crate::dialog::{Dialog, Heading, StepSize, units};
@@ -12,6 +12,8 @@ use crate::frame_dialog::{position_groups, read_position};
 use crate::table_dialogs::{field_len, pad_side, selected_padding};
 
 const WIDTH: f32 = 330.0;
+/// The spacing Word gives when its box is checked: 0.02 in.
+const DEFAULT_CELL_SPACING: Twips = 29;
 /// A cell's margin fields, in the order of `pad_side`.
 const SIDES: [&str; 4] = ["pad_left", "pad_top", "pad_right", "pad_bottom"];
 
@@ -32,9 +34,26 @@ pub enum OptionsFor {
 pub fn options_changed(d: &mut Dialog, id: &str) {
     if matches!(id, "h_menu" | "v_menu" | "v") {
         crate::frame_dialog::changed(d, id);
+    } else if id == "spaced" {
+        spaced_changed(d);
     } else {
         follow_same(d);
     }
+}
+
+/// Table Options' spacing field is on only while its box is checked.
+fn follow_spaced(d: &mut Dialog) {
+    let on = d.is_on("spaced");
+    d.enable("spacing", on);
+}
+
+/// Checking the spacing box with no spacing shown puts in Word's usual.
+fn spaced_changed(d: &mut Dialog) {
+    let none = units::parse_length_from(&d.field_text("spacing"), 0).is_none_or(|s| s <= 0);
+    if d.is_on("spaced") && none {
+        d.set_field("spacing", &units::length(DEFAULT_CELL_SPACING));
+    }
+    follow_spaced(d);
 }
 
 fn follow_same(d: &mut Dialog) {
@@ -86,9 +105,14 @@ impl PropsState {
         ]
     }
 
+    /// The spacing between cells, None where rows differ.
+    fn cell_spacing(&self) -> Option<Twips> {
+        shared(self.draft.iter().map(|p| p.cell_spacing))
+    }
+
     fn table_options(&self) -> Dialog {
         let [top, bottom, sides] = self.table_margins().map(text);
-        let mut d = Dialog::new("Table Options", WIDTH, 168.0);
+        let mut d = Dialog::new("Table Options", WIDTH, 230.0);
         d.heading("Default Cell Margins", Heading::Section, 20.0, 14.0, 200.0);
         d.text_in("Top:", 20.0, 42.0, 56.0);
         d.field("top", &top, 78.0, 40.0, 62.0);
@@ -105,6 +129,22 @@ impl PropsState {
         }
         let note = "Cells with margins of their own keep them.";
         d.note("note", note, 20.0, 100.0, WIDTH - 40.0);
+        d.heading("Default Cell Spacing", Heading::Section, 20.0, 130.0, 200.0);
+        let spacing = self.cell_spacing();
+        d.check(
+            "spaced",
+            "Allow spacing between cells",
+            20.0,
+            156.0,
+            spacing.is_some_and(|s| s > 0),
+        );
+        let shown = match spacing {
+            Some(0) => units::length(0),
+            other => text(other),
+        };
+        d.field("spacing", &shown, 240.0, 154.0, 62.0);
+        d.stepper("spacing_step", "spacing", StepSize::Fine);
+        follow_spaced(&mut d);
         finish(&mut d, "top");
         d
     }
@@ -114,6 +154,7 @@ impl PropsState {
         let top = edited(d, "top", top0, "The top margin")?;
         let bottom = edited(d, "bottom", bottom0, "The bottom margin")?;
         let sides = edited(d, "sides", sides0, "The left and right margin")?;
+        let spacing = self.spacing_asked(d)?;
         let mut rows = self.draft.clone();
         for p in &mut rows {
             p.spacing.pad_top = top.unwrap_or(p.spacing.pad_top);
@@ -122,7 +163,36 @@ impl PropsState {
                 p.gap = side.saturating_mul(2);
             }
         }
+        if let Some(spacing) = spacing {
+            quill_core::table::set_cell_spacing(&mut rows, spacing);
+        }
         self.put_rows(0, rows)
+    }
+
+    /// The spacing between cells Table Options asks for, or None to leave
+    /// it: unchecking the box takes it away, and checking it gives the
+    /// spacing typed, or Word's usual, 0.02 in, when none is.
+    fn spacing_asked(&self, d: &Dialog) -> Result<Option<Twips>, Refused> {
+        let old = self.cell_spacing();
+        let shown_on = old.is_some_and(|s| s > 0);
+        match (shown_on, d.is_on("spaced")) {
+            (false, false) => return Ok(None),
+            (true, false) => return Ok(Some(0)),
+            _ => {}
+        }
+        let typed = field_len(d, "spacing", old, "The spacing between cells")?;
+        if typed.is_some_and(|s| s > MAX_CELL_SPACING) {
+            return Err(Some(format!(
+                "The spacing between cells can be at most {}.",
+                units::length(MAX_CELL_SPACING)
+            )));
+        }
+        let asked = match typed {
+            Some(s) if s > 0 => s,
+            _ if shown_on => return Ok(Some(0)),
+            _ => DEFAULT_CELL_SPACING,
+        };
+        Ok(Some(asked).filter(|s| Some(*s) != old))
     }
 
     /// Whether none of the selected cells has a margin of its own.
@@ -209,7 +279,7 @@ impl PropsState {
             place.v,
             (&V_RELS, v_rel.unwrap_or(0)),
         );
-        d.heading("Distance From Text", Heading::Section, 8.0, 104.0, 200.0);
+        d.heading("Distance from Text", Heading::Section, 8.0, 104.0, 200.0);
         let from = place.from_text;
         for (id, step, label, value, x, y) in [
             ("top", "top_step", "Top:", from.top, 8.0, 128.0),

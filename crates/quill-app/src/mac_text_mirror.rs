@@ -843,6 +843,14 @@ fn glyph_xs(line: &MirrorLine, glyphs: &[(usize, f32)], mut walk: Walk) -> Vec<f
 /// view would otherwise answer with the window, so VoiceOver never sees the
 /// text as focused. The method is added once to the view's class; winit
 /// does not define it there, so nothing of winit's is replaced.
+/// Let `parent`'s focused element be a subview that says it has focus:
+/// the text mirror in a document window, the picked choice in the start
+/// window (`mac_start_access`).
+pub(crate) unsafe fn answer_focus(parent: &NSView) {
+    // SAFETY: the caller's view is winit's live view on the main thread.
+    unsafe { point_focus_at_mirror(parent) }
+}
+
 unsafe fn point_focus_at_mirror(parent: &NSView) {
     static ADDED: std::sync::Once = std::sync::Once::new();
     ADDED.call_once(|| {
@@ -877,7 +885,7 @@ unsafe extern "C" fn focused_element(this: *mut AnyObject, _cmd: Sel) -> *mut An
         for i in 0..count {
             let sub: *mut AnyObject = msg_send![subviews, objectAtIndex: i];
             let mirror: bool = msg_send![sub, isKindOfClass: MirrorView::class()];
-            if mirror {
+            if mirror || crate::mac_start_access::is_focused_item(sub) {
                 return sub;
             }
         }

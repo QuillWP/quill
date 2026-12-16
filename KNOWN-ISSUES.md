@@ -8,9 +8,6 @@ what is missing or different today, so you do not have to find it yourself.
 - The published builds are for Macs with macOS 11 or later. The Intel builds
   are made on an Apple Silicon Mac and have not been tested on Intel hardware.
   There is no universal build.
-- Windows and Linux builds exist in the source but are not supported. The
-  Windows build now has native menus and toolbars but is still unreliable
-  (it can crash on simple documents), and the Linux build is untested.
 - Beta builds are ad hoc signed and are not notarized. See the README for the one-time
   steps to open one.
 - The regular Mac app runs in the App Sandbox (a build from source or the

@@ -2,8 +2,8 @@
 
 A `.qwp` file is Quill's own document, so it must keep opening in every
 later Quill. This page is the promise and the rules that keep it. The
-format itself is described at the top of
-`crates/quill-formats/src/native.rs`.
+format itself is specified in `qwp-format-spec.md`, beside this page, and
+outlined at the top of `crates/quill-formats/src/native.rs`.
 
 ## The baseline
 
@@ -16,6 +16,30 @@ The format has its own version number, a major and a minor, kept apart
 from Quill's own version. `meta.txt` in each file also records which
 Quill wrote it.
 
+## Format versions
+
+| Format | First Quill to write it | Adds |
+| --- | --- | --- |
+| 1.14 | 0.35.0 | The baseline |
+| 1.15 | 0.37.0 | The template flag, the window a document was saved from (where it was, its size and zoom), Word's thin-thick border lines (border styles 7 to 15), Word's cell spacing with the table outline round spaced cells (row tags 15 and 16), and Word's hidden cell end mark (cell tag 13) |
+
+A Quill template (`.qwt`) is a `.qwp` file in every byte, marked with the
+template flag. Quill reads either by its contents, so a template opens
+under either name; the flag, or the name `.qwt`, makes Quill open a new
+Untitled copy of it. Saving as `.qwt` sets the flag and saving as `.qwp`
+clears it.
+
+Every file carries the minor version of the Quill that wrote it, whether
+or not it uses the newer fields. So Quill 0.36.0, which knows 1.14, opens
+every file from a 1.15 Quill with the newer-version warning below. It
+skips the template flag and the window, so a template opens there as an
+ordinary document under its own name, and every document opens in
+0.36.0's own default window. It reads a thin-thick border line, a style
+it does not know, as no line, and it skips a table's cell spacing and
+outline, so spaced cells share their edges there and the outline is not
+drawn. It also skips a cell's hidden end mark, so such a row is a line
+taller there.
+
 ## Changing the format
 
 - A minor version may only add fields. A file without the new field must
@@ -24,8 +48,14 @@ Quill wrote it.
   changes. Neither does a value an existing field could already hold.
 - Changing what a field means, changing a default or removing a field
   needs a new major version. Avoid it.
-- Each new minor version adds its permanent test files (below) in the
-  same change, and notes what it adds beside `MINOR` in `native.rs`.
+- Each change to what a file holds (a field, tag, flag or enum value)
+  raises the minor version, at most once per release: a second change
+  before the release adds to the same version. The same change notes what
+  it adds beside `MINOR` in `native.rs` and in the Format versions table
+  above, with the first Quill to write it, and updates the format
+  specification to match the code.
+- Each new minor version adds its permanent test files (below), written
+  by the first release that writes it.
 
 Minor versions may still be added on the way to Quill 1.0, by these
 rules.
@@ -50,9 +80,14 @@ rules.
 
 ## Permanent test files
 
-`crates/quill-formats/tests/qwp-baseline/` holds `.qwp` files written by
-released versions of Quill, built from code at that version's tag, with
-no real documents in them. Beside each is a `.txt` file describing what
+`crates/quill-formats/tests/qwp-baseline/` holds files written by
+Quill, with no real documents in them:
+
+| File | Format | Written by |
+| --- | --- | --- |
+| `comments.qwp`, `kitchen-sink.qwp`, `later-features.qwp`, `tracked-changes.qwp` | 1.14 | Quill 0.35.0, from code at its tag |
+| `template.qwt` | 1.15 | The release build of the code that became 0.37.0, on 2026-12-13, by Save As > Quill Template from a copy of `later-features.qwp`. Its `meta.txt` says 0.36.0, the version number between releases |
+ Beside each is a `.txt` file describing what
 it must read as. `tests/qwp_baseline.rs` opens each file, compares it
 with its description, saves it and checks that it reopens the same.
 
@@ -64,4 +99,12 @@ with its description, saves it and checks that it reopens the same.
   changed, and that a new field reads from the old files as its default.
   Run the test with `QUILL_BLESS_BASELINE=1` to rewrite them.
 - New files are added for each new minor version, written by the first
-  release that writes it.
+  release that writes it, or by its release build before tagging.
+
+`crates/quill-formats/tests/qwp-future/` holds files as a future Quill
+would write them: a newer minor version, which must open with the warning
+above and read as the file it was made from, and two newer major versions
+(2.0 and 65535.65535), which must be refused. `tests/qwp_future.rs`
+checks them, and checks that the format specification's decoder,
+`tools/qwp_decode.py`, names the version Quill writes and reads what
+Quill writes with no unknown tags.

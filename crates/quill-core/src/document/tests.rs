@@ -410,6 +410,34 @@ fn paste_whole_paragraphs_with_mark() {
 }
 
 #[test]
+fn a_copy_to_the_end_keeps_its_last_format_on_an_empty_line() {
+    let mut d = doc_with(&["One", "Two"]);
+    d.format_paras(MAIN, 1, 1, |pp| pp.align = Align::Center);
+    let all = d.copy(MAIN, p(0, 0), p(1, 3));
+    assert!(all.to_end && !all.ends_with_mark);
+    let mut to = doc_with(&[""]);
+    assert_eq!(to.insert_fragment(MAIN, p(0, 0), &all), p(1, 3));
+    assert_eq!(texts(&to), ["One", "Two"]);
+    assert_eq!(
+        to.main.paras[1].pap.align,
+        Align::Center,
+        "Two keeps its format"
+    );
+    // One whole last paragraph does the same.
+    let two = d.copy(MAIN, p(1, 0), p(1, 3));
+    assert!(two.to_end);
+    let mut to = doc_with(&[""]);
+    to.insert_fragment(MAIN, p(0, 0), &two);
+    assert_eq!(to.main.paras[0].pap.align, Align::Center);
+    // On a line with text, or short of the end, the target's format stays.
+    let mut to = doc_with(&["x"]);
+    to.insert_fragment(MAIN, p(0, 1), &all);
+    assert_eq!(to.main.paras[1].pap.align, Align::Left);
+    assert!(!d.copy(MAIN, p(0, 0), p(1, 2)).to_end);
+    assert!(!d.copy(MAIN, p(1, 1), p(1, 3)).to_end);
+}
+
+#[test]
 fn set_link_and_remove_it() {
     let mut d = doc_with(&["One two", "three"]);
     let id = crate::link::intern(crate::link::Link::new("https://example.com/"));
@@ -502,7 +530,7 @@ fn unchanged_style_actions_preserve_saved_point_and_redo() {
         d.begin("Style", sel);
         d.apply_style(MAIN, 0, 0, 0);
         d.commit(sel);
-        d.begin("Revert To Style", sel);
+        d.begin("Revert to Style", sel);
         d.revert_to_style(MAIN, 0, 0);
         d.commit(sel);
     }
@@ -524,7 +552,7 @@ fn unchanged_style_actions_preserve_saved_point_and_redo() {
     d.redo();
     assert!(d.main.paras[0].chp_at(0).bold);
     d.mark_saved();
-    d.begin("Revert To Style", sel);
+    d.begin("Revert to Style", sel);
     d.revert_to_style(MAIN, 0, 0);
     d.commit(sel);
     assert!(!d.main.paras[0].chp_at(0).bold);
@@ -882,8 +910,8 @@ fn sections_have_their_own_headers_or_share() {
     assert_eq!(d.header_story(1, StoryId::Header).paras[0].text, "First");
     assert_eq!(d.header_story(0, StoryId::Header).paras[0].text, "First");
     d.redo();
-    // Same As Previous shares the first section's again, undoably.
-    d.begin("Same As Previous", Selection::default());
+    // Same as Previous shares the first section's again, undoably.
+    d.begin("Same as Previous", Selection::default());
     d.link_headers(1);
     d.commit(Selection::default());
     assert!(!d.has_own_headers(1));

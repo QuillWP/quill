@@ -50,7 +50,8 @@ const INTERFACE_SIZES: [u16; 10] = [75, 80, 90, 100, 110, 115, 125, 135, 150, 17
 const DOCUMENT_ZOOMS: [u16; 9] = [50, 75, 90, 100, 110, 125, 150, 175, 200];
 
 /// The zooms to offer, with `now` among them if it is not one of the
-/// usual ones (the toolbar can leave any zoom), and which is `now`.
+/// usual ones (earlier versions saved the toolbar's zoom here, and that
+/// can be any zoom), and which is `now`.
 fn zoom_choices(now: f64) -> (Vec<u16>, usize) {
     let now = now.round().clamp(10.0, 800.0) as u16;
     let mut zooms = DOCUMENT_ZOOMS.to_vec();
@@ -67,7 +68,7 @@ const SIZES: [&str; 11] = [
 
 /// The Settings window's size, and the width of its sidebar.
 const WIDTH: f32 = 442.0;
-const HEIGHT: f32 = 448.0;
+const HEIGHT: f32 = 472.0;
 const SIDEBAR_WIDTH: f32 = 154.0;
 /// Every panel's content runs from LEFT to RIGHT, before the sidebar's
 /// width is added.
@@ -370,6 +371,15 @@ fn view_panel(p: &mut Rows, s: &settings::Settings) {
         .min_by_key(|(_, z)| z.abs_diff(s.interface_scale))
         .map_or(0, |(i, _)| i);
     p.popup("ui_size", "Interface Size", &[], names, at, POPUP_W);
+    let names = settings::RibbonSize::ALL
+        .iter()
+        .map(|z| z.label().to_owned())
+        .collect();
+    let at = settings::RibbonSize::ALL
+        .iter()
+        .position(|z| *z == s.ribbon_size)
+        .unwrap_or(0);
+    p.popup("ribbon_size", "Ribbon Size", &[], names, at, POPUP_W);
     p.toggle("recent", "List Recent Documents", &[], s.recent_files);
 }
 
@@ -1003,6 +1013,10 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 .get(d.selected("appearance"))
                 .copied()
                 .unwrap_or_default();
+            s.ribbon_size = settings::RibbonSize::ALL
+                .get(d.selected("ribbon_size"))
+                .copied()
+                .unwrap_or_default();
             if id == "ui_size" {
                 s.interface_scale =
                     INTERFACE_SIZES[d.selected("ui_size").min(INTERFACE_SIZES.len() - 1)];
@@ -1256,6 +1270,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             reopen,
             view_toolbar,
             ribbon,
+            ribbon_size,
             paragraph_toolbar_tabs,
             use_standard_toolbar,
             always_suggest,
@@ -1734,6 +1749,19 @@ mod tests {
         changed(1, &mut d, "ui_size");
         assert_eq!(settings::get().interface_scale, 175);
         assert_eq!(preferences(1, &[]).selected_text("ui_size"), "175%");
+        settings::update(|s| *s = settings::Settings::default());
+    }
+
+    #[test]
+    fn ribbon_size_is_chosen_in_the_view_panel() {
+        let mut d = preferences(1, &[]);
+        #[cfg(target_os = "macos")]
+        assert!(crate::mac_dialog::supported(&d));
+        assert_eq!(d.selected_text("ribbon_size"), "Default");
+        d.set_selected("ribbon_size", 1);
+        changed(1, &mut d, "ribbon_size");
+        assert_eq!(settings::get().ribbon_size, settings::RibbonSize::Large);
+        assert_eq!(preferences(1, &[]).selected_text("ribbon_size"), "Large");
         settings::update(|s| *s = settings::Settings::default());
     }
 

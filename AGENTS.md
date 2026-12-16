@@ -20,6 +20,7 @@ python3 tools/package.py --debug   # builds target/debug/Quill Debug.app
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+python3 -m unittest discover -s tools -p "test_*.py"
 ```
 
 Quit any running Quill before running `package.py`. Do not run `cargo clean`
@@ -57,8 +58,16 @@ without asking. macOS is the primary target; Windows and Linux come second.
 - A dialog must change only what the person changed. Read length fields with
   `units::parse_length_from(text, old)`, since the shown text is rounded.
 - .qwp files from Quill 0.35.0 on must keep opening in every later Quill:
-  follow `docs/qwp-compatibility.md` before changing the format. No
-  migration or compatibility code for files from earlier builds.
+  follow `docs/qwp-compatibility.md` before changing the format. Every
+  change to what a .qwp or .qwt file holds (a field, tag, flag or enum
+  value) raises `MINOR` in `crates/quill-formats/src/native.rs`, at most
+  once per release, and is recorded in the same change beside `MINOR`, in
+  the "Format versions" table of `docs/qwp-compatibility.md` and in the
+  format specification, `docs/qwp-format-spec.md`, with
+  `tools/qwp_decode.py` taught any new tag (`cargo test` fails while the
+  decoder or the spec's title names an older version). If the spec is not
+  up to date and accurate, it is not a spec. No migration or compatibility code for files from
+  earlier builds.
 - Mac VoiceOver support (`mac_text_mirror.rs`) is experimental and stays as
   it is. Keep it working and fix what breaks, but do not extend it until
   someone who uses VoiceOver regularly has tested Quill and reported bugs.
@@ -84,6 +93,9 @@ without asking. macOS is the primary target; Windows and Linux come second.
   (Hyperlink... and Edit Hyperlink...), each dialog title follows the form
   its menu item showed. The exception is a "Show X" command that shows a
   window of the thing it names: Show Clipboard opens a dialog titled
-  "Clipboard", since it just shows the clipboard.
+  "Clipboard", since it just shows the clipboard. Find and Replace share
+  one window (`Dialog::find_window`), titled "Find", or "Find and Replace"
+  while its Replace part shows; Replace... opens it that way. Do not key
+  behavior off a dialog's title: give the dialog a flag instead.
 - Test with copies of documents, and run test copies of Quill with their own
   `HOME` so they do not touch anyone's settings or recovery files.

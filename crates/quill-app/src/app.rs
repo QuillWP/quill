@@ -24,6 +24,7 @@ use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 use winit::window::{CustomCursor, WindowId};
 
+// Tests cannot show a message box, so some of these go unused there.
 #[cfg_attr(test, allow(unused_imports))]
 pub(crate) use crate::alerts::{alert, ask, ask_include, message_box, warn};
 mod commands;
@@ -92,12 +93,19 @@ const MIN_PANE: f32 = 24.0;
 
 /// Everything about one document window that is not the OS window itself.
 /// Shared by real windows and offscreen snapshots.
+/// How long the status bar says a document was autosaved.
+pub(crate) const AUTOSAVE_NOTICE: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub struct WinState {
     pub view: DocView,
     menu: Option<MenuTrack>,
     scroll_press: Option<(ScrollPart, f32, f32)>,
     horizontal_press: Option<(ScrollPart, f32, f32)>,
     status_controls: crate::chrome::StatusControls,
+    /// When the last autosave finished, for the status bar's brief notice.
+    pub(super) autosaved: Option<Instant>,
+    /// A recovery copy is being written.
+    pub(super) autosaving: bool,
     selected_words: Option<(u64, quill_core::Selection, usize)>,
     /// Open dialogs and what they are for; the last is in front (Tabs can
     /// open over Paragraph, as in the original).
@@ -112,7 +120,7 @@ pub struct WinState {
     /// Drawing in dark mode (Preferences > View > Appearance, or the
     /// system's when that is Auto): the interface and the page go dark.
     pub dark: bool,
-    /// The Style Sheets palette's own state; whether it shows, its tab and
+    /// The Stylesheet palette's own state; whether it shows, its tab and
     /// whether it is docked are the settings'.
     palette: crate::styles_palette::Palette,
     position_frames: bool,
@@ -239,10 +247,12 @@ struct NativeState {
     scrollbars: bool,
     /// The current dialog is being presented by AppKit. Snapshots and any
     /// dialog whose native construction failed keep the portable renderer.
+    // Set everywhere, read only by the Mac's native dialogs.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     dialogs: bool,
     /// This state belongs to a window on screen, not a snapshot, so AppKit
     /// panels such as the Colors panel can be shown from it.
+    // Set everywhere, read only where AppKit panels are shown.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     on_screen: bool,
 }
@@ -274,6 +284,7 @@ impl WinState {
                 s.document_zoom as f32 / 100.0,
             )
         });
+        let zoom = zoom::saved_zoom(&view.doc).unwrap_or(zoom);
         let mut view = view;
         view.open_in_its_view();
         WinState {
@@ -282,6 +293,8 @@ impl WinState {
             scroll_press: None,
             horizontal_press: None,
             status_controls: crate::chrome::StatusControls::default(),
+            autosaved: None,
+            autosaving: false,
             selected_words: None,
             dialogs: Vec::new(),
             vscroll: Rect::default(),
@@ -506,11 +519,39 @@ impl WinState {
                 crate::settings::update(|s| s.show_hidden = !s.show_hidden);
             }
             Action::ToggleFullScreen => return Effect::FullScreen,
+            Action::EditSource(entry) => {
+                if let Some((d, which)) = self.citation_source_dialog(entry) {
+                    self.menu = None;
+                    self.dialogs.push((which, d));
+                }
+            }
         }
         Effect::None
     }
 
+    /// What the status bar says about autosave: a copy being written, one
+    /// just written, or that a document with no file yet needs saving.
+    fn autosave_notice(&self) -> Option<String> {
+        let main = self.main_view();
+        if self.autosaving {
+            Some("Autosaving\u{2026}".to_owned())
+        } else if self.autosaved.is_some() {
+            Some("Autosaved".to_owned())
+        } else if main.path.is_none() && main.doc.is_modified() {
+            Some("Not saved yet. Save the file to keep it.".to_owned())
+        } else {
+            None
+        }
+    }
+
     fn tick(&mut self) -> bool {
+        if self
+            .autosaved
+            .is_some_and(|t| t.elapsed() >= AUTOSAVE_NOTICE)
+        {
+            self.autosaved = None;
+            return true;
+        }
         let mut spelling_changed = self.view.check_live_spelling();
         if let Some(pane) = &mut self.pane {
             spelling_changed |= pane.other.check_live_spelling();
@@ -580,6 +621,12 @@ pub enum UserEvent {
     OpenFiles,
     #[cfg(target_os = "macos")]
     DockStylesPalette,
+    /// VoiceOver pressed a start window choice, by its keyboard order.
+    #[cfg(target_os = "macos")]
+    StartChoice(usize),
+    /// VoiceOver asked for a start window choice's menu.
+    #[cfg(target_os = "macos")]
+    StartMenu(usize),
     /// Quit from outside Quill (the Dock, logging out) with work unsaved.
     #[cfg(target_os = "macos")]
     Quit,
@@ -661,7 +708,7 @@ pub struct App {
     appearance: Option<crate::settings::Appearance>,
     /// The Ligatures setting the windows were last drawn with.
     ligatures: bool,
-    /// The Style Sheets palette's own window, while it shows undocked, and
+    /// The Stylesheet palette's own window, while it shows undocked, and
     /// where it was when last closed.
     palette_window: Option<palette_window::PaletteWindow>,
     palette_at: Option<winit::dpi::PhysicalPosition<i32>>,

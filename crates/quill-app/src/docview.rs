@@ -87,6 +87,7 @@ pub enum Effect {
     None,
     NewWindow,
     Open,
+    OpenAsTemplate,
     Close,
     Save,
     SaveAs,
@@ -183,6 +184,7 @@ pub enum DialogId {
     SummaryInfo,
     Section,
     Columns,
+    PageBorders,
     Document,
     Border,
     /// Border with Apply To: Cells chosen.
@@ -238,7 +240,33 @@ struct RowGeom {
     /// draw no line between.
     joined_below: Vec<bool>,
     joined_above: Vec<bool>,
+    /// Cells whose top or bottom line gives way to the heavier line of
+    /// the row above or below, which draws it: the width of that line.
+    yields_above: Vec<Option<f32>>,
+    yields_below: Vec<Option<f32>>,
+    /// Set when the row has cell spacing: its cells stand apart in boxes.
+    boxed: Option<BoxedRow>,
     merged_diagonals: Vec<MergedDiagonals>,
+    /// How much taller than its height setting the row is drawn: the
+    /// padding and lines a set height leaves out, and the room cell
+    /// spacing adds. Dragging the row's bottom takes it off, so the row
+    /// follows the pointer.
+    over_setting: f32,
+}
+
+/// A row with cell spacing: its cells' boxes run from `top` to `bottom`
+/// below the row's top (the row's `cells` give their left and right), and
+/// the table's outline runs down `outline_x` (the middles of its left and
+/// right lines), with its top line on the first row and its bottom line,
+/// `tail` below the boxes, on the last.
+#[derive(Clone, Copy, Debug)]
+struct BoxedRow {
+    top: f32,
+    bottom: f32,
+    tail: f32,
+    outline_x: (f32, f32),
+    first: bool,
+    last: bool,
 }
 
 /// The full diagonal of a vertically merged cell, painted one row at a time.
@@ -346,6 +374,9 @@ pub struct DocView {
     /// need catching up; and how many times running it has just done so.
     toc_stale: bool,
     toc_rounds: u8,
+    /// How many times running footnotes numbered by page have been laid
+    /// out again.
+    note_rounds: u8,
     /// Hyphenate All under way.
     hyph_job: Option<language::HyphenJob>,
     /// Page Layout view: pages drawn as sheets, text placed on them.
@@ -460,6 +491,9 @@ struct PaginationState {
     /// and the areas the placed frames now ask for.
     wraps: Vec<Vec<quill_layout::Clear>>,
     want_wrap: Vec<Vec<quill_layout::Clear>>,
+    /// The room each paragraph with a page break needs after it, to keep
+    /// its page's floating objects there.
+    want_break_pad: Vec<(usize, f32)>,
     /// Whether frames were placed (rather than left in the text) when the
     /// paragraphs were last placed.
     placed_frames_on: bool,
@@ -566,6 +600,7 @@ impl DocView {
             toc_refresh: None,
             toc_stale: false,
             toc_rounds: 0,
+            note_rounds: 0,
             hyph_job: None,
             page_view: false,
             md_source: None,
@@ -617,6 +652,7 @@ impl DocView {
                 frames: Vec::new(),
                 wraps: Vec::new(),
                 want_wrap: Vec::new(),
+                want_break_pad: Vec::new(),
                 placed_frames_on: false,
             },
             story_layout: StoryLayout {

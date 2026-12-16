@@ -31,7 +31,6 @@ pub mod xml;
 pub mod zip;
 
 mod atomic;
-#[allow(unused_imports)]
 use atomic::{TempCleanup, file_error, sync_parent};
 pub use atomic::{copy_atomic, set_save_folder, write_atomic};
 pub use document_path::local_document_reference;
@@ -162,6 +161,9 @@ const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub enum Format {
     /// Quill's own format, and the default: keeps everything exactly.
     Quill,
+    /// A Quill template (.qwt): a .qwp file marked as a template, which
+    /// opens as a new Untitled copy of itself.
+    Template,
     /// Word's format today, for exchanging documents.
     Docx,
     /// Interchange Format (RTF).
@@ -178,8 +180,9 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [
+    pub const ALL: [Format; 8] = [
         Format::Quill,
+        Format::Template,
         Format::Docx,
         Format::Rtf,
         Format::Odt,
@@ -192,8 +195,9 @@ impl Format {
     /// hold while its round trip is looked at again (a document saved as
     /// Markdown and used in a window loses its fonts), so it is not offered.
     /// Opening Markdown is also on hold until more formatting survives a round trip.
-    pub const SAVE_AS: [Format; 6] = [
+    pub const SAVE_AS: [Format; 7] = [
         Format::Quill,
+        Format::Template,
         Format::Docx,
         Format::Rtf,
         Format::Odt,
@@ -205,6 +209,7 @@ impl Format {
     pub fn name(self) -> &'static str {
         match self {
             Format::Quill => "Quill Document",
+            Format::Template => "Quill Template",
             Format::Docx => "Word Document",
             Format::Rtf => "Interchange Format (RTF)",
             Format::Odt => "OpenDocument Text",
@@ -217,6 +222,7 @@ impl Format {
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             Format::Quill => &["qwp"],
+            Format::Template => &["qwt"],
             Format::Docx => &["docx"],
             Format::Rtf => &["rtf"],
             Format::Odt => &["odt"],
@@ -234,6 +240,11 @@ impl Format {
         Format::ALL
             .into_iter()
             .find(|f| f.extensions().contains(&ext))
+    }
+
+    /// Quill's own format, a document or a template: keeps everything.
+    pub fn is_native(self) -> bool {
+        matches!(self, Format::Quill | Format::Template)
     }
 }
 
@@ -257,6 +268,7 @@ pub fn backup_path(document: &Path) -> Option<std::path::PathBuf> {
 /// Every extension Open can read, backups included.
 pub const READABLE: &[&str] = &[
     "qwp",
+    "qwt",
     "docx",
     "docm",
     "dotx",
@@ -271,6 +283,7 @@ pub const READABLE: &[&str] = &[
     "txt",
     "text",
     "qwp-backup",
+    "qwt-backup",
     "docx-backup",
     "rtf-backup",
     "odt-backup",
@@ -293,6 +306,9 @@ pub enum LoadError {
     Unsupported(String),
     PlainTextInstead(String),
     RevisionLimit(quill_core::revision::RevisionLimit),
+    /// A reader panicked on the file: a bug in Quill, caught so it costs
+    /// only that file. Test tools count it as a panic.
+    ReaderFault(String),
 }
 
 impl std::fmt::Display for LoadError {
@@ -302,7 +318,8 @@ impl std::fmt::Display for LoadError {
             | Self::TooLarge(message)
             | Self::InvalidDocument(message)
             | Self::Unsupported(message)
-            | Self::PlainTextInstead(message) => f.write_str(message),
+            | Self::PlainTextInstead(message)
+            | Self::ReaderFault(message) => f.write_str(message),
             Self::RevisionLimit(error) => error.fmt(f),
         }
     }
@@ -354,7 +371,7 @@ pub fn load_reported(
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
     let dropped = quill_core::link::dropped();
-    let read = quill_core::revision::strict(|| read_any(path, interpret_rtf))
+    let read = quill_core::revision::strict(|| read_caught(path, interpret_rtf))
         .map_err(LoadError::RevisionLimit)
         .and_then(|read| read)
         .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
@@ -374,6 +391,34 @@ pub fn load_reported(
     }
     doc.keep_in_bounds();
     Ok((doc, report))
+}
+
+/// `read_any`, with a panic in a reader turned into an error, so a reader
+/// bug costs the file it was reading and not every open window. The
+/// panic is still written to the crash log first. It is caught here,
+/// inside `revision::strict`, so that its per-thread state is put back;
+/// `load_reported` then rolls the shared link and change tables back as
+/// for any refused file.
+fn read_caught(
+    path: &Path,
+    interpret_rtf: bool,
+) -> Result<(Document, report::ImportReport), LoadError> {
+    caught(path, || read_any(path, interpret_rtf))
+}
+
+/// Run `read` for the file at `path`; a panic becomes `ReaderFault`.
+fn caught<T>(path: &Path, read: impl FnOnce() -> Result<T, LoadError>) -> Result<T, LoadError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Err(LoadError::ReaderFault(format!(
+            "Something in \u{201c}{name}\u{201d} tripped a fault in {APP_NAME}, which \
+             stopped reading it. Nothing else was affected. The details are in \
+             {APP_NAME}'s crash log."
+        )))
+    })
 }
 
 /// Open a file as plain text, whatever its name says: for a file named as
@@ -404,13 +449,17 @@ fn named_as_package(path: &Path) -> Option<&'static str> {
     match ext.as_str() {
         "docx" | "docm" | "dotx" | "dotm" => Some("Word"),
         "odt" | "ott" | "odm" => Some("OpenDocument"),
-        "qwp" => Some("Quill"),
+        "qwp" | "qwt" => Some("Quill"),
         _ => None,
     }
 }
 
 /// Text rather than some other kind of file: no zero bytes, and hardly
-/// any control characters besides tabs, line ends and page breaks.
+/// any control characters besides tabs, line ends, line breaks (Word's
+/// Text Only writes a manual line break as a vertical tab, which Quill
+/// reads as its own line break) and page breaks. The zero bytes rule out
+/// nearly every other kind of file; a few stray control characters are
+/// let through, since in a small file one is already more than 1%.
 fn looks_like_text(bytes: &[u8]) -> bool {
     if utf16_form(bytes).is_some() {
         return true;
@@ -418,9 +467,9 @@ fn looks_like_text(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(8192)];
     let control = head
         .iter()
-        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C))
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0B | 0x0C))
         .count();
-    !head.contains(&0) && control * 100 <= head.len()
+    !head.contains(&0) && (control <= 8 || control * 100 <= head.len())
 }
 
 /// How a UTF-16 file is laid out: where its text starts, and whether the
@@ -719,13 +768,19 @@ pub fn read_file_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> 
 
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
     let file = open_regular_file(path).map_err(|source| {
-        let message = if source.kind() == std::io::ErrorKind::InvalidInput {
-            source.to_string()
-        } else {
-            format!(
-                "Could not open \u{201c}{}\u{201d}: {source}",
-                path.display()
-            )
+        let shown = path.display();
+        let message = match source.kind() {
+            std::io::ErrorKind::InvalidInput => source.to_string(),
+            // The usual cause is a recent document that was moved, so say
+            // that plainly instead of the system's "os error 2".
+            std::io::ErrorKind::NotFound => format!(
+                "\u{201c}{shown}\u{201d} could not be found. \
+                 It may have been moved, renamed or deleted."
+            ),
+            std::io::ErrorKind::PermissionDenied => {
+                format!("You do not have permission to open \u{201c}{shown}\u{201d}.")
+            }
+            _ => format!("Could not open \u{201c}{shown}\u{201d}: {source}"),
         };
         LoadError::Io { message, source }
     })?;
@@ -800,7 +855,11 @@ pub fn save_checked(doc: &Document, path: &Path, format: Format) -> Result<(), S
 /// document is (see `native_check`). The file must still open. Returns
 /// the document as it reads back, which is what the file now holds.
 pub fn save_anyway(doc: &Document, path: &Path) -> Result<Document, String> {
-    save_reading_back(doc, path, Format::Quill, true)
+    let format = match Format::from_path(path) {
+        Some(Format::Template) => Format::Template,
+        _ => Format::Quill,
+    };
+    save_reading_back(doc, path, format, true)
         .map(|back| back.expect("a .qwp save reads back"))
         .map_err(|error| error.to_string())
 }
@@ -825,6 +884,24 @@ fn save_reading_back(
             "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
         )));
     }
+    // A .qwt is a .qwp marked as a template, and only a .qwt is marked:
+    // saving the copy a template opened as as .qwp makes a document.
+    let marked;
+    let doc = if doc.props.template != (format == Format::Template) {
+        marked = {
+            let mut d = doc.clone();
+            d.props.template = format == Format::Template;
+            d
+        };
+        &marked
+    } else {
+        doc
+    };
+    let format = if format == Format::Template {
+        Format::Quill
+    } else {
+        format
+    };
     // Every format saves what a .qwp keeps (whose writer compacts for
     // itself): no unused pictures or lists. Thousands of lists left over
     // from editing would otherwise make a .docx too large to open again.
@@ -864,7 +941,8 @@ fn save_reading_back(
     // Markdown keeps its pictures as files in a folder beside it.
     let mut pictures: Vec<markdown::PictureFile> = Vec::new();
     let bytes = match format {
-        Format::Quill => native::write(doc, now),
+        // A template was turned into a marked .qwp above.
+        Format::Quill | Format::Template => native::write(doc, now),
         Format::Docx => docx::write(doc, now),
         Format::Rtf => rtf::write(doc),
         Format::Odt => odt::write(doc, now),
@@ -887,7 +965,7 @@ fn save_reading_back(
         // what was saved. A difference means a bug in the writer or the
         // reader, and the file on disk is better left as it was, unless
         // the person chose to save anyway.
-        Format::Quill => native::read(&bytes).and_then(|back| {
+        Format::Quill | Format::Template => native::read(&bytes).and_then(|back| {
             match native_loss(doc, &back) {
                 Some(loss) if !accept_loss => return Err(loss.to_string()),
                 _ => {}

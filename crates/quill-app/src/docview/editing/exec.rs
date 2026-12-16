@@ -50,6 +50,7 @@ impl DocView {
         let effect = match cmd {
             New => Effect::NewWindow,
             Open => Effect::Open,
+            OpenAsTemplate => Effect::OpenAsTemplate,
             Close => Effect::Close,
             Save => Effect::Save,
             SaveAs => Effect::SaveAs,
@@ -58,6 +59,7 @@ impl DocView {
             ParagraphDialog => Effect::Dialog(DialogId::Paragraph),
             SectionDialog => Effect::Dialog(DialogId::Section),
             ColumnsDialog => Effect::Dialog(DialogId::Columns),
+            PageBordersDialog => Effect::Dialog(DialogId::PageBorders),
             PrintPreview => Effect::NativePreview,
             Print => Effect::Print,
             SavePdf => Effect::SavePdf,
@@ -535,12 +537,16 @@ impl DocView {
                 if let Some(sel) = self.doc.undo() {
                     self.sel = sel;
                     self.editing.typing_chp = None;
+                    // A count such as Replace All's no longer describes
+                    // the text, so the status bar shows the counts again.
+                    self.status = None;
                     self.reset_blink();
                 }
             }
             Redo => {
                 if let Some(sel) = self.doc.redo() {
                     self.sel = sel;
+                    self.status = None;
                     self.reset_blink();
                 }
             }

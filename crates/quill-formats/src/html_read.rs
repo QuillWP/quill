@@ -1834,6 +1834,7 @@ impl<'a> Reader<'a> {
             space: 0,
             ..Default::default()
         };
+        let (cell_spacing, outline) = spaced(e, ruled, line);
         self.path.push(e);
         // Cells with rowspan still covering columns below: by column, the
         // rows left, the columns wide and their settings.
@@ -1905,6 +1906,7 @@ impl<'a> Reader<'a> {
                 };
                 cells.push(CellProps {
                     pad: Default::default(),
+                    hide_mark: false,
                     width,
                     borders: Borders {
                         top: edge,
@@ -1962,6 +1964,8 @@ impl<'a> Reader<'a> {
                 // On the first row only.
                 alt: alt.take(),
                 float,
+                cell_spacing,
+                outline,
             }));
             out.push(end);
         }
@@ -2260,6 +2264,37 @@ fn decode(bytes: &[u8], report: &mut ImportReport) -> String {
 }
 
 /// Whether a row's style asks for it not to be broken across pages.
+/// Word's cell spacing on table `e`, which it names for itself, and the
+/// outline round the cells it sets apart: `line` when the table is ruled.
+/// A browser's spacing between cells is left out, as before.
+fn spaced(e: &Element, ruled: bool, line: BorderLine) -> (i32, Borders) {
+    let spacing = e.attr("style").map_or(0, cell_spacing);
+    let outline = if spacing > 0 && ruled {
+        Borders {
+            top: line,
+            bottom: line,
+            left: line,
+            right: line,
+            ..Borders::default()
+        }
+    } else {
+        Borders::default()
+    };
+    (spacing, outline)
+}
+
+/// A table's `mso-cellspacing`, in twips.
+fn cell_spacing(style: &str) -> i32 {
+    style
+        .split(';')
+        .filter_map(|part| part.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("mso-cellspacing"))
+        .and_then(|(_, value)| length(value, 24))
+        .map_or(0, |pt| {
+            ((pt * 20.0).round() as i32).clamp(0, quill_core::props::MAX_CELL_SPACING)
+        })
+}
+
 fn keeps_whole(style: &str) -> bool {
     style.split(';').any(|part| {
         part.split_once(':').is_some_and(|(name, value)| {

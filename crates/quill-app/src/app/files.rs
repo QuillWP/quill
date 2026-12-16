@@ -9,6 +9,7 @@ use quill_core::Selection;
 use quill_formats::Format;
 use std::path::Path;
 use std::path::PathBuf;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
@@ -42,13 +43,43 @@ impl App {
     /// and a document already open comes to the front instead of opening
     /// again: two windows on one file would overwrite each other's saves.
     pub(super) fn open_files(&mut self, el: &ActiveEventLoop, paths: &[PathBuf]) {
-        crate::ev!("open files: {paths:?}");
+        self.open_documents(el, paths, false);
+    }
+
+    /// Open recent document `index`. One that is no longer there gets an
+    /// offer to take it off the list instead of a bare "not found".
+    pub(super) fn open_recent(&mut self, el: &ActiveEventLoop, index: usize) {
+        let Some(path) = self.recent.get(index).cloned() else {
+            return;
+        };
+        if path.exists() {
+            self.open_files(el, &[path]);
+            return;
+        }
+        if crate::app::ask(
+            &format!("\u{201c}{}\u{201d} could not be found.", file_name(&path)),
+            &format!(
+                "It may have been moved, renamed or deleted. It was in \u{201c}{}\u{201d}.",
+                path.parent().unwrap_or(&path).display()
+            ),
+            "Remove from Recent",
+        ) {
+            crate::recent::remove(&mut self.recent, index);
+            self.sync_menus();
+            self.startup_list_changed();
+        }
+    }
+
+    /// Open documents, each as a new Untitled copy when `as_template` is set
+    /// or the file is a template.
+    fn open_documents(&mut self, el: &ActiveEventLoop, paths: &[PathBuf], as_template: bool) {
+        crate::ev!("open files: {paths:?} (as template: {as_template})");
         for path in paths {
             let open = self.windows.iter().find(|(_, w)| {
                 let here = w.st.main_view().path.as_deref();
                 here.is_some_and(|here| same_file(here, path))
             });
-            if let Some((_, w)) = open {
+            if let Some((_, w)) = open.filter(|_| !as_template) {
                 w.window.focus_window();
                 crate::recent::note(&mut self.recent, path);
                 continue;
@@ -97,6 +128,12 @@ impl App {
                 }
             };
             crate::ev!("read with notes: {:?}", report.notes());
+            // A copy belongs to no file, and is an ordinary document: saving
+            // it asks for a new name, as for a new document.
+            let copy = as_template
+                || doc.props.template
+                || Format::from_path(path) == Some(Format::Template);
+            doc.props.template = false;
             if report.no_page {
                 crate::settings::with(|s| doc.props.take_paper(&s.document));
             }
@@ -111,7 +148,6 @@ impl App {
                 .as_ref()
                 .map(|fonts| missing_fonts(&doc, fonts))
                 .unwrap_or_default();
-            let title = file_name(path);
             #[cfg(debug_assertions)]
             if let Some(log) = std::env::var_os("QUILL_OPEN_LOG") {
                 use std::io::Write as _;
@@ -131,18 +167,31 @@ impl App {
                     && v.doc.main.paras.len() == 1
                     && v.doc.main.paras[0].text.is_empty()
             });
+            let place = self.saved_place(el, &doc, reuse);
             let i = match reuse {
                 Some(i) => {
                     let w = &mut self.windows[i].1;
+                    // A copy takes the Untitled window's own name.
+                    let title = if copy {
+                        w.st.main_view().title.clone()
+                    } else {
+                        file_name(path)
+                    };
                     w.st.close_pane();
                     w.st.view = DocView::new(doc, title.clone());
                     w.st.view.open_in_its_view();
+                    w.st.open_at_saved_zoom();
+                    if let Some([x, y, width, height]) = place {
+                        let _ = w.window.request_inner_size(LogicalSize::new(width, height));
+                        w.window.set_outer_position(LogicalPosition::new(x, y));
+                    }
                     w.window.set_title(&title);
                     w.window.request_redraw();
                     i
                 }
                 None => {
-                    let Some(i) = self.new_window(el, doc, Some(title)) else {
+                    let title = (!copy).then(|| file_name(path));
+                    let Some(i) = self.new_window(el, doc, title) else {
                         continue;
                     };
                     i
@@ -153,9 +202,12 @@ impl App {
             let mut wide = Vec::new();
             if let Some((_, w)) = self.windows.get_mut(i) {
                 let v = w.st.main_view_mut();
-                v.path = Some(path.clone());
-                v.opened_as = report.source;
-                v.disk_stamp = disk_stamp(path);
+                if !copy {
+                    v.path = Some(path.clone());
+                    v.opened_as = report.source;
+                    v.disk_stamp = disk_stamp(path);
+                }
+                crate::ev!("opened as {:?}, saved to {:?}", v.title, v.path);
                 if let Some(fonts) = self.fonts.as_mut() {
                     v.update_layout(fonts);
                     wide = v.wide_table_pages();
@@ -303,25 +355,49 @@ impl App {
         w.window.request_redraw();
     }
 
-    pub(super) fn open_dialog(&mut self, el: &ActiveEventLoop, id: Option<WindowId>) {
-        let mut dialog = crate::file_dialog::FileDialog::new()
-            .set_title("Open")
-            .add_filter("Readable Files", quill_formats::READABLE)
-            .add_filter("All Files", &["*"]);
-        if let Some(dir) = id
+    /// Ask for documents to open, as templates when `as_template` is set.
+    /// On the Mac the panel's Open as Copy checkbox starts ticked for Open
+    /// as Template, and whether it is ticked decides.
+    pub(super) fn open_dialog(
+        &mut self,
+        el: &ActiveEventLoop,
+        id: Option<WindowId>,
+        as_template: bool,
+    ) {
+        let title = if as_template {
+            "Open as Template"
+        } else {
+            "Open"
+        };
+        let directory = id
             .and_then(|id| self.index(id))
-            .and_then(|i| self.windows[i].1.st.main_view().path.as_ref())
-            .and_then(|p| p.parent())
-        {
-            dialog = dialog.set_directory(dir);
-        }
+            .and_then(|i| self.windows[i].1.st.main_view().path.clone())
+            .and_then(|p| p.parent().map(Path::to_path_buf));
         // Modal inside winit's event handler: needs the patched winit in
         // vendor/winit (see vendor/README.md).
         crate::ev!("Open: about to show the file dialog");
-        let picked = crate::events::timed("Open file dialog", || dialog.pick_files());
+        #[cfg(target_os = "macos")]
+        let picked = crate::events::timed("Open file dialog", || {
+            // As the other systems' dialogs offer them: Readable Files,
+            // then All Files.
+            let types = [quill_formats::READABLE, &["*"]].concat();
+            crate::mac_open_panel::pick_documents(title, directory.as_deref(), &types, as_template)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let picked = {
+            let mut dialog = crate::file_dialog::FileDialog::new()
+                .set_title(title)
+                .add_filter("Readable Files", quill_formats::READABLE)
+                .add_filter("All Files", &["*"]);
+            if let Some(dir) = directory {
+                dialog = dialog.set_directory(dir);
+            }
+            crate::events::timed("Open file dialog", || dialog.pick_files())
+                .map(|paths| (paths, as_template))
+        };
         crate::ev!("Open: the dialog returned {picked:?}");
-        if let Some(paths) = picked {
-            self.open_files(el, &paths);
+        if let Some((paths, as_copy)) = picked {
+            self.open_documents(el, &paths, as_copy);
         }
     }
 
@@ -423,9 +499,18 @@ impl App {
             );
             return false;
         }
-        // The next time it opens, it opens in this view.
+        // The next time it opens, it opens in this view, and a .qwp or .qwt
+        // in this window: where it is, its size and its zoom. Other formats
+        // have nowhere to keep the window.
+        let window = matches!(format, Format::Quill | Format::Template).then(|| {
+            quill_core::document::SavedWindow {
+                frame: super::sessions::window_frame(&w.window),
+                zoom: w.st.zoom_hundredths(),
+            }
+        });
         let view = w.st.main_view_mut();
         view.doc.props.view = Some(view.current_view());
+        view.doc.props.window = window;
         // In Markdown source view the text is the file for Markdown, and
         // every other format gets the document the text stands for.
         crate::ev!("writing {path:?} as {format:?}");
@@ -555,7 +640,7 @@ impl App {
     ) -> bool {
         let w = &mut self.windows[i].1;
         let check = (matches!(error, quill_formats::SaveFailure::ReadBack(_))
-            && format == Format::Quill
+            && format.is_native()
             && w.st.main_view().markdown_text().is_none())
         .then(|| quill_formats::native_check(&w.st.main_view().doc))
         .flatten();
@@ -891,7 +976,7 @@ fn save_format_warning(doc: &quill_core::Document, format: Format, chosen: bool)
     // style; the others keep the formatting it gives.
     let normal = doc.styles.normal_character();
     let linked = chosen
-        && format != Format::Quill
+        && !format.is_native()
         && doc
             .styles
             .styles
@@ -998,7 +1083,8 @@ fn changed_on_disk(view: &DocView, path: &Path) -> bool {
 /// says, when the file was opened as another format, or None when they agree.
 fn format_mismatch(path: &Path, opened_as: Option<Format>) -> Option<(String, String)> {
     let (opened, named) = (opened_as?, Format::from_path(path)?);
-    (opened != named).then(|| {
+    // A .qwt is read as a .qwp, and a .qwp's format named .qwt is a template.
+    (opened != named && !(opened.is_native() && named.is_native())).then(|| {
         (
             format!(
                 "Save \u{201c}{}\u{201d} as {}?",
@@ -1024,7 +1110,7 @@ fn save_policy(
     chosen: bool,
     native_default: bool,
 ) -> (bool, Format) {
-    let foreign = format.is_some_and(|f| f != Format::Quill);
+    let foreign = format.is_some_and(|f| !f.is_native());
     let direct = format.is_some() && !ask && (!foreign || chosen || !native_default);
     let initial = if foreign && native_default && !chosen {
         Format::Quill
@@ -1843,7 +1929,7 @@ mod tests {
             false,
         )]));
         // Three sections; the headers in the first are shown by the others
-        // (Same As Previous), so they are stored once.
+        // (Same as Previous), so they are stored once.
         let mut doc = Document::new();
         let times = doc.font_id("Times");
         let zapfino = doc.font_id("Zapfino");

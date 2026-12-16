@@ -1,6 +1,7 @@
 //! Quill's own file format, `.qwp`: the document exactly as Quill holds it,
 //! so saving never loses anything. .docx, RTF and text are for exchanging
-//! documents with other programs.
+//! documents with other programs. A Quill template, `.qwt`, is the same
+//! format with the template flag set.
 //!
 //! A `.qwp` file is a ZIP archive:
 //!
@@ -20,7 +21,8 @@
 //! version can add fields, and such a file opens with a warning; a new
 //! major version is refused. Fields that are missing take their default.
 //! Files from Quill 0.35.0 (format 1.14) on must keep opening: read
-//! `docs/qwp-compatibility.md` before changing the format.
+//! `docs/qwp-compatibility.md` before changing the format, and keep the
+//! specification, `docs/qwp-format-spec.md`, in step with this file.
 //!
 //! The ZIP's checksums are checked on reading, and what is read is
 //! repaired rather than trusted: run lengths that do not fit the text,
@@ -32,7 +34,7 @@ use std::sync::Arc;
 
 use quill_core::document::{
     DocumentProps, FootnotePosition, LineNumbering, PageBorderDisplay, PageBorderLine, PageBorders,
-    PageNumberFormat, SavedView, SectionProps, SectionStart, SummaryInfo,
+    PageNumberFormat, SavedView, SavedWindow, SectionProps, SectionStart, SummaryInfo,
 };
 use quill_core::notes::AnnotationInfo;
 use quill_core::props::{
@@ -61,7 +63,11 @@ const MAJOR: u16 = 1;
 /// 1.11: lists as Word defines them. 1.12: automatic paragraph spacing.
 /// 1.13: sources, citations, the citation style and the live bibliography.
 /// 1.14: bibliography entries are marked independently of paragraph style.
-const MINOR: u16 = 14;
+/// 1.15: the template flag, the window a document was saved from,
+/// border line styles 7 to 15, Word's thin-thick lines, table rows'
+/// cell spacing and the outline round spaced cells, and cells whose last
+/// empty line the row leaves out (Word's hideMark).
+const MINOR: u16 = 15;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -394,6 +400,7 @@ fn border_line(o: &mut Out, b: &BorderLine) {
             BorderStyle::Thick => 4,
             BorderStyle::Double => 5,
             BorderStyle::Dashed => 6,
+            style => u64::from(thin_thick_code(style)),
         },
     );
     o.int(2, space as i64);
@@ -701,6 +708,8 @@ fn row(o: &mut Out, r: &RowProps) {
         keep_whole,
         alt,
         float,
+        cell_spacing,
+        outline,
     } = r;
     for c in cells {
         let CellProps {
@@ -712,6 +721,7 @@ fn row(o: &mut Out, r: &RowProps) {
             valign,
             vmerge,
             pad,
+            hide_mark,
         } = c;
         o.nest(1, |o| {
             o.int(1, *width as i64);
@@ -746,6 +756,9 @@ fn row(o: &mut Out, r: &RowProps) {
                 if let Some(t) = side {
                     o.int(tag, t as i64);
                 }
+            }
+            if *hide_mark {
+                o.uint(13, 1);
             }
         });
     }
@@ -787,6 +800,12 @@ fn row(o: &mut Out, r: &RowProps) {
         if *t != 0 {
             o.int(tag, *t as i64);
         }
+    }
+    if *cell_spacing != 0 {
+        o.int(15, *cell_spacing as i64);
+    }
+    if *outline != Borders::default() {
+        o.nest(16, |o| borders(o, outline));
     }
 }
 
@@ -882,7 +901,7 @@ fn section(o: &mut Out, s: &SectionProps) {
     if let Some(t) = line_from_text {
         o.int(15, *t as i64);
     }
-    // The section's own headers and footers; none means Same As Previous.
+    // The section's own headers and footers; none means Same as Previous.
     if let Some(set) = headers {
         o.nest(16, |o| {
             for (k, st) in set.iter().enumerate() {
@@ -930,6 +949,8 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         citation_style,
         bibliography,
         view,
+        template,
+        window,
     } = p;
     o.int(1, *page_width as i64);
     o.int(2, *page_height as i64);
@@ -979,6 +1000,21 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         o.nest(23, |o| {
             o.text(1, &b.title);
             o.flag(2, b.cited_only);
+        });
+    }
+    // Written only for a template, so other documents' files are unchanged.
+    if *template {
+        o.flag(24, true);
+    }
+    if let Some(w) = window {
+        o.nest(25, |o| {
+            if let Some([left, top, width, height]) = w.frame {
+                o.int(1, left as i64);
+                o.int(2, top as i64);
+                o.uint(3, width.max(0) as u64);
+                o.uint(4, height.max(0) as u64);
+            }
+            o.uint(5, w.zoom as u64);
         });
     }
 }
@@ -1351,6 +1387,20 @@ fn read_link(b: &[u8]) -> Result<u32, Damaged> {
     })
 }
 
+/// A thin-thick line's style number, 7 to 15 in `BorderStyle::THIN_THICK`
+/// order. The RTF writer's exact Quill record uses the same numbers.
+pub(crate) fn thin_thick_code(style: BorderStyle) -> u8 {
+    BorderStyle::THIN_THICK
+        .iter()
+        .position(|&s| s == style)
+        .map_or(0, |i| 7 + i as u8)
+}
+
+pub(crate) fn thin_thick_from_code(n: u64) -> Option<BorderStyle> {
+    let i = usize::try_from(n.checked_sub(7)?).ok()?;
+    BorderStyle::THIN_THICK.get(i).copied()
+}
+
 fn read_border_line(b: &[u8]) -> Result<BorderLine, Damaged> {
     let mut l = BorderLine::default();
     for (tag, f) in fields(b)? {
@@ -1363,7 +1413,7 @@ fn read_border_line(b: &[u8]) -> Result<BorderLine, Damaged> {
                     4 => BorderStyle::Thick,
                     5 => BorderStyle::Double,
                     6 => BorderStyle::Dashed,
-                    _ => BorderStyle::None,
+                    n => thin_thick_from_code(n).unwrap_or(BorderStyle::None),
                 }
             }
             2 => l.space = i32_of(f)?,
@@ -1656,6 +1706,8 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
         keep_whole: false,
         alt: None,
         float: None,
+        cell_spacing: 0,
+        outline: Default::default(),
     };
     let mut alt = quill_core::props::TableAlt::default();
     for (tag, f) in fields(b)? {
@@ -1692,6 +1744,7 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
                         10 => c.pad.bottom = Some(i32_of(f)?),
                         11 => c.diagonal_down = read_border_line(f)?,
                         12 => c.diagonal_up = read_border_line(f)?,
+                        13 => c.hide_mark = flag(f)?,
                         _ => {}
                     }
                 }
@@ -1716,6 +1769,8 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
             12 => alt.title = text(f),
             13 => alt.description = text(f),
             14 => r.float = Some(read_float(f)?),
+            15 => r.cell_spacing = i32_of(f)?.clamp(0, quill_core::props::MAX_CELL_SPACING),
+            16 => r.outline = read_borders(f)?,
             _ => {}
         }
     }
@@ -1919,10 +1974,37 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
                 }
                 p.bibliography = Some(b);
             }
+            24 => p.template = flag(f)?,
+            25 => p.window = Some(read_window(f)?),
             _ => {}
         }
     }
     Ok(p)
+}
+
+/// A saved window. A frame with a part missing, or a size no screen has,
+/// is left out; the zoom is checked when the window opens.
+fn read_window(b: &[u8]) -> Result<SavedWindow, Damaged> {
+    let mut frame = [None; 4];
+    let mut zoom = 0;
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 | 2 => frame[tag as usize - 1] = Some(i32_of(f)?),
+            3 | 4 => frame[tag as usize - 1] = Some(uint(f)?.min(i32::MAX as u64) as i32),
+            5 => zoom = u32_of(f)?,
+            _ => {}
+        }
+    }
+    let frame = match frame {
+        [Some(left), Some(top), Some(width), Some(height)]
+            if [left, top].iter().all(|v| v.abs() <= 1_000_000)
+                && [width, height].iter().all(|v| (1..=100_000).contains(v)) =>
+        {
+            Some([left, top, width, height])
+        }
+        _ => None,
+    };
+    Ok(SavedWindow { frame, zoom })
 }
 
 fn read_name(b: &[u8]) -> Result<Name, Damaged> {
@@ -2733,5 +2815,65 @@ mod tests {
         let doc = quill_core::text::from_plain_text("Text");
         let error = read(&from_a_newer_quill(&doc, MAJOR + 1, 0)).unwrap_err();
         assert!(error.contains("newer version"), "{error}");
+    }
+
+    /// The template flag comes back, and a document that is not a template
+    /// gets no field for it, so its file is what it was before 1.15.
+    #[test]
+    fn the_template_flag_is_kept_and_written_only_when_set() {
+        let mut doc = quill_core::text::from_plain_text("Dear");
+        let mut plain = Out::default();
+        document_props(&mut plain, &doc.props);
+        doc.props.template = true;
+        let mut marked = Out::default();
+        document_props(&mut marked, &doc.props);
+        assert_eq!(marked.0[..plain.0.len()], plain.0[..]);
+        assert_eq!(&marked.0[plain.0.len()..], &[24, 1, 1]);
+        assert!(read(&write(&doc, 0)).unwrap().props.template);
+        doc.props.template = false;
+        assert!(!read(&write(&doc, 0)).unwrap().props.template);
+    }
+
+    /// The window comes back as it was saved, with a frame off to the left
+    /// of the main screen and without one (full screen). A frame with a
+    /// part missing or a size of nothing is dropped and the zoom kept.
+    #[test]
+    fn the_saved_window_comes_back() {
+        let mut doc = quill_core::text::from_plain_text("Dear");
+        assert_eq!(read(&write(&doc, 0)).unwrap().props.window, None);
+        for window in [
+            SavedWindow {
+                frame: Some([-1200, 40, 900, 700]),
+                zoom: 12550,
+            },
+            SavedWindow {
+                frame: None,
+                zoom: 15000,
+            },
+        ] {
+            doc.props.window = Some(window);
+            assert_eq!(read(&write(&doc, 0)).unwrap().props.window, Some(window));
+        }
+        let mut part = Out::default();
+        part.int(1, 10);
+        part.int(2, 20);
+        part.uint(3, 900);
+        part.uint(5, 9000);
+        let mut empty = Out::default();
+        for (tag, v) in [(1, 10), (2, 20)] {
+            empty.int(tag, v);
+        }
+        empty.uint(3, 0);
+        empty.uint(4, 700);
+        empty.uint(5, 9000);
+        for bad in [part, empty] {
+            assert_eq!(
+                read_window(&bad.0).ok(),
+                Some(SavedWindow {
+                    frame: None,
+                    zoom: 9000
+                })
+            );
+        }
     }
 }

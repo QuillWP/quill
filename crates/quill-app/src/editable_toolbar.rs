@@ -84,7 +84,7 @@ impl Item {
     pub fn label(self) -> String {
         match self {
             Self::Zoom => "Zoom".into(),
-            Self::Stylesheets => "Stylesheets".into(),
+            Self::Stylesheets => "Stylesheet".into(),
             Self::Spacer => "Spacer".into(),
             Self::Control(hit) => bars::tip(hit).unwrap_or_default(),
         }

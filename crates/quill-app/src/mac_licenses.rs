@@ -10,7 +10,6 @@ use crate::build_info::app_text;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
-use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The Licenses window, once made (it is hidden, not freed, when closed).
@@ -285,8 +284,7 @@ extern "C" fn clicked(
     // SAFETY: AppKit supplies an NSURL or NSString as the live link object.
     unsafe {
         let description: *mut AnyObject = msg_send![link, description];
-        let value: *const c_char = msg_send![description, UTF8String];
-        if !value.is_null() && CStr::from_ptr(value).to_bytes() == b"quill://licenses" {
+        if crate::mac_string::ns_string(description).as_deref() == Some("quill://licenses") {
             show();
             return true;
         }

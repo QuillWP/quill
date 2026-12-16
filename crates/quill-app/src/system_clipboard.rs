@@ -42,15 +42,30 @@ mod platform {
     }
 
     pub fn put_rtf(bytes: &[u8]) -> bool {
+        put_data("public.rtf", bytes)
+    }
+
+    /// Add `bytes` as one more type of what is on the clipboard.
+    fn put_data(uti: &str, bytes: &[u8]) -> bool {
         unsafe {
             let board: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
             if board.is_null() {
                 return false;
             }
-            let kind = NSString::from_str("public.rtf");
+            let kind = NSString::from_str(uti);
             let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>() length: bytes.len()];
             msg_send![board, setData: data forType: &*kind]
         }
+    }
+
+    pub fn put_image(bytes: &[u8], format: quill_core::ImageFormat) -> bool {
+        put_data(
+            match format {
+                quill_core::ImageFormat::Png => "public.png",
+                quill_core::ImageFormat::Jpeg => "public.jpeg",
+            },
+            bytes,
+        )
     }
 }
 
@@ -156,6 +171,18 @@ mod platform {
     pub fn put_rtf(_: &[u8]) -> bool {
         false
     }
+}
+
+/// Add a copied picture's own image to what is on the clipboard, for
+/// programs that paste only pictures. The Mac only for now.
+#[cfg(target_os = "macos")]
+pub fn put_image(bytes: &[u8], format: quill_core::ImageFormat) -> bool {
+    bytes.len() <= MAX_RICH_BYTES && platform::put_image(bytes, format)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn put_image(_: &[u8], _: quill_core::ImageFormat) -> bool {
+    false
 }
 
 pub use platform::{rtf, sequence};

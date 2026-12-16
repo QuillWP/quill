@@ -10,7 +10,7 @@
 
 use crate::xml::Element;
 use quill_core::limits;
-use quill_core::sources::{Citation, CitationEntry, Name, Source, SourceKind};
+use quill_core::sources::{Citation, CitationEntry, Name, Source, SourceKind, person_from_parts};
 
 const UNCITED_SOURCE: &str = "Quill uncited source ";
 
@@ -103,7 +103,10 @@ pub fn format_names(names: &[Name]) -> String {
                     format!("{last}, {rest}")
                 }
             }
-            Name::Org(o) if o.contains([',', '{', '}']) || o.contains(" and ") => {
+            // Braced when `parse_names` would otherwise split it.
+            Name::Org(o)
+                if o.contains([',', '{', '}']) || crate::bibtex::split_names(o).len() > 1 =>
+            {
                 format!("{{{o}}}")
             }
             Name::Org(o) => o.clone(),
@@ -113,31 +116,11 @@ pub fn format_names(names: &[Name]) -> String {
 }
 
 /// Names written as `format_names` does, or by hand: "Last, First" is a
-/// person, anything else (no comma) an organization.
+/// person, anything else (no comma) an organization. Split at " and " as
+/// BibTeX does, since the ODF bibliography takes BibTeX's names.
 pub fn parse_names(text: &str) -> Vec<Name> {
-    // Split at " and " outside braces.
-    let mut parts: Vec<String> = Vec::new();
-    let (mut depth, mut cur) = (0i32, String::new());
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '{' => depth += 1,
-            '}' => depth = (depth - 1).max(0),
-            _ => {}
-        }
-        if depth == 0 && c == ' ' && chars[i..].iter().take(5).collect::<String>() == " and " {
-            parts.push(std::mem::take(&mut cur));
-            i += 5;
-            continue;
-        }
-        cur.push(c);
-        i += 1;
-    }
-    parts.push(cur);
     let mut out = Vec::new();
-    for part in parts {
+    for part in crate::bibtex::split_names(text) {
         let part = part.trim();
         if part.is_empty() {
             continue;
@@ -145,14 +128,7 @@ pub fn parse_names(text: &str) -> Vec<Name> {
         if let Some(org) = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
             out.push(Name::Org(org.trim().to_string()));
         } else if let Some((last, rest)) = part.split_once(',') {
-            let mut words = rest.split_whitespace();
-            let first = words.next().unwrap_or("").to_string();
-            let middle = words.collect::<Vec<_>>().join(" ");
-            out.push(Name::Person {
-                last: last.trim().to_string(),
-                first,
-                middle,
-            });
+            out.push(person_from_parts(last, rest));
         } else {
             out.push(Name::Org(part.to_string()));
         }
@@ -396,6 +372,14 @@ mod tests {
             vec![Name::Org("Smith and Sons".into())]
         );
         assert!(parse_names("  ").is_empty());
+        // The given name follows the last comma, as BibTeX and RIS read it.
+        assert_eq!(
+            parse_names("Smith, Jr., John"),
+            vec![Name::person("Smith", "John")]
+        );
+        // An organization the splitter would break up is braced.
+        let org = vec![Name::Org("Smith AND Sons".into())];
+        assert_eq!(parse_names(&format_names(&org)), org);
     }
 
     #[test]

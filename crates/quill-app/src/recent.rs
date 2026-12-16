@@ -66,9 +66,84 @@ pub fn clear(paths: &mut Vec<PathBuf>) {
     crate::settings::update(|settings| settings.recent_documents.clear());
 }
 
+/// The documents the Open Recent menu and the start window list: the
+/// newest, as many as Settings > Advanced asks for, or none when Open
+/// Recent is turned off. Quill remembers more than it shows.
+pub fn shown(paths: &[PathBuf]) -> &[PathBuf] {
+    let (on, count) = crate::settings::with(|s| (s.recent_files, s.recent_count.clamp(1, 50)));
+    if on {
+        &paths[..paths.len().min(count)]
+    } else {
+        &[]
+    }
+}
+
+/// What the Open Recent menu and the start window call each document: its
+/// file name, with the folder it is in after it when two shown documents
+/// share a name, so they can be told apart. The folder is written from the
+/// home folder (`~/Documents/Work`), or in full when it is not inside it.
+pub fn names(paths: &[PathBuf]) -> Vec<String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    names_from(paths, home.as_deref())
+}
+
+fn names_from(paths: &[PathBuf], home: Option<&Path>) -> Vec<String> {
+    let name = |path: &Path| {
+        path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    let plain: Vec<String> = paths.iter().map(|p| name(p)).collect();
+    paths
+        .iter()
+        .zip(&plain)
+        .map(|(path, shown)| {
+            let shared = plain.iter().filter(|other| *other == shown).count() > 1;
+            match path.parent() {
+                Some(folder) if shared => format!("{shown} - {}", from_home(folder, home)),
+                _ => shown.clone(),
+            }
+        })
+        .collect()
+}
+
+/// A folder written from the home folder as `~`, or in full when it is not
+/// inside it.
+fn from_home(folder: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_add_the_folder_from_home_only_when_two_share_a_name() {
+        let paths = [
+            PathBuf::from("/Users/pat/Documents/Work/Letter.qwp"),
+            PathBuf::from("/Users/pat/Documents/Home/Letter.qwp"),
+            PathBuf::from("/Users/pat/Letter.qwp"),
+            PathBuf::from("/Volumes/Backup/Letter.qwp"),
+            PathBuf::from("/Users/pat/Notes.txt"),
+        ];
+        assert_eq!(
+            names_from(&paths, Some(Path::new("/Users/pat"))),
+            [
+                "Letter.qwp - ~/Documents/Work",
+                "Letter.qwp - ~/Documents/Home",
+                "Letter.qwp - ~",
+                "Letter.qwp - /Volumes/Backup",
+                "Notes.txt",
+            ]
+        );
+    }
 
     #[test]
     fn recent_paths_are_unique_newest_first_and_remember_a_hundred() {

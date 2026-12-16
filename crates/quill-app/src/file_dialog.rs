@@ -62,6 +62,8 @@ impl FileDialog {
         }
     }
 
+    // The Mac's Open uses mac_open_panel, for its Open as Copy checkbox.
+    #[cfg(not(target_os = "macos"))]
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
         #[cfg(target_os = "linux")]
         {
@@ -87,7 +89,7 @@ impl FileDialog {
         }
     }
 
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg(not(target_os = "macos"))]
     pub fn pick_folder(self) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {
@@ -140,7 +142,7 @@ fn native<T: Send>(show: impl FnOnce() -> T + Send) -> T {
 }
 
 /// Show a message box and wait for the answer, as `rfd::MessageDialog` does.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(not(target_os = "macos"))]
 pub fn message(
     level: rfd::MessageLevel,
     title: &str,

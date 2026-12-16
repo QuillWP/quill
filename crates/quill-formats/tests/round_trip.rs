@@ -388,7 +388,7 @@ fn kitchen_sink() -> Document {
         doc.set_story(id, story);
     }
 
-    // A third section, sharing the second's (Same As Previous).
+    // A third section, sharing the second's (Same as Previous).
     let last = doc.main.paras.len() - 1;
     doc.insert_section_break(Position::new(last, 4));
 
@@ -1443,6 +1443,64 @@ fn shape(style: BorderStyle) -> BorderStyle {
     match style {
         BorderStyle::Hairline | BorderStyle::Thick => BorderStyle::Single,
         other => other,
+    }
+}
+
+/// Word's thin-thick lines, one style to a cell, each at its own width,
+/// read back from every format. ODF has no three-stroke line, so those
+/// come back from .odt as double lines. (A thin-thick line whose strokes
+/// and gap are all the same, 0.75 pt with a small gap, is a double line
+/// there too, so the widths here avoid it.)
+#[test]
+fn thin_thick_lines_survive_every_format() {
+    let styles = BorderStyle::THIN_THICK;
+    let mut doc = Document::new();
+    doc.insert_table(StoryId::Main, Position::new(0, 0), 1, styles.len(), 9000);
+    let row = row_at(&doc.main.paras, 0).unwrap();
+    let mut props = row_props(&doc.main.paras, &row, 9000);
+    for ((cell, style), width) in props
+        .cells
+        .iter_mut()
+        .zip(styles)
+        .zip([4u8, 12, 12, 18, 24, 36, 48, 8, 16])
+    {
+        let b = &mut cell.borders;
+        for line in [&mut b.top, &mut b.bottom, &mut b.left, &mut b.right] {
+            line.style = style;
+            line.set_width(i32::from(width));
+        }
+    }
+    doc.set_row(StoryId::Main, row.end, props);
+    let want = row_props(&doc.main.paras, &row_at(&doc.main.paras, 0).unwrap(), 9000).cells;
+    let docx = quill_formats::docx::read(&quill_formats::docx::write(&doc, SECS)).unwrap();
+    let rtf = quill_formats::rtf::read(&quill_formats::rtf::write(&doc)).unwrap();
+    let odt = quill_formats::odt_read::read(&quill_formats::odt::write(&doc, SECS)).unwrap();
+    let qwp = quill_formats::native::read(&quill_formats::native::write(&doc, SECS)).unwrap();
+    for (name, back) in [("docx", docx), ("rtf", rtf), ("odt", odt), ("qwp", qwp)] {
+        let row = row_at(&back.main.paras, 0).unwrap();
+        let got = row_props(&back.main.paras, &row, 9000).cells;
+        assert_eq!(got.len(), want.len(), "{name}");
+        for (want, got) in want.iter().zip(&got) {
+            let (a, b) = (want.borders, got.borders);
+            for (edge, a, b) in [
+                ("top", a.top, b.top),
+                ("bottom", a.bottom, b.bottom),
+                ("left", a.left, b.left),
+                ("right", a.right, b.right),
+            ] {
+                let three = a.style.strokes(a.points()).as_slice().len() == 3;
+                if name == "odt" && three {
+                    assert_eq!(b.style, BorderStyle::Double, "odt: {:?} {edge}", a.style);
+                } else {
+                    assert_eq!(
+                        (b.style, b.width),
+                        (a.style, a.width),
+                        "{name}: {:?} {edge}",
+                        a.style
+                    );
+                }
+            }
+        }
     }
 }
 

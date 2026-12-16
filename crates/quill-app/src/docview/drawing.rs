@@ -6,7 +6,7 @@ use quill_core::Position;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{BorderLine, BorderStyle, CharProps};
 use quill_layout::layout::{Kind, Line, RuleKind};
-use quill_layout::{BorderBox, Fonts, GlyphCache, Joins, ParaLayout, border_width};
+use quill_layout::{BorderBox, Fonts, GlyphCache, Joins, ParaLayout};
 use std::time::{Duration, Instant};
 
 /// Where text is drawn and what it is drawn with: the surface (a window,
@@ -245,7 +245,7 @@ pub fn paint_paragraph(
             shade_comments(paint, l, line, ox, py, strong_comment);
         }
         shade_changes(paint, l, line, ox, base, strong_rev);
-        if li == 0 {
+        if li == l.label_line {
             paint_label(paint, l, ox, base);
         }
         paint_glyphs(paint, p, l, line, (ox, base), look);
@@ -686,6 +686,10 @@ fn draw_row(
     selected: Option<std::ops::RangeInclusive<usize>>,
     highlight: u32,
 ) {
+    if let Some(boxed) = row.boxed {
+        draw_boxed_row(c, row, &bounds, &boxed, grid, (selected, highlight));
+        return;
+    }
     let (ox, oy) = bounds.origin;
     let (top, bottom) = (oy + bounds.visible.0, oy + bounds.visible.1);
     let height = bottom - top;
@@ -701,6 +705,7 @@ fn draw_row(
             c.fill(area, color.0);
         }
     }
+    let sides = shared_sides(row);
     if let Some(g) = grid {
         let t = c.pixel();
         let hline = |c: &mut dyn Surface, x0: f32, x1: f32, y: f32| {
@@ -726,17 +731,27 @@ fn draw_row(
         let left = row.cells.first().map_or(0.0, |c| c.2);
         // Each row draws its own top and bottom, so rows of different
         // widths are closed off; none between cells merged down.
+        // None where a cell's border is drawn, as in Word.
         for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
-            if !open_above(k) {
+            let lined = |top| {
+                let (line, width) = row_side(row, &bounds, k, top);
+                !line.is_none() || width > 0.0
+            };
+            if !open_above(k) && !lined(true) {
                 hline(c, ox + x0, ox + x1, top);
             }
-            if !open_below(k) {
+            if !open_below(k) && !lined(false) {
                 hline(c, ox + x0, ox + x1, bottom);
             }
         }
-        vline(c, ox + left);
-        for &(_, _, _, x1) in &row.cells {
-            vline(c, ox + x1);
+        if sides.first().is_none_or(|s| s.0.0.is_none()) {
+            vline(c, ox + left);
+        }
+        for (k, &(_, _, _, x1)) in row.cells.iter().enumerate() {
+            let next = sides.get(k + 1).is_some_and(|s| !s.0.0.is_none());
+            if sides[k].1.0.is_none() && !next {
+                vline(c, ox + x1);
+            }
         }
     }
     for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
@@ -758,53 +773,300 @@ fn draw_row(
             border_segment(c, (right, oy + full_top), (left, oy + full_bottom), up);
             c.pop_clip();
         }
-        let b = &cell.borders;
-        // Lines are centered on the cell's edges. The top and bottom lines
-        // run on half a side line's width past each end to meet it at the
-        // corner.
-        let start = ox + x0 - b.left.points() / 2.0;
-        let end = ox + x1 + b.right.points() / 2.0;
-        for (line, open, y) in [
-            (&b.top, open_above(k), top),
-            (&b.bottom, open_below(k), bottom),
-        ] {
-            if !open {
-                let w = line.points();
-                hline_styled(c, line.style, w, start, end, y - w / 2.0, line.color.0);
+    }
+    for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
+        let (left, right) = sides[k];
+        let (above, below) = (
+            row_side(row, &bounds, k, true),
+            row_side(row, &bounds, k, false),
+        );
+        let lines = [above.0, below.0, left.0, right.0];
+        let edges = [above.1, below.1, left.1, right.1];
+        draw_cell_box(c, lines, edges, (ox + x0, ox + x1), (top, bottom));
+    }
+}
+
+/// Cell `k`'s top (or bottom) line, with the width of the line on that
+/// edge: none between cells merged down, and none where it gives way to
+/// the next row's heavier line, which that row draws. Where a page cuts
+/// the table each row draws its own.
+fn row_side(row: &RowGeom, bounds: &RowPaintBounds, k: usize, top: bool) -> (BorderLine, f32) {
+    let b = &row.props.cells[k].borders;
+    let (own, joined, yields, at_edge) = if top {
+        (
+            b.top,
+            &row.joined_above,
+            &row.yields_above,
+            bounds.page_edges.0,
+        )
+    } else {
+        (
+            b.bottom,
+            &row.joined_below,
+            &row.yields_below,
+            bounds.page_edges.1,
+        )
+    };
+    if at_edge {
+        return (own, own.points());
+    }
+    if joined.get(k) == Some(&true) {
+        return (BorderLine::default(), 0.0);
+    }
+    match yields.get(k).copied().flatten() {
+        Some(width) => (BorderLine::default(), width),
+        None => (own, own.points()),
+    }
+}
+
+/// A row whose cells have spacing, as Word draws it: each cell in a box of
+/// its own, its lines inside the box, and the table's outline round them
+/// all, this row's share of it.
+fn draw_boxed_row(
+    c: &mut dyn Surface,
+    row: &RowGeom,
+    bounds: &RowPaintBounds,
+    boxed: &super::BoxedRow,
+    grid: Option<Gridlines>,
+    (selected, highlight): (Option<std::ops::RangeInclusive<usize>>, u32),
+) {
+    let (ox, oy) = bounds.origin;
+    let row_top = oy + bounds.full.0;
+    let row_bottom = oy + bounds.full.1;
+    let width = |line: &BorderLine| if line.is_none() { 0.0 } else { line.points() };
+    // A cell merged down runs on through the gap to the next row's, as
+    // one box, unless a page ends it here.
+    let open = |joined: &[bool], k: usize, at_edge: bool| !at_edge && joined.get(k) == Some(&true);
+    for (k, &(_, _, x0, x1)) in row.cells.iter().enumerate() {
+        let cell = &row.props.cells[k];
+        let mut lines = cell.borders;
+        let t = if open(&row.joined_above, k, bounds.page_edges.0) {
+            lines.top = BorderLine::default();
+            row_top
+        } else {
+            row_top + boxed.top
+        };
+        let b = if open(&row.joined_below, k, bounds.page_edges.1) {
+            lines.bottom = BorderLine::default();
+            row_bottom
+        } else {
+            row_top + boxed.bottom
+        };
+        let (l, r) = (ox + x0, ox + x1);
+        let area = Rect::new(l, t, r - l, b - t);
+        if selected.as_ref().is_some_and(|s| s.contains(&k)) {
+            c.fill(area, highlight);
+        } else if let Some(color) = cell.shading_color {
+            c.fill(area, color.0);
+        }
+        if let Some(g) = grid {
+            let px = c.pixel();
+            for (line, rect) in [
+                (&lines.top, Rect::new(l, t, r - l, px)),
+                (&lines.bottom, Rect::new(l, b - px, r - l, px)),
+                (&lines.left, Rect::new(l, t, px, b - t)),
+                (&lines.right, Rect::new(r - px, t, px, b - t)),
+            ] {
+                if line.is_none() {
+                    c.fill(rect, g.color);
+                }
             }
         }
-        for (line, x) in [(&b.left, ox + x0), (&b.right, ox + x1)] {
-            let w = line.points();
-            vline_styled(c, line.style, w, x - w / 2.0, top, bottom, line.color.0);
+        for (line, down) in [(cell.diagonal_down, true), (cell.diagonal_up, false)] {
+            if !line.is_none() {
+                c.push_clip(area);
+                let (from, to) = if down {
+                    ((l, t), (r, b))
+                } else {
+                    ((r, t), (l, b))
+                };
+                border_segment(c, from, to, line);
+                c.pop_clip();
+            }
+        }
+        // The lines are inside the box: each is centered half its width in.
+        let [tw, bw, lw, rw] = [&lines.top, &lines.bottom, &lines.left, &lines.right].map(width);
+        draw_cell_box(
+            c,
+            [lines.top, lines.bottom, lines.left, lines.right],
+            [tw, bw, lw, rw],
+            (l + lw / 2.0, r - rw / 2.0),
+            (t + tw / 2.0, b - bw / 2.0),
+        );
+    }
+    // The outline: its sides down the whole row, its top line on the first
+    // row and its bottom line on the last, joined at the corners.
+    let o = &row.props.outline;
+    let [tw, bw, lw, rw] = [&o.top, &o.bottom, &o.left, &o.right].map(width);
+    let (top_line, bottom_line) = (
+        if boxed.first {
+            o.top
+        } else {
+            BorderLine::default()
+        },
+        if boxed.last {
+            o.bottom
+        } else {
+            BorderLine::default()
+        },
+    );
+    let (y0, y1) = (row_top, row_top + boxed.bottom + boxed.tail);
+    let outline = BorderBox {
+        left: ox + boxed.outline_x.0 + lw / 2.0,
+        right: ox + boxed.outline_x.1 - rw / 2.0,
+        top: y0 + if boxed.first { tw } else { 0.0 },
+        bottom: y1 - if boxed.last { bw } else { 0.0 },
+        top_line: top_line.style,
+        bottom_line: bottom_line.style,
+        left_line: o.left.style,
+        right_line: o.right.style,
+        colors: [o.top.color, o.bottom.color, o.left.color, o.right.color],
+        widths: [
+            if boxed.first { tw } else { 0.0 },
+            if boxed.last { bw } else { 0.0 },
+            lw,
+            rw,
+        ],
+        shading_color: None,
+        shadow: false,
+    };
+    draw_border_box(c, &outline, 0.0, 0.0);
+}
+
+/// Each cell's left and right lines, with the width of the line on that
+/// edge. Where two cells meet, the edge has one line, as in Word: the
+/// heavier of the two cells' lines (`stronger`), drawn by its own cell.
+/// The other cell draws none there and its top and bottom stop at it.
+fn shared_sides(row: &RowGeom) -> Vec<((BorderLine, f32), (BorderLine, f32))> {
+    let cells = &row.props.cells;
+    let mut sides: Vec<_> = cells
+        .iter()
+        .take(row.cells.len())
+        .map(|cell| {
+            let (l, r) = (cell.borders.left, cell.borders.right);
+            ((l, l.points()), (r, r.points()))
+        })
+        .collect();
+    for k in 1..sides.len() {
+        if (row.cells[k - 1].3 - row.cells[k].2).abs() > 0.01 {
+            continue;
+        }
+        let (a, b) = (sides[k - 1].1.0, sides[k].0.0);
+        let line = stronger(a, b);
+        let width = line.points();
+        if line == a {
+            sides[k].0 = (BorderLine::default(), width);
+            sides[k - 1].1.1 = width;
+        } else {
+            sides[k - 1].1 = (BorderLine::default(), width);
+            sides[k].0.1 = width;
         }
     }
+    sides
+}
+
+/// Which of two cells' lines on a shared edge Word draws, as measured
+/// from its PDFs: a solid line over a dotted or dashed one, whatever their
+/// widths; then the heavier, its width in eighths times its style's number
+/// in the .docx border list; at the same weight the later style in that
+/// list; then the darker, as the .docx specification says (not checked
+/// against Word); then `a`, the left or upper cell's. Quill's
+/// Thick is saved as a single line, so it counts as one.
+pub(super) fn stronger(a: BorderLine, b: BorderLine) -> BorderLine {
+    let number = |l: &BorderLine| match l.style {
+        BorderStyle::None => 0,
+        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => 1,
+        BorderStyle::Double => 3,
+        BorderStyle::Dotted => 4,
+        BorderStyle::Dashed => 5,
+        style => {
+            9 + BorderStyle::THIN_THICK
+                .iter()
+                .position(|&t| t == style)
+                .unwrap_or(0) as u32
+        }
+    };
+    let solid = |l: &BorderLine| !matches!(l.style, BorderStyle::Dotted | BorderStyle::Dashed);
+    let weight = |l: &BorderLine| number(l) * u32::from(l.eighths());
+    let dark = |l: &BorderLine| {
+        let [_, r, g, b] = l.color.0.to_be_bytes();
+        u32::from(r) + 2 * u32::from(g) + u32::from(b)
+    };
+    let key = |l: &BorderLine| {
+        (
+            !l.is_none(),
+            solid(l),
+            weight(l),
+            number(l),
+            std::cmp::Reverse(dark(l)),
+        )
+    };
+    if key(&b) > key(&a) { b } else { a }
+}
+
+/// One cell's lines, centered on its edges, joined at the corners as a
+/// paragraph's box is. `lines` is top, bottom, left, right; `edges` the
+/// width of the line on each edge, in the same order, which a neighbor
+/// may draw.
+fn draw_cell_box(
+    c: &mut dyn Surface,
+    lines: [BorderLine; 4],
+    edges: [f32; 4],
+    (x0, x1): (f32, f32),
+    (top, bottom): (f32, f32),
+) {
+    let [t, b, l, r] = lines;
+    let width = |line: &BorderLine| if line.is_none() { 0.0 } else { line.points() };
+    let (tw, bw) = (width(&t), width(&b));
+    let cell = BorderBox {
+        left: x0 + edges[2] / 2.0,
+        right: x1 - edges[3] / 2.0,
+        top: top + edges[0] / 2.0,
+        bottom: bottom - edges[1] / 2.0,
+        top_line: t.style,
+        bottom_line: b.style,
+        left_line: l.style,
+        right_line: r.style,
+        colors: [t.color, b.color, l.color, r.color],
+        widths: [tw, bw, width(&l), width(&r)],
+        shading_color: None,
+        shadow: false,
+    };
+    draw_border_box(c, &cell, 0.0, 0.0);
 }
 
 fn border_segment(c: &mut dyn Surface, from: (f32, f32), to: (f32, f32), line: BorderLine) {
     match line.style {
         BorderStyle::None => {}
-        BorderStyle::Double => {
+        style if style.is_multiple() => {
             let (dx, dy) = (to.0 - from.0, to.1 - from.1);
             let length = dx.hypot(dy);
             if length > 0.0 {
                 let (nx, ny) = (-dy / length, dx / length);
-                let stroke = (line.points() / 3.0).max(c.hair());
-                for side in [-1.0, 1.0] {
-                    let offset = |(x, y)| (x + side * stroke * nx, y + side * stroke * ny);
-                    c.stroke(offset(from), offset(to), stroke, line.color.0, None);
+                let w = line.points();
+                for &(at, size) in style.strokes(w).as_slice() {
+                    // Each stroke's middle, from the middle of the line.
+                    let d = at + size / 2.0 - w / 2.0;
+                    let offset = |(x, y)| (x + d * nx, y + d * ny);
+                    c.stroke(
+                        offset(from),
+                        offset(to),
+                        size.max(c.hair()),
+                        line.color.0,
+                        None,
+                    );
                 }
             }
+        }
+        BorderStyle::Dotted => {
+            dot_run(c, from, to, line.points(), line.color.0, (true, true));
         }
         style => c.stroke(
             from,
             to,
             line.points().max(c.hair()),
             line.color.0,
-            match style {
-                BorderStyle::Dotted => Some((1.0, 1.0)),
-                BorderStyle::Dashed => Some(dash_pattern(line.points())),
-                _ => None,
-            },
+            (style == BorderStyle::Dashed).then(|| dash_pattern(line.points())),
         ),
     }
 }
@@ -816,17 +1078,40 @@ pub fn draw_border_box(c: &mut dyn Surface, b: &BorderBox, ox: f32, py: f32) {
     if let Some(color) = b.shading_color {
         c.fill(Rect::new(l, t, r - l, bt - t), color.0);
     }
-    let lw = border_width(b.left_line);
-    let rw = border_width(b.right_line);
+    let [tw, bw, lw, rw] = b.widths;
     let [top, bottom, left, right] = b.colors.map(|k| k.0);
     // Horizontal lines run across the side lines' width too.
     let (hx0, hx1) = (l - lw, r + rw);
-    let tw = border_width(b.top_line);
-    let bw = border_width(b.bottom_line);
-    hline_styled(c, b.top_line, tw, hx0, hx1, t - tw, top);
-    hline_styled(c, b.bottom_line, bw, hx0, hx1, bt, bottom);
-    vline_styled(c, b.left_line, lw, l - lw, t, bt, left);
-    vline_styled(c, b.right_line, rw, r, t, bt, right);
+    let rings = BoxRings::new(b, (l, r, t, bt));
+    for (style, w, y, k, side) in [
+        (b.top_line, tw, t - tw, top, 0),
+        (b.bottom_line, bw, bt, bottom, 1),
+    ] {
+        if style.is_multiple() {
+            rings.draw(c, side, k, (hx0, hx1));
+        } else {
+            hline_styled(c, style, w, hx0, hx1, y, k);
+        }
+    }
+    // Dotted side lines run from corner to corner, where the top and
+    // bottom lines already put a dot.
+    let ends = (
+        b.top_line == BorderStyle::None,
+        b.bottom_line == BorderStyle::None,
+    );
+    for (style, w, x, k, side) in [
+        (b.left_line, lw, l - lw, left, 2),
+        (b.right_line, rw, r, right, 3),
+    ] {
+        if style.is_multiple() {
+            rings.draw(c, side, k, (t, bt));
+        } else if style == BorderStyle::Dotted {
+            let x = x + w / 2.0;
+            dot_run(c, (x, t - tw / 2.0), (x, bt + bw / 2.0), w, k, ends);
+        } else {
+            vline_styled(c, style, w, x, t, bt, k);
+        }
+    }
     if b.shadow {
         // The Shadow preset: a second line outside the right and bottom.
         if b.right_line != BorderStyle::None {
@@ -838,6 +1123,109 @@ pub fn draw_border_box(c: &mut dyn Surface, b: &BorderBox, ox: f32, py: f32) {
     }
 }
 
+/// The strokes of a paragraph box's lines, so a line of two or three
+/// strokes meets the next side's like nested boxes, each stroke joining
+/// the stroke as far from the text on the side it meets, as Word draws
+/// them. Each side's strokes are spans across the line, from the outside
+/// in, in top, bottom, left, right order.
+struct BoxRings {
+    spans: [Vec<(f32, f32)>; 4],
+}
+
+impl BoxRings {
+    fn new(b: &BorderBox, (l, r, t, bt): (f32, f32, f32, f32)) -> BoxRings {
+        let [tw, bw, lw, rw] = b.widths;
+        // `start` is the line's top or left edge; the bottom and right
+        // lines count from the inside, so their spans are turned round.
+        let spans = |style: BorderStyle, w: f32, start: f32, outside_first: bool| {
+            let mut v: Vec<(f32, f32)> = style
+                .strokes(w)
+                .as_slice()
+                .iter()
+                .map(|&(at, size)| (start + at, start + at + size))
+                .collect();
+            if !outside_first {
+                v.reverse();
+            }
+            v
+        };
+        BoxRings {
+            spans: [
+                spans(b.top_line, tw, t - tw, true),
+                spans(b.bottom_line, bw, bt, false),
+                spans(b.left_line, lw, l - lw, true),
+                spans(b.right_line, rw, r, false),
+            ],
+        }
+    }
+
+    /// Whether two sides' strokes meet one to one.
+    fn meet(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.spans[a], &self.spans[b]);
+        a.len() > 1 && a.len() == b.len()
+    }
+
+    /// Draw one side's strokes. `plain` is where a stroke runs, along the
+    /// side, when the side it would meet has a different line: across the
+    /// side lines for the top and bottom, between them for the left and
+    /// right, as single lines are drawn.
+    fn draw(&self, c: &mut dyn Surface, side: usize, k: u32, plain: (f32, f32)) {
+        // The sides a top or bottom line meets, and the other way round.
+        let (before, after) = if side < 2 { (2, 3) } else { (0, 1) };
+        for (i, &(lo, hi)) in self.spans[side].iter().enumerate() {
+            let from = if self.meet(side, before) {
+                self.spans[before][i].0
+            } else {
+                plain.0
+            };
+            let to = if self.meet(side, after) {
+                self.spans[after][i].1
+            } else {
+                plain.1
+            };
+            let size = (hi - lo).max(c.hair());
+            let rect = if side < 2 {
+                Rect::new(from, lo, to - from, size)
+            } else {
+                Rect::new(lo, from, size, to - from)
+            };
+            c.fill(rect, k);
+        }
+    }
+}
+
+/// A dotted line `w` points thick: round dots as wide as the line with
+/// about one dot's width between them, spread evenly from a dot centered
+/// on `first` to one on `last` so every corner gets a dot. `ends` says
+/// whether to draw those two end dots; a meeting line may have drawn them.
+fn dot_run(
+    c: &mut dyn Surface,
+    first: (f32, f32),
+    last: (f32, f32),
+    w: f32,
+    k: u32,
+    ends: (bool, bool),
+) {
+    let d = w.max(c.hair());
+    let (dx, dy) = (last.0 - first.0, last.1 - first.1);
+    let length = dx.hypot(dy);
+    // A huge line with tiny dots stays drawable.
+    let gaps = ((length / (2.0 * d)).round() as usize).min(20_000);
+    if gaps == 0 {
+        if ends.0 || ends.1 {
+            c.dot(first, d, k);
+        }
+        return;
+    }
+    for i in 0..=gaps {
+        if (i == 0 && !ends.0) || (i == gaps && !ends.1) {
+            continue;
+        }
+        let t = i as f32 / gaps as f32;
+        c.dot((first.0 + dx * t, first.1 + dy * t), d, k);
+    }
+}
+
 /// The length of a dash and of the gap after it for a line `w` points thick:
 /// dashes stay visible on hairlines and grow with the line.
 fn dash_pattern(w: f32) -> (f32, f32) {
@@ -845,7 +1233,7 @@ fn dash_pattern(w: f32) -> (f32, f32) {
 }
 
 /// A horizontal border line `w` points thick whose top edge is at `y`. A
-/// double line is two strokes a third of `w` thick with one stroke's gap.
+/// double or thin-thick line is its strokes (`BorderStyle::strokes`).
 pub(super) fn hline_styled(
     c: &mut dyn Surface,
     style: BorderStyle,
@@ -857,7 +1245,10 @@ pub(super) fn hline_styled(
 ) {
     match style {
         BorderStyle::None => {}
-        BorderStyle::Dotted => c.dotted_hline(x0, x1, y, k),
+        BorderStyle::Dotted => {
+            let (y, r) = (y + w / 2.0, w / 2.0);
+            dot_run(c, (x0 + r, y), (x1 - r, y), w, k, (true, true));
+        }
         BorderStyle::Dashed => {
             let (on, off) = dash_pattern(w);
             let mut x = x0;
@@ -866,10 +1257,10 @@ pub(super) fn hline_styled(
                 x += on + off;
             }
         }
-        BorderStyle::Double => {
-            let stroke = (w / 3.0).max(c.hair());
-            c.fill(Rect::new(x0, y, x1 - x0, stroke), k);
-            c.fill(Rect::new(x0, y + 2.0 * stroke, x1 - x0, stroke), k);
+        style if style.is_multiple() => {
+            for &(at, size) in style.strokes(w).as_slice() {
+                c.fill(Rect::new(x0, y + at, x1 - x0, size.max(c.hair())), k);
+            }
         }
         _ => c.fill(Rect::new(x0, y, x1 - x0, w.max(c.hair())), k),
     }
@@ -888,13 +1279,8 @@ pub(super) fn vline_styled(
     match style {
         BorderStyle::None => {}
         BorderStyle::Dotted => {
-            let mut y = y0.floor();
-            while y < y1 {
-                if (y as i32) % 2 == 0 {
-                    c.fill(Rect::new(x, y, 1.0, 1.0), k);
-                }
-                y += 1.0;
-            }
+            let (x, r) = (x + w / 2.0, w / 2.0);
+            dot_run(c, (x, y0 + r), (x, y1 - r), w, k, (true, true));
         }
         BorderStyle::Dashed => {
             let (on, off) = dash_pattern(w);
@@ -904,10 +1290,10 @@ pub(super) fn vline_styled(
                 y += on + off;
             }
         }
-        BorderStyle::Double => {
-            let stroke = (w / 3.0).max(c.hair());
-            c.fill(Rect::new(x, y0, stroke, y1 - y0), k);
-            c.fill(Rect::new(x + 2.0 * stroke, y0, stroke, y1 - y0), k);
+        style if style.is_multiple() => {
+            for &(at, size) in style.strokes(w).as_slice() {
+                c.fill(Rect::new(x + at, y0, size.max(c.hair()), y1 - y0), k);
+            }
         }
         _ => c.fill(Rect::new(x, y0, w.max(c.hair()), y1 - y0), k),
     }
@@ -1483,15 +1869,17 @@ impl DocView {
         if (starts_above || joined_above) && borders.top.style != BorderStyle::None {
             bx.top_line = borders.top.style;
             bx.colors[0] = borders.top.color;
-            bx.top = bx.top.max(top - y) + border_width(bx.top_line);
+            bx.widths[0] = borders.top.points();
+            bx.top = bx.top.max(top - y) + bx.widths[0];
         }
         let ends_below = y + bx.bottom > bottom + 0.01;
         let joined_below = joins.below && self.layout_cache.tops[para + 1] >= bottom - 0.01;
         if (ends_below || joined_below) && borders.bottom.style != BorderStyle::None {
             bx.bottom_line = borders.bottom.style;
             bx.colors[1] = borders.bottom.color;
+            bx.widths[1] = borders.bottom.points();
             // Just inside the page's share, where its clip still shows it.
-            bx.bottom = bx.bottom.min(bottom - y) - border_width(bx.bottom_line);
+            bx.bottom = bx.bottom.min(bottom - y) - bx.widths[1];
         }
         bx
     }
@@ -2307,4 +2695,266 @@ fn latin_ligature_keeps_character_carets_and_stays_on_its_line() {
     let mut split = glyphs[..2].to_vec();
     split[1].style += 1;
     assert!(standard_ligature(&fonts, &para.text, &split, 24.0).is_none());
+}
+
+#[cfg(test)]
+mod dotted_tests {
+    use super::*;
+
+    /// Records the dots drawn: their centers and diameters.
+    #[derive(Default)]
+    struct Dots(Vec<(f32, f32, f32)>);
+    impl Surface for Dots {
+        fn dot(&mut self, (x, y): (f32, f32), diameter: f32, _: u32) {
+            self.0.push((x, y, diameter));
+        }
+        fn stroke(&mut self, _: (f32, f32), _: (f32, f32), _: f32, _: u32, _: Option<(f32, f32)>) {
+            panic!("a dotted line is dots, not a stroke");
+        }
+        fn hair(&self) -> f32 {
+            0.5
+        }
+        fn fill(&mut self, _: Rect, _: u32) {
+            panic!("a dotted line is dots, not a fill");
+        }
+        fn glyph(&mut self, _: &Fonts, _: &mut GlyphCache, _: PlacedGlyph, _: u32) {}
+        fn push_clip(&mut self, _: Rect) {}
+        fn pop_clip(&mut self) {}
+        fn picture(&mut self, _: &quill_core::Picture, _: Rect) {}
+    }
+
+    #[test]
+    fn dots_are_as_wide_as_the_line_and_a_dot_apart() {
+        let mut c = Dots::default();
+        // 3 pt dots from 0 to 60: 10 gaps of 6 pt, a dot on each end.
+        hline_styled(&mut c, BorderStyle::Dotted, 3.0, -1.5, 61.5, 10.0, 0);
+        assert_eq!(c.0.len(), 11);
+        assert!(c.0.iter().all(|&(_, y, d)| y == 11.5 && d == 3.0));
+        for (i, &(x, _, _)) in c.0.iter().enumerate() {
+            assert!((x - 6.0 * i as f32).abs() < 1e-4, "dot {i} at {x}");
+        }
+        // The spacing stretches a little so the last dot lands on the end.
+        let mut c = Dots::default();
+        dot_run(&mut c, (0.0, 0.0), (0.0, 64.0), 3.0, 0, (true, true));
+        assert_eq!(c.0.len(), 12);
+        assert_eq!(c.0.last().map(|d| d.1), Some(64.0));
+        // A hairline's dots are no smaller than the surface can show.
+        let mut c = Dots::default();
+        dot_run(&mut c, (0.0, 0.0), (10.0, 0.0), 0.1, 0, (true, true));
+        assert!(c.0.iter().all(|d| d.2 == 0.5));
+    }
+
+    #[test]
+    fn a_corner_dot_drawn_by_a_meeting_line_is_left_out() {
+        let mut c = Dots::default();
+        dot_run(&mut c, (0.0, 0.0), (0.0, 12.0), 1.0, 0, (false, false));
+        assert_eq!(c.0.len(), 5, "7 dots without the two ends");
+        assert!(c.0.iter().all(|d| d.1 > 0.0 && d.1 < 12.0));
+    }
+}
+
+#[cfg(test)]
+mod stroke_tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_cell_edge_takes_the_heavier_line_as_word_does() {
+        let line = |style, width| BorderLine {
+            style,
+            width,
+            ..Default::default()
+        };
+        let small = line(BorderStyle::ThinThickSmallGap, 24);
+        let medium = line(BorderStyle::ThickThinMediumGap, 24);
+        let large = line(BorderStyle::ThinThickThinLargeGap, 24);
+        // As Word drew the three cells of thin-thick-cells.docx.
+        assert_eq!(stronger(small, medium), medium);
+        assert_eq!(stronger(large, medium), large);
+        // Pairs Word 16.115 drew: a wide single over a thin double, any
+        // solid line over a dotted or dashed one, dashed over dotted.
+        let single = line(BorderStyle::Single, 24);
+        assert_eq!(stronger(single, line(BorderStyle::Double, 2)), single);
+        let thin = line(BorderStyle::Single, 2);
+        assert_eq!(stronger(line(BorderStyle::Dotted, 24), thin), thin);
+        let dashed = line(BorderStyle::Dashed, 4);
+        assert_eq!(stronger(line(BorderStyle::Dotted, 4), dashed), dashed);
+        assert_eq!(stronger(BorderLine::default(), dashed), dashed);
+        // At the same weight the later style wins: a double over a single
+        // three times as wide, a thin-thick over a double.
+        let double = line(BorderStyle::Double, 4);
+        assert_eq!(stronger(line(BorderStyle::Single, 12), double), double);
+        let tt = line(BorderStyle::ThinThickSmallGap, 4);
+        assert_eq!(stronger(line(BorderStyle::Double, 12), tt), tt);
+        // Equal lines: the darker, then the left or upper one.
+        let red = BorderLine {
+            color: quill_core::props::Rgb(0xFF_00_00),
+            ..single
+        };
+        assert_eq!(stronger(red, single), single);
+        assert_eq!(stronger(single, red), single);
+    }
+
+    /// Records the rectangles filled.
+    #[derive(Default)]
+    struct Fills(Vec<Rect>);
+    impl Surface for Fills {
+        fn dot(&mut self, _: (f32, f32), _: f32, _: u32) {}
+        fn stroke(&mut self, _: (f32, f32), _: (f32, f32), _: f32, _: u32, _: Option<(f32, f32)>) {}
+        fn hair(&self) -> f32 {
+            0.25
+        }
+        fn fill(&mut self, r: Rect, _: u32) {
+            self.0.push(r);
+        }
+        fn glyph(&mut self, _: &Fonts, _: &mut GlyphCache, _: PlacedGlyph, _: u32) {}
+        fn push_clip(&mut self, _: Rect) {}
+        fn pop_clip(&mut self) {}
+        fn picture(&mut self, _: &quill_core::Picture, _: Rect) {}
+    }
+
+    #[test]
+    fn a_spaced_cell_merged_down_runs_through_the_gap_as_one_box() {
+        let mut props = quill_core::RowProps::even(1, 2000);
+        props.cell_spacing = 60;
+        props.cells[0].shading_color = Some(quill_core::props::Rgb(0xFFE79D));
+        let geom = |above: bool, below: bool| super::super::RowGeom {
+            cells: vec![(0, 0, 0.0, 100.0)],
+            props: props.clone(),
+            nested: Vec::new(),
+            joined_above: vec![above],
+            joined_below: vec![below],
+            yields_above: vec![None],
+            yields_below: vec![None],
+            boxed: Some(super::super::BoxedRow {
+                top: 6.0,
+                bottom: 20.0,
+                tail: 0.0,
+                outline_x: (-6.0, 106.0),
+                first: false,
+                last: false,
+            }),
+            merged_diagonals: Vec::new(),
+            over_setting: 0.0,
+        };
+        let shading = |row: &super::super::RowGeom, page_edges| {
+            let bounds = RowPaintBounds {
+                origin: (0.0, 0.0),
+                visible: (0.0, 26.0),
+                full: (0.0, 26.0),
+                page_edges,
+            };
+            let mut c = Fills::default();
+            draw_row(&mut c, row, bounds, None, None, 0);
+            c.0[0]
+        };
+        // Alone, the box is the row's; merged down it reaches the next
+        // row's top, and merged from above it starts at the row's own.
+        assert_eq!(
+            shading(&geom(false, false), (false, false)),
+            Rect::new(0.0, 6.0, 100.0, 14.0)
+        );
+        assert_eq!(
+            shading(&geom(false, true), (false, false)),
+            Rect::new(0.0, 6.0, 100.0, 20.0)
+        );
+        assert_eq!(
+            shading(&geom(true, false), (false, false)),
+            Rect::new(0.0, 0.0, 100.0, 20.0)
+        );
+        // Where a page ends the row, the box closes there.
+        assert_eq!(
+            shading(&geom(false, true), (false, true)),
+            Rect::new(0.0, 6.0, 100.0, 14.0)
+        );
+    }
+
+    fn points(style: BorderStyle, eighths: u8) -> f32 {
+        BorderLine {
+            style,
+            width: eighths,
+            ..Default::default()
+        }
+        .points()
+    }
+
+    #[test]
+    fn a_thin_thick_line_is_its_strokes() {
+        // 3 pt thin-thick with a small gap: the 3 pt stroke, 0.75 pt apart
+        // from a 0.75 pt one, from the line's top edge.
+        let w = points(BorderStyle::ThinThickSmallGap, 24);
+        let mut c = Fills::default();
+        hline_styled(
+            &mut c,
+            BorderStyle::ThinThickSmallGap,
+            w,
+            0.0,
+            100.0,
+            10.0,
+            0,
+        );
+        assert_eq!(
+            c.0,
+            [
+                Rect::new(0.0, 10.0, 100.0, 3.0),
+                Rect::new(0.0, 13.75, 100.0, 0.75)
+            ]
+        );
+        let mut c = Fills::default();
+        vline_styled(&mut c, BorderStyle::ThinThickSmallGap, w, 5.0, 0.0, 50.0, 0);
+        assert_eq!(
+            c.0,
+            [
+                Rect::new(5.0, 0.0, 3.0, 50.0),
+                Rect::new(8.75, 0.0, 0.75, 50.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paragraph_boxs_strokes_meet_like_nested_boxes() {
+        // A box of 1 pt double lines around 0..100 by 0..50. Each side's
+        // outer stroke runs to the outer edges of the sides it meets, and
+        // its inner stroke to their inner strokes' outer edges.
+        let w = points(BorderStyle::Double, 8);
+        let b = BorderBox {
+            left: 0.0,
+            right: 100.0,
+            top: 0.0,
+            bottom: 50.0,
+            top_line: BorderStyle::Double,
+            bottom_line: BorderStyle::Double,
+            left_line: BorderStyle::Double,
+            right_line: BorderStyle::Double,
+            widths: [w; 4],
+            ..Default::default()
+        };
+        let mut c = Fills::default();
+        draw_border_box(&mut c, &b, 0.0, 0.0);
+        let top: Vec<_> = c.0[..2].to_vec();
+        assert_eq!(
+            top,
+            [
+                Rect::new(-3.0, -3.0, 106.0, 1.0),
+                Rect::new(-1.0, -1.0, 102.0, 1.0)
+            ]
+        );
+        let left: Vec<_> = c.0[4..6].to_vec();
+        assert_eq!(
+            left,
+            [
+                Rect::new(-3.0, -3.0, 1.0, 56.0),
+                Rect::new(-1.0, -1.0, 1.0, 52.0)
+            ]
+        );
+        // A side with a single line keeps the double line running across
+        // it, as before.
+        let b = BorderBox {
+            left_line: BorderStyle::Single,
+            widths: [w, w, 1.0, w],
+            ..b
+        };
+        let mut c = Fills::default();
+        draw_border_box(&mut c, &b, 0.0, 0.0);
+        assert_eq!(c.0[0], Rect::new(-1.0, -3.0, 104.0, 1.0));
+    }
 }

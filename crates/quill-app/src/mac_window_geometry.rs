@@ -1,11 +1,11 @@
 //! Native Mac document window settings, Size To and Move To.
 
 use crate::build_info::APP_NAME;
+use crate::mac_string::rust_string;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, msg_send_id};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use std::ffi::{CStr, c_char};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -50,19 +50,6 @@ fn clamp_top_left(
     let high = (right - keep).max(low);
     let lowest = (usable_height - height.min(TITLE_BAR)).max(0.0);
     (x.clamp(low, high), y.clamp(0.0, lowest))
-}
-
-unsafe fn rust_string(string: *mut AnyObject) -> String {
-    // SAFETY: `string` is an NSString returned by a live NSTextField.
-    let bytes: *const c_char = unsafe { msg_send![string, UTF8String] };
-    if bytes.is_null() {
-        String::new()
-    } else {
-        // SAFETY: NSString promises a nul-terminated UTF-8 view here.
-        unsafe { CStr::from_ptr(bytes) }
-            .to_string_lossy()
-            .into_owned()
-    }
 }
 
 fn native_window(window: &Window) -> Option<*mut AnyObject> {

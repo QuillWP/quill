@@ -118,7 +118,7 @@ impl WinState {
                 let id = actions.len() as u32;
                 actions.push(Action::ToggleStylesPalette);
                 menu.items
-                    .push(menu::Item::new("Stylesheets", id).checked(Self::palette_shown()));
+                    .push(menu::Item::new("Stylesheet", id).checked(Self::palette_shown()));
             }
             if hidden.contains(&Item::Zoom) {
                 let (mut sub, zoom_actions) = self.zoom_menu();

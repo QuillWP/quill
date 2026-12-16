@@ -180,6 +180,7 @@ impl WinState {
             Some((
                 Which::Preferences { .. }
                     | Which::Border(_)
+                    | Which::PageBorders(_)
                     | Which::Character(_)
                     | Which::Style(_)
                     | Which::CharacterStyleEdit(_)

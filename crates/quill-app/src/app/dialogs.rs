@@ -24,7 +24,7 @@ impl WinState {
         self.dialogs.push((Which::Style(st), d));
     }
 
-    /// The character style editor, from the Stylesheets list: on style `id`,
+    /// The character style editor, from the Stylesheet list: on style `id`,
     /// or a new style.
     pub(super) fn open_character_editor(&mut self, id: Option<u16>) {
         let editor = crate::character_style_dialog::editor(&self.view, &self.font_families, id);
@@ -41,7 +41,7 @@ impl WinState {
         }
     }
 
-    /// Bring the Paragraph Styles list up to date when it is in front,
+    /// Bring the Stylesheet list up to date when it is in front,
     /// after a style was made, changed or deleted above it.
     pub(super) fn refresh_style_list(&mut self, keep: Option<crate::styles_palette::Entry>) {
         let view = &self.view;
@@ -174,7 +174,7 @@ impl WinState {
                 let (d, st) = crate::source_dialogs::citation(&self.view);
                 (d, Which::Citation(st))
             }
-            DialogId::CitationSource => return self.citation_source_dialog(),
+            DialogId::CitationSource => return self.citation_source_dialog(0),
             DialogId::Sources => (
                 crate::source_dialogs::manage(&self.view),
                 Which::ManageSources,
@@ -244,6 +244,10 @@ impl WinState {
             ),
             DialogId::Section => (crate::page_dialogs::section(&self.view), Which::Section),
             DialogId::Columns => (crate::page_dialogs::columns(&self.view), Which::Columns),
+            DialogId::PageBorders => {
+                let (d, st) = crate::page_border_dialog::page_borders(&self.view);
+                (d, Which::PageBorders(st))
+            }
             #[cfg(any(test, target_os = "linux"))]
             DialogId::Print => (crate::page_dialogs::print(), Which::Print),
             #[cfg(not(any(test, target_os = "linux")))]
@@ -290,12 +294,14 @@ impl WinState {
 
     /// The editor for the first source of the citation at the insertion
     /// point.
-    fn citation_source_dialog(&self) -> Option<(Dialog, Which)> {
+    /// The source editor for the `entry`-th source of the citation at the
+    /// insertion point.
+    pub(super) fn citation_source_dialog(&self, entry: usize) -> Option<(Dialog, Which)> {
         let source = self
             .view
             .citation_here()
             .and_then(|(id, _)| self.view.doc.citation(id))
-            .and_then(|c| c.entries.first())
+            .and_then(|c| c.entries.get(entry))
             .and_then(|e| self.view.doc.source(&e.tag))
             .cloned()?;
         let (d, st) = crate::source_dialogs::source_editor(Some(&source));
@@ -327,7 +333,6 @@ impl WinState {
     /// canceled. Mouse and keyboard input already follow this rule; native
     /// menu-bar choices arrive through a separate AppKit callback and use
     /// this same gate.
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub(super) fn modal_dialog_open(&self) -> bool {
         self.dialogs.last().is_some_and(|(_, d)| !d.modeless)
     }
@@ -434,7 +439,7 @@ impl WinState {
             Which::ReplaceColor { .. } => self.replacement_color_outcome(o),
             Which::SavedColor(_) => self.saved_color_outcome(o),
             // forms.rs
-            Which::Character(_) => self.character_outcome(o),
+            Which::Character(_) | Which::PageBorders(_) => self.character_outcome(o),
             Which::Paragraph(_) => self.paragraph_outcome(o),
             Which::Border(_) => self.border_outcome(o),
             Which::Tabs { .. } => self.tabs_outcome(o),

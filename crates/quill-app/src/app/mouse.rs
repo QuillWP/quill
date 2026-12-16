@@ -7,7 +7,6 @@ use crate::app_menus::Action;
 use crate::bars::{Hit, SCALE_HEIGHT, ScaleGrab};
 use crate::canvas::{Label, Rect};
 use crate::chrome::{BAR, ScrollPart};
-use crate::commands::Cmd;
 use crate::docview::{BorderKind, Clipboard, DialogId, Effect, Handle};
 use crate::{bars, menu, toolbar};
 use quill_core::props::{LineSpacing, ParaProps};
@@ -87,20 +86,6 @@ impl WinState {
             return Effect::None;
         }
         let cmd = match hit {
-            Hit::Bold => Cmd::Bold,
-            Hit::Italic => Cmd::Italic,
-            Hit::Underline => Cmd::Underline,
-            Hit::Superscript => Cmd::Superscript,
-            Hit::Subscript => Cmd::Subscript,
-            Hit::Tool(name) => match bars::tool_command(name) {
-                Some(cmd) => cmd,
-                // A reserved or customized slot can have no command.
-                None => return Effect::None,
-            },
-            Hit::Align(quill_core::Align::Left) => Cmd::AlignLeft,
-            Hit::Align(quill_core::Align::Center) => Cmd::AlignCenter,
-            Hit::Align(quill_core::Align::Right) => Cmd::AlignRight,
-            Hit::Align(quill_core::Align::Justify) => Cmd::Justify,
             Hit::Spacing(i) => {
                 let line = match i {
                     0 => LineSpacing::Auto,
@@ -125,14 +110,14 @@ impl WinState {
                 self.view.format_sections(move |s| s.columns = n as u16);
                 return Effect::None;
             }
-            Hit::FontPopup
-            | Hit::SizePopup
-            | Hit::ColorPopup
-            | Hit::StylePopup
-            | Hit::FormattingOverflow
-            | Hit::ParagraphOverflow => return Effect::None,
-            // Normal Scale marks the only ruler mode and needs no action.
-            Hit::Scale => return Effect::None,
+            // The rest run the command the toolbar's table names. The
+            // pop-ups, the overflow buttons and Normal Scale (the only
+            // ruler mode) have none.
+            _ => match bars::control(hit).1 {
+                Some(cmd) => cmd,
+                // A reserved or customized slot can have no command.
+                None => return Effect::None,
+            },
         };
         self.view.exec(cmd, false, clip)
     }

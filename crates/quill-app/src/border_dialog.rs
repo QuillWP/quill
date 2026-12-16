@@ -34,17 +34,41 @@ const LINES_IDS: [(&str, u16); 9] = [
 ];
 
 /// The shapes a line can have, top to bottom. How thick it is comes from the
-/// width list.
-const SHAPES: [(&str, BorderStyle); 5] = [
+/// width list: for a thin-thick line, the width of the stroke that grows
+/// with it, as Word counts it.
+pub(crate) const SHAPES: [(&str, BorderStyle); 14] = [
     ("None", BorderStyle::None),
     ("Solid", BorderStyle::Single),
     ("Dotted", BorderStyle::Dotted),
     ("Dashed", BorderStyle::Dashed),
     ("Double", BorderStyle::Double),
+    ("Thin-Thick, Small Gap", BorderStyle::ThinThickSmallGap),
+    ("Thick-Thin, Small Gap", BorderStyle::ThickThinSmallGap),
+    (
+        "Thin-Thick-Thin, Small Gap",
+        BorderStyle::ThinThickThinSmallGap,
+    ),
+    ("Thin-Thick, Medium Gap", BorderStyle::ThinThickMediumGap),
+    ("Thick-Thin, Medium Gap", BorderStyle::ThickThinMediumGap),
+    (
+        "Thin-Thick-Thin, Medium Gap",
+        BorderStyle::ThinThickThinMediumGap,
+    ),
+    ("Thin-Thick, Large Gap", BorderStyle::ThinThickLargeGap),
+    ("Thick-Thin, Large Gap", BorderStyle::ThickThinLargeGap),
+    (
+        "Thin-Thick-Thin, Large Gap",
+        BorderStyle::ThinThickThinLargeGap,
+    ),
 ];
 
+/// Every shape of the shape list, for its pictures.
+pub(crate) fn shape_styles() -> Vec<BorderStyle> {
+    SHAPES.iter().map(|&(_, style)| style).collect()
+}
+
 /// The widths the list offers, in eighths of a point, with the last choice
-/// "Custom..." after them for any other.
+/// "Custom…" after them for any other.
 pub const WIDTHS: [(&str, u8); 10] = [
     ("\u{bc} pt", 2),
     ("\u{bd} pt", 4),
@@ -57,7 +81,7 @@ pub const WIDTHS: [(&str, u8); 10] = [
     ("6 pt", 48),
     ("8 pt", 64),
 ];
-const CUSTOM: usize = WIDTHS.len();
+pub(crate) const CUSTOM: usize = WIDTHS.len();
 /// The last choice of each list, shown when the lines it stands for differ.
 const MIXED_SHAPE: usize = SHAPES.len();
 const MIXED_WIDTH: usize = CUSTOM + 1;
@@ -70,18 +94,13 @@ fn is_solid(style: BorderStyle) -> bool {
     )
 }
 
-fn shape_index(style: BorderStyle) -> usize {
-    match style {
-        BorderStyle::None => 0,
-        BorderStyle::Dotted => 2,
-        BorderStyle::Dashed => 3,
-        BorderStyle::Double => 4,
-        _ => 1,
-    }
+pub(crate) fn shape_index(style: BorderStyle) -> usize {
+    // Hairline and thick lines are solid lines of a given width.
+    SHAPES.iter().position(|&(_, s)| s == style).unwrap_or(1)
 }
 
 /// Where `width` is in the width list: Custom when it is not there.
-fn width_index(width: u8) -> usize {
+pub(crate) fn width_index(width: u8) -> usize {
     WIDTHS
         .iter()
         .position(|&(_, w)| w == width)
@@ -89,13 +108,13 @@ fn width_index(width: u8) -> usize {
 }
 
 /// A width as the Custom field shows it: "1.25 pt".
-fn width_text(width: u8) -> String {
+pub(crate) fn width_text(width: u8) -> String {
     format!("{} pt", f64::from(width) / 8.0)
 }
 
 /// A width typed in the Custom field, in eighths of a point: a bare number
 /// is points. None for anything that is not a length between 1/8 and 12 pt.
-fn parse_width(text: &str) -> Option<u8> {
+pub(crate) fn parse_width(text: &str) -> Option<u8> {
     let twips = units::parse(text, "pt")?;
     let eighths = (f64::from(twips) * 0.4).round();
     (1.0..=f64::from(BorderLine::MAX_WIDTH))
@@ -513,6 +532,7 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
     let mut shapes: Vec<&str> = SHAPES.iter().map(|(name, _)| *name).collect();
     shapes.push("Mixed");
     d.popup("shape", &shapes, shape_index(line), 214.0, 25.0, 147.0);
+    d.shape_previews("shape", &shape_styles());
     d.mixed_choice("shape");
     d.text("Width", 214.0, 57.0);
     let mut widths: Vec<&str> = WIDTHS.iter().map(|(name, _)| *name).collect();
@@ -1870,6 +1890,29 @@ mod tests {
         assert_eq!(st.borders.top.style, BorderStyle::Dashed);
         assert_eq!(st.borders.top.points(), 3.0);
         assert_eq!(shape_index(BorderStyle::Dashed), 3);
+    }
+
+    #[test]
+    fn every_thin_thick_line_can_be_chosen_and_shows_its_picture() {
+        let view = grid(1, 1);
+        let (mut d, mut st) = border_at(&view, 1);
+        let shapes = d
+            .items
+            .iter()
+            .find(|i| i.id == "shape")
+            .map(|i| i.line_shapes.clone())
+            .unwrap();
+        assert_eq!(shapes, shape_styles());
+        for style in BorderStyle::THIN_THICK {
+            click(&mut st, &mut d, "top", true);
+            d.set_selected("shape", shape_index(style));
+            changed(&mut st, &mut d, "shape");
+            pick_width(&mut st, &mut d, 6);
+            assert_eq!(st.borders.top.style, style);
+            assert_eq!(st.borders.top.eighths(), 24, "{style:?} names 3 pt");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(crate::mac_dialog::supported(&d));
     }
 
     #[test]

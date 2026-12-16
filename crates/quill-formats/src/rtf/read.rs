@@ -7,8 +7,8 @@ use crate::xml::{Element, Node};
 use quill_core::limits::MAX_TABLE_LEVEL;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
-    Align, BorderStyle, CellProps, CharProps, ParaProps, Rgb, RowHeight, RowProps, StyleId,
-    TabAlign, TabLeader, TableFloat,
+    Align, BorderLine, BorderStyle, Borders, CellProps, CharProps, ParaProps, Rgb, RowHeight,
+    RowProps, StyleId, TabAlign, TabLeader, TableFloat,
 };
 use quill_core::{Document, SectionProps};
 use std::collections::HashMap;
@@ -1368,17 +1368,29 @@ impl Reader {
         }
         self.end_paragraph(Mark::RowEnd);
         let standard = self.std_rows[level].finish();
-        // Quill's record says nothing of header rows, rows kept whole or
-        // where a table floats; the standard words do.
+        // Quill's record says nothing of header rows, rows kept whole,
+        // where a table floats or cell spacing; the standard words do.
         let header = standard.as_ref().is_some_and(|r| r.repeat_header);
         let keep_whole = standard.as_ref().is_some_and(|r| r.keep_whole);
         let float = standard.as_ref().and_then(|r| r.float);
-        let own = self.pending_rows[level].take().map(|row| RowProps {
+        let cell_spacing = standard.as_ref().map_or(0, |r| r.cell_spacing);
+        let outline = standard.as_ref().map(|r| r.outline).unwrap_or_default();
+        let mut own = self.pending_rows[level].take().map(|row| RowProps {
             repeat_header: header,
             keep_whole,
             float,
+            cell_spacing,
+            outline,
             ..row
         });
+        // Nor of the cells whose last line the row leaves out.
+        if let (Some(own), Some(standard)) = (&mut own, &standard)
+            && own.cells.len() == standard.cells.len()
+        {
+            for (cell, std) in own.cells.iter_mut().zip(&standard.cells) {
+                cell.hide_mark = std.hide_mark;
+            }
+        }
         if let (Some(row), Some(p)) = (own.or(standard), self.paras.last_mut()) {
             p.row = Some(Box::new(row));
         }
@@ -1402,13 +1414,21 @@ impl Reader {
         // The paragraph's list, by its `\\ls`: with a list Quill keeps, the
         // number written as text goes; without one the number stays text.
         let list_text = self.lists.text_end.take();
+        // A `\\listtext` still open goes on in the next paragraph, from its
+        // start: an offset into this one means nothing there.
+        self.lists.text_start = 0;
         let list = p.pap.list.and_then(|r| {
             let &list = self.lists.lists.get(&(r.list as i32))?;
             Some(quill_core::numbering::ListRef { list, ..r })
         });
         p.pap.list = list;
         match list_text {
-            Some((start, end)) if list.is_some() && start <= end && end <= p.len() => {
+            Some((start, end))
+                if list.is_some()
+                    && start <= end
+                    && p.text.is_char_boundary(start)
+                    && p.text.is_char_boundary(end) =>
+            {
                 p.remove(start, end);
             }
             Some(_) => self.report.note(notes::NUMBERING),
@@ -1869,7 +1889,7 @@ fn parse_border_style(n: i32) -> Option<BorderStyle> {
         4 => BorderStyle::Thick,
         5 => BorderStyle::Double,
         6 => BorderStyle::Dashed,
-        _ => return None,
+        n => return crate::native::thin_thick_from_code(u64::try_from(n).ok()?),
     })
 }
 
@@ -1915,6 +1935,14 @@ struct StdRow {
     border: Option<u8>,
     /// The right edge of the last cell defined.
     edge: i32,
+    /// `\\trbrdr...`: the table's outside lines, which the row keeps when
+    /// its cells have spacing. `border` 4 to 7 picks one, as 0 to 3 picks
+    /// the cell's.
+    outline: Borders,
+    /// `\\trspd...`: the cell spacing on each side, and its units (3 is
+    /// twips; 0 leaves it out).
+    spacing: [i32; 4],
+    spacing_units: [i32; 4],
 }
 
 impl StdRow {
@@ -1998,27 +2026,17 @@ impl StdRow {
             "brdrdash" => Some(BorderStyle::Dashed),
             "brdrhair" => Some(BorderStyle::Hairline),
             "brdrnil" | "brdrnone" => Some(BorderStyle::None),
-            _ => None,
+            _ => super::thin_thick_style(w),
         };
-        if let (Some(style), Some(edge)) = (style, self.border) {
-            let b = &mut self.cell.borders;
-            let line = match edge {
-                0 => &mut b.top,
-                1 => &mut b.bottom,
-                2 => &mut b.left,
-                _ => &mut b.right,
-            };
+        if let Some(style) = style
+            && let Some(line) = self.line()
+        {
             line.style = style;
             return true;
         }
-        if let (true, Some(edge)) = (w == "brdrw", self.border) {
-            let b = &mut self.cell.borders;
-            let line = match edge {
-                0 => &mut b.top,
-                1 => &mut b.bottom,
-                2 => &mut b.left,
-                _ => &mut b.right,
-            };
+        if w == "brdrw"
+            && let Some(line) = self.line()
+        {
             line.set_width((f64::from(v) * 0.4).round() as i32);
             return true;
         }
@@ -2064,6 +2082,21 @@ impl StdRow {
             "clvertalb" => self.cell.valign = quill_core::props::VAlign::Bottom,
             "clvmgf" => self.cell.vmerge = quill_core::props::VMerge::Restart,
             "clvmrg" => self.cell.vmerge = quill_core::props::VMerge::Continue,
+            "clhidemark" => self.cell.hide_mark = true,
+            "trbrdrt" => self.border = Some(4),
+            "trbrdrb" => self.border = Some(5),
+            "trbrdrl" => self.border = Some(6),
+            "trbrdrr" => self.border = Some(7),
+            // The lines between cells are each cell's own.
+            "trbrdrh" | "trbrdrv" => self.border = None,
+            "trspdl" => self.spacing[0] = v,
+            "trspdt" => self.spacing[1] = v,
+            "trspdr" => self.spacing[2] = v,
+            "trspdb" => self.spacing[3] = v,
+            "trspdfl" => self.spacing_units[0] = v,
+            "trspdft" => self.spacing_units[1] = v,
+            "trspdfr" => self.spacing_units[2] = v,
+            "trspdfb" => self.spacing_units[3] = v,
             "clbrdrt" => self.border = Some(0),
             "clbrdrb" => self.border = Some(1),
             "clbrdrl" => self.border = Some(2),
@@ -2102,16 +2135,38 @@ impl StdRow {
         true
     }
 
+    /// The line being defined: one of the cell's, or of the table's
+    /// outline.
+    fn line(&mut self) -> Option<&mut BorderLine> {
+        let edge = self.border?;
+        let b = if edge < 4 {
+            &mut self.cell.borders
+        } else {
+            &mut self.outline
+        };
+        Some(match edge % 4 {
+            0 => &mut b.top,
+            1 => &mut b.bottom,
+            2 => &mut b.left,
+            _ => &mut b.right,
+        })
+    }
+
     /// The color of the line being defined.
     fn set_color(&mut self, color: Rgb) {
-        let b = &mut self.cell.borders;
-        match self.border {
-            Some(0) => b.top.color = color,
-            Some(1) => b.bottom.color = color,
-            Some(2) => b.left.color = color,
-            Some(3) => b.right.color = color,
-            _ => {}
+        if let Some(line) = self.line() {
+            line.color = color;
         }
+    }
+
+    /// The row's cell spacing in twips, from the sides given in twips.
+    fn cell_spacing(&self) -> i32 {
+        (0..4)
+            .filter(|&i| self.spacing_units[i] == 3)
+            .map(|i| self.spacing[i])
+            .max()
+            .unwrap_or(0)
+            .clamp(0, quill_core::props::MAX_CELL_SPACING)
     }
 
     /// The row, once its cells have been read. None without any.
@@ -2121,11 +2176,19 @@ impl StdRow {
             return None;
         }
         let gap = done.widest_padding.map_or(done.gap, |inset| inset * 2);
+        let cell_spacing = done.cell_spacing();
         Some(RowProps {
             repeat_header: done.header,
             keep_whole: done.keep_whole,
             alt: None,
             float: done.float,
+            cell_spacing,
+            // Without spacing the cells along the edge carry the outline.
+            outline: if cell_spacing > 0 {
+                done.outline
+            } else {
+                Borders::default()
+            },
             cells: done.cells,
             gap,
             indent: done.left + gap / 2,
@@ -2264,6 +2327,7 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         }
         cells.push(CellProps {
             pad: Default::default(),
+            hide_mark: false,
             width: v[0],
             diagonal_down: Default::default(),
             diagonal_up: Default::default(),
@@ -2295,6 +2359,8 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         keep_whole: false,
         alt: None,
         float: None,
+        cell_spacing: 0,
+        outline: Default::default(),
     })
 }
 
@@ -2706,6 +2772,19 @@ mod tests {
             "{:?}",
             doc.main.paras[0].text
         );
+    }
+
+    #[test]
+    fn a_list_number_open_across_a_paragraph_end_is_not_cut_in_the_next() {
+        // Found by fuzzing: the number began in the first paragraph, and its
+        // offset there fell inside the "\u{2122}" of the next, which panicked.
+        // The group never closes, so all of the list paragraph is its number.
+        let rtf = b"{\\rtf\\listtext\\p\xff\xff{\\listtext\\par}{0\\ls8\\listtable\n{\\list}\
+            \\listoverridetable{\\listoverride\\t\\ls8}}\nra\x99";
+        let doc = read(rtf).unwrap();
+        let texts: Vec<&str> = doc.main.paras.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["\u{ff}\u{ff}", ""]);
+        assert!(doc.main.paras[1].pap.list.is_some());
     }
 
     #[test]

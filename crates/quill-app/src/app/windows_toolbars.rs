@@ -43,7 +43,7 @@ impl WinState {
                     true,
                 ),
                 Item::Stylesheets => (
-                    "Stylesheets".into(),
+                    "Stylesheet".into(),
                     make_icon(STYLES, (16, 16)),
                     false,
                     Self::palette_shown(),
@@ -149,8 +149,8 @@ impl WinState {
             if let Some(rect) = self.styles_undock_rect() {
                 buttons.push(Button {
                     rect,
-                    caption: "Float Stylesheets".into(),
-                    tip: "Float Stylesheets".into(),
+                    caption: "Float Stylesheet".into(),
+                    tip: "Float Stylesheet".into(),
                     picture: make_icon(UNDOCK, (16, 16)),
                     split: false,
                     checked: false,

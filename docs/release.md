@@ -2,9 +2,8 @@
 
 A checklist for each release. Work down it in order; every box is a thing
 to check by hand. The workflows in `.github/workflows` are not relied on
-today (the Mac runners cannot build Quill yet, and the Windows and Linux
-builds are not trustworthy enough to gate a release), so the checks below are
-run on the maintainer's own machines.
+today (the Mac runners cannot build Quill yet), so the checks below are run on
+the maintainer's own machines.
 
 On macOS, run the tests with access to the desktop's native services. A restricted
 runner can deny the spelling service and substitute printer paper dimensions;
@@ -14,21 +13,21 @@ a private clipboard so they do not replace the person's copied content.
 ## Before tagging
 
 Use Python 3.11+ and run `python3 tools/package.py --dist --check --with-source`
-on macOS/Linux, or `py -3 tools/package.py --dist --check --with-source` in Windows
-PowerShell. Packages are built on their matching operating system and written to
-`dist/`: macOS `.dmg` (plus `Quill.app`), Linux `.tar.gz`, Windows `.zip`, and one
-portable source `.zip`. Other packages in `dist/` are retained. The source archive
+on macOS. Packages are written to `dist/`: the macOS `.dmg` (plus `Quill.app`)
+and one portable source `.zip`. Other packages in `dist/` are retained. The source archive
 contains current working-tree files, artwork, test images and language data;
 build caches, generated fuzz corpora and compiled packages are excluded.
+The fuzz targets and their tools stay in the development repository:
+`.gitattributes` marks them `export-ignore`, so copy a release tag into the
+production repository with `git archive` and they are left out.
 `tools/package.sh` remains a compatibility wrapper for existing commands.
 
 The Release workflow can build artifacts through GitHub Actions, but releases are
 currently built and published by hand from the maintainer's Mac.
 
 - [ ] `python3 tools/package.py --check` passes on the Mac (format, clippy with
-      `--all-targets -D warnings`, and the whole test suite). Run
-      `cargo check --target x86_64-pc-windows-msvc -p quill-app` as well.
-- [ ] `python3 tools/footprint.py --check` passes on each system: binary
+      `--all-targets -D warnings`, and the whole test suite).
+- [ ] `python3 tools/footprint.py --check` passes: binary
       under 10 MB, package under 10 MB, no measure more than 10% over the
       baseline in docs/footprint.json. Record a new baseline with
       `--record` only when the growth is understood and worth it.
@@ -64,7 +63,16 @@ currently built and published by hand from the maintainer's Mac.
 
 ## Notes for the next release
 
-None yet.
+- Quill 0.37.0 writes .qwp format 1.15 (the template flag, which .qwt
+  files carry). Quill 0.36.0 opens its files with a "newer version of
+  Quill" warning. The 1.15 baseline file, `qwp-baseline/template.qwt`,
+  was written by this code's release build on 2026-12-13. If the format
+  changes again before 0.37.0 ships, add a file for it from the release
+  build.
+- The production repository loses `fuzz/`, `tools/overnight_fuzz.py` and
+  the `tools/make_*_seeds.py` scripts with 0.37.0 (now `export-ignore`).
+  Copy the tag with `git archive` after removing the tracked files, so
+  they are deleted there rather than left behind.
 
 ## Each package
 
@@ -81,31 +89,30 @@ None yet.
       `.qwp-backup` beside the document when backups are on. Confirm `codesign --verify --deep --strict Quill.app`,
       `spctl --assess --type execute Quill.app`, and `xcrun stapler validate`
       all succeed for the public package.
-- [ ] Windows (.zip): unzip anywhere, run quill.exe, Spelling works, Open
-      and Save dialogs appear, printing hands a PDF to the default handler.
-- [ ] Linux (.tar.gz): runs on X11 and Wayland (on a Wayland desktop it
-      opens through XWayland, with the theme's title bar and GTK's menu bar;
-      also try `QUILL_BACKEND=wayland`), Spelling works, printing
-      goes through lp. The debug package's program is quill-debug. Run install-linux.sh from the unpacked folder to get
-      Quill in the application menu with its icon (Wayland shows no icon
-      without it).
-- [ ] Each opens a .docx made by current Microsoft Word, and Word opens
+- [ ] The Mac package opens a .docx made by current Microsoft Word, and Word opens
       what Quill saves.
 
 ## Publishing several tags at once
 
 When quill-review has tags that have not reached the public repository,
 publish them oldest first, one commit per tag, built from the tag's own tree
-(`git archive vX.Y.Z`), never from the working tree. For each: set the
-workspace version and the README status line to that version, add its section
-to `VERSION-HISTORY.md` headed with the date of the tag commit in
-quill-review, run the checks above, build the release and debug packages
-(`--dist` and `--dist --debug`; each makes an Apple Silicon and an Intel
-disk image) and keep all the disk images of every version in `dist/`, check
-the Apple Silicon app is under the 10 MB cap and say whether the README's "less
-than 10 MB" claim still holds (and refresh the sizes on the website and in the
-README), and commit and tag. Review
-all the commits together before pushing, then push, and make one GitHub
+(`git archive vX.Y.Z`), never from the working tree.
+
+For each tag:
+
+- Set the workspace version and the README status line to that version.
+- Add its section to `VERSION-HISTORY.md`, headed with the date of the tag
+  commit in quill-review.
+- Run the checks above.
+- Build the release and debug packages (`--dist` and `--dist --debug`; each
+  makes an Apple Silicon and an Intel disk image) and keep all the disk images
+  of every version in `dist/`.
+- Check the Apple Silicon app is under the 10 MB cap and say whether the
+  README's "less than 10 MB" claim still holds. Refresh the sizes on the
+  website and in the README.
+- Commit and tag.
+
+Review all the commits together before pushing, then push, and make one GitHub
 release per tag with all the disk images and that version's history section.
 State in the release which packages were built (Mac only, the Intel ones built
 but not tested on Intel hardware, ad hoc signed unless the signing variables
@@ -122,5 +129,3 @@ were set) and which are debug.
 
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
-
-None yet.

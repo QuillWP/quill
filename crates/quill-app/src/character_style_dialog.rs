@@ -1,5 +1,5 @@
 //! Character Styles: the document's named character styles in a list, and
-//! Edit Character Style, which shows everything a style sets on one page.
+//! The character style editor, which shows everything a style sets on one page.
 //! A blank control there means the style leaves that property to the
 //! paragraph, so what a style sets is always in view.
 use crate::build_info::app_text;
@@ -209,7 +209,7 @@ fn format_of(s: &CharSpec, normal: bool) -> CharacterFormat {
     CharacterFormat::new(props, mask)
 }
 
-/// Edit Character Style for style `id`, or New Character Style when `id`
+/// Character Style: (name) for style `id`, or New Character Style when `id`
 /// is None: the Character dialog with every control blank where the style
 /// sets nothing, and the name above it.
 pub fn editor(view: &DocView, fonts: &[quill_layout::FontFamilyInfo], id: Option<u16>) -> Dialog {
@@ -224,8 +224,8 @@ pub fn editor(view: &DocView, fonts: &[quill_layout::FontFamilyInfo], id: Option
         }
     }
     let mut d = crate::find_dialog::character_spec(view, &families, &spec);
-    d.title = if style.is_some() {
-        "Edit Character Style".into()
+    d.title = if let Some(style) = style {
+        format!("Character Style: {}", style.name)
     } else {
         "New Character Style".into()
     };
@@ -256,7 +256,7 @@ pub fn editor(view: &DocView, fonts: &[quill_layout::FontFamilyInfo], id: Option
     d
 }
 
-/// Edit Character Style's OK: save the style, or say why not. `id` is the
+/// The character style editor's OK: save the style, or say why not. `id` is the
 /// style edited, None for a new one. Returns the style's number.
 pub fn finish_editor(
     editor: &Dialog,
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
 
         let mut ed = editor(&view, &[], Some(id));
-        assert_eq!(ed.title, "Edit Character Style");
+        assert_eq!(ed.title, "Character Style: Callout");
         assert_eq!(ed.field_text("size"), "18");
         assert!(ed.is_on("bold"));
         ed.set_field("size", "");

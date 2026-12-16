@@ -6,11 +6,28 @@ use crate::build_info::APP_NAME;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Where to open a window at the remembered `frame` (left, top, width,
-/// height in points), given the screens connected now (the same) and the
-/// top-left corners of windows already open. None if the frame's title bar
-/// is no longer on a screen, as after unplugging a display. A window
-/// already there pushes the new one down and right, as macOS does.
+/// Where window `w` is and how big, in points from its outer corner, to
+/// save with its document. None for a full-screen window, whose size is
+/// the screen's, not one to reopen at.
+pub(super) fn window_frame(w: &super::Window) -> Option<[i32; 4]> {
+    if w.fullscreen().is_some() {
+        return None;
+    }
+    let k = w.scale_factor();
+    let at = w.outer_position().ok()?.to_logical::<f64>(k);
+    #[cfg(target_os = "linux")]
+    let size = w.frame_size().to_logical::<f64>(k);
+    #[cfg(not(target_os = "linux"))]
+    let size = w.inner_size().to_logical::<f64>(k);
+    Some([at.x, at.y, size.width, size.height].map(|v| v.round() as i32))
+}
+
+/// Where to open a window at the saved `frame` (left, top, width, height
+/// in points), given the screens connected now (the same, the main screen
+/// first) and the top-left corners of windows already open. A frame whose
+/// title bar is on no screen now, as after unplugging a display, opens at
+/// the main screen's top left corner. None only with no screen at all. A
+/// window already there pushes the new one down and right, as macOS does.
 pub(super) fn restore_frame(
     frame: [i32; 4],
     screens: &[[f64; 4]],
@@ -18,11 +35,20 @@ pub(super) fn restore_frame(
 ) -> Option<[f64; 4]> {
     let [x, y, w, h] = frame.map(f64::from);
     // Enough of the title bar to grab: 100 points across, 20 down.
-    let screen = screens.iter().find(|[sx, sy, sw, sh]| {
+    let on = screens.iter().find(|[sx, sy, sw, sh]| {
         let across = (x + w).min(sx + sw) - x.max(*sx);
         let down = (y + 20.0).min(sy + sh) - y.max(*sy);
         across >= 100.0 && down >= 20.0
-    })?;
+    });
+    // Saved on a screen that is not there now: the main screen's top left
+    // corner, at the saved size if it fits.
+    let (screen, x, y) = match on {
+        Some(screen) => (screen, x, y),
+        None => {
+            let main = screens.first()?;
+            (main, main[0], main[1])
+        }
+    };
     let (w, h) = (w.min(screen[2]), h.min(screen[3]));
     let (mut x, mut y) = (x, y);
     while taken
@@ -94,8 +120,16 @@ impl App {
                 continue;
             };
             match done {
-                Ok(()) => w.autosave_warned = false,
-                Err(e) => w.autosave_failed(&e),
+                Ok(()) => {
+                    w.st.autosaving = false;
+                    w.autosave_warned = false;
+                    w.st.autosaved = Some(Instant::now());
+                    w.window.request_redraw();
+                }
+                Err(e) => {
+                    w.st.autosaving = false;
+                    w.autosave_failed(&e);
+                }
             }
         }
     }
@@ -105,28 +139,6 @@ impl App {
     pub(super) fn next_recovery(&self) -> Instant {
         let secs = crate::settings::with(|s| s.autosave_secs);
         self.last_recovery + Duration::from_secs(if secs == 0 { 30 } else { secs.into() })
-    }
-
-    /// Remember where window `i` is and how big, for the next window.
-    pub(super) fn remember_frame(&self, i: usize) {
-        let w = &self.windows[i].1.window;
-        // A full-screen window's size is the screen's, not the one to reopen at.
-        if w.fullscreen().is_some() {
-            return;
-        }
-        let k = w.scale_factor();
-        let Ok(at) = w.outer_position() else {
-            return;
-        };
-        let at = at.to_logical::<f64>(k);
-        #[cfg(target_os = "linux")]
-        let size = w.frame_size().to_logical::<f64>(k);
-        #[cfg(not(target_os = "linux"))]
-        let size = w.inner_size().to_logical::<f64>(k);
-        let frame = [at.x, at.y, size.width, size.height].map(|v| v.round() as i32);
-        if crate::settings::get().window_frame != Some(frame) {
-            crate::settings::update(|s| s.window_frame = Some(frame));
-        }
     }
 
     /// The saved documents open now, once each, in window order.

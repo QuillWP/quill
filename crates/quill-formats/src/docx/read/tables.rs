@@ -23,6 +23,9 @@ pub(super) struct CellAt {
     rows: usize,
     col: usize,
     cols: usize,
+    /// Whether the row has cell spacing, which gives every cell a box of
+    /// its own.
+    spaced: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -187,11 +190,25 @@ impl TableBorders {
         }
     }
 
+    /// The table's outside lines, drawn round its cells when they have
+    /// spacing.
+    fn outline(&self) -> Borders {
+        Borders {
+            top: self.top,
+            bottom: self.bottom,
+            left: self.left,
+            right: self.right,
+            ..Borders::default()
+        }
+    }
+
     /// The borders of the cell at `at`: the table's outside edges on the
     /// outside, its inside lines between cells.
     fn for_cell(&self, at: CellAt) -> Borders {
+        // With cell spacing the outside lines go round the table, apart
+        // from its cells, and each cell is boxed in the inside lines.
         let pick = |outer: bool, edge: BorderLine, inside: BorderLine| {
-            if outer { edge } else { inside }
+            if outer && !at.spaced { edge } else { inside }
         };
         Borders {
             top: pick(at.row == 0, self.top, self.inside_h),
@@ -354,6 +371,13 @@ impl Reader<'_, '_> {
             Some("right") | Some("end") => Align::Right,
             _ => Align::Left,
         };
+        let cell_spacing = chain
+            .iter()
+            .filter_map(|s| s.child("tblPr"))
+            .chain(tblpr)
+            .filter_map(|pr| cell_spacing_in(Some(pr)))
+            .next_back()
+            .unwrap_or(0);
         TableSettings {
             chain,
             look,
@@ -369,6 +393,7 @@ impl Reader<'_, '_> {
             align,
             alt: table_alt(tblpr),
             float: table_float(tblpr),
+            cell_spacing,
         }
     }
 
@@ -394,6 +419,11 @@ impl Reader<'_, '_> {
         if trpr.and_then(|p| p.child("cnfStyle")).is_some() {
             self.report.note(notes::TABLE_CONDITIONS);
         }
+        // A row's own spacing, in its exceptions or its properties, over
+        // the table's.
+        let cell_spacing = cell_spacing_in(trpr)
+            .or_else(|| cell_spacing_in(tr.child("tblPrEx")))
+            .unwrap_or(t.cell_spacing);
         let (left, right, pad_top, pad_bottom) = cell_gap(tr.child("tblPrEx"), t.margins);
         let gap = (i64::from(left) + i64::from(right)).clamp(0, i32::MAX as i64) as i32;
         // A row can start further in than the table, skipping columns.
@@ -433,6 +463,7 @@ impl Reader<'_, '_> {
                 rows: t.n_rows,
                 col: c.min(MAX_ROW_CELLS - 1),
                 cols: n_cells,
+                spaced: cell_spacing > 0,
             };
             let end_of_last = out.len().checked_sub(1);
             let (cell, mark_chp) = self.read_cell(t, at, tc, &mut col, out);
@@ -498,6 +529,12 @@ impl Reader<'_, '_> {
             keep_whole,
             alt: if r == 0 { t.alt.clone() } else { None },
             float: t.float,
+            cell_spacing,
+            outline: if cell_spacing > 0 {
+                t.edges.outline()
+            } else {
+                Borders::default()
+            },
         }));
         out.push(row_end);
     }
@@ -563,6 +600,7 @@ impl Reader<'_, '_> {
         let mut diagonal_up = BorderLine::default();
         let mut shading_color = None;
         let mut valign = quill_core::props::VAlign::Top;
+        let mut hide_mark = false;
         // Word's vertical merge: "restart" starts one, and a
         // vMerge with no value (or "continue") carries it on.
         let vmerge = match tcpr.and_then(|p| p.child("vMerge")).map(|v| v.attr("val")) {
@@ -581,6 +619,9 @@ impl Reader<'_, '_> {
                     Some("bottom") => quill_core::props::VAlign::Bottom,
                     _ => quill_core::props::VAlign::Top,
                 };
+            }
+            if let Some(h) = pr.child("hideMark") {
+                hide_mark = h.on();
             }
             if pr.child("fitText").is_some_and(Element::on) {
                 self.report.note(notes::CELL_FIT_TEXT);
@@ -619,6 +660,7 @@ impl Reader<'_, '_> {
             shading_color,
             valign,
             vmerge,
+            hide_mark,
         };
         (cell, mark_chp)
     }
@@ -642,6 +684,17 @@ struct TableSettings {
     /// The table's title and description.
     alt: Option<Arc<quill_core::props::TableAlt>>,
     float: Option<quill_core::props::TableFloat>,
+    /// w:tblCellSpacing, from the table's style and its own settings.
+    cell_spacing: i32,
+}
+
+/// A w:tblCellSpacing in `pr`, in twips: Word writes it in twips only.
+fn cell_spacing_in(pr: Option<&Element>) -> Option<i32> {
+    let e = pr?.child("tblCellSpacing")?;
+    if e.attr("type").is_some_and(|t| t != "dxa") {
+        return Some(0);
+    }
+    Some(twips_or(e, "w", 0).clamp(0, quill_core::props::MAX_CELL_SPACING))
 }
 
 /// Where a floating table sits, from its `w:tblpPr`.

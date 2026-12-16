@@ -160,7 +160,7 @@ impl WinState {
         (x, narrower + self.palette_dock_width())
     }
 
-    /// The same for the toolbar alone, without the docked Style Sheets
+    /// The same for the toolbar alone, without the docked Stylesheet
     /// palette that sits between it and the text.
     pub(super) fn toolbar_side(&self) -> (f32, f32) {
         (0.0, 0.0)
@@ -236,7 +236,7 @@ impl WinState {
         None
     }
 
-    /// Whether the header pane's Same As Previous can be clicked: its
+    /// Whether the header pane's Same as Previous can be clicked: its
     /// section is a later one with headers of its own, or the pane's text
     /// (not copied back yet while it has the keyboard) differs from the
     /// section before's.

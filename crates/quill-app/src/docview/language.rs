@@ -188,6 +188,7 @@ impl DocView {
     /// The word for Look Up, with its font name and size in points and
     /// where its baseline starts, in window coordinates before the
     /// document zoom.
+    // Look Up is the Mac's dictionary panel; other systems have none.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn look_up_spot(&self) -> Option<(String, String, f32, f32, f32)> {
         let (a, b) = self.word_at_caret()?;
