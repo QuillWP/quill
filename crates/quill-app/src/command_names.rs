@@ -60,7 +60,6 @@ impl Cmd {
             MakeTocEditable => "Make Editable",
             StyleDialog => "Stylesheet…",
             CharacterStylesDialog => "Character Styles…",
-            DefaultFont => "Default Font…",
             Preferences => "Settings…",
             Quit => "Quit",
             Undo => "Undo",

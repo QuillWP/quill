@@ -13,6 +13,15 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
+/// What a document lost or changed as it opened, to tell the person.
+pub(super) struct OpenWarning {
+    path: PathBuf,
+    message: String,
+    detail: String,
+    /// Each missing font and the font shown in its place.
+    missing: Vec<(String, String)>,
+}
+
 /// After going on with missing fonts: where to deal with them later, until
 /// the person says not to show this. It needs the Mac's checkbox.
 fn font_reminder() {
@@ -315,12 +324,53 @@ impl App {
                         file_name(path)
                     )
                 };
-                if missing.is_empty() {
-                    warn(&message, &detail);
-                } else if let Some(window) = self.windows.get(i).map(|(id, _)| *id) {
-                    self.ask_about_fonts(window, path, &message, &detail, &missing);
+                if let Some(window) = self.windows.get(i).map(|(id, _)| *id) {
+                    let warning = OpenWarning {
+                        path: path.clone(),
+                        message,
+                        detail,
+                        missing,
+                    };
+                    // On Windows a box asked before the window has drawn
+                    // leaves it blank behind the box, so it waits for the
+                    // window's first drawing (`show_open_warnings`).
+                    #[cfg(windows)]
+                    self.open_warnings.push((window, warning));
+                    #[cfg(not(windows))]
+                    self.show_open_warning(window, warning);
                 }
             }
+        }
+    }
+
+    /// Show the warnings put off for `window` until it had drawn.
+    #[cfg(windows)]
+    pub(super) fn show_open_warnings(&mut self, window: WindowId) {
+        if !self.open_warnings.iter().any(|(w, _)| *w == window) {
+            return;
+        }
+        let (now, later) = std::mem::take(&mut self.open_warnings)
+            .into_iter()
+            .partition(|(w, _)| *w == window);
+        self.open_warnings = later;
+        for (_, warning) in now {
+            self.show_open_warning(window, warning);
+        }
+    }
+
+    /// Say what changed in a document as it opened, offering to keep or
+    /// replace its missing fonts when there are any.
+    fn show_open_warning(&mut self, window: WindowId, warning: OpenWarning) {
+        let OpenWarning {
+            path,
+            message,
+            detail,
+            missing,
+        } = warning;
+        if missing.is_empty() {
+            warn(&message, &detail);
+        } else {
+            self.ask_about_fonts(window, &path, &message, &detail, &missing);
         }
     }
 

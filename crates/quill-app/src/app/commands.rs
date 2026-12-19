@@ -261,7 +261,7 @@ impl App {
                     s.last_session.clear();
                     s.quit_cleanly = true;
                 });
-                el.exit()
+                self.leave(el)
             }
             (_, None) => {}
             (action, Some(id)) => {
@@ -300,11 +300,8 @@ impl App {
     }
 }
 
-/// Settings and Default Font change nothing in the
-/// document, so opening one must not pull a scrolled view back to the caret.
+/// Settings changes nothing in the document, so opening it must not pull
+/// a scrolled view back to the caret.
 pub(super) fn opens_preferences(effect: &Effect) -> bool {
-    matches!(
-        effect,
-        Effect::Dialog(DialogId::Preferences | DialogId::DefaultFont)
-    )
+    matches!(effect, Effect::Dialog(DialogId::Preferences))
 }

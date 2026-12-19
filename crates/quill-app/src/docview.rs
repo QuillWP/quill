@@ -192,7 +192,6 @@ pub enum DialogId {
     Style,
     CharacterStyles,
     Preferences,
-    DefaultFont,
     Find,
     Replace,
     GoTo,

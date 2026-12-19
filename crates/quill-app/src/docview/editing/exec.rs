@@ -77,7 +77,6 @@ impl DocView {
             StyleDialog => Effect::Dialog(DialogId::Style),
             CharacterStylesDialog => Effect::Dialog(DialogId::CharacterStyles),
             Preferences => Effect::Dialog(DialogId::Preferences),
-            DefaultFont => Effect::Dialog(DialogId::DefaultFont),
             Find => Effect::Dialog(DialogId::Find),
             Replace => Effect::Dialog(DialogId::Replace),
             GoTo => Effect::Dialog(DialogId::GoTo),

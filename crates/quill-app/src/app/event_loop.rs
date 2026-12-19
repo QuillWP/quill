@@ -387,6 +387,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::RedrawRequested => {
                 self.redraw(id);
                 self.refresh_palette_window();
+                #[cfg(windows)]
+                self.show_open_warnings(id);
             }
             WindowEvent::ThemeChanged(theme) => {
                 let w = &mut self.windows[i].1;
@@ -454,6 +456,14 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let _idle = crate::events::IdleOnDrop;
         crate::ev_all!("event loop: about to wait");
+        #[cfg(windows)]
+        if self.leaving {
+            crate::ev!("quitting: the windows are gone, ending the event loop");
+            // Once: winit may call this again before the loop ends.
+            self.leaving = false;
+            el.exit();
+            return;
+        }
         self.sync_palette_window(el);
         #[cfg(target_os = "macos")]
         self.sync_edited_marks();

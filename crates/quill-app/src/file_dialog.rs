@@ -58,7 +58,7 @@ impl FileDialog {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            native(move || self.rfd().pick_file())
+            native(move |owner| self.rfd(owner).pick_file())
         }
     }
 
@@ -72,7 +72,7 @@ impl FileDialog {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            native(move || self.rfd().pick_files())
+            native(move |owner| self.rfd(owner).pick_files())
         }
     }
 
@@ -85,7 +85,7 @@ impl FileDialog {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            native(move || self.rfd().save_file())
+            native(move |owner| self.rfd(owner).save_file())
         }
     }
 
@@ -99,13 +99,19 @@ impl FileDialog {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            native(move || self.rfd().pick_folder())
+            native(move |owner| self.rfd(owner).pick_folder())
         }
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn rfd(&self) -> rfd::FileDialog {
+    fn rfd(&self, owner: Owner) -> rfd::FileDialog {
         let mut d = rfd::FileDialog::new().set_title(&self.title);
+        #[cfg(windows)]
+        if let Some(owner) = owner {
+            d = d.set_parent(&owner);
+        }
+        #[cfg(target_os = "macos")]
+        let () = owner;
         for (name, extensions) in &self.filters {
             d = d.add_filter(name, extensions);
         }
@@ -119,25 +125,26 @@ impl FileDialog {
     }
 }
 
-/// Run a native dialog. On Windows that is on a thread of its own while this
-/// one waits: a dialog run on the main thread, inside winit's event handler,
-/// worked the first time and then hung (no window, one core at full speed) on
-/// the next one. The Mac needs its dialogs on the main thread.
+/// The window a dialog belongs to. Only Windows gives one; the Mac's
+/// dialogs find their window themselves.
+#[cfg(windows)]
+type Owner = Option<crate::win_modal::Owner>;
+#[cfg(target_os = "macos")]
+type Owner = ();
+
+/// Run a native dialog. On Windows that is on a thread of its own, owned by
+/// the document window, while this one keeps answering messages (see
+/// `win_modal`). The Mac needs its dialogs on the main thread.
 #[cfg(not(target_os = "linux"))]
-fn native<T: Send>(show: impl FnOnce() -> T + Send) -> T {
+fn native<T: Send>(show: impl FnOnce(Owner) -> T + Send) -> T {
     #[cfg(windows)]
     {
         crate::ev!("file dialog: showing on its own thread");
-        std::thread::scope(|scope| {
-            scope
-                .spawn(show)
-                .join()
-                .unwrap_or_else(|_| panic!("the file dialog thread panicked"))
-        })
+        crate::win_modal::run(show).unwrap_or_else(|_| panic!("the file dialog thread panicked"))
     }
     #[cfg(not(windows))]
     {
-        show()
+        show(())
     }
 }
 
@@ -168,33 +175,33 @@ pub fn message(
     }
 }
 
-/// Windows message boxes. rfd's build here has no custom button text and no
-/// owner window, so the box could open behind Quill's window while Quill sat
-/// waiting for it. This keeps the button labels.
+/// Windows message boxes. rfd's build here has no custom button text, so
+/// Quill shows its own task dialog. This keeps the button labels.
 #[cfg(windows)]
 mod win_message {
+    use crate::win_modal::Owner;
     use rfd::{MessageButtons as B, MessageDialogResult as R, MessageLevel};
     use windows::Win32::UI::Controls::{
         TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TD_ERROR_ICON, TD_INFORMATION_ICON, TD_WARNING_ICON,
-        TDF_ALLOW_DIALOG_CANCELLATION, TaskDialogIndirect,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
     };
     use windows::core::{HSTRING, PCWSTR};
 
-    /// Show the box on a thread of its own while this one waits. Run on this
-    /// thread, inside winit's event handler, the box never appeared and the
-    /// message loop spun at full speed. The box has no owner window, because
-    /// an owner on a waiting thread cannot answer the dialog's messages.
+    /// Show the box on a thread of its own, owned by the document window and
+    /// centered on it, while this one keeps answering messages (see
+    /// `win_modal`).
     pub fn show(level: MessageLevel, title: &str, text: &str, buttons: B) -> R {
         let (title, text) = (title.to_string(), text.to_string());
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || run(level, &title, &text, buttons))
-                .join()
-                .unwrap_or(R::Cancel)
-        })
+        crate::win_modal::run(move |owner| run(level, (&title, &text), buttons, owner))
+            .unwrap_or(R::Cancel)
     }
 
-    fn run(level: MessageLevel, title: &str, text: &str, buttons: B) -> R {
+    fn run(
+        level: MessageLevel,
+        (title, text): (&str, &str),
+        buttons: B,
+        owner: Option<Owner>,
+    ) -> R {
         crate::ev!("Windows message box: showing on its own thread");
         // Button labels left to right with what each one answers.
         let choices: Vec<(String, R)> = match buttons {
@@ -235,6 +242,11 @@ mod win_message {
         let mut config: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
         config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+        if let Some(owner) = owner {
+            config.hwndParent = owner.hwnd();
+            // The struct is packed, so no `|=` (it would borrow the field).
+            config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        }
         config.pszWindowTitle = PCWSTR(title.as_ptr());
         config.pszContent = PCWSTR(text.as_ptr());
         config.Anonymous1.pszMainIcon = match level {

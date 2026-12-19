@@ -688,6 +688,14 @@ pub struct App {
     recovered: bool,
     /// Whether the last session's documents have been offered at startup.
     reopened: bool,
+    /// Windows: Quill is quitting and leaves the event loop at its next
+    /// pause, once winit has destroyed the windows it dropped.
+    #[cfg(windows)]
+    leaving: bool,
+    /// Windows: what documents changed as they opened, told once their
+    /// window has drawn.
+    #[cfg(windows)]
+    open_warnings: Vec<(WindowId, files::OpenWarning)>,
 }
 
 impl App {
@@ -742,6 +750,10 @@ impl App {
                 .map_or(0, |d| d.as_millis() as u64),
             recovered: false,
             reopened: false,
+            #[cfg(windows)]
+            leaving: false,
+            #[cfg(windows)]
+            open_warnings: Vec::new(),
         }
     }
 }

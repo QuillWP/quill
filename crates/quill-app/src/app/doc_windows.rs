@@ -527,6 +527,8 @@ impl App {
                 }
                 crate::recovery::remove(self.windows[i].1.recovery.take());
                 crate::recovery::discard(self.windows[i].1.recovery_opening.take());
+                #[cfg(windows)]
+                self.open_warnings.retain(|(w, _)| *w != id);
                 #[cfg(target_os = "macos")]
                 crate::mac_text_input::unregister(id);
                 self.windows.retain(|(w, _)| *w != id);
@@ -625,6 +627,12 @@ impl App {
             use winit::platform::wayland::WindowAttributesExtWayland;
             attrs.with_name(crate::linux_window::PROGRAM, crate::linux_window::PROGRAM)
         };
+        // Windows shows a window as soon as it is made, before the native
+        // menu below takes its height and the size is set again, so it
+        // flashed at one size, blank, then took another. It stays hidden
+        // until it is ready.
+        #[cfg(windows)]
+        let attrs = attrs.with_visible(false);
         #[cfg(target_os = "linux")]
         let created = Window::create(el, attrs, self.proxy.clone());
         #[cfg(not(target_os = "linux"))]
@@ -683,6 +691,8 @@ impl App {
         self.sync_appearance();
         set_window_appearance(&window, crate::settings::with(|s| s.appearance));
         st.dark = appearance_is_dark(&window);
+        #[cfg(windows)]
+        window.set_visible(true);
         #[cfg(target_os = "macos")]
         {
             st.native.scrollbars = scrollbars.is_some();

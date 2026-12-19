@@ -39,6 +39,9 @@ struct State {
     busy: bool,
     /// When the watchdog last spoke about the current stall.
     warned_at: Option<Instant>,
+    /// How many dialogs are waiting for the person to answer. Quiet then is
+    /// not a freeze either.
+    waiting: u32,
 }
 
 /// Whether the log is on.
@@ -90,6 +93,7 @@ pub fn start(detailed: bool, args: &[String]) -> PathBuf {
         last_at: now,
         busy: true,
         warned_at: None,
+        waiting: 0,
     };
     if STATE.set(Mutex::new(state)).is_err() {
         return path;
@@ -233,6 +237,42 @@ pub fn busy() {
     }
 }
 
+/// While alive, a dialog is waiting for the person to answer, so the
+/// watchdog does not report the wait as a freeze. Logs the start and how long
+/// the wait took. Windows only for now: its dialogs wait in `win_modal`.
+#[cfg(windows)]
+pub struct Waiting {
+    at: Instant,
+}
+
+#[cfg(windows)]
+impl Waiting {
+    pub fn start(what: &str) -> Waiting {
+        if let Some(state) = STATE.get()
+            && let Ok(mut s) = state.lock()
+        {
+            s.waiting += 1;
+        }
+        crate::ev!("waiting for an answer: {what}");
+        Waiting { at: Instant::now() }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(state) = STATE.get()
+            && let Ok(mut s) = state.lock()
+        {
+            s.waiting = s.waiting.saturating_sub(1);
+        }
+        crate::ev!(
+            "answered after {:.0} ms",
+            self.at.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 /// Marks the loop idle when dropped, so every way out of a function counts.
 pub struct IdleOnDrop;
 
@@ -263,7 +303,7 @@ fn watchdog() {
         std::thread::sleep(Duration::from_millis(500));
         let Some(state) = STATE.get() else { return };
         let Ok(mut s) = state.lock() else { return };
-        if !s.busy {
+        if !s.busy || s.waiting > 0 {
             continue;
         }
         let now = Instant::now();

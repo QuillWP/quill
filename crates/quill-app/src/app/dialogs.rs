@@ -253,9 +253,6 @@ impl WinState {
             #[cfg(not(any(test, target_os = "linux")))]
             DialogId::Print => return None,
             DialogId::Preferences => preferences_dialog(0, env),
-            DialogId::DefaultFont => {
-                preferences_dialog(crate::prefs_dialog::DEFAULT_FONT_PANEL, env)
-            }
             DialogId::CharacterStyles => (
                 crate::character_style_dialog::dialog(&self.view),
                 Which::CharacterStyles,
@@ -606,7 +603,6 @@ fn is_modeless(id: DialogId) -> bool {
             | DialogId::MergeHelper
             | DialogId::Hyphenation
             | DialogId::Preferences
-            | DialogId::DefaultFont
             | DialogId::ReviewChanges
     );
     #[cfg(not(target_os = "macos"))]

@@ -5,9 +5,22 @@ what is missing or different today, so you do not have to find it yourself.
 
 ## Platforms
 
-- The published builds are for Macs with macOS 11 or later. The Intel builds
+- The Mac builds are for macOS 11 or later. The Intel Mac builds
   are made on an Apple Silicon Mac and have not been tested on Intel hardware.
   There is no universal build.
+- Windows: the first Windows build is for 64-bit Intel and AMD PCs and has
+  been tested on Windows 10 only. It is not signed, has no installer and has
+  had far less use than the Mac app. Please report problems.
+- Windows: Quill does not register a document type for `.qwp` or `.qwt`
+  files. Windows opens them in Quill only after you choose it with Open With,
+  and then shows Quill's app icon on them, not the document icon built into
+  `quill.exe`.
+- Windows: spelling needs Windows' spelling pack for your language. The
+  thesaurus data ships in the `data` folder but has not been tried on
+  Windows yet. Grammar checking and Read Aloud are Mac only, and printing
+  has had little testing.
+- Windows: a few screens (Bullets and Numbering) are still drawn the Mac
+  way, and font menus do not show names in their own fonts.
 - Beta builds are ad hoc signed and are not notarized. See the README for the one-time
   steps to open one.
 - The regular Mac app runs in the App Sandbox (a build from source or the

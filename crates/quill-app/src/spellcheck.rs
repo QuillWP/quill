@@ -211,6 +211,16 @@ mod platform {
             .ok_or_else(|| "Windows has no spelling service for the current language.".to_string())?
             .map_err(|e| e.to_string())
     }
+
+    /// Let go of this thread's spell checker for good. Call it on the main
+    /// thread once the event loop has ended. Left to the thread-local
+    /// cleanup, it is released while the process exits, when COM can no
+    /// longer answer the call that release makes, and the process waited
+    /// for that answer forever (2026-12-18 live test, stack in
+    /// `ISpellChecker` drop under `LdrShutdownProcess`).
+    pub fn release() {
+        let _ = CHECKER.try_with(|slot| *slot.borrow_mut() = Checker::Missing);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -409,4 +419,6 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 pub use platform::grammar;
+#[cfg(windows)]
+pub use platform::release;
 pub use platform::{available, check, learn, suggest};

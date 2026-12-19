@@ -6,6 +6,47 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.39.0 - 2026-12-18
+
+This beta adds the first Windows build, a ZIP for 64-bit Windows tested on
+Windows 10, and the Windows fixes that came from its first hands-on test. On
+the Mac the only visible change is that Format > Default Font is gone.
+Files are still .qwp format 1.16, as in 0.38.0. Intel Mac builds are made
+but have not been run on an Intel Mac, and the Windows build has had far
+less use than the Mac app.
+
+### Windows
+
+- Closing the last window quits Quill. Before, the window stayed on screen
+  and Quill kept running; the spell checker is now released before the
+  process exits so it does not wait on a call that can no longer be
+  answered.
+- Message boxes and file dialogs belong to the document window. They open
+  centered on it and stay in front, and the window keeps drawing and is not
+  marked "Not Responding" while they are up.
+- A new window stays hidden until its menu and size are set, so it shows at
+  its final size. The note about missing fonts or other changes in an
+  opened document comes up after the document has drawn.
+- Settings, Style, Character Style, the citation source dialogs and the
+  other dialogs with a list open as Windows dialogs with Windows controls,
+  instead of being drawn inside the document window in the Mac's style.
+  Bullets and Numbering, whose gallery Quill draws itself, is still drawn
+  by Quill.
+- The README, KNOWN-ISSUES.md and the website describe the first Windows
+  build and what it lacks: no document type is registered for .qwp and
+  .qwt files, spelling needs Windows' spelling pack for the language,
+  Grammar and Read Aloud are Mac only, and printing has had little
+  testing.
+
+### All platforms
+
+- Format > Default Font is gone from the menus. The default font is set in
+  Settings > Fonts, as before.
+- The settings file is written only when a setting changes, instead of
+  several times a session with the same contents.
+- The event log (when switched on) says "waiting for an answer" while a
+  dialog is up, instead of reporting a freeze every two seconds.
+
 ## 0.38.0 - 2026-12-18
 
 This beta makes the ribbon Quill's only toolbar, with tabs in the usual

@@ -6,15 +6,23 @@
 
 <p align="center">
   <strong>Word compatibility in a much smaller package.</strong><br>
-  A capable word processor for the Mac that opens and saves DOCX. The Apple
-  Silicon version is less than 10 MB.<br>
+  A capable word processor for the Mac, and now Windows, that opens and saves
+  DOCX. The Apple Silicon version is less than 10 MB.<br>
   Styles, pictures, tables, long-document tools and modern file formats.
 </p>
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.38.0.** Beta testers wanted.
+**Status: beta · version 0.39.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
+
+**New: the first Windows build.** Quill now comes for 64-bit Windows as well
+as the Mac. The Windows build passes the same test suite and has worked in
+first hands-on testing, but it has had far less use than the Mac app and has a
+few known issues out of the gate (see
+[Installing on Windows](#installing-on-windows)). Windows users, please
+[open an issue](https://github.com/QuillWP/quill/issues) for anything that goes
+wrong.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
 the goal is for documents to go to Word and back with nothing lost. It is not
@@ -39,17 +47,16 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.38.0
+## New in 0.39.0
 
-- The ribbon is the only toolbar, with Home, Insert, Layout, References,
-  Review and View tabs, a Table tab, and one name and shortcut for every
-  command, using the keys most word processors use.
-- Markdown opens and saves again, and a file Quill saved comes back the
-  same when opened and saved again.
-- Tab stops with any fill character and decimal tabs on any character,
-  Insert > Optional Hyphen, Edit > Paste Special and a Help menu.
-- Files are .qwp format 1.16: Quill 0.35.0 to 0.37.0 open them with a
-  warning, so update first.
+- The first Windows build: a ZIP for 64-bit Windows, tested on Windows 10.
+  Windows now closes Quill when the last window closes, shows dialogs as
+  Windows dialogs that belong to the document window, and opens a window at
+  its final size.
+- Format > Default Font is gone; the default font is still set in
+  Settings > Fonts.
+- Quill writes its settings file only when a setting changes.
+- Files are still .qwp format 1.16, as in 0.38.0.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -146,10 +153,13 @@ formats and useful writing tools, in an app measured in megabytes.
 
 ## Help test the beta
 
-Quill is a good fit if you use a Mac with a recent macOS, write real documents
+Quill is a good fit if you use a Mac with a recent macOS or a 64-bit Windows
+PC, write real documents
 (letters, reports, manuscripts, notes), have DOCX, RTF or OpenDocument files to
 try, and are willing to report what breaks. Please
 [open an issue](https://github.com/QuillWP/quill/issues) for anything that breaks, changes or looks wrong.
+Say whether you are on the Mac or Windows, which version, and attach a document
+that shows the problem if you can.
 
 Screen reader support is new: VoiceOver can read the main document text, but
 it is experimental. See
@@ -194,6 +204,34 @@ experimental and please report problems.
 The first version that runs in the App Sandbox starts with fresh settings:
 earlier versions kept them in another place, and beta builds do not carry
 settings over.
+
+### Installing on Windows
+
+This is Quill's first Windows build: for 64-bit Intel and AMD PCs, tested on
+Windows 10. There is no build for ARM PCs yet.
+
+1. Download the Windows ZIP from the
+   [releases page](https://github.com/QuillWP/quill/releases) and unzip it into
+   a folder of its own. There is no installer: open `quill.exe` in that folder.
+2. The build is not signed, so Windows SmartScreen may say it protected your
+   PC. Choose More info, then Run anyway.
+
+Known issues in the first Windows build:
+
+- Quill does not register itself for `.qwp` and `.qwt` files yet. Use Open
+  With to open them in Quill; they then show Quill's app icon, not a document
+  icon.
+- Spelling uses the spell checker built into Windows, so it needs the
+  spelling pack for your language (Windows installs it with the language, in
+  Settings > Time & Language).
+- Windows has no thesaurus Quill can use, so the ZIP carries thesaurus and
+  hyphenation data in its `data` folder, about 1.4 MB. Keep that folder beside
+  `quill.exe`. The thesaurus has not yet been tried on Windows.
+- Quill was designed on the Mac first. A few screens, such as Bullets and
+  Numbering, still look more like the Mac than Windows, and the font menus show
+  names in plain text rather than each in its own font.
+- Grammar checking and Read Aloud are on the Mac only. Printing has had little
+  testing on Windows.
 
 If you would rather build Quill yourself, follow the
 [build instructions for the Mac](BUILD_INSTRUCTIONS_MAC.md). An app built from

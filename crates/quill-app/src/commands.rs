@@ -164,7 +164,6 @@ commands! {
     StyleDialog,
     CharacterStylesDialog,
     Preferences,
-    DefaultFont,
     // Character formatting
     Bold,
     Italic,

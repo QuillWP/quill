@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODT_LISTBOX};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -19,8 +19,20 @@ thread_local! {
 struct State {
     proxy: EventLoopProxy<UserEvent>,
     ids: Vec<&'static str>,
+    /// The button a double-click on each list presses, by control.
+    doubles: Vec<Option<&'static str>>,
     syncing: bool,
     default_button: Option<usize>,
+}
+/// The button a double-click on each item presses, for the lists.
+fn doubles(d: &Dialog) -> Vec<Option<&'static str>> {
+    d.items
+        .iter()
+        .map(|i| match i.kind {
+            Kind::List { double, .. } => double,
+            _ => None,
+        })
+        .collect()
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -46,6 +58,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
         }
         if msg == WM_DRAWITEM {
+            let item = &*(lp.0 as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_LISTBOX {
+                return crate::win_list::draw(item);
+            }
             return draw_box(lp);
         }
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
@@ -69,6 +85,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let code = (wp.0 >> 16) as u32;
                 if number == 2 {
                     Some("cancel")
+                } else if number >= 100 && code == LBN_DBLCLK {
+                    // A double-click on a list row presses its button; the
+                    // first click already chose the row.
+                    state.doubles.get(number - 100).copied().flatten()
                 } else if number >= 100 && matches!(code, BN_CLICKED | CBN_SELCHANGE | EN_CHANGE) {
                     state.ids.get(number - 100).copied()
                 } else if number == 1 {
@@ -109,7 +129,7 @@ fn box_bits(rgb: u32, selected: bool, empty: bool) -> isize {
         | if empty { MARK_EMPTY } else { 0 }) as isize
 }
 
-fn colorref(rgb: u32) -> COLORREF {
+pub(crate) fn colorref(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
@@ -214,9 +234,9 @@ impl Drop for Popup {
 
 pub fn supported(dialog: &Dialog) -> bool {
     !dialog.items.iter().any(|item| {
-        // Lists are drawn by Quill until Windows has its own.
-        matches!(item.kind, Kind::List { .. })
-            || (matches!(item.kind, Kind::Custom) && item.id != "alert_icon")
+        // A preview Quill draws itself (Bullets and Numbering's
+        // gallery) keeps the whole dialog in Quill's own drawing.
+        matches!(item.kind, Kind::Custom) && item.id != "alert_icon"
     })
 }
 
@@ -225,6 +245,8 @@ pub struct NativeDialog {
     owner: HWND,
     state: Box<State>,
     controls: Vec<HWND>,
+    /// The rows each list control holds, by control (empty for others).
+    lists: Vec<Vec<String>>,
     depth: usize,
     signature: Vec<(String, std::mem::Discriminant<Kind>, Vec<String>)>,
     modal: bool,
@@ -289,6 +311,7 @@ impl NativeDialog {
                     // A color box that is only shown, drawn like the buttons.
                     Kind::Swatch { .. } => (w!("STATIC"), SS_OWNERDRAW),
                     Kind::Slider { .. } => (w!("msctls_trackbar32"), TBS_NOTICKS),
+                    Kind::List { .. } => (w!("LISTBOX"), crate::win_list::STYLE),
                     _ => (w!("STATIC"), 0),
                 };
                 let interactive = matches!(
@@ -300,6 +323,7 @@ impl NativeDialog {
                         | Kind::Popup { .. }
                         | Kind::Swatch { button: true, .. }
                         | Kind::Slider { .. }
+                        | Kind::List { .. }
                         | Kind::Custom
                 );
                 let title = wide(&item.label);
@@ -364,6 +388,9 @@ impl NativeDialog {
                         Some(LPARAM((*max as isize) << 16)),
                     );
                 }
+                if let Kind::List { state, .. } = &item.kind {
+                    crate::win_list::prepare(child, state, scale);
+                }
                 if let Kind::Popup { options, .. } = &item.kind {
                     for option in options {
                         let text = wide(option);
@@ -376,6 +403,7 @@ impl NativeDialog {
                     }
                 }
                 self.controls.push(child);
+                self.lists.push(Vec::new());
             }
             // A label's box is as wide as its layout slot, not its text, and a
             // label made after a field sits above it and paints the panel
@@ -408,17 +436,32 @@ impl NativeDialog {
     /// and size, same window. Rebuilding the window made it vanish and
     /// reappear on every page change.
     pub fn rebuild(&mut self, depth: usize, d: &Dialog) -> bool {
-        // A page with controls this panel cannot make (the Colors swatches)
-        // is drawn by Quill instead, as when the dialog first opens.
+        // A page with controls this panel cannot make (a preview Quill
+        // draws) is drawn by Quill instead, as when the dialog first opens.
         if !supported(d) {
             return false;
         }
         self.popup = None;
         unsafe {
+            // A list that had the keyboard (the Settings sidebar, moved
+            // with the arrow keys) keeps it on the new page.
+            let focused = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+            let kept = self
+                .controls
+                .iter()
+                .position(|c| *c == focused)
+                .and_then(|i| self.state.ids.get(i).copied())
+                .filter(|id| {
+                    d.items
+                        .iter()
+                        .any(|i| i.id == *id && matches!(i.kind, Kind::List { .. }))
+                });
             for control in self.controls.drain(..) {
                 let _ = DestroyWindow(control);
             }
+            self.lists.clear();
             self.state.ids = d.items.iter().map(|i| i.id).collect();
+            self.state.doubles = doubles(d);
             self.state.default_button = d
                 .items
                 .iter()
@@ -458,7 +501,8 @@ impl NativeDialog {
             if let Some(index) = d
                 .items
                 .iter()
-                .position(|i| Some(i.id) == d.focused_id())
+                .position(|i| Some(i.id) == kept)
+                .or_else(|| d.items.iter().position(|i| Some(i.id) == d.focused_id()))
                 .or_else(|| {
                     d.items
                         .iter()
@@ -537,6 +581,7 @@ impl NativeDialog {
             let mut state = Box::new(State {
                 proxy,
                 ids: d.items.iter().map(|i| i.id).collect(),
+                doubles: doubles(d),
                 syncing: true,
                 default_button: d
                     .items
@@ -586,6 +631,7 @@ impl NativeDialog {
                 owner,
                 state,
                 controls: Vec::new(),
+                lists: Vec::new(),
                 depth,
                 signature: signature(d),
                 modal: !d.modeless,
@@ -622,9 +668,13 @@ impl NativeDialog {
     pub fn sync_from_model(&mut self, d: &Dialog) {
         self.state.syncing = true;
         unsafe {
-            for (item, hwnd) in d.items.iter().zip(&self.controls) {
+            let controls = d.items.iter().zip(&self.controls).zip(&mut self.lists);
+            for ((item, hwnd), shown) in controls {
                 let _ = EnableWindow(*hwnd, item.enabled);
                 match &item.kind {
+                    Kind::List { rows, state, .. } => {
+                        crate::win_list::sync(*hwnd, rows, shown, state.selected);
+                    }
                     Kind::Custom if item.id == "alert_icon" => {
                         let text = wide("ⓘ");
                         let _ = SetWindowTextW(*hwnd, PCWSTR(text.as_ptr()));
@@ -810,7 +860,13 @@ impl NativeDialog {
     pub fn apply_to_model(&self, d: &mut Dialog, id: &'static str) {
         unsafe {
             for (item, hwnd) in d.items.iter_mut().zip(&self.controls) {
+                let rect = item.rect;
                 match &mut item.kind {
+                    Kind::List { state, .. } => {
+                        if let Some(row) = crate::win_list::selected_row(*hwnd) {
+                            state.select(row, rect);
+                        }
+                    }
                     Kind::Field { text, sel } => {
                         *text = read_text(*hwnd);
                         *sel = (text.len(), text.len());

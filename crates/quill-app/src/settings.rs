@@ -560,6 +560,9 @@ mod schema;
 
 thread_local! {
     static CURRENT: RefCell<Settings> = RefCell::new(Settings::default());
+    /// The settings file as Quill last read or wrote it, so a change that
+    /// leaves the text the same is not written again.
+    static WRITTEN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Whether changes are written to disk. Off for snapshots and tests.
@@ -681,6 +684,7 @@ pub fn load() {
         {
             let _ = write_user_file(&destination, tidy.as_bytes());
         }
+        WRITTEN.with(|w| *w.borrow_mut() = tidy);
         CURRENT.with(|c| *c.borrow_mut() = s);
     }
     PERSIST.store(true, Ordering::Relaxed);
@@ -706,14 +710,20 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     if !PERSIST.load(Ordering::Relaxed) {
         return;
     }
+    // Many updates set what is already there (the same recent document,
+    // quit_cleanly again): writing the same text again only costs a disk
+    // write, and on Windows a virus scan of it.
+    if WRITTEN.with(|w| *w.borrow() == text) {
+        return;
+    }
     crate::ev_all!("settings changed: saving the file");
-    if let Some(p) = path()
-        && let Err(e) = write_user_file(&p, text.as_bytes())
-    {
-        crate::app::alert(
+    let Some(p) = path() else { return };
+    match write_user_file(&p, text.as_bytes()) {
+        Ok(()) => WRITTEN.with(|w| *w.borrow_mut() = text),
+        Err(e) => crate::app::alert(
             app_text!("", " could not save your settings."),
             &format!("{e}\n\nThe change will apply until {APP_NAME} closes."),
-        );
+        ),
     }
 }
 

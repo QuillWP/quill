@@ -126,7 +126,12 @@ mod tool_dialogs;
 #[allow(clippy::wildcard_imports)]
 mod win_dialog;
 #[cfg(windows)]
+#[allow(clippy::wildcard_imports)]
+mod win_list;
+#[cfg(windows)]
 mod win_menu;
+#[cfg(windows)]
+mod win_modal;
 #[cfg(windows)]
 #[allow(clippy::wildcard_imports)]
 mod win_print;
@@ -237,6 +242,15 @@ fn main() {
         eprintln!("quill: {e}");
         std::process::exit(1);
     }
+    // Logged so a hang while quitting shows whether the loop ended.
+    crate::ev!("event loop finished");
+    drop(app);
+    #[cfg(windows)]
+    {
+        spellcheck::release();
+        crate::ev!("quitting: spell checker released");
+    }
+    crate::ev!("quitting: everything released, the process ends now");
 }
 
 const USAGE: &str = app_text!("\

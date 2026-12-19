@@ -655,7 +655,6 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
         title: "Format".into(),
         items: vec![
             b.cmd(Cmd::CharacterDialog),
-            b.cmd(Cmd::DefaultFont),
             b.cmd(Cmd::ParagraphDialog),
             b.cmd(Cmd::BulletsAndNumbering),
             b.cmd(Cmd::StyleDialog),
@@ -1311,14 +1310,6 @@ mod tests {
         for m in &menus {
             check(&m.items, &actions, &m.title);
         }
-        // Default Font… once left the menus unnoticed in a regrouping.
-        let format = menus.iter().find(|m| m.title == "Format").unwrap();
-        assert!(
-            format
-                .items
-                .iter()
-                .any(|i| actions[i.id as usize] == Action::Cmd(Cmd::DefaultFont))
-        );
         // The keys moved out of menu overrides are shown everywhere now.
         for cmd in [
             Cmd::PageBreak,

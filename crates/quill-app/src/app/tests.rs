@@ -3910,7 +3910,6 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
             | D::Style
             | D::CharacterStyles
             | D::Preferences
-            | D::DefaultFont
             | D::Find
             | D::Replace
             | D::GoTo
@@ -3964,7 +3963,6 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
         D::Style,
         D::CharacterStyles,
         D::Preferences,
-        D::DefaultFont,
         D::Find,
         D::Replace,
         D::GoTo,

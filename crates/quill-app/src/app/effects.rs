@@ -271,7 +271,7 @@ impl App {
                 s.last_session = session;
                 s.quit_cleanly = true;
             });
-            el.exit();
+            self.leave(el);
         }
     }
 
@@ -288,6 +288,26 @@ impl App {
             s.last_session = session;
             s.quit_cleanly = true;
         });
+        self.leave(el);
+    }
+
+    /// End the event loop. On Windows a dropped window is only destroyed
+    /// when winit handles the message its drop posted, and winit stops
+    /// handling messages as soon as the loop is told to exit, so the last
+    /// window stayed on screen and the process did not end. There the
+    /// palette and startup windows are dropped too, and `about_to_wait`
+    /// ends the loop once those messages have been handled.
+    pub(super) fn leave(&mut self, el: &ActiveEventLoop) {
+        #[cfg(windows)]
+        {
+            // `about_to_wait` ends the loop, with its own `el`.
+            let _ = el;
+            crate::ev!("quitting: leaving the event loop once the windows are gone");
+            self.palette_window = None;
+            self.startup = None;
+            self.leaving = true;
+        }
+        #[cfg(not(windows))]
         el.exit();
     }
 }
