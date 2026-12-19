@@ -3,13 +3,12 @@
 //! painted, so a later one draws over an earlier one.
 
 use super::menu_track::MenuSource;
-use super::{Env, SPLIT_BOX, WinState, format_edit, revisions};
-use crate::bars::{FormattingToolbarState, Hit, ParagraphToolbarState};
+use super::{Env, SPLIT_BOX, WinState, revisions};
 use crate::canvas::{Canvas, Label, Rect, color};
 use crate::chrome::BAR;
 use crate::docview::DocView;
 use crate::format_dialogs::Which;
-use crate::{bars, chrome, format_dialogs, menu, pane, toolbar};
+use crate::{bars, chrome, format_dialogs, menu, pane};
 use quill_core::StoryId;
 use quill_layout::{Fonts, GlyphCache};
 
@@ -92,16 +91,6 @@ impl WinState {
             });
         }
         self.sync_pane();
-        if self.toolbar.edit.is_none() {
-            self.toolbar.ribbon_on = crate::settings::ribbon_enabled();
-            // The ribbon takes the place of every classic row, so the rows
-            // are empty while it is showing.
-            self.toolbar.rows = if self.toolbar.ribbon_on {
-                Some(Vec::new())
-            } else {
-                crate::editable_toolbar::current()
-            };
-        }
         self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
         let bottom = h - BAR;
@@ -518,50 +507,11 @@ impl WinState {
         }
     }
 
-    /// The toolbar, the palettes, the formatting and paragraph toolbars,
-    /// the ruler or outline bar, the zoom box and Quill's own menu bar.
+    /// The ribbon, the palettes, the ruler or outline bar, the zoom box
+    /// and Quill's own menu bar.
     fn draw_bars(&mut self, c: &mut Canvas, label: &mut Label, env: &Env, w: f32) {
-        if let Some((at, len)) = self.toolbar_place() {
-            let ts = self.tool_state();
-            let clip = c.set_clip(if at.vertical {
-                Rect::new(at.x, at.y, toolbar::thickness(true), len)
-            } else {
-                Rect::new(at.x, at.y, len, toolbar::thickness(false))
-            });
-            toolbar::draw(
-                c,
-                label,
-                at,
-                len,
-                &ts,
-                self.toolbar.hover,
-                self.toolbar.pressed,
-            );
-            c.restore_clip(clip);
-        }
         self.draw_palette(c, label);
-        self.draw_editable_toolbar(c, label);
         self.draw_ribbon(c, label);
-        if self.toolbar.rows.is_none() && self.toolbar.show_formatting {
-            self.draw_formatting_toolbar(c, label);
-        }
-        if self.toolbar.rows.is_none() && self.toolbar.show_paragraph {
-            let v = &self.view;
-            let ps = ParagraphToolbarState {
-                style: v.style_name().into(),
-                pap: v.current_pap(),
-                tab_type: self.toolbar.tab_type,
-                columns: v.current_section().columns,
-            };
-            bars::draw_paragraph_toolbar(
-                c,
-                label,
-                self.paragraph_toolbar_top(),
-                w,
-                &ps,
-                self.toolbar.bar_hover,
-            );
-        }
         let outline = self.main_view().outline;
         if outline {
             let v = self.main_view();
@@ -588,67 +538,9 @@ impl WinState {
         }
     }
 
-    /// The formatting toolbar, with the font and size fields as they are
-    /// being typed in, and the styles palette's toggle and docking icon.
-    fn draw_formatting_toolbar(&self, c: &mut Canvas, label: &mut Label) {
-        let chp = self.view.current_chp();
-        let font = self.view.doc.font_name(chp.font).to_string();
-        let edit = self
-            .toolbar
-            .field_edit
-            .as_ref()
-            .map(|edit| bars::FieldEdit {
-                hit: match edit.kind {
-                    format_edit::Kind::Font => Hit::FontPopup,
-                    format_edit::Kind::Size => Hit::SizePopup,
-                },
-                text: &edit.text,
-                anchor: edit.anchor,
-                caret: edit.caret,
-            });
-        let rs = FormattingToolbarState {
-            font: &font,
-            chp,
-            edit,
-        };
-        bars::draw_formatting_toolbar(
-            c,
-            label,
-            self.formatting_toolbar_top(),
-            self.formatting_controls_width(),
-            &rs,
-            self.toolbar.bar_hover,
-        );
-        let toggle = self.styles_toggle_rect();
-        c.fill(
-            Rect::new(
-                self.formatting_controls_width(),
-                self.formatting_toolbar_top(),
-                self.width - self.formatting_controls_width(),
-                bars::formatting_toolbar_height(),
-            ),
-            bars::background(),
-        );
-        if let Some(undock) = self.styles_undock_rect() {
-            crate::styles_palette::draw_docking_icon(c, label, undock, false);
-        }
-        if Self::palette_shown() {
-            crate::canvas::round_rect(c, toggle, 4.0, 0xD8E8FA);
-        }
-        let icon = Rect::new(
-            toggle.x + 5.0,
-            toggle.y + (toggle.h - 11.0) / 2.0,
-            14.0,
-            11.0,
-        );
-        c.frame(icon, 0x505058);
-        c.vline(icon.right() - 5.0, icon.y, icon.bottom(), 0x505058);
-    }
-
-    /// What floats over everything else: the toolbar being customized,
-    /// open menus, the tool palette, Quill's own dialogs and the tip.
+    /// What floats over everything else: open menus, the tool palette,
+    /// Quill's own dialogs and the tip.
     fn draw_overlays(&mut self, c: &mut Canvas, label: &mut Label, w: f32, h: f32) {
-        self.draw_toolbar_edit(c, label);
         if let Some(t) = &self.menu {
             let draw = if t.source == MenuSource::Context {
                 menu::draw_context_menu

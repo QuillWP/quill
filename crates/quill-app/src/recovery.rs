@@ -3,18 +3,9 @@
 use crate::build_info::app_text;
 use quill_core::Document;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const EXTENSION: &str = "wrec";
 const OPENING: &str = ".opening";
-/// Beside a recovery copy of Markdown source that was being edited: the
-/// formatted document the source was made from.
-const ORIGINAL: &str = "wreco";
-
-fn original_path(path: &Path) -> PathBuf {
-    path.with_extension(ORIGINAL)
-}
-
 fn opening_path(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
@@ -99,67 +90,27 @@ pub fn slot(current: Option<&Path>, title: &str, serial: u64) -> Result<PathBuf,
 }
 
 /// Refresh one document's recovery copy, creating its stable slot on the
-/// first autosave. `original` is the formatted document behind edited
-/// Markdown source, kept beside it so recovery can put Source view back.
+/// first autosave.
 #[cfg(test)]
 pub fn save(
     current: Option<&Path>,
     doc: &Document,
-    original: Option<&Document>,
     title: &str,
     serial: u64,
 ) -> Result<PathBuf, String> {
     let path = slot(current, title, serial)?;
-    write_documents(
-        &path,
-        doc.snapshot_for_save(),
-        original.map(Document::snapshot_for_save),
-    )?;
+    write_document(&path, doc.snapshot_for_save())?;
     Ok(path)
 }
 
-fn write_documents(path: &Path, doc: Document, original: Option<Document>) -> Result<(), String> {
-    // The text goes first, so a stop between the two writes still leaves
-    // what was typed.
-    if let Some(original) = original {
-        crate::settings::write_user_file(path, &native_bytes(doc))?;
-        crate::settings::write_user_file(&original_path(path), &native_bytes(original))?;
-    } else {
-        let _ = std::fs::remove_file(original_path(path));
-        crate::settings::write_user_file(path, &native_bytes(doc))?;
-    }
-    Ok(())
+fn write_document(path: &Path, doc: Document) -> Result<(), String> {
+    crate::settings::write_user_file(path, &native_bytes(doc))
 }
 
-/// The parts a writer needs to choose between formatted and source recovery.
-pub(crate) struct SourceSnapshot {
-    pub original: Document,
-    pub shown: Arc<String>,
-}
-
-pub(crate) struct Documents {
-    pub current: Document,
-    pub source: Option<SourceSnapshot>,
-}
-
-impl Documents {
-    pub(crate) fn for_recovery(self) -> (Document, Option<Document>) {
-        match self.source {
-            None => (self.current, None),
-            Some(source)
-                if quill_formats::markdown::source_text(&self.current) == *source.shown =>
-            {
-                (source.original, None)
-            }
-            Some(source) => (self.current, Some(source.original)),
-        }
-    }
-}
-
-/// One window's autosave, with independent copies of its live documents.
+/// One window's autosave, with an independent copy of its live document.
 pub struct Job {
     pub path: PathBuf,
-    pub documents: Documents,
+    pub doc: Document,
 }
 
 /// Each job's recovery path and whether it was written.
@@ -188,8 +139,7 @@ pub fn start(jobs: Vec<Job>) -> bool {
     *slot = Some(std::thread::spawn(move || {
         jobs.into_iter()
             .map(|job| {
-                let (doc, original) = job.documents.for_recovery();
-                let done = write_documents(&job.path, doc, original);
+                let done = write_document(&job.path, job.doc);
                 (job.path, done)
             })
             .collect()
@@ -220,9 +170,6 @@ pub struct Recovered {
     pub opening: Opening,
     pub title: String,
     pub doc: Document,
-    /// The formatted document behind Markdown source, if `doc` is source
-    /// that was being edited.
-    pub original: Option<Document>,
 }
 
 /// A recovery file kept under its crash marker until its window has laid
@@ -249,7 +196,6 @@ pub fn discard(opening: Option<Opening>) {
     if let Some(opening) = opening {
         let _ = std::fs::remove_file(opening.marker);
         let _ = std::fs::remove_file(opening.path.clone());
-        let _ = std::fs::remove_file(original_path(&opening.path));
     }
 }
 
@@ -294,17 +240,6 @@ fn load_one(path: PathBuf) -> Option<Recovered> {
         Ok(mut doc) => {
             doc.touch();
             let title = title_from_path(&path);
-            let beside = original_path(&path);
-            let original = beside
-                .is_file()
-                .then(|| quill_formats::load(&beside))
-                .and_then(|r| match r {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        eprintln!("quill: could not recover {}: {e}", beside.display());
-                        None
-                    }
-                });
             Some(Recovered {
                 opening: Opening {
                     marker: opening.clone(),
@@ -312,7 +247,6 @@ fn load_one(path: PathBuf) -> Option<Recovered> {
                 },
                 title,
                 doc,
-                original,
             })
         }
         Err(e) => {
@@ -343,7 +277,6 @@ pub fn load_all() -> Vec<Recovered> {
 pub fn remove(path: Option<PathBuf>) {
     if let Some(path) = path {
         wait();
-        let _ = std::fs::remove_file(original_path(&path));
         let _ = std::fs::remove_file(path);
     }
 }
@@ -374,15 +307,12 @@ mod tests {
         change(&mut doc, " saved");
         let job = |path: &Path| Job {
             path: path.to_path_buf(),
-            documents: Documents {
-                current: doc.snapshot_for_save(),
-                source: None,
-            },
+            doc: doc.snapshot_for_save(),
         };
         let first = job(&good);
         let bad_job = job(&bad);
         assert_eq!(doc.undo_label(), Some("Edit"));
-        assert_eq!(first.documents.current.undo_label(), None);
+        assert_eq!(first.doc.undo_label(), None);
         change(&mut doc, " later");
         assert!(is_idle());
         assert!(start(vec![first, bad_job]));
@@ -405,10 +335,7 @@ mod tests {
         // Removing waits for a batch that is still running.
         assert!(start(vec![Job {
             path: good.clone(),
-            documents: Documents {
-                current: doc.snapshot_for_save(),
-                source: None,
-            },
+            doc: doc.snapshot_for_save(),
         }]));
         remove(Some(good.clone()));
         assert!(!good.exists());
@@ -438,33 +365,12 @@ mod tests {
         let first = quill_core::text::from_plain_text("First draft");
         let second = quill_core::text::from_plain_text("Second draft");
 
-        save(Some(&path), &first, None, "Draft", 1).unwrap();
-        save(Some(&path), &second, None, "Draft", 1).unwrap();
+        save(Some(&path), &first, "Draft", 1).unwrap();
+        save(Some(&path), &second, "Draft", 1).unwrap();
 
         let back = quill_formats::load(&path).unwrap();
         assert_eq!(back.main.paras[0].text, "Second draft");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        remove(Some(path));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn edited_markdown_source_is_saved_with_the_document_behind_it() {
-        let dir = std::env::temp_dir().join(format!("quill-recovery-md-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("slot.wrec");
-        let source = quill_core::text::from_plain_text("[draft]: https://example.com/x");
-        let original = quill_core::text::from_plain_text("Formatted");
-        save(Some(&path), &source, Some(&original), "Draft", 1).unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        let back = quill_formats::load(&original_path(&path)).unwrap();
-        assert_eq!(back.main.paras[0].text, "Formatted");
-        // Saved again without one, the old one goes.
-        save(Some(&path), &original, None, "Draft", 1).unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        save(Some(&path), &source, Some(&original), "Draft", 1).unwrap();
         remove(Some(path));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -479,7 +385,6 @@ mod tests {
         save(
             Some(&path),
             &quill_core::text::from_plain_text("Draft"),
-            None,
             "Draft",
             1,
         )
@@ -507,22 +412,20 @@ mod tests {
     }
 
     #[test]
-    fn discarding_a_quarantined_recovery_removes_its_sidecar() {
+    fn discarding_a_quarantined_recovery_removes_it() {
         let dir =
             std::env::temp_dir().join(format!("quill-recovery-discard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("7-Draft.wrec");
-        let source = quill_core::text::from_plain_text("Source");
-        let original = quill_core::text::from_plain_text("Formatted");
-        save(Some(&path), &source, Some(&original), "Draft", 1).unwrap();
+        let draft = quill_core::text::from_plain_text("Draft");
+        save(Some(&path), &draft, "Draft", 1).unwrap();
 
         let recovered = load_one(path.clone()).unwrap();
         discard(Some(recovered.opening));
 
         assert!(!path.exists());
         assert!(!opening_path(&path).exists());
-        assert!(!original_path(&path).exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

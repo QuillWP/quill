@@ -161,9 +161,9 @@ impl WinState {
 
     pub(super) fn tabs_outcome(&mut self, o: &Outcome) {
         match *o {
-            Outcome::Button(id) => {
+            Outcome::Button(id) | Outcome::Changed(id) => {
                 if let Some((which, d)) = self.dialogs.last_mut() {
-                    format_dialogs::tabs_button(which, d, id);
+                    format_dialogs::tabs_event(which, d, id);
                 }
             }
             _ => self.form_outcome(o),
@@ -409,18 +409,6 @@ impl WinState {
             }
             Outcome::Button("reset") => crate::language::reset_ignored(),
             Outcome::Button("reset_warnings") => crate::prefs_dialog::reset_warnings(d, draft),
-            Outcome::Button("restore_toolbar") => {
-                // Settings opened before a window began customizing the
-                // toolbar: Reset waits, as Done there would undo it.
-                if crate::editable_toolbar::editing() {
-                    d.enable("restore_toolbar", false);
-                    d.set_label("toolbar_state", crate::prefs_dialog::TOOLBAR_BEING_EDITED);
-                } else {
-                    // In the draft, like every other setting here, so
-                    // Cancel keeps the customized toolbar.
-                    crate::prefs_dialog::restore_toolbar(d, draft);
-                }
-            }
             Outcome::Button(id @ ("dictionary_new" | "dictionary_choose")) => {
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
                 match crate::local_dictionary::choose_file(id == "dictionary_new") {

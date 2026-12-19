@@ -337,8 +337,6 @@ pub struct Settings {
     /// Light, dark, or as the system is.
     pub appearance: Appearance,
     pub open_with_ruler: bool,
-    pub open_with_formatting_toolbar: bool,
-    pub open_with_paragraph_toolbar: bool,
     pub recent_files: bool,
     pub recent_count: usize,
     /// Persistent recent documents; macOS also updates NSDocumentController.
@@ -388,14 +386,10 @@ pub struct Settings {
     /// The ruler's measuring scale: its paper, and its markings and numbers.
     pub ruler_background: u32,
     pub ruler_foreground: u32,
-    // Toolbar
+    // Ribbon
+    /// View > Ribbon: whether the ribbon shows.
     pub view_toolbar: bool,
-    /// The ribbon, or the classic toolbars when off. The Mac and Linux
-    /// builds only; Windows keeps the classic toolbars for now.
-    pub ribbon: bool,
     pub ribbon_size: RibbonSize,
-    /// The tab-type buttons at the end of the paragraph toolbar.
-    pub paragraph_toolbar_tabs: bool,
     /// The Stylesheet palette: shown, docked at the right (not floating),
     /// and its tab (0 All, 1 Paragraph, 2 Character).
     pub show_styles_palette: bool,
@@ -405,8 +399,6 @@ pub struct Settings {
     /// Where the floating palette's window was last, in screen pixels, for
     /// the next time it floats.
     pub styles_palette_at: Option<(i32, i32)>,
-    pub editable_toolbar: Option<String>,
-    pub use_standard_toolbar: bool,
     /// Colors saved for every document, each with its name.
     pub named_colors: Vec<(u32, String)>,
     /// Each document's missing fonts the person chose to keep: opening
@@ -423,11 +415,6 @@ pub struct Settings {
     /// The messages the person turned off. Session-only ones are kept
     /// here too but not saved.
     pub suppressed: std::collections::BTreeSet<Warning>,
-    /// Markdown source and display fonts, sizes in half-points.
-    pub markdown_source_font: String,
-    pub markdown_source_size: u16,
-    pub markdown_display_font: String,
-    pub markdown_display_size: u16,
 }
 
 /// A path on one line: `%`, line feeds and returns are written as `%25`,
@@ -457,9 +444,7 @@ impl Default for Settings {
             initials: String::new(),
             unit: Unit::Inch,
             view_toolbar: true,
-            ribbon: true,
             ribbon_size: RibbonSize::Normal,
-            paragraph_toolbar_tabs: false,
             document_zoom: 150.0,
             interface_scale: 100,
             ruler_background: 0xFFFFFF,
@@ -469,18 +454,12 @@ impl Default for Settings {
             styles_palette_tab: 0,
             styles_palette_all: false,
             styles_palette_at: None,
-            editable_toolbar: None,
-            use_standard_toolbar: false,
             named_colors: Vec::new(),
             accepted_fonts: Vec::new(),
             show_private_fonts: false,
             ligatures: true,
             highlight_missing_fonts: false,
             suppressed: Default::default(),
-            markdown_source_font: "Courier New".into(),
-            markdown_source_size: 20,
-            markdown_display_font: quill_core::default_font().into(),
-            markdown_display_size: 24,
             smart_quotes: true,
             auto_links: true,
             auto_lists: true,
@@ -504,8 +483,6 @@ impl Default for Settings {
             default_view: DefaultView::Normal,
             appearance: Appearance::Auto,
             open_with_ruler: true,
-            open_with_formatting_toolbar: true,
-            open_with_paragraph_toolbar: true,
             recent_files: true,
             recent_count: 10,
             recent_documents: Vec::new(),
@@ -706,37 +683,7 @@ pub fn load() {
         }
         CURRENT.with(|c| *c.borrow_mut() = s);
     }
-    sync_markdown_fonts();
     PERSIST.store(true, Ordering::Relaxed);
-}
-
-thread_local! {
-    /// Markdown fonts changed since the windows last looked: the fonts
-    /// before the first change and the ones now.
-    static MARKDOWN_CHANGE: RefCell<Option<(quill_formats::markdown::Fonts, quill_formats::markdown::Fonts)>> =
-        const { RefCell::new(None) };
-}
-
-fn markdown_fonts_of(s: &Settings) -> quill_formats::markdown::Fonts {
-    quill_formats::markdown::Fonts {
-        source_font: s.markdown_source_font.clone(),
-        source_size: s.markdown_source_size,
-        display_font: s.markdown_display_font.clone(),
-        display_size: s.markdown_display_size,
-    }
-}
-
-/// The Markdown font change the open windows have not been given yet, once.
-pub fn take_markdown_font_change() -> Option<(
-    quill_formats::markdown::Fonts,
-    quill_formats::markdown::Fonts,
-)> {
-    MARKDOWN_CHANGE.with(|c| c.borrow_mut().take())
-}
-
-/// Tell the Markdown reader which fonts the settings choose.
-fn sync_markdown_fonts() {
-    quill_formats::markdown::set_fonts(with(markdown_fonts_of));
 }
 
 /// A copy of the current settings.
@@ -749,28 +696,13 @@ pub fn with<R>(f: impl FnOnce(&Settings) -> R) -> R {
     CURRENT.with(|c| f(&c.borrow()))
 }
 
-/// Whether new windows use the ribbon. Windows uses the classic toolbars.
-pub fn ribbon_enabled() -> bool {
-    cfg!(not(windows)) && with(|s| s.ribbon)
-}
-
 /// Change the settings and save them.
 pub fn update(f: impl FnOnce(&mut Settings)) {
     let text = CURRENT.with(|c| {
         let mut s = c.borrow_mut();
-        let before = markdown_fonts_of(&s);
         f(&mut s);
-        let after = markdown_fonts_of(&s);
-        if before != after {
-            MARKDOWN_CHANGE.with(|m| {
-                let mut m = m.borrow_mut();
-                let first = m.take().map_or(before, |(first, _)| first);
-                *m = Some((first, after));
-            });
-        }
         s.to_text()
     });
-    sync_markdown_fonts();
     if !PERSIST.load(Ordering::Relaxed) {
         return;
     }
@@ -893,10 +825,6 @@ mod tests {
             custom_dictionary: Some(PathBuf::from("/Custom/100%\nwords.txt")),
             words_to_system: true,
             quit_cleanly: false,
-            markdown_source_font: "Menlo".into(),
-            markdown_source_size: 26,
-            markdown_display_font: "Georgia".into(),
-            markdown_display_size: 28,
             ..Default::default()
         };
         assert_eq!(Settings::from_text(&s.to_text()), s);
@@ -908,9 +836,6 @@ mod tests {
     fn interface_sizes_read_back_and_stay_in_range() {
         let s = Settings::from_text("interface_scale = 90\n");
         assert_eq!(s.interface_scale, 90);
-        assert!(
-            !Settings::from_text("open_with_formatting_toolbar = 0\n").open_with_formatting_toolbar
-        );
         let back = Settings::from_text(&s.to_text());
         assert_eq!(back.interface_scale, 90);
         let wild = Settings::from_text("interface_scale = 5\n");
@@ -927,7 +852,7 @@ mod tests {
                 assert_eq!(lines[i - 1], "", "no blank line before {line}");
             }
         }
-        for title in ["View", "Interface", "Toolbar", "Document Defaults"] {
+        for title in ["View", "Interface", "Ribbon", "Document Defaults"] {
             assert!(
                 text.contains(&format!("\n\n# {title}\n")),
                 "{title} missing"

@@ -296,3 +296,73 @@ fn rtf_outline_and_shadow_words_are_ignored_and_the_text_stays() {
     assert_eq!(doc.main.paras[0].text, "Plain words");
     assert!(doc.main.paras[0].chp_of_char(0).bold);
 }
+
+/// Word reads a paragraph's tab stops from Word's own `tab-stops` CSS and
+/// a tab from a span of `mso-tab-count`; a tab character there would be
+/// a second tab. Quill reads both back, a leader of another character as
+/// dots, as Word keeps it.
+#[test]
+fn clipboard_html_carries_tab_stops_as_word_reads_them() {
+    use quill_core::props::{TabAlign, TabLeader, TabStop};
+    let mut doc = quill_core::text::from_plain_text("Item\tPrice\n");
+    doc.format_paras(quill_core::StoryId::Main, 0, 0, |p| {
+        p.set_tab(TabStop {
+            pos: 1440,
+            align: TabAlign::Center,
+            leader: TabLeader::Dashes,
+            on: '.',
+        });
+        p.set_tab(TabStop {
+            pos: 4320,
+            align: TabAlign::Decimal,
+            leader: TabLeader::Char('>'),
+            on: '.',
+        });
+    });
+    let markup = html::write_clipboard(&doc, true);
+    assert!(markup.contains("tab-stops:center dashed 72pt decimal dotted 216pt;"));
+    assert!(markup.contains("Item<span style=\"mso-tab-count:1\"> </span>Price"));
+    assert!(!markup.contains('\t'));
+    let back = html::read_clipboard(&markup).unwrap();
+    let p = &back.main.paras[0];
+    assert_eq!(p.text, "Item\tPrice");
+    let tabs: Vec<_> = p
+        .pap
+        .tabs
+        .iter()
+        .map(|t| (t.pos, t.align, t.leader))
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            (1440, TabAlign::Center, TabLeader::Dashes),
+            (4320, TabAlign::Decimal, TabLeader::Dots)
+        ]
+    );
+}
+
+/// Word's own clipboard HTML: inches, "lined" leaders, bar tabs and a
+/// span of non-breaking spaces standing for two tabs.
+#[test]
+fn word_clipboard_tab_stops_are_read() {
+    use quill_core::props::{TabAlign, TabLeader};
+    let word = "<p class=MsoNormal style='tab-stops:lined .5in right blank 1.5in bar 2.0in'>\
+                a<span style='mso-tab-count:2'>&nbsp;&nbsp; </span>b</p>";
+    let doc = html::read_clipboard(word).unwrap();
+    let p = &doc.main.paras[0];
+    assert_eq!(p.text, "a\t\tb");
+    let tabs: Vec<_> = p
+        .pap
+        .tabs
+        .iter()
+        .map(|t| (t.pos, t.align, t.leader))
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            (720, TabAlign::Left, TabLeader::Underline),
+            (2160, TabAlign::Right, TabLeader::None),
+            (2880, TabAlign::Bar, TabLeader::None)
+        ]
+    );
+}

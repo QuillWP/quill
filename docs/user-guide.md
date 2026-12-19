@@ -15,8 +15,9 @@ settings, recovery files and crash log in its own folder,
 `~/Library/Containers/com.quillwp.Quill/Data/Library/Preferences/`.
 
 Quill remembers the documents and folders you chose, so Open Recent and
-reopening work after a restart. If Print Merge needs a data file in a folder
-you have not yet allowed, Quill asks you to allow that folder.
+reopening work after a restart. A Markdown file's pictures and a Mail Merge
+data file sit in a folder you did not choose, so the first time Quill needs
+one it asks you to allow that folder, once.
 
 The original offered styles, tables, frames, pictures, footnotes, headers and
 footers, outlines, tables of contents and indexes in a 914 KB program that
@@ -55,8 +56,32 @@ frames, image cropping, print-merge behavior and other advanced layout are not
 reproduced. HTML page, date and time fields are placeholders, and browser
 printing can paginate differently from Quill.
 
-Markdown import (.md and .markdown), Save As, and the Source and WYSIWYG
-views are on hold while Quill improves round-trip formatting.
+Markdown (.md, .markdown) opens and saves. A Markdown file opens as an
+ordinary document, in the standard font at 12 pt with headings in bold, and
+Save As offers Markdown like any other format. Markdown carries headings 1 to
+6, bold, italic, strikethrough, links, bulleted and numbered lists, block
+quotes, code, rules, tables (with column alignment) and pictures; underline,
+superscript and subscript are written as the HTML tags <u>, <sup> and <sub>.
+Markdown's lists open as lists and save as bullets and 1, 2, 3 numbering (see
+Lists below). Web addresses in the text become links when a file is opened.
+
+Saving copies the pictures into a folder beside the file (for Trip.md, a
+folder called Trip_images) and names them where they stand, so keep the
+folder with the file. Changed pictures get new file names; existing picture
+files are never overwritten. If a picture file conflicts, saving stops and
+leaves the old Markdown file alone. A picture the Markdown links to on the
+web stays a link to it. When a file is opened, pictures beside it or in a
+folder under it load on their own. If the file names pictures anywhere else,
+Quill leaves them out and asks once whether to load them; Don't Load is the
+default, and Show Paths lists the files. Loading copies the pictures into the
+document, so load them only from files you trust.
+
+Saving as Markdown first lists what the file cannot carry (fonts, colors,
+page layout, headers and footers, footnotes, comments, tracked changes, tab
+stops, frames and the like) and lets you cancel. The document you are
+editing keeps them, but they are gone the next time the file is opened, so
+save a .qwp copy to keep them. In a Markdown file, Return on an empty
+paragraph in a quote takes it out of the quote, one level each time.
 
 DOCX itself can carry all the document content of Lucas's favorite word
 processor from 1992 that Quill implements. Two Quill preferences have no
@@ -294,8 +319,17 @@ controls outgoing formatted copies.
 
 Paste accepts RTF or HTML formatting, preserving fonts, sizes, colors,
 bold/italic/underline, paragraph breaks, common paragraph alignment and
-spacing, lists and tables. Use **Edit > Paste as Text** (Option-Shift-Command-V
+spacing, lists and tables. White or light gray text from another app comes
+in as ordinary text color: apps in dark mode copy their text that way, and it
+would not show on a white page. Light text on a background of its own keeps
+its color. Use **Edit > Paste as Text** (Option-Shift-Command-V
 on Mac) to use plain text instead.
+
+**Edit > Paste Special…** (Control-Command-V on Mac, Ctrl+Alt+V elsewhere)
+asks which form of the clipboard to paste: Formatted Text, Unformatted Text
+(plain text in the insertion point's format, as Paste as Text gives) or, on
+the Mac, Picture when another application copied an image. Only the forms
+the clipboard holds are offered.
 
 HTML import reads inline formatting and the page's own style sheet. Scripts
 never run, and linked style sheets and pictures are never fetched (pictures
@@ -373,7 +407,7 @@ to Normal when it leaves the list. Paragraphs in other styles, such as headings,
 List Paragraph is a built-in style that shows in the style list once a document uses it. It is
 Word's own List Paragraph, so a .docx from Word and a list pasted from Word use the same style.
 
-The Bullets and Numbers buttons on the ribbon and toolbar put the selected
+The Bullets and Numbering buttons on the ribbon put the selected
 paragraphs in a list. Paragraphs right after a list of the same kind join it;
 paragraphs already all in a list of that kind come out of it. To change a list
 to the other kind, right-click it and choose Change to Numbered List or Change
@@ -429,6 +463,11 @@ Numbers HTML cannot show itself, such as 1.1., are written into the page for
 browsers, and Markdown keeps bullets and 1, 2, 3 numbering only. Plain text
 gets the numbers and bullets written into the text.
 
+Plain text also gets footnote references as their numbers or marks, and
+citations as the text they show; page number, page count, date and time
+fields in the main text are written as `[Page]`, `[Pages]`, `[Date]` and
+`[Time]`, and comment marks are left out.
+
 Lists typed as text in documents from earlier versions of Quill stay text;
 select them and use the Numbers button to make them lists. Tools > Renumber
 still numbers paragraphs as text, as the original did.
@@ -443,7 +482,7 @@ A line spacing of Multiple applies to the text of a line, not to a picture in it
 holds text and an inline picture is as tall as the picture needs, plus the extra room the
 multiple gives the text.
 
-The Font menu, the toolbar's font list and the font pop-ups in dialogs list each
+The Font menu, the ribbon's font list and the font pop-ups in dialogs list each
 family once, with a submenu of its faces by their own names, each drawn in that
 face: Avenir's Book, Book Oblique, Light, Heavy and so on, not a made-up Bold
 and Italic.
@@ -569,20 +608,19 @@ there. Markdown and plain text leave it out.
 
 ## Page number and page count
 
-In a header or footer, **Page Number** shows the number of the page it is on
-and **Page Count** shows how many pages the document has, both kept current as
-the document changes. The header and footer pane has a button for each, next to
-Date and Time.
+**Page Number** shows the number of the page it is on and **Page Count** shows
+how many pages the document has, both kept current as the document changes.
+The header and footer pane has a button for each, next to Date and Time.
 
 **Insert > Page Number** and **Page Count**, and the Insert tab's Auto text
-buttons, put the field at the insertion point when a header or footer is open.
-From the text they open the footer, and put the field in it if the footer is
-empty.
+buttons, put the field at the insertion point: in the text, or in the header
+or footer pane when that has the insertion point. Footnotes and comments take
+neither.
 
 Page Count shows the pages in the whole document, not the last page number, so
 a section that restarts numbering does not change it. It is saved as DOCX
 `NUMPAGES`, ODT `page-count` and an RTF `NUMPAGES` field. HTML writes `[Pages]`,
-and Markdown and plain text leave it out.
+as plain text does for one in the main text, and Markdown leaves it out.
 
 ## Frames
 
@@ -624,8 +662,10 @@ the screen, printing and PDF.
 ## Platform interface
 
 Document windows open with the ribbon: tabs for Home,
-Insert, View, Layout, Review and Citations, and a Picture tab that appears
-while a picture is selected. Each tab holds groups of buttons. Click a tab to
+Insert, Layout, References, Review and View, in Word's order. A Table tab
+appears while the insertion point is in a table, and a Picture tab while a
+picture is selected. References holds the table of contents, footnotes,
+citations, the index and mail merge. Each tab holds groups of buttons. Click a tab to
 change what the ribbon shows, and click the arrow at the right of the tab bar
 to fold the panel away until you click a tab again.
 
@@ -638,45 +678,27 @@ for more buttons in a narrow window) or Large (12-point captions and
 large icons, near Word's ribbon); Interface Size scales the whole
 window, the ribbon included.
 
-Settings > Toolbar > Use the Ribbon switches to the classic toolbars described
-below, and so does Edit > Customize Toolbar.
+View > Ribbon, or Settings > View > Show Ribbon, hides the ribbon for every
+window; the zoom then shows only in the status bar.
 
-The standard toolbar stays across the top of every document window. Settings > Toolbar
-can show or hide it and add tab controls to the paragraph toolbar.
+A button is dimmed when its command cannot run, exactly when the same
+command is dimmed in the menus.
 
-Edit > Customize Toolbar opens the toolbar editor in the document window. The
-toolbar goes into edit mode, the document under it is dimmed, and a card of
-controls sits below it.
+The Help menu opens this guide for your version of Quill and the page for
+reporting a problem. On the Mac, its Search field finds any menu command
+by name: type part of a name and choose the result, or point at it to see
+where it lives in the menus. The Mac's Window menu has Minimize, Zoom
+(which makes the window as large as it needs) and Bring All to Front.
 
-- Drag commands, fields and spacers from the card into a row; a blue line shows
-  where each will go. Drag controls within a row or between rows to move them,
-  and drag one out of the rows to take it off the toolbar. The font, size,
-  color and style fields and Zoom appear only once.
-- A layout has up to eight rows. Add Row adds one, and Delete Row takes away
-  the row you last clicked in (its controls stay on the card). Load Default
-  starts again from Quill's three-row arrangement, and Clear empties the rows.
-- Done, or Return, saves the layout for every document. Cancel, or Escape, puts
-  back the old one. If you quit or close the window while editing, Quill asks
-  whether to keep your changes.
-
-In a short window the card's controls scroll, with a scroll bar shown only
-then, and its buttons stay in view. One window edits the toolbar at a time:
-Customize Toolbar in another window brings the one editing it to the front.
-
-Settings > Toolbar says whether the toolbar is standard or customized. Reset
-Toolbar switches back to the standard toolbar when you click Save; while a
-window is customizing the toolbar, it waits until you click Done or Cancel
-there.
-
-In the formatting toolbar, click the text portion of Font or Size to type a value. Font names
+On the ribbon's Home tab, click the text portion of Font or Size to type a value. Font names
 complete from installed families and individual faces as you type. Press Enter or Tab to apply
 the completed font or a size from 1 to 1638 points; Escape cancels. The arrow at the right of
 either field opens the visual dropdown of installed fonts or common sizes.
 
-The percentage field at the right of the top toolbar changes document zoom.
+The percentage field at the right of the ribbon's tab bar changes document zoom.
 Click the number, type a percentage and press Enter or Tab; Escape cancels an
-edit. The dropdown offers 50%, 75%, 100%, 125%, 150%, Custom, Fill Horizontal
-and Fill Vertical. Custom focuses the same editable field.
+edit. The dropdown offers 50%, 75%, 100%, 125%, 150%, Custom, Fill Horizontally
+and Fill Vertically. Custom focuses the same editable field.
 
 Fit uses the visible page's paper dimensions and the available document
 viewport, opens Page Layout if needed, and shows the percentage it applied to
@@ -690,20 +712,40 @@ at the top left of the main screen instead. New documents, and documents in
 other formats, open at the default size and at the zoom chosen in
 Preferences > View.
 
-When a window is too narrow for a toolbar, a down arrow appears at that toolbar's right
-edge. Its menu contains only the controls hidden at the current width, with the same enabled
-and selected states as their buttons, named as their tooltips name them; an item that opens
-a dialog ends in "…". Widening the window returns controls to the bar and
-removes them from the menu; the arrow disappears when everything fits.
-
 The ruler is one band, with the text area shaded between the indent markers. Its upper
 left arrow adjusts the first line relative to the other lines. Drag it to the left of the
 lower arrow for a hanging indent. The lower left arrow moves both left indents together and
 keeps the offset between them. The right arrow adjusts the right indent. An arrow fills in
 while you drag it, and a left indent stops at zero.
 
-The Print Preview command, toolbar button and shortcut open the macOS print
-panel, which shows its own preview.
+Click the ruler to set a left tab stop there, drag a stop to move it, and
+drag it off the ruler to remove it.
+Double-click a stop to open Tabs (Format > Tabs works too). Under
+Position is a list of the paragraph's tab stops; choose one to see and
+change it, or type a new position and press New to add a stop there.
+Delete removes the chosen stop and Delete All removes them all. Type is
+Left, Right, Center, Bar or Decimal: a Decimal tab lines up the first of
+the character in the Character box under it, a period unless you change
+it, so decimals in a column align (a comma or a colon works too). The box
+is open only while Decimal is chosen. Fill Character is what fills the
+space before the stop: None, dots, dashes, a line, or Character with any
+one character of your own in its box, such as `>` or `*`. Dots, dashes
+and a line are Word's own leaders and are kept in .docx, RTF and ODT; a
+character of your own is kept in .qwp and ODT and becomes dots in .docx
+and RTF, and a Decimal tab's other character becomes a plain decimal tab
+there. Copying tabbed paragraphs to Word keeps their tab stops and
+leaders.
+
+Insert > Optional Hyphen marks where a long word may break. It takes no
+room and does not print unless the word breaks there at the end of a line,
+where it prints as a hyphen; a typed hyphen always shows, even after the
+text reflows. While View > Show/Hide ¶ is on it shows as "¬" with room of
+its own, as in Word, so the text may move a little. Its shortcut is
+Control-hyphen on the Mac (Option-hyphen still types an en dash) and
+Ctrl+Alt+hyphen on Windows and Linux, where Ctrl+hyphen is Zoom Out.
+
+**File > Print Preview…** (Command-Option-I) opens the macOS print panel,
+which shows its own preview.
 
 Right-click in a document for editing actions, page and section breaks,
 Character, and Paragraph. On macOS, Control-click works too, except on a link
@@ -722,7 +764,7 @@ it has Hyperlink. In a table it adds Delete (Row, Column, Cell), Insert Cell
 Before and After, Split Cell, and Merge Cells when more than one cell is
 selected.
 
-The toolbar's font name previews its face. Beside the font size, the Color
+The ribbon's font name previews its face. Beside the font size, the Color
 pop-up shows the selection's color and offers the original's eight colors, the
 colors named in Settings > Colors, and More Colors…, which opens the Character
 dialog.
@@ -848,10 +890,13 @@ Each of these can be undone, deleting included.
 **Format > Clear Formatting** puts the selected paragraphs (or the paragraph at
 the caret) back to Normal with nothing set by hand: paragraph formatting,
 character formatting and character styles are all removed, and the text,
-pictures and a table cell's place stay. It is one step to undo, and it has no
-key.
+pictures and a table cell's place stay. It is one step to undo. Its key is
+Control-Space on the Mac and Ctrl+Space on Windows and Linux. macOS uses
+Control-Space to switch input sources when more than one is turned on; turn
+that shortcut off in System Settings > Keyboard > Keyboard Shortcuts > Input
+Sources to use it in Quill.
 
-The same command is the second choice in the formatting toolbar's style list
+The same command is the second choice in the ribbon's style list
 (under **No Style**), a row in the Stylesheet palette, and a button in the
 Stylesheet list. **No Style** differs: it keeps what was set by hand.
 
@@ -876,8 +921,7 @@ writes the document file: use **Save**. Page margins are document settings in
 
 **View > Stylesheet** shows the Stylesheet palette: one list of the document's
 paragraph styles (marked with a paragraph sign) and character styles (marked with an A),
-with **All**, **Paragraph** and **Character** filters. The inspector button at the right
-end of the formatting toolbar also toggles the palette. Clicking a style applies it
+with **All**, **Paragraph** and **Character** filters. Clicking a style applies it
 to the selection. **No Style** removes style assignments while keeping manual
 formatting. **Clear Formatting** also removes manual formatting. The style at the
 insertion point is highlighted.
@@ -887,8 +931,7 @@ defines. Double-click a style to edit it, or use **⋯** or a right-click for
 **Edit Style...** and **Duplicate**. Deleting a paragraph style in use asks what
 its paragraphs become.
 
-Drag the **Stylesheet** header or click the outward arrows at the right end of
-the formatting toolbar to tear the palette out of the sidebar. Click the inward
+Drag the **Stylesheet** header to tear the palette out of the sidebar. Click the inward
 arrows in the floating palette's title bar on Mac to dock it again. Drag the
 docked sidebar's left edge or a floating window edge to resize it. The sidebar
 has an **×** close button, and the floating palette has a system close button.
@@ -1044,7 +1087,7 @@ fonts were kept, including the autosave failure warning, whose checkbox lasts
 only until Quill quits. Save or Save and Close applies it.
 
 Every color box opens the same palette. Click a color to use it, or click back
-into the dialog to keep the one chosen. The toolbar's Font Color palette works a
+into the dialog to keep the one chosen. The ribbon's Font Color palette works a
 little differently: clicking a color marks it and previews it on the selected
 text, and **OK** (or Return) keeps it. **Cancel**, Escape or a click outside
 closes it unchanged, and a double-click on a color applies it at once.
@@ -1105,7 +1148,7 @@ Settings > View > Appearance chooses Light, Dark or Auto. Auto, the default,
 follows the system's light or dark setting and changes with it while Quill is
 running.
 
-In Dark the toolbars, rulers, panes and dialogs go dark, and so does the
+In Dark the ribbon, rulers, panes and dialogs go dark, and so does the
 document: the page turns near-black, black and automatic text shows white,
 white text shows dark, and other colors turn lighter or darker so text stays as
 readable against its highlight or shading as it was. Pictures keep their colors.
@@ -1167,7 +1210,7 @@ caches, compiled applications, Git history, and generated fuzzing output.
 `--with-source` builds both the disk image and the source ZIP; `--output
 <folder>` selects a different output directory.
 
-On macOS, Quill uses system hyphenation. Tools > Thesaurus (Look Up) opens
+On macOS, Quill uses system hyphenation. Tools > Thesaurus… opens
 the macOS lookup panel for the word at the insertion point or selection.
 Synonyms depend on the sources enabled in Dictionary settings. To use a
 synonym, edit the document after dismissing the panel.

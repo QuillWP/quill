@@ -215,9 +215,6 @@ impl WinState {
             }
             return;
         }
-        if self.toolbar.edit.is_some() && self.toolbar_edit_wheel(cx, cy, dy) {
-            return;
-        }
         if self.palette_wheel(cx, cy, dy) {
             return;
         }

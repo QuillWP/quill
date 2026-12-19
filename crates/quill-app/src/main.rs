@@ -18,13 +18,13 @@ mod character_style_dialog;
 mod chrome;
 mod clock;
 mod color_glyph;
+mod command_names;
 mod commands;
 mod contents_dialogs;
 mod crash_log;
 mod dialog;
 mod document_styles;
 mod docview;
-mod editable_toolbar;
 mod events;
 mod file_dialog;
 mod find_dialog;
@@ -118,8 +118,7 @@ mod styles_palette;
 mod system_clipboard;
 mod table_dialogs;
 mod tool_dialogs;
-mod toolbar;
-// win_dialog, win_print and win_toolbar take the Win32 API modules they use
+// win_dialog and win_print take the Win32 API modules they use
 // whole (`windows::Win32::...::*`), dozens of constants and functions each.
 // They are the system's names, not Quill's modules, so the wildcard lint
 // does not apply.
@@ -131,9 +130,6 @@ mod win_menu;
 #[cfg(windows)]
 #[allow(clippy::wildcard_imports)]
 mod win_print;
-#[cfg(windows)]
-#[allow(clippy::wildcard_imports)]
-mod win_toolbar;
 
 use winit::event_loop::EventLoop;
 

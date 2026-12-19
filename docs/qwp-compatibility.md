@@ -22,6 +22,7 @@ Quill wrote it.
 | --- | --- | --- |
 | 1.14 | 0.35.0 | The baseline |
 | 1.15 | 0.37.0 | The template flag, the window a document was saved from (where it was, its size and zoom), Word's thin-thick border lines (border styles 7 to 15), Word's cell spacing with the table outline round spaced cells (row tags 15 and 16), and Word's hidden cell end mark (cell tag 13) |
+| 1.16 | 0.38.0 | A tab stop's own fill character, repeated as its leader (leader 4, TabStop tag 5), and the character a Decimal tab lines up on (TabStop tag 4) |
 
 A Quill template (`.qwt`) is a `.qwp` file in every byte, marked with the
 template flag. Quill reads either by its contents, so a template opens
@@ -87,6 +88,7 @@ Quill, with no real documents in them:
 | --- | --- | --- |
 | `comments.qwp`, `kitchen-sink.qwp`, `later-features.qwp`, `tracked-changes.qwp` | 1.14 | Quill 0.35.0, from code at its tag |
 | `template.qwt` | 1.15 | The release build of the code that became 0.37.0, on 2026-12-13, by Save As > Quill Template from a copy of `later-features.qwp`. Its `meta.txt` says 0.36.0, the version number between releases |
+| `tab-stops.qwp` | 1.16 | The 0.38.0 release build, on 2026-12-18, saving a copy of a test document of tab stops with their own fill characters, decimal tabs on a comma and a colon, and optional hyphens |
  Beside each is a `.txt` file describing what
 it must read as. `tests/qwp_baseline.rs` opens each file, compares it
 with its description, saves it and checks that it reopens the same.

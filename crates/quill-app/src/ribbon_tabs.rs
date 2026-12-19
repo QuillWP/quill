@@ -9,28 +9,29 @@ use crate::commands::Cmd;
 use crate::ribbon::{Btn, Cell, Col, Group, Tab, What};
 use quill_core::Align;
 
-const fn cmd(icon: &'static str, label: &'static str, c: Cmd) -> Btn {
+// A button's caption comes from its command's name table (`Cmd::caption`)
+// or its control's (`bars::control`), never from here.
+
+const fn cmd(icon: &'static str, c: Cmd) -> Btn {
     Btn {
         icon,
-        label,
         what: What::Cmd(c),
     }
 }
 
-const fn bar(icon: &'static str, label: &'static str, h: Hit) -> Btn {
+const fn bar(icon: &'static str, h: Hit) -> Btn {
     Btn {
         icon,
-        label,
         what: What::Bar(h),
     }
 }
 
-const fn big(icon: &'static str, label: &'static str, c: Cmd) -> Col {
-    Col::Large(cmd(icon, label, c))
+const fn big(icon: &'static str, c: Cmd) -> Col {
+    Col::Large(cmd(icon, c))
 }
 
-const fn small(icon: &'static str, label: &'static str, c: Cmd) -> Cell {
-    Cell::Btn(cmd(icon, label, c))
+const fn small(icon: &'static str, c: Cmd) -> Cell {
+    Cell::Btn(cmd(icon, c))
 }
 
 const fn group(name: &'static str, cols: &'static [Col]) -> Group {
@@ -41,18 +42,19 @@ const HOME: &[Group] = &[
     group(
         "Clipboard",
         &[
-            big("paste", "Paste", Cmd::Paste),
+            big("paste", Cmd::Paste),
+            Col::Stack(&[small("cut", Cmd::Cut), small("copy", Cmd::Copy)]),
             Col::Stack(&[
-                small("cut", "Cut", Cmd::Cut),
-                small("copy", "Copy", Cmd::Copy),
+                small("paste", Cmd::PasteSpecial),
+                small("font", Cmd::PasteText),
             ]),
         ],
     ),
     group(
         "Undo",
         &[Col::Stack(&[
-            small("undo", "Undo", Cmd::Undo),
-            small("redo", "Redo", Cmd::Redo),
+            small("undo", Cmd::Undo),
+            small("redo", Cmd::Redo),
         ])],
     ),
     group(
@@ -64,13 +66,14 @@ const HOME: &[Group] = &[
                 (Hit::ColorPopup, 40.0),
             ]),
             Cell::Icons(&[
-                bar("bold", "Bold", Hit::Bold),
-                bar("italic", "Italic", Hit::Italic),
-                bar("underline", "Underline", Hit::Underline),
-                cmd("strikethrough", "Strikethrough", Cmd::Strikethru),
-                bar("subscript", "Subscript", Hit::Subscript),
-                bar("superscript", "Superscript", Hit::Superscript),
-                cmd("case", "Change Case", Cmd::ChangeCase),
+                bar("bold", Hit::Bold),
+                bar("italic", Hit::Italic),
+                bar("underline", Hit::Underline),
+                cmd("strikethrough", Cmd::Strikethru),
+                bar("subscript", Hit::Subscript),
+                bar("superscript", Hit::Superscript),
+                cmd("case", Cmd::ChangeCase),
+                cmd("clear-formatting", Cmd::ClearFormatting),
             ]),
         ])],
     ),
@@ -78,17 +81,18 @@ const HOME: &[Group] = &[
         "Paragraph",
         &[Col::Stack(&[
             Cell::Icons(&[
-                bar("align-left", "Left", Hit::Align(Align::Left)),
-                bar("align-center", "Centered", Hit::Align(Align::Center)),
-                bar("align-right", "Right", Hit::Align(Align::Right)),
-                bar("align-justify", "Justified", Hit::Align(Align::Justify)),
-                cmd("line-spacing", "Spacing", Cmd::ParagraphDialog),
+                bar("align-left", Hit::Align(Align::Left)),
+                bar("align-center", Hit::Align(Align::Center)),
+                bar("align-right", Hit::Align(Align::Right)),
+                bar("align-justify", Hit::Align(Align::Justify)),
+                cmd("line-spacing", Cmd::ParagraphDialog),
             ]),
             Cell::Icons(&[
-                cmd("bullets", "Bullets", Cmd::Bullet),
-                cmd("numbering", "Numbers", Cmd::NumberedList),
-                cmd("outdent", "Outdent", Cmd::Unnest),
-                cmd("indent", "Indent", Cmd::Nest),
+                cmd("bullets", Cmd::Bullet),
+                cmd("numbering", Cmd::NumberedList),
+                cmd("outdent", Cmd::Unnest),
+                cmd("indent", Cmd::Nest),
+                cmd("marks", Cmd::ShowMarks),
             ]),
         ])],
     ),
@@ -96,14 +100,14 @@ const HOME: &[Group] = &[
         "Styles",
         &[Col::Stack(&[
             Cell::Fields(&[(Hit::StylePopup, 120.0)]),
-            small("font", "Stylesheet", Cmd::StyleDialog),
+            small("font", Cmd::StyleDialog),
         ])],
     ),
     group(
         "Edit",
         &[Col::Stack(&[
-            small("find", "Find", Cmd::Find),
-            small("replace", "Replace", Cmd::Replace),
+            small("find", Cmd::Find),
+            small("replace", Cmd::Replace),
         ])],
     ),
 ];
@@ -112,31 +116,45 @@ const INSERT: &[Group] = &[
     group(
         "Pages",
         &[
-            big("page-break", "Page Break", Cmd::PageBreak),
-            big("columns", "Column Break", Cmd::ColumnBreak),
-            big("section-break", "Section Break", Cmd::SectionBreak),
+            big("page-break", Cmd::PageBreak),
+            big("columns", Cmd::ColumnBreak),
+            big("section-break", Cmd::SectionBreak),
         ],
     ),
-    group("Tables", &[big("table", "Table", Cmd::InsertTable)]),
+    group("Tables", &[big("table", Cmd::InsertTable)]),
     group(
         "Illustrations",
         &[
-            big("picture", "Picture", Cmd::InsertPicture),
-            big("frame", "Frame", Cmd::InsertFrame),
+            big("picture", Cmd::InsertPicture),
+            big("frame", Cmd::InsertFrame),
         ],
     ),
     group(
         "Auto Text",
         &[
             Col::Stack(&[
-                small("date", "Date", Cmd::InsertDate),
-                small("clock", "Time", Cmd::InsertTime),
+                small("date", Cmd::InsertDate),
+                small("clock", Cmd::InsertTime),
             ]),
             Col::Stack(&[
-                small("page-number", "Page Number", Cmd::InsertPageNumber),
-                small("pages", "Page Count", Cmd::InsertPageCount),
+                small("page-number", Cmd::InsertPageNumber),
+                small("pages", Cmd::InsertPageCount),
             ]),
         ],
+    ),
+    group(
+        "Links",
+        &[
+            big("link", Cmd::Hyperlink),
+            big("new-note", Cmd::InsertAnnotation),
+        ],
+    ),
+    group(
+        "Header & Footer",
+        &[Col::Stack(&[
+            small("margins", Cmd::Header),
+            small("margins", Cmd::Footer),
+        ])],
     ),
 ];
 
@@ -144,48 +162,46 @@ const LAYOUT: &[Group] = &[
     group(
         "Page",
         &[
-            big("size", "Page Setup", Cmd::PageSetup),
-            big("section-break", "Section", Cmd::SectionDialog),
+            big("size", Cmd::PageSetup),
+            big("section-break", Cmd::SectionDialog),
+            big("hyphenation", Cmd::Hyphenation),
         ],
     ),
     group(
         "Columns",
         &[
             Col::Stack(&[
-                Cell::Btn(bar("columns", "1 Column", Hit::Columns(1))),
-                Cell::Btn(bar("columns", "2 Columns", Hit::Columns(2))),
+                Cell::Btn(bar("columns-1", Hit::Columns(1))),
+                Cell::Btn(bar("columns-2", Hit::Columns(2))),
             ]),
             Col::Stack(&[
-                Cell::Btn(bar("columns", "3 Columns", Hit::Columns(3))),
-                small("columns", "More Columns", Cmd::ColumnsDialog),
+                Cell::Btn(bar("columns-3", Hit::Columns(3))),
+                small("columns", Cmd::ColumnsDialog),
             ]),
         ],
     ),
-    group("Borders", &[big("borders", "Borders", Cmd::BorderDialog)]),
-    group(
-        "Document",
-        &[big("document", "Document", Cmd::DocumentDialog)],
-    ),
+    group("Borders", &[big("borders", Cmd::BorderDialog)]),
+    group("Document", &[big("document", Cmd::DocumentDialog)]),
 ];
 
 const REVIEW: &[Group] = &[
     group(
         "Proofing",
         &[
-            big("spelling", "Spelling", Cmd::Spelling),
+            big("spelling", Cmd::Spelling),
             Col::Stack(&[
-                small("thesaurus", "Thesaurus", Cmd::Thesaurus),
-                small("word-count", "Word Count", Cmd::WordCount),
+                small("thesaurus", Cmd::Thesaurus),
+                small("word-count", Cmd::WordCount),
             ]),
         ],
     ),
     group(
         "Changes",
         &[
-            big("track-changes", "Track Changes", Cmd::TrackChanges),
+            big("track-changes", Cmd::TrackChanges),
             Col::Stack(&[
-                small("show-markup", "Show Changes", Cmd::ShowChanges),
-                small("find", "Review", Cmd::ReviewChanges),
+                small("show-markup", Cmd::ShowChanges),
+                small("find", Cmd::ReviewChanges),
             ]),
         ],
     ),
@@ -193,97 +209,134 @@ const REVIEW: &[Group] = &[
         "Accept/Reject",
         &[
             Col::Stack(&[
-                small("accept", "Accept", Cmd::AcceptChange),
-                small("reject", "Reject", Cmd::RejectChange),
+                small("accept", Cmd::AcceptChange),
+                small("reject", Cmd::RejectChange),
             ]),
             Col::Stack(&[
-                small("forward", "Previous Change", Cmd::PreviousChange),
-                small("next-change", "Next Change", Cmd::NextChange),
+                small("forward", Cmd::PreviousChange),
+                small("next-change", Cmd::NextChange),
             ]),
         ],
     ),
-    group("Notes", &[big("footnote", "Footnote", Cmd::InsertFootnote)]),
     group(
         "Comments",
         &[
-            big("new-note", "Comment", Cmd::InsertAnnotation),
-            big("undo", "Reply", Cmd::ReplyToAnnotation),
+            big("new-note", Cmd::InsertAnnotation),
+            big("undo", Cmd::ReplyToAnnotation),
             Col::Stack(&[
-                small("show-markup", "View Comments", Cmd::ViewAnnotations),
-                small("accept", "Resolve", Cmd::ResolveAnnotation),
+                small("show-markup", Cmd::ViewAnnotations),
+                small("accept", Cmd::ResolveAnnotation),
             ]),
         ],
     ),
 ];
 
-const CITE: &[Group] = &[
+const REFERENCES: &[Group] = &[
     group(
-        "Citations",
+        "Table of Contents",
         &[
-            big("citation", "Add Citation", Cmd::InsertCitation),
-            big("sources", "Sources", Cmd::ManageSources),
+            big("contents", Cmd::InsertToc),
+            Col::Stack(&[small("update", Cmd::UpdateToc), small("add", Cmd::TocEntry)]),
         ],
     ),
+    group("Footnotes", &[big("footnote", Cmd::InsertFootnote)]),
     group(
-        "Bibliography",
+        "Citations & Bibliography",
         &[
-            big("bibliography", "Bibliography", Cmd::InsertBibliography),
-            big("update", "Update", Cmd::UpdateBibliography),
-        ],
-    ),
-    group(
-        "Contents",
-        &[
-            big("contents", "Table of Contents", Cmd::InsertToc),
+            big("citation", Cmd::InsertCitation),
             Col::Stack(&[
-                small("update", "Update", Cmd::UpdateToc),
-                small("add", "Add Entry", Cmd::TocEntry),
+                small("sources", Cmd::ManageSources),
+                small("bibliography", Cmd::InsertBibliography),
             ]),
+            big("update", Cmd::UpdateBibliography),
         ],
     ),
     group(
         "Index",
         &[Col::Stack(&[
-            small("index-mark", "Mark Entry", Cmd::IndexEntry),
-            small("index-build", "Build Index", Cmd::InsertIndex),
+            small("index-mark", Cmd::IndexEntry),
+            small("index-build", Cmd::InsertIndex),
         ])],
     ),
+    // Word has a Mailings tab for these; one more tab would not fit beside
+    // the others in a narrow window.
+    group(
+        "Mail Merge",
+        &[Col::Stack(&[
+            small("print", Cmd::PrintMerge),
+            small("add", Cmd::PrintMergeHelper),
+        ])],
+    ),
+];
+
+/// Shown only while the insertion point is in a table. The row and column
+/// buttons share icons until Quill has its own for them.
+const TABLE: &[Group] = &[
+    group(
+        "Table",
+        &[
+            big("table", Cmd::SelectTable),
+            big("document", Cmd::TableProperties),
+        ],
+    ),
+    group(
+        "Rows & Columns",
+        &[
+            Col::Stack(&[
+                small("add", Cmd::InsertRowAbove),
+                small("add", Cmd::InsertRowBelow),
+            ]),
+            Col::Stack(&[
+                small("add", Cmd::InsertColumnLeft),
+                small("add", Cmd::InsertColumnRight),
+            ]),
+            Col::Stack(&[
+                small("reject", Cmd::DeleteRows),
+                small("reject", Cmd::DeleteColumns),
+            ]),
+        ],
+    ),
+    group(
+        "Merge",
+        &[Col::Stack(&[
+            small("expand", Cmd::MergeCells),
+            small("collapse", Cmd::SplitCell),
+        ])],
+    ),
+    group("Borders", &[big("borders", Cmd::BorderCells)]),
 ];
 
 const VIEW: &[Group] = &[
     group(
         "Document View",
         &[
-            big("size", "Normal", Cmd::NormalView),
-            big("page-layout", "Page Layout", Cmd::PageLayoutView),
-            big("outline-view", "Outline", Cmd::OutlineView),
+            big("size", Cmd::NormalView),
+            big("page-layout", Cmd::PageLayoutView),
+            big("outline-view", Cmd::OutlineView),
         ],
     ),
     group(
         "Show",
         &[Col::Stack(&[
-            small("marks", "Marks", Cmd::ShowMarks),
-            small("footnote", "Footnotes", Cmd::ViewFootnotes),
+            small("marks", Cmd::ShowMarks),
+            small("footnote", Cmd::ViewFootnotes),
         ])],
     ),
     group(
         "Zoom",
         &[
+            Col::Stack(&[small("zoom", Cmd::ZoomIn), small("zoom-out", Cmd::ZoomOut)]),
             Col::Stack(&[
-                small("zoom", "Zoom In", Cmd::ZoomIn),
-                small("zoom-out", "Zoom Out", Cmd::ZoomOut),
-            ]),
-            Col::Stack(&[
-                small("zoom-reset", "100%", Cmd::Zoom100),
-                small("gutter", "Fit Width", Cmd::ZoomFitWidth),
+                small("zoom-reset", Cmd::Zoom100),
+                small("gutter", Cmd::ZoomFillHorizontal),
             ]),
         ],
     ),
     group(
         "Window",
         &[Col::Stack(&[
-            small("split", "Split", Cmd::SplitWindow),
-            small("new-window", "New Window", Cmd::NewWindow),
+            small("split", Cmd::SplitWindow),
+            small("new-window", Cmd::NewWindow),
         ])],
     ),
 ];
@@ -292,15 +345,15 @@ const PICTURE: &[Group] = &[
     group(
         "Picture",
         &[
-            big("picture", "Properties", Cmd::PictureProperties),
-            big("alt-text", "Alt Text", Cmd::PictureMetadata),
+            big("picture", Cmd::PictureProperties),
+            big("alt-text", Cmd::PictureMetadata),
         ],
     ),
     group(
         "Adjust",
         &[Col::Stack(&[
-            small("crop", "Crop", Cmd::CropInPlace),
-            small("reset-size", "Resize", Cmd::ResizeInPlace),
+            small("crop", Cmd::CropInPlace),
+            small("reset-size", Cmd::ResizeInPlace),
         ])],
     ),
 ];
@@ -312,7 +365,8 @@ pub fn groups(tab: Tab) -> &'static [Group] {
         Tab::Insert => INSERT,
         Tab::Layout => LAYOUT,
         Tab::Review => REVIEW,
-        Tab::Cite => CITE,
+        Tab::References => REFERENCES,
+        Tab::Table => TABLE,
         Tab::View => VIEW,
         Tab::Picture => PICTURE,
     }

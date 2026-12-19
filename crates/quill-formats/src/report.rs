@@ -13,7 +13,7 @@ pub struct ImportReport {
     pub source: Option<crate::Format>,
     /// Pictures a Markdown file names outside its own folder (and its
     /// subfolders), as the files they resolve to. They are left out unless
-    /// the caller explicitly opts in to loading them.
+    /// the person chose to load them (`load_reported_trusting`).
     pub outside_pictures: Vec<std::path::PathBuf>,
 }
 

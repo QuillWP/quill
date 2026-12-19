@@ -33,6 +33,10 @@ pub struct LayoutOptions {
     /// What the page count field shows: the pages in the document.
     pub page_count: u32,
     pub page_format: quill_core::PageNumberFormat,
+    /// The page number of each Page Number field in the paragraph that is
+    /// not on page `page_number`, by its text offset, in order: in the main
+    /// text, a paragraph can run onto later pages.
+    pub field_pages: Vec<(u32, u32)>,
     /// What each footnote reference shows, by note id.
     pub note_labels: std::sync::Arc<std::collections::HashMap<u32, String>>,
     /// The initials in each annotation mark, by id.
@@ -83,6 +87,7 @@ impl Default for LayoutOptions {
             page_number: 1,
             page_count: 1,
             page_format: quill_core::PageNumberFormat::Arabic,
+            field_pages: Vec::new(),
             note_labels: Default::default(),
             annotation_labels: Default::default(),
             citation_labels: Default::default(),
@@ -96,13 +101,40 @@ impl Default for LayoutOptions {
     }
 }
 
+/// A tab's leader, small enough to keep a glyph small: Word's three, or
+/// the paragraph's tab stop (by its place in the list) whose character
+/// fills it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leader {
+    None,
+    Dots,
+    Dashes,
+    Underline,
+    Stop(u8),
+}
+
+impl Leader {
+    /// The leader of tab stop `index` of a paragraph's stops.
+    fn of(stop: &TabStop, index: usize) -> Leader {
+        match stop.leader {
+            TabLeader::None => Leader::None,
+            TabLeader::Dots => Leader::Dots,
+            TabLeader::Dashes => Leader::Dashes,
+            TabLeader::Underline => Leader::Underline,
+            // A paragraph past 256 stops is not one anyone typed; dots
+            // stand in.
+            TabLeader::Char(_) => u8::try_from(index).map_or(Leader::Dots, Leader::Stop),
+        }
+    }
+}
+
 /// What a laid-out character is, for drawing and line breaking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Text,
     Space,
     /// A tab, with the leader that fills it.
-    Tab(TabLeader),
+    Tab(Leader),
     LineBreak,
     PageBreak,
     ColumnBreak,
@@ -190,8 +222,8 @@ pub enum RuleKind {
     Solid,
     Double,
     Dotted,
-    /// A tab leader of repeated characters (periods or hyphens), as the original
-    /// draws them.
+    /// A tab leader of a repeated character (periods, hyphens or the
+    /// person's own), as the original draws its periods and hyphens.
     Leader(char),
 }
 
@@ -559,7 +591,7 @@ pub fn layout_paragraph_joined(
     if opts.show_changes {
         mark_changed_lines(&mut out, para);
     }
-    add_rules(&mut out);
+    add_rules(&mut out, &tabs);
     out
 }
 
@@ -674,11 +706,12 @@ fn place_glyphs(
 ) -> f32 {
     let (line_start, end) = (line.start, line.end);
     let mut x = indent;
-    let mut pending: Option<(usize, f32, TabAlign)> = None;
+    let mut pending: Option<(usize, f32, TabAlign, char)> = None;
     let mut seg_start_x = x;
     let first_glyph = glyphs.len();
-    // Decimal tabs line up on the first period after them.
-    let is_point = |gk: usize| items[line_start + gk - first_glyph].ch == '.';
+    // Decimal tabs line up on the first of their character (a period
+    // unless chosen) after them.
+    let is_point = |gk: usize, on: char| items[line_start + gk - first_glyph].ch == on;
     for (k, item) in items[line_start..end].iter().enumerate() {
         let mut adv = item.advance;
         if item.kind == Kind::SoftHyphen {
@@ -694,12 +727,12 @@ fn place_glyphs(
                 finish_tab(glyphs, p, x, seg_start_x, &is_point);
                 x = glyphs.last().map(|g| g.x + g.advance).unwrap_or(x);
             }
-            let (stop, align, leader) = next_tab(x, stops);
+            let (stop, align, leader, on) = next_tab(x, stops);
             kind = Kind::Tab(leader);
             let stop = stop.min(right_edge.max(width.min(stop)).max(x));
             adv = (stop - x).max(0.0);
             if align != TabAlign::Left && align != TabAlign::Bar {
-                pending = Some((glyphs.len(), stop, align));
+                pending = Some((glyphs.len(), stop, align, on));
                 adv = 0.0;
             }
             seg_start_x = x + adv;
@@ -1012,7 +1045,7 @@ fn break_line(
                 if let Some(p) = pending.take() {
                     x = end_of(p);
                 }
-                let (stop, align, _) = next_tab(x, stops);
+                let (stop, align, ..) = next_tab(x, stops);
                 match align {
                     TabAlign::Right | TabAlign::Center | TabAlign::Decimal => {
                         pending = Some((stop, align, x, 0.0));
@@ -1057,7 +1090,10 @@ fn break_line(
         }
         if item.kind == Kind::SoftHyphen && extent + item.advance <= right {
             last_break = Some((k + 1, true));
-        } else if item.ch == '-' || item.ch == '\u{2014}' || item.ch == '\u{2013}' {
+        } else if matches!(
+            item.ch,
+            '-' | '\u{2014}' | '\u{2013}' | chars::OPTIONAL_HYPHEN
+        ) {
             last_break = Some((k + 1, false));
         }
         k += 1;
@@ -1166,12 +1202,15 @@ fn next_tab(
         default: default_tab,
         left,
     }: TabStops,
-) -> (f32, TabAlign, TabLeader) {
+) -> (f32, TabAlign, Leader, char) {
     let eps = 0.01;
-    let custom = tabs.iter().find(|t| t.pos as f32 / 20.0 > x + eps);
-    let mut best = custom.map(|t| (t.pos as f32 / 20.0, t.align, t.leader));
+    let custom = tabs
+        .iter()
+        .enumerate()
+        .find(|(_, t)| t.pos as f32 / 20.0 > x + eps);
+    let mut best = custom.map(|(i, t)| (t.pos as f32 / 20.0, t.align, Leader::of(t, i), t.on));
     if left > x + eps && best.is_none_or(|b| left < b.0) {
-        best = Some((left, TabAlign::Left, TabLeader::None));
+        best = Some((left, TabAlign::Left, Leader::None, TabStop::POINT));
     }
     if let Some(b) = best {
         return b;
@@ -1188,16 +1227,16 @@ fn next_tab(
     if stop <= x + eps {
         stop += step;
     }
-    (stop, TabAlign::Left, TabLeader::None)
+    (stop, TabAlign::Left, Leader::None, TabStop::POINT)
 }
 
 /// Settle a right, center or decimal tab once the text after it is known.
 fn finish_tab(
     glyphs: &mut [Glyph],
-    (tab, stop, align): (usize, f32, TabAlign),
+    (tab, stop, align, on): (usize, f32, TabAlign, char),
     x: f32,
     seg_start: f32,
-    is_point: &dyn Fn(usize) -> bool,
+    is_point: &dyn Fn(usize, char) -> bool,
 ) {
     let seg: Vec<usize> = (tab + 1..glyphs.len()).collect();
     let width = x - seg_start;
@@ -1206,7 +1245,7 @@ fn finish_tab(
         TabAlign::Center => width / 2.0,
         TabAlign::Decimal => seg
             .iter()
-            .find(|&&k| glyphs[k].kind == Kind::Text && is_point(k))
+            .find(|&&k| glyphs[k].kind == Kind::Text && is_point(k, on))
             .map(|&k| glyphs[k].x - seg_start)
             .unwrap_or(width),
         _ => 0.0,
@@ -1279,8 +1318,14 @@ fn measure(
                 current = starts;
             }
             let inside = current.filter(|_| starts.is_none());
-            let kind = kind_of(c, hidden);
-            let (shown, glyph_size) = drawn_char(c, kind, chp, size);
+            let mut kind = kind_of(c, hidden);
+            let (mut shown, glyph_size) = drawn_char(c, kind, chp, size);
+            // With marks shown, an optional hyphen is Word's "¬" with
+            // room of its own, as Word shows it; a line can still end
+            // after it.
+            if kind == Kind::SoftHyphen && opts.show_marks {
+                (kind, shown) = (Kind::Text, '\u{00AC}');
+            }
             let (gface, id) = match current {
                 Some(s) => (s.face, s.glyph),
                 None => fonts.glyph(face, shown),
@@ -1365,7 +1410,7 @@ fn kind_of(c: char, hidden: bool) -> Kind {
     }
     match c {
         ' ' => Kind::Space,
-        chars::TAB => Kind::Tab(TabLeader::None),
+        chars::TAB => Kind::Tab(Leader::None),
         chars::LINE_BREAK => Kind::LineBreak,
         chars::PAGE_BREAK => Kind::PageBreak,
         chars::COLUMN_BREAK => Kind::ColumnBreak,
@@ -1444,7 +1489,13 @@ fn field_item(
     } = look;
     let mut break_after = false;
     let value = match c {
-        chars::FIELD_PAGE => opts.page_format.text(opts.page_number),
+        chars::FIELD_PAGE => {
+            let number = opts
+                .field_pages
+                .binary_search_by_key(&offset, |f| f.0)
+                .map_or(opts.page_number, |k| opts.field_pages[k].1);
+            opts.page_format.text(number)
+        }
         chars::FIELD_PAGES => opts.page_count.to_string(),
         chars::FIELD_DATE => opts.date.clone(),
         chars::FOOTNOTE => opts
@@ -1537,7 +1588,7 @@ fn field_item(
 }
 
 /// Underlines, strike-throughs and tab leaders for every line.
-fn add_rules(out: &mut ParaLayout) {
+fn add_rules(out: &mut ParaLayout, tabs: &[TabStop]) {
     let mut rules = Vec::new();
     for (li, line) in out.lines.iter().enumerate() {
         let glyphs = &out.glyphs[line.first..line.last];
@@ -1600,10 +1651,14 @@ fn add_rules(out: &mut ParaLayout) {
             {
                 let stop = g.x + g.advance;
                 let kind = match leader {
-                    TabLeader::None => None,
-                    TabLeader::Dots => Some((RuleKind::Leader('.'), 0.0)),
-                    TabLeader::Dashes => Some((RuleKind::Leader('-'), 0.0)),
-                    TabLeader::Underline => Some((RuleKind::Solid, below)),
+                    Leader::None => None,
+                    Leader::Dots => Some((RuleKind::Leader('.'), 0.0)),
+                    Leader::Dashes => Some((RuleKind::Leader('-'), 0.0)),
+                    Leader::Underline => Some((RuleKind::Solid, below)),
+                    Leader::Stop(i) => match tabs.get(i as usize).map(|t| t.leader) {
+                        Some(TabLeader::Char(c)) => Some((RuleKind::Leader(c), 0.0)),
+                        _ => None,
+                    },
                 };
                 if let Some((kind, dy)) = kind {
                     rules.push(Rule {

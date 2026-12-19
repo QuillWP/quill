@@ -67,8 +67,7 @@ impl DocView {
         };
         // A letter that starts a sentence is typed as typed and then made a
         // capital as a step of its own, so Undo brings back the lowercase.
-        let capital = if crate::settings::with(|s| s.auto_capitalize) && !self.in_markdown_source()
-        {
+        let capital = if crate::settings::with(|s| s.auto_capitalize) {
             capitalized(&text, &self.doc.main.paras[at.para].text[..at.offset])
         } else {
             text.clone()
@@ -479,7 +478,12 @@ impl DocView {
 
     /// Run a command. Returns what the application should do next.
     pub fn exec(&mut self, cmd: Cmd, extend: bool, clip: &mut Clipboard) -> Effect {
-        if self.in_markdown_source() && cmd.changes_format() {
+        if self.in_pane && cmd.main_text_only() {
+            self.status = Some(
+                "Breaks, comments, contents and indexes belong to the main text. \
+                 Click in the main text first."
+                    .into(),
+            );
             return Effect::None;
         }
         if !self.captions {
@@ -597,7 +601,9 @@ impl DocView {
     pub fn repeat_label(&self) -> String {
         match &self.editing.repeat {
             Some(Repeatable::Text(_)) => "Repeat Typing".to_string(),
-            Some(Repeatable::Command(c)) => format!("Repeat {}", c.name()),
+            // The command's full name, without a dialog's "…": repeating
+            // runs it again without its dialog.
+            Some(Repeatable::Command(c)) => format!("Repeat {}", c.full_name()),
             None => "Can't Repeat".to_string(),
         }
     }
@@ -617,6 +623,33 @@ impl DocView {
         } else {
             p.chp_of_char(s.offset)
         }
+    }
+
+    /// Whether every selected character has `has`, which decides a
+    /// toggle: Word turns a format off only where the whole selection
+    /// already has it. With nothing selected, the insertion format decides.
+    fn whole_selection(&self, has: impl Fn(&CharProps) -> bool) -> bool {
+        if self.sel.is_empty() || self.editing.typing_chp.is_some() {
+            return has(&self.current_chp());
+        }
+        let (s, e) = (self.sel.start(), self.sel.end());
+        (s.para..=e.para).all(|i| {
+            let p = &self.doc.main.paras[i];
+            let from = if i == s.para { s.offset } else { 0 };
+            let to = if i == e.para { e.offset } else { p.len() };
+            p.run_bounds()
+                .filter(|&(a, b, _)| b > from && a < to)
+                .all(|(_, _, c)| has(c))
+        })
+    }
+
+    /// Align the selected paragraphs `align`, or to the left when all of
+    /// them are aligned so already.
+    fn toggle_align(&mut self, align: Align) {
+        let (first, last) = self.selected_paras();
+        let all = (first..=last).all(|i| self.doc.main.paras[i].pap.align == align);
+        let next = if all { Align::Left } else { align };
+        self.format_paras("Paragraph Formatting", move |p| p.align = next);
     }
 
     pub fn current_pap(&self) -> &ParaProps {
@@ -720,34 +753,41 @@ impl DocView {
     /// Formatting commands. Returns false for commands it does not handle.
     pub(super) fn format(&mut self, cmd: Cmd) -> bool {
         use Cmd::*;
-        let cur = self.current_chp();
         const F: &str = "Formatting";
         const P: &str = "Paragraph Formatting";
         match cmd {
-            Bold => self.format_chars(F, move |c| c.bold = !cur.bold),
-            Italic => self.format_chars(F, move |c| c.italic = !cur.italic),
-            Underline => toggle_underline(self, cur, quill_core::Underline::Single),
-            WordUnderline => toggle_underline(self, cur, quill_core::Underline::Word),
-            DoubleUnderline => toggle_underline(self, cur, quill_core::Underline::Double),
-            DottedUnderline => toggle_underline(self, cur, quill_core::Underline::Dotted),
-            Strikethru => self.format_chars(F, move |c| c.strike = !cur.strike),
-            SmallCaps => self.format_chars(F, move |c| c.small_caps = !cur.small_caps),
-            AllCaps => self.format_chars(F, move |c| c.all_caps = !cur.all_caps),
-            Hidden => self.format_chars(F, move |c| c.hidden = !cur.hidden),
-            Superscript => self.format_chars(F, move |c| {
-                c.script = if cur.script == quill_core::Script::Super {
-                    quill_core::Script::None
-                } else {
-                    quill_core::Script::Super
-                }
-            }),
-            Subscript => self.format_chars(F, move |c| {
-                c.script = if cur.script == quill_core::Script::Sub {
-                    quill_core::Script::None
-                } else {
-                    quill_core::Script::Sub
-                }
-            }),
+            // Each turns its format on for the whole selection, or off
+            // when all of it has it already, as Word's toggles do.
+            Bold => {
+                let on = !self.whole_selection(|c| c.bold);
+                self.format_chars(F, move |c| c.bold = on)
+            }
+            Italic => {
+                let on = !self.whole_selection(|c| c.italic);
+                self.format_chars(F, move |c| c.italic = on)
+            }
+            Underline => toggle_underline(self, quill_core::Underline::Single),
+            WordUnderline => toggle_underline(self, quill_core::Underline::Word),
+            DoubleUnderline => toggle_underline(self, quill_core::Underline::Double),
+            DottedUnderline => toggle_underline(self, quill_core::Underline::Dotted),
+            Strikethru => {
+                let on = !self.whole_selection(|c| c.strike);
+                self.format_chars(F, move |c| c.strike = on)
+            }
+            SmallCaps => {
+                let on = !self.whole_selection(|c| c.small_caps);
+                self.format_chars(F, move |c| c.small_caps = on)
+            }
+            AllCaps => {
+                let on = !self.whole_selection(|c| c.all_caps);
+                self.format_chars(F, move |c| c.all_caps = on)
+            }
+            Hidden => {
+                let on = !self.whole_selection(|c| c.hidden);
+                self.format_chars(F, move |c| c.hidden = on)
+            }
+            Superscript => toggle_script(self, quill_core::Script::Super),
+            Subscript => toggle_script(self, quill_core::Script::Sub),
             PlainText => self.format_chars(F, |c| c.clear_styles()),
             FontSizeUp => self.format_chars(F, |c| c.size = (c.size + 2).min(3200)),
             FontSizeDown => self.format_chars(F, |c| c.size = c.size.saturating_sub(2).max(8)),
@@ -767,9 +807,11 @@ impl DocView {
                     .map_or(c.size, |s| s * 2);
             }),
             AlignLeft => self.format_paras(P, |p| p.align = Align::Left),
-            AlignCenter => self.format_paras(P, |p| p.align = Align::Center),
-            AlignRight => self.format_paras(P, |p| p.align = Align::Right),
-            Justify => self.format_paras(P, |p| p.align = Align::Justify),
+            // Center, Align Right and Justify return paragraphs already
+            // aligned that way to the left, as Word's keys do.
+            AlignCenter => self.toggle_align(Align::Center),
+            AlignRight => self.toggle_align(Align::Right),
+            Justify => self.toggle_align(Align::Justify),
             DoubleSpace => self.format_paras(P, |p| p.line = LineSpacing::AtLeast(480)),
             SpaceBefore12 => {
                 self.format_paras(P, |p| p.before = if p.before == 240 { 0 } else { 240 })
@@ -783,6 +825,18 @@ impl DocView {
             }),
             Nest => self.format_paras(P, |p| p.left = (p.left / 720 + 1) * 720),
             Unnest => self.format_paras(P, |p| p.left = ((p.left - 1).max(0) / 720) * 720),
+            ApplyNormalStyle => self.set_style(quill_core::styles::NORMAL),
+            ApplyHeading1 | ApplyHeading2 | ApplyHeading3 => {
+                let level = match cmd {
+                    ApplyHeading1 => 1,
+                    ApplyHeading2 => 2,
+                    _ => 3,
+                };
+                // A document without that heading style is left as it is.
+                if let Some(id) = self.doc.styles.find(&format!("heading {level}")) {
+                    self.set_style(id);
+                }
+            }
             NormalParagraph => {
                 let (first, last) = self.selected_paras();
                 let styles = self.doc.styles.clone();
@@ -1179,11 +1233,20 @@ pub(super) fn smart_quotes(text: &str, mut before: Option<char>) -> String {
     out
 }
 
-fn toggle_underline(view: &mut DocView, current: CharProps, kind: Underline) {
-    let next = if current.underline == kind {
+fn toggle_underline(view: &mut DocView, kind: Underline) {
+    let next = if view.whole_selection(|c| c.underline == kind) {
         Underline::None
     } else {
         kind
     };
     view.format_chars("Formatting", move |props| props.underline = next);
+}
+
+fn toggle_script(view: &mut DocView, script: quill_core::Script) {
+    let next = if view.whole_selection(|c| c.script == script) {
+        quill_core::Script::None
+    } else {
+        script
+    };
+    view.format_chars("Formatting", move |props| props.script = next);
 }

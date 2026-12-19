@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas::{Canvas, color};
-use quill_core::para::{Mark, Paragraph};
+use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{Align, ParaProps};
 use quill_core::table;
 use quill_layout::GlyphCache;
@@ -2463,4 +2463,199 @@ fn spaced_cells_stand_in_boxes_of_their_own_as_word_draws_them() {
     let a = 0;
     assert_eq!(v.layout_cache.xs[a], x0 + 1.0 + 5.0);
     assert_eq!(v.layout_cache.tops[a], blocks[0].top + 7.0 + 1.0);
+}
+
+/// Formatting keys toggle as Word's do: on for the whole selection unless
+/// all of it has the format already, then off; alignment returns to left.
+#[test]
+fn formatting_keys_toggle_over_the_whole_selection() {
+    let mut clip = Clipboard::new();
+    let mut view = DocView::new(Document::new(), "t".into());
+    view.exec(Cmd::Bold, false, &mut clip);
+    view.type_text("bold");
+    view.exec(Cmd::Bold, false, &mut clip);
+    view.type_text(" plain");
+    let all = |v: &DocView, f: &dyn Fn(&CharProps) -> bool| {
+        v.doc.main.paras[0].run_bounds().all(|(_, _, c)| f(c))
+    };
+    let select_all = |v: &mut DocView| {
+        v.set_selection(Selection::new(Position::new(0, 0), Position::new(0, 10)))
+    };
+
+    // Starting on bold text, mixed: everything becomes bold, then plain.
+    select_all(&mut view);
+    view.exec(Cmd::Bold, false, &mut clip);
+    assert!(all(&view, &|c| c.bold));
+    view.exec(Cmd::Bold, false, &mut clip);
+    assert!(all(&view, &|c| !c.bold));
+    for (cmd, has) in [
+        (
+            Cmd::SmallCaps,
+            (|c: &CharProps| c.small_caps) as fn(&CharProps) -> bool,
+        ),
+        (Cmd::AllCaps, |c| c.all_caps),
+        (Cmd::Hidden, |c| c.hidden),
+        (Cmd::Strikethru, |c| c.strike),
+        (Cmd::DoubleUnderline, |c| {
+            c.underline == quill_core::Underline::Double
+        }),
+        (Cmd::Superscript, |c| c.script == quill_core::Script::Super),
+    ] {
+        view.exec(cmd, false, &mut clip);
+        assert!(all(&view, &has), "{cmd:?} on");
+        view.exec(cmd, false, &mut clip);
+        assert!(all(&view, &|c| !has(c)), "{cmd:?} off");
+    }
+
+    for (cmd, align) in [
+        (Cmd::AlignCenter, Align::Center),
+        (Cmd::AlignRight, Align::Right),
+        (Cmd::Justify, Align::Justify),
+    ] {
+        view.exec(cmd, false, &mut clip);
+        assert_eq!(view.current_pap().align, align);
+        view.exec(cmd, false, &mut clip);
+        assert_eq!(view.current_pap().align, Align::Left, "{cmd:?} again");
+    }
+}
+
+#[test]
+fn accept_change_is_offered_only_at_a_change() {
+    let mut view = DocView::new(Document::new(), "t".into());
+    view.type_text("one two three");
+    let sel = view.sel;
+    view.doc.props.track_changes = true;
+    view.doc.begin("Delete", sel);
+    view.doc
+        .delete(MAIN, Position::new(0, 4), Position::new(0, 7));
+    view.doc.commit(sel);
+    view.doc.props.track_changes = false;
+    let mut clip = Clipboard::new();
+    view.set_selection(Selection::caret(Position::new(0, 1)));
+    assert!(view.can(Cmd::NextChange));
+    for cmd in [Cmd::AcceptChange, Cmd::RejectChange] {
+        assert!(!view.can(cmd), "{cmd:?}");
+    }
+    // A selection with no change in it is left alone, with a reason.
+    view.set_selection(Selection::new(Position::new(0, 0), Position::new(0, 2)));
+    let undo = view.doc.undo_label();
+    assert!(!view.can(Cmd::AcceptChange));
+    view.exec(Cmd::AcceptChange, false, &mut clip);
+    assert_eq!(view.doc.undo_label(), undo);
+    assert!(view.doc.has_changes());
+    assert!(view.status.is_some());
+    view.set_selection(Selection::caret(Position::new(0, 5)));
+    assert!(view.can(Cmd::AcceptChange));
+    assert!(view.can(Cmd::RejectChange));
+    view.exec(Cmd::RejectChange, false, &mut clip);
+    assert!(!view.doc.has_changes());
+}
+
+#[test]
+fn an_entry_across_paragraphs_is_refused_with_a_reason() {
+    let mut view = DocView::new(quill_core::text::from_plain_text("one\ntwo"), "t".into());
+    view.set_selection(Selection::new(Position::new(0, 1), Position::new(1, 2)));
+    let before = view.doc.main.clone();
+    for cmd in [Cmd::IndexEntry, Cmd::TocEntry] {
+        assert!(!view.can(cmd), "{cmd:?}");
+        view.status = None;
+        view.exec(cmd, false, &mut Clipboard::new());
+        assert!(view.status.is_some(), "{cmd:?}");
+        assert_eq!(view.doc.main, before);
+    }
+    view.set_selection(Selection::new(Position::new(0, 0), Position::new(0, 3)));
+    assert!(view.can(Cmd::IndexEntry));
+}
+
+#[test]
+fn pasting_an_empty_clipboard_says_so() {
+    let mut view = DocView::new(Document::new(), "t".into());
+    view.type_text("Text");
+    let mut clip = Clipboard::new();
+    for cmd in [Cmd::Paste, Cmd::PasteText] {
+        view.status = None;
+        view.exec(cmd, false, &mut clip);
+        assert!(view.status.is_some(), "{cmd:?}");
+        assert_eq!(view.doc.main.paras[0].text, "Text");
+    }
+}
+
+#[test]
+fn insert_frame_on_a_framed_paragraph_says_why_it_does_nothing() {
+    let mut view = DocView::new(Document::new(), "Frame".into());
+    view.type_text("Framed");
+    let mut clip = Clipboard::new();
+    view.exec(Cmd::InsertFrame, false, &mut clip);
+    assert!(view.doc.main.paras[0].pap.frame.is_some());
+    assert!(!view.can(Cmd::InsertFrame));
+    view.exec(Cmd::InsertFrame, false, &mut clip);
+    assert!(view.status.is_some());
+    // One Undo takes the frame off: the second click added no step.
+    view.exec(Cmd::Undo, false, &mut clip);
+    assert!(view.doc.main.paras[0].pap.frame.is_none());
+}
+
+#[test]
+fn a_page_number_in_the_text_shows_the_page_it_is_on() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    let f = chars::FIELD_PAGE;
+    let text = format!("Page {f}\nPage {f}\nPage {f}");
+    let mut doc = quill_core::text::from_plain_text(&text);
+    doc.main.paras[1].pap.page_break_before = true;
+    doc.main.paras[2].pap.page_break_before = true;
+    let mut view = DocView::new(doc, "Pages".into());
+    view.update_layout(&mut fonts);
+    assert_eq!(view.page_count(), 3);
+    let numbers: Vec<u32> = (0..3)
+        .map(|i| view.layout_cache.field_pages[&i].numbers[0].1)
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
+    // Each is drawn with its own number, not page 1's.
+    let glyphs = |i: usize| {
+        let l = view.layout_cache.layouts[i].as_ref().unwrap();
+        let ids: Vec<_> = l.field_glyphs(5).iter().map(|g| g.id).collect();
+        assert_eq!(ids.len(), 1);
+        ids
+    };
+    assert_ne!(glyphs(0), glyphs(1));
+    assert_ne!(glyphs(1), glyphs(2));
+    // A new page before them moves each field's number on.
+    view.set_selection(Selection::caret(Position::new(0, 0)));
+    view.exec(Cmd::PageBreak, false, &mut Clipboard::new());
+    view.update_layout(&mut fonts);
+    let last = view.doc.main.paras.len() - 1;
+    assert_eq!(view.layout_cache.field_pages[&last].numbers[0].1, 4);
+}
+
+#[test]
+fn page_numbers_in_one_paragraph_across_a_page_break_differ() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    // Page Break puts its break in the paragraph, so typing on after it
+    // leaves both fields in one paragraph on two pages.
+    let f = chars::FIELD_PAGE;
+    let mut doc = Document::new();
+    let chp = doc.main.paras[0].mark_chp;
+    doc.insert_text(MAIN, Position::default(), &format!("A{f}\u{000C}B{f}"), chp);
+    let mut view = DocView::new(doc, "Pages".into());
+    view.update_layout(&mut fonts);
+    assert_eq!(view.page_count(), 2);
+    let second = format!("A{f}\u{000C}B").len() as u32;
+    assert_eq!(
+        view.layout_cache.field_pages[&0].numbers,
+        [(1, 1), (second, 2)]
+    );
+    let l = view.layout_cache.layouts[0].as_ref().unwrap();
+    let ids = |offset| {
+        l.field_glyphs(offset)
+            .iter()
+            .map(|g| g.id)
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(ids(1), ids(second));
 }

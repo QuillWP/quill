@@ -66,8 +66,10 @@ const MAJOR: u16 = 1;
 /// 1.15: the template flag, the window a document was saved from,
 /// border line styles 7 to 15, Word's thin-thick lines, table rows'
 /// cell spacing and the outline round spaced cells, and cells whose last
-/// empty line the row leaves out (Word's hideMark).
-const MINOR: u16 = 15;
+/// empty line the row leaves out (Word's hideMark). 1.16: a tab's own fill
+/// character (leader 4, tag 5) and the character a Decimal tab lines up on
+/// (tag 4).
+const MINOR: u16 = 16;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -544,6 +546,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
             pos,
             align: ta,
             leader,
+            on,
         } = *t;
         o.nest(9, |o| {
             o.int(1, pos as i64);
@@ -564,8 +567,19 @@ fn pap(o: &mut Out, p: &ParaProps) {
                     TabLeader::Dots => 1,
                     TabLeader::Dashes => 2,
                     TabLeader::Underline => 3,
+                    TabLeader::Char(_) => 4,
                 },
             );
+            // 1.16: the character a Decimal tab lines up on, if not a
+            // period, and a leader's own character. The character is kept on
+            // any tab, so one changed to another type and back keeps it,
+            // and what is saved reads back the same.
+            if on != TabStop::POINT {
+                o.uint(4, on as u64);
+            }
+            if let TabLeader::Char(fill) = leader {
+                o.uint(5, fill as u64);
+            }
         });
     }
     o.flag(10, *page_break_before);
@@ -1616,6 +1630,7 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
             }
             9 => {
                 let mut t = TabStop::default();
+                let mut fill = None;
                 for (tag, f) in fields(f)? {
                     match tag {
                         1 => t.pos = i32_of(f)?,
@@ -1633,11 +1648,32 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
                                 1 => TabLeader::Dots,
                                 2 => TabLeader::Dashes,
                                 3 => TabLeader::Underline,
+                                // Its text, tag 5, may come after.
+                                4 => TabLeader::Char(' '),
                                 _ => TabLeader::None,
                             }
                         }
+                        4 => {
+                            t.on = u32::try_from(uint(f)?)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .filter(|c| !c.is_control())
+                                .unwrap_or(TabStop::POINT)
+                        }
+                        5 => {
+                            fill = u32::try_from(uint(f)?)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .map(TabLeader::from_char)
+                        }
                         _ => {}
                     }
+                }
+                // A character leader without its character, or with a space
+                // or control character, fills nothing; a period, hyphen or
+                // underscore is Word's own leader.
+                if let TabLeader::Char(_) = t.leader {
+                    t.leader = fill.unwrap_or(TabLeader::None);
                 }
                 p.tabs.push(t);
             }
@@ -2832,6 +2868,50 @@ mod tests {
         assert!(read(&write(&doc, 0)).unwrap().props.template);
         doc.props.template = false;
         assert!(!read(&write(&doc, 0)).unwrap().props.template);
+    }
+
+    /// A tab's own fill character and the character a Decimal tab lines up on
+    /// come back; a plain tab writes neither (1.16).
+    #[test]
+    fn tab_fill_text_and_alignment_character_come_back() {
+        let mut doc = quill_core::text::from_plain_text("Total\t1,50");
+        let plain = TabStop {
+            pos: 720,
+            ..Default::default()
+        };
+        let own = TabStop {
+            pos: 2880,
+            align: TabAlign::Decimal,
+            leader: TabLeader::Char('>'),
+            on: ',',
+        };
+        // A left tab that keeps a character from when it was an On tab.
+        let left = TabStop {
+            pos: 4320,
+            on: ':',
+            ..plain
+        };
+        doc.format_paras(quill_core::StoryId::Main, 0, 0, |p| {
+            p.set_tab(plain);
+            p.set_tab(own);
+            p.set_tab(left);
+        });
+        let back = read(&write(&doc, 0)).unwrap();
+        assert_eq!(back.main.paras[0].pap.tabs, vec![plain, own, left]);
+        assert_eq!(own.leader.fill_char(), Some('>'));
+        // A plain tab is as before: position, type and leader only.
+        let mut written = Out::default();
+        let mut p = ParaProps::default();
+        p.set_tab(plain);
+        pap(&mut written, &p);
+        let mut tab = Out::default();
+        tab.nest(9, |o| {
+            o.int(1, 720);
+            o.uint(2, 0);
+            o.uint(3, 0);
+        });
+        let at = written.0.windows(tab.0.len()).position(|w| w == tab.0);
+        assert!(at.is_some(), "{:?}", written.0);
     }
 
     /// The window comes back as it was saved, with a frame off to the left

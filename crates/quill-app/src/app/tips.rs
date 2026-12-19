@@ -1,7 +1,7 @@
 //! Tooltips for the controls the pointer rests on.
 
 use super::WinState;
-use crate::{bars, toolbar};
+
 use std::time::{Duration, Instant};
 
 /// How long the pointer rests on a control before its tooltip shows.
@@ -36,21 +36,12 @@ impl WinState {
             .and_then(|i| self.review.badges.get(i).map(|b| b.tip.clone()))
             .or_else(|| self.tool_palette_tip())
             .or_else(|| {
-                let item = self.toolbar.edit.as_ref()?.hover?;
-                Some(item.label()).filter(|name| !name.is_empty())
-            })
-            .or_else(|| {
                 let index = self.toolbar.ribbon_hover?;
                 let tip = self.toolbar.ribbon.tip(index)?;
                 if let Some((left, top)) = self.toolbar.ribbon.item_corner(index) {
                     (x, y) = (left + 4.0, top + RIBBON_TIP_DROP);
                 }
                 Some(tip).filter(|t| !t.is_empty())
-            })
-            .or_else(|| match (self.toolbar.hover, self.toolbar.bar_hover) {
-                (Some(i), _) => toolbar::tip(i),
-                (None, Some(hit)) => bars::tip(hit),
-                (None, None) => None,
             });
         let quick = self.toolbar.tip.as_ref().is_some_and(|t| t.shown);
         let now = Instant::now();

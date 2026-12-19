@@ -708,7 +708,9 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
             };
             let leader = match t.leader {
                 TabLeader::None => "",
-                TabLeader::Dots => r#" w:leader="dot""#,
+                // Word has no leader of another character: dots are
+                // nearest.
+                TabLeader::Dots | TabLeader::Char(_) => r#" w:leader="dot""#,
                 TabLeader::Dashes => r#" w:leader="hyphen""#,
                 TabLeader::Underline => r#" w:leader="underscore""#,
             };
@@ -1821,15 +1823,18 @@ fn comments_xml(doc: &Document, ids: &[String]) -> String {
         if !seen.insert(id) {
             continue;
         }
-        let Some(range) = ranges.get(&id) else {
-            continue;
-        };
         let info = doc.annotation_info.get(&id).cloned().unwrap_or_default();
         let mut body = String::new();
-        let paras = crate::export::annotation_paras(&doc.annotations.paras[range.clone()]);
+        let paras = ranges.get(&id).map_or(Vec::new(), |r| {
+            crate::export::annotation_paras(&doc.annotations.paras[r.clone()])
+        });
         blocks(doc, ids, &paras, &mut body);
         let own = format!(r#"<w:commentReference w:id="{id}"/>"#);
         let mut body = body.replace(&own, "<w:annotationRef/>");
+        // As for notes: a comment document.xml refers to must exist.
+        if body.is_empty() {
+            body.push_str(EMPTY_PARAGRAPH);
+        }
         // Replies and resolved state name a comment by its last
         // paragraph's id.
         if let Some(at) = body.rfind("<w:p>") {
@@ -1883,6 +1888,10 @@ fn comments_extended_xml(doc: &Document) -> String {
     out
 }
 
+/// The body of a note or comment with no text of its own: Word needs at
+/// least one paragraph in each.
+const EMPTY_PARAGRAPH: &str = "<w:p></w:p>";
+
 /// footnotes.xml (or endnotes.xml): Word's two separators, then each
 /// note, its own mark written as `footnoteRef`.
 fn notes_xml(doc: &Document, ids: &[String], end: bool) -> String {
@@ -1900,16 +1909,21 @@ fn notes_xml(doc: &Document, ids: &[String], end: bool) -> String {
         if !seen.insert(id) {
             continue;
         }
-        let Some(range) = ranges.get(&id) else {
-            continue;
-        };
         let mut body = String::new();
-        blocks(doc, ids, &doc.notes.paras[range.clone()], &mut body);
+        let paras = ranges
+            .get(&id)
+            .map_or(&[][..], |r| &doc.notes.paras[r.clone()]);
+        blocks(doc, ids, paras, &mut body);
         let own = format!(r#"<w:footnoteReference w:id="{id}"/>"#);
         let custom = format!(r#"<w:footnoteReference w:customMarkFollows="1" w:id="{id}"/>"#);
-        let body = body
+        let mut body = body
             .replace(&own, &format!("<w:{r}/>"))
             .replace(&custom, "");
+        // document.xml refers to every note, so one with no text is still
+        // written: Word refuses a file whose reference names no note.
+        if body.is_empty() {
+            body.push_str(EMPTY_PARAGRAPH);
+        }
         let _ = write!(out, r#"<w:{el} w:id="{id}">{body}</w:{el}>"#);
     }
     let _ = write!(out, "</w:{root}>");

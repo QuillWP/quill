@@ -26,16 +26,12 @@ python3 -m unittest discover -s tools -p "test_*.py"
 Quit any running Quill before running `package.py`. Do not run `cargo clean`
 without asking. macOS is the primary target; Windows and Linux come second.
 
-## Windows toolbars
+## The ribbon
 
-- Add toolbar icons, commands and default positions to the shared toolbar
-  model. The Windows adapter uses the same model for standard and saved
-  layouts. An icon that uses an existing button type needs no Windows copy.
-- Keep Windows-specific appearance in `win_toolbar.rs`. Use the native
-  toolbar and split-button controls, and apply icon opacity and alignment
-  there. A new kind of control may need support in `app/windows_toolbars.rs`.
-- If Windows gets its own icon artwork, select it in the Windows renderer
-  and keep the commands and layout in the shared model.
+- The ribbon (`ribbon.rs`, `ribbon_tabs.rs`, `app/ribbon_ui.rs`) is Quill's
+  only toolbar, on every platform. Add a button to its tab in
+  `ribbon_tabs.rs` with a `Cmd`; its fields and toggles are `bars::Hit`.
+  There is no classic or customizable toolbar to keep in step.
 - From macOS, check the Windows code with
   `cargo check --target x86_64-pc-windows-msvc -p quill-app`. Verify layout,
   display scaling and interaction in a Windows build.

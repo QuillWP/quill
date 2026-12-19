@@ -1111,7 +1111,7 @@ fn describe_component(
             .to_string(),
         );
     }
-    flag(&mut parts, chp.strike, bc.strike, "Strikethru");
+    flag(&mut parts, chp.strike, bc.strike, "Strikethrough");
     flag(&mut parts, chp.small_caps, bc.small_caps, "Small Caps");
     flag(&mut parts, chp.all_caps, bc.all_caps, "All Caps");
     flag(&mut parts, chp.hidden, bc.hidden, "Hidden");
@@ -1212,12 +1212,13 @@ fn describe_component(
             .tabs
             .iter()
             .map(|t| {
-                let kind = match t.align {
-                    TabAlign::Left => "",
-                    TabAlign::Center => " Centered",
-                    TabAlign::Right => " Flush Right",
-                    TabAlign::Decimal => " Decimal",
-                    TabAlign::Bar => " Vertical Bar",
+                let kind: String = match t.align {
+                    TabAlign::Center => " Centered".into(),
+                    TabAlign::Right => " Flush Right".into(),
+                    TabAlign::Decimal if t.on == quill_core::TabStop::POINT => " Decimal".into(),
+                    TabAlign::Decimal => format!(" Decimal {}", t.on),
+                    TabAlign::Bar => " Vertical Bar".into(),
+                    _ => String::new(),
                 };
                 format!("{}{kind}", units::length(t.pos))
             })

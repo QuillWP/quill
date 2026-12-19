@@ -87,25 +87,19 @@ impl DocView {
             }
             Form::Unformatted => {
                 let Some(text) = clip.plain_text() else {
+                    self.status = Some("The Clipboard holds no text.".into());
                     return Effect::None;
                 };
                 if !self.room_for(quill_core::limits::Size::of_text(&text)) {
                     return Effect::None;
                 }
-                // Plain text takes the format of the insertion point, or
-                // in Markdown source the source's own.
+                // Plain text takes the format of the insertion point.
                 self.doc.begin("Paste", self.sel);
                 let at = self.delete_selection();
-                let chp = if self.in_markdown_source() {
-                    self.doc.styles.get(0).chp
-                } else {
-                    self.doc.main.paras[at.para].chp_at(at.offset)
-                };
+                let chp = self.doc.main.paras[at.para].chp_at(at.offset);
                 let end = self.doc.insert_plain(super::MAIN, at, &text, chp);
                 self.finish_edit(quill_core::Selection::caret(end));
             }
-            // Markdown source holds text only.
-            Form::Picture if self.in_markdown_source() => {}
             Form::Picture => {
                 if let Some(pic) =
                     crate::paste_special::clipboard_image().and_then(quill_formats::images::picture)

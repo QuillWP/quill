@@ -2,6 +2,7 @@ use super::*;
 use crate::app::doc_windows::{RECOVERED, strip_ext};
 use crate::app::doc_windows::{hand_over, initial_window_size};
 use crate::app::sessions::restore_frame;
+use crate::bars::Hit;
 use crate::canvas::Canvas;
 use crate::canvas::Label;
 use crate::chrome::BAR;
@@ -68,7 +69,7 @@ fn the_window_icon_picture_decodes_to_a_square_with_alpha() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn toolbar_and_formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
+fn formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
     let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
         return;
     };
@@ -88,9 +89,6 @@ fn toolbar_and_formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
     state.width = 900.0;
     state.height = 700.0;
     state.ui = 1.5;
-    // These are the classic toolbars' pop-ups and overflow menus.
-    state.toolbar.ribbon_on = false;
-    state.toolbar.rows = None;
     for hit in [Hit::FontPopup, Hit::SizePopup, Hit::StylePopup] {
         state.open_popup(hit, &mut label, &env);
         let rect = state.menu.as_ref().expect("a pop-up opens").open.rect;
@@ -103,82 +101,6 @@ fn toolbar_and_formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
         }
         assert_eq!(at, ((rect.x * 1.5) as f64, (rect.y * 1.5) as f64));
     }
-    state.width = 520.0;
-    state.open_toolbar_overflow(&mut label);
-    let (menu, _, _) = state
-        .take_popup_menu()
-        .expect("the narrow standard toolbar has overflow");
-    assert!(menu.items.iter().any(|item| item.label == "Print Preview"));
-    state.open_bar_overflow(false, &mut label, &env);
-    let (menu, _, _) = state
-        .take_popup_menu()
-        .expect("the narrow formatting toolbar has overflow");
-    assert!(menu.items.iter().all(|item| item.label != "Insert Graph"));
-    state.open_bar_overflow(true, &mut label, &env);
-    let (menu, _, _) = state
-        .take_popup_menu()
-        .expect("the narrow paragraph toolbar has overflow");
-    assert!(menu.items.iter().any(|item| item.label == "Normal Scale"));
-    state.width = 180.0;
-    state.open_bar_overflow(false, &mut label, &env);
-    let (menu, _, _) = state
-        .take_popup_menu()
-        .expect("an extremely narrow formatting toolbar has overflow");
-    let size = menu
-        .items
-        .iter()
-        .find(|item| item.label == "Font Size")
-        .unwrap();
-    assert!(
-        size.submenu
-            .as_ref()
-            .is_some_and(|menu| !menu.items.is_empty())
-    );
-    // A clipped control is named as its tooltip names it.
-    for hit in [Hit::ColorPopup, Hit::Bold, Hit::Subscript] {
-        let name = crate::bars::control(hit).0;
-        assert!(
-            menu.items.iter().any(|item| item.label == name),
-            "{hit:?} as {name}"
-        );
-    }
-}
-
-#[test]
-fn overflow_items_that_open_a_dialog_end_in_an_ellipsis() {
-    use crate::app_menus::overflow_label;
-    // As in the menus: a command that opens a dialog carries "…".
-    for (tool, label) in [
-        ("Hyperlink", "Hyperlink…"),
-        ("Change Case", "Change Case…"),
-        ("Border", "Borders and Shading…"),
-        ("Insert Picture", "Insert Picture…"),
-    ] {
-        assert_eq!(overflow_label(Hit::Tool(tool)), label);
-    }
-    // One that acts at once, or opens a palette, does not.
-    assert_eq!(overflow_label(Hit::Bold), "Bold");
-    assert_eq!(overflow_label(Hit::ColorPopup), "Font Color");
-}
-
-#[test]
-fn a_toolbar_overflow_action_uses_the_same_formatting_path() {
-    let mut state = WinState::new(DocView::new(Document::new(), "Overflow".into()));
-    let mut clip = Clipboard::new();
-    assert!(!state.view.current_chp().bold);
-    state.act(Action::Bar(Hit::Bold), &mut clip);
-    assert!(state.view.current_chp().bold);
-    state.act(Action::Bar(Hit::SpaceBefore(true)), &mut clip);
-    assert_eq!(state.view.current_pap().before, 240);
-    state.act(
-        Action::Bar(Hit::Align(quill_core::Align::Center)),
-        &mut clip,
-    );
-    assert_eq!(state.view.current_pap().align, quill_core::Align::Center);
-    // Font Color from the overflow menu opens the color palette, as its
-    // button does.
-    state.act(Action::Bar(Hit::ColorPopup), &mut clip);
-    assert!(state.toolbar.color_palette.is_some());
 }
 use quill_core::{Position, Selection};
 
@@ -1371,13 +1293,10 @@ fn assert_visual_baseline(
     height: u32,
     scale: f32,
     script: &str,
-    (ribbon, expected): (bool, &[u8]),
+    expected: &[u8],
 ) {
     let path = std::env::temp_dir().join(format!("quill-visual-{name}-{}.png", std::process::id()));
-    crate::settings::update(|settings| {
-        *settings = crate::settings::Settings::default();
-        settings.ribbon = ribbon;
-    });
+    crate::settings::update(|settings| *settings = crate::settings::Settings::default());
     snapshot(&path, width, height, scale, None, script);
     let actual = std::fs::read(&path).expect("read rendered visual snapshot");
     let _ = std::fs::remove_file(path);
@@ -1416,50 +1335,6 @@ fn assert_visual_baseline(
 #[test]
 fn representative_window_visuals_match_baselines() {
     let sample = "type:Quill visual baseline\\nThe quick brown fox jumps over the lazy dog.";
-    assert_visual_baseline(
-        "narrow-overflow",
-        650,
-        620,
-        1.0,
-        "",
-        (
-            false,
-            include_bytes!("../../../../tests/visual/narrow-overflow.png"),
-        ),
-    );
-    assert_visual_baseline(
-        "compact-100",
-        640,
-        520,
-        1.0,
-        &format!("zoom:100|{sample}"),
-        (
-            false,
-            include_bytes!("../../../../tests/visual/compact-100.png"),
-        ),
-    );
-    assert_visual_baseline(
-        "comfortable-retina-150",
-        900,
-        700,
-        2.0,
-        &format!("zoom:150|{sample}"),
-        (
-            false,
-            include_bytes!("../../../../tests/visual/comfortable-retina-150.png"),
-        ),
-    );
-    assert_visual_baseline(
-        "wide-200",
-        1200,
-        720,
-        1.0,
-        &format!("zoom:200|{sample}"),
-        (
-            false,
-            include_bytes!("../../../../tests/visual/wide-200.png"),
-        ),
-    );
     // The ribbon, with room for every caption and squeezed to icons.
     assert_visual_baseline(
         "ribbon-retina-150",
@@ -1467,10 +1342,7 @@ fn representative_window_visuals_match_baselines() {
         700,
         2.0,
         &format!("zoom:150|{sample}"),
-        (
-            true,
-            include_bytes!("../../../../tests/visual/ribbon-retina-150.png"),
-        ),
+        include_bytes!("../../../../tests/visual/ribbon-retina-150.png"),
     );
     assert_visual_baseline(
         "ribbon-narrow",
@@ -1478,10 +1350,7 @@ fn representative_window_visuals_match_baselines() {
         620,
         1.0,
         "",
-        (
-            true,
-            include_bytes!("../../../../tests/visual/ribbon-narrow.png"),
-        ),
+        include_bytes!("../../../../tests/visual/ribbon-narrow.png"),
     );
 }
 
@@ -3049,7 +2918,7 @@ fn apply_in_paragraph_styles_gives_the_style_to_the_paragraph() {
 }
 
 #[test]
-fn the_toolbar_color_button_opens_the_palette_and_a_box_colors_the_text() {
+fn the_ribbon_color_button_opens_the_palette_and_a_box_colors_the_text() {
     use quill_core::props::Rgb;
     let mut doc = quill_core::text::from_plain_text("Some text");
     doc.main.paras[0].format_range(0, 9, &mut |c| c.color = Rgb(0x336699));
@@ -3230,17 +3099,6 @@ fn right_clicking_a_tables_handle_selects_the_table_not_the_line_above() {
     assert_eq!(ts.rows.len(), 2, "the whole table is selected");
     assert_eq!((ts.from, ts.to), (0, 1));
     assert!(state.view.sel.start().para >= first_table_para);
-    // While the toolbar is edited the document is off: the same right-click
-    // opens no menu and leaves the selection where it was.
-    state.begin_toolbar_edit();
-    state.view.sel = Selection::caret(Position::new(0, 0));
-    assert!(
-        state
-            .context_menu_at((r.x + r.w / 2.0) * z, (r.y + r.h / 2.0) * z, &mut clip)
-            .is_none()
-    );
-    assert_eq!(state.view.sel, Selection::caret(Position::new(0, 0)));
-    state.end_toolbar_edit(false);
 }
 
 /// The choices, the enabled state and the labels of the front dialog.
@@ -3548,128 +3406,6 @@ fn borders_in_a_table_open_on_cells_and_can_go_to_the_paragraph() {
 }
 
 #[test]
-fn the_toolbar_editor_keeps_its_buttons_in_a_short_window_and_scrolls_its_controls() {
-    let mut state = WinState::new(DocView::new(Document::new(), "Short".into()));
-    state.width = 520.0;
-    state.height = 240.0;
-    state.begin_toolbar_edit();
-    assert!(crate::editable_toolbar::editing());
-    // Eight rows, as many as a toolbar can have.
-    let row = crate::editable_toolbar::defaults()[0].clone();
-    state.toolbar.rows = Some(vec![row; crate::editable_toolbar::MAX_ROWS]);
-    let bottom = state.height - crate::chrome::BAR;
-    let card = state.edit_card();
-    let edit = state.toolbar.edit.as_ref().unwrap();
-    // Done, Cancel and the other buttons are in the window.
-    for (id, _, r) in edit.buttons(card) {
-        assert!(r.y >= 0.0 && r.bottom() <= bottom, "{id} at {r:?}");
-    }
-    assert!(card.bottom() <= bottom);
-    // Not every control fits, so the rest scroll into view.
-    let shown = edit.palette_tiles(card);
-    assert!(!shown.is_empty() && shown.len() < edit.catalog.len());
-    let first = shown[0].0;
-    let (x, y) = (card.x + card.w / 2.0, card.bottom() - 10.0);
-    assert!(state.toolbar_edit_wheel(x, y, -1000.0));
-    let edit = state.toolbar.edit.as_ref().unwrap();
-    let shown = edit.palette_tiles(card);
-    assert!(shown[0].0 > first);
-    assert_eq!(shown.last().unwrap().0, edit.catalog.len() - 1);
-    // Outside the card the wheel is not the editor's.
-    assert!(!state.toolbar_edit_wheel(x, card.y - 2.0, 10.0));
-    // In a window too narrow for the buttons side by side, they take two
-    // lines inside the card, Done and Cancel on the first.
-    state.width = 400.0;
-    let card = state.edit_card();
-    let buttons = state.toolbar.edit.as_ref().unwrap().buttons(card);
-    for (id, _, r) in &buttons {
-        assert!(r.x >= card.x && r.right() <= card.right(), "{id} at {r:?}");
-        assert!(r.bottom() <= bottom, "{id} at {r:?}");
-    }
-    let line = |id| buttons.iter().find(|b| b.0 == id).unwrap().2.y;
-    assert_eq!(line("done"), line("cancel"));
-    assert!(line("add_row") > line("done"));
-    state.width = 520.0;
-    // In a tall window everything fits and nothing scrolls.
-    state.height = 2000.0;
-    let card = state.edit_card();
-    let edit = state.toolbar.edit.as_ref().unwrap();
-    assert_eq!(edit.palette_tiles(card).len(), edit.catalog.len());
-    state.end_toolbar_edit(false);
-    assert!(!crate::editable_toolbar::editing());
-}
-
-#[test]
-fn the_toolbar_editors_card_takes_the_clicks_over_rows_it_covers() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
-        return;
-    };
-    let mut cache = GlyphCache::new();
-    let mut label = Label {
-        fonts: &mut fonts,
-        cache: &mut cache,
-    };
-    let mut state = WinState::new(DocView::new(Document::new(), "Short".into()));
-    state.width = 900.0;
-    state.height = 240.0;
-    state.begin_toolbar_edit();
-    // Eight rows, told apart by their lengths: row k has k + 1 controls.
-    let standard = crate::editable_toolbar::defaults()[0].clone();
-    let rows: Vec<Vec<_>> = (1..=crate::editable_toolbar::MAX_ROWS)
-        .map(|n| standard[..n].to_vec())
-        .collect();
-    state.toolbar.rows = Some(rows.clone());
-    let card = state.edit_card();
-    // Choose the first row, which is in view, by pressing in it.
-    let top = state.toolbar_top();
-    assert!(top + 5.0 < card.y, "the first row is above the card");
-    state.toolbar_edit_down(card.right() - 5.0, top + 5.0, &mut label);
-    assert_eq!(state.toolbar.edit.as_ref().unwrap().selected, 0);
-    // Delete Row sits over a row the card covers; it deletes the chosen one.
-    let (_, _, delete) = state
-        .toolbar
-        .edit
-        .as_ref()
-        .unwrap()
-        .buttons(card)
-        .into_iter()
-        .find(|b| b.0 == "delete_row")
-        .unwrap();
-    let covered = crate::editable_toolbar::rows_height(&rows);
-    assert!(top + covered > delete.y, "rows lie under the button");
-    state.toolbar_edit_down(delete.x + 2.0, delete.y + 2.0, &mut label);
-    let left: Vec<usize> = state
-        .toolbar
-        .rows
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(Vec::len)
-        .collect();
-    assert_eq!(left, [2, 3, 4, 5, 6, 7, 8]);
-    // A press on the card's background picks up nothing from a row under it.
-    state.toolbar_edit_down(card.x + 3.0, card.y + 3.0, &mut label);
-    assert!(state.toolbar.edit.as_ref().unwrap().drag.is_none());
-    // A control dropped on the card is out of the rows, not in one under it.
-    let item = standard[0];
-    state.toolbar.edit.as_mut().unwrap().drag = Some(crate::editable_toolbar::Drag {
-        item,
-        source: Some((0, 0)),
-    });
-    state.toolbar_edit_up(card.x + 3.0, card.y + 3.0);
-    let lens: Vec<usize> = state
-        .toolbar
-        .rows
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(Vec::len)
-        .collect();
-    assert_eq!(lens, [1, 3, 4, 5, 6, 7, 8]);
-    state.end_toolbar_edit(false);
-}
-
-#[test]
 fn view_commands_in_a_pane_change_the_main_text() {
     use crate::commands::Cmd;
     use crate::docview::Effect;
@@ -3831,8 +3567,6 @@ fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
     let mut state = WinState::new(DocView::new(Document::new(), "Ribbon".into()));
     state.width = 900.0;
     state.height = 700.0;
-    state.toolbar.ribbon_on = true;
-    state.toolbar.rows = Some(Vec::new());
     paint_editor(&mut state, 900, 700, &mut fonts);
     let ribbon_top = state.toolbar_top();
     assert_eq!(
@@ -4033,4 +3767,300 @@ fn painting_a_preview_leaves_the_real_text_and_its_layout_alone() {
     state.tool_palette_press("cancel", None);
     assert!(!paint(&mut state), "Cancel puts the old color back");
     assert!(state.preview.is_none());
+}
+
+#[test]
+fn main_text_commands_do_nothing_in_a_pane() {
+    use crate::commands::Cmd;
+    use quill_core::StoryId;
+    let mut clip = crate::docview::Clipboard::new();
+    for story in [StoryId::Header, StoryId::Notes, StoryId::Annotations] {
+        let mut doc = quill_core::text::from_plain_text("Body text.");
+        doc.headers[0] = quill_core::text::from_plain_text("Header").main;
+        let mut state = WinState::new(DocView::new(doc, "Test".into()));
+        match story {
+            StoryId::Notes => drop(state.view.insert_footnote(None)),
+            StoryId::Annotations => drop(state.view.insert_annotation()),
+            _ => {}
+        }
+        let before = state.view.doc.story(story).clone();
+        let comments = state.view.doc.annotations.clone();
+        state.open_pane(story);
+        // A comment made here would leave its mark without its text; a
+        // break or a table of contents has no place in a header or a note.
+        for cmd in [
+            Cmd::InsertAnnotation,
+            Cmd::PageBreak,
+            Cmd::ColumnBreak,
+            Cmd::SectionBreakNextPage,
+            Cmd::InsertToc,
+            Cmd::InsertIndex,
+        ] {
+            assert!(!state.view.can(cmd), "{story:?} {cmd:?}");
+            let effect = state.view.exec(cmd, false, &mut clip);
+            assert_eq!(effect, crate::docview::Effect::None, "{story:?} {cmd:?}");
+        }
+        assert!(state.view.status.is_some());
+        state.close_pane();
+        assert_eq!(state.view.doc.story(story), &before, "{story:?}");
+        assert_eq!(state.view.doc.annotations, comments, "{story:?}");
+        // The main text still takes them.
+        assert!(state.view.can(Cmd::PageBreak));
+    }
+    // Formatting still reaches the pane's text.
+    let mut doc = Document::new();
+    doc.headers[0] = quill_core::text::from_plain_text("Header").main;
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state.open_pane(StoryId::Header);
+    state.view.exec(Cmd::SelectAll, false, &mut clip);
+    state.view.exec(Cmd::Bold, false, &mut clip);
+    state.close_pane();
+    assert!(
+        state.view.doc.story(StoryId::Header).paras[0]
+            .chp_of_char(0)
+            .bold
+    );
+}
+
+#[test]
+fn insert_page_number_goes_in_at_the_insertion_point() {
+    use crate::commands::Cmd;
+    use quill_core::StoryId;
+    use quill_core::para::chars;
+    let mut clip = crate::docview::Clipboard::new();
+    let doc = quill_core::text::from_plain_text("Body text.");
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state
+        .view
+        .set_selection(Selection::caret(Position::new(0, 4)));
+    let effect = state.view.exec(Cmd::InsertPageNumber, false, &mut clip);
+    assert_eq!(
+        effect,
+        crate::docview::Effect::InsertField(chars::FIELD_PAGE)
+    );
+    state.insert_field(chars::FIELD_PAGE);
+    assert!(state.pane.is_none(), "the footer stays closed");
+    assert_eq!(
+        state.view.doc.main.paras[0].text,
+        format!("Body{} text.", chars::FIELD_PAGE)
+    );
+
+    // In a header it goes in the header, at its insertion point.
+    state.open_pane(StoryId::Header);
+    state.insert_field(chars::FIELD_PAGES);
+    assert!(
+        state.view.doc.main.paras[0]
+            .text
+            .contains(chars::FIELD_PAGES)
+    );
+    state.close_pane();
+    assert!(
+        !state.view.doc.main.paras[0]
+            .text
+            .contains(chars::FIELD_PAGES)
+    );
+
+    // A footnote is not laid out by page, so it takes no page number.
+    let _ = state.view.insert_footnote(None);
+    state.open_pane(StoryId::Notes);
+    let before = state.view.doc.main.clone();
+    state.view.status = None;
+    state.insert_field(chars::FIELD_PAGE);
+    assert_eq!(state.view.doc.main, before);
+    assert!(state.view.status.is_some());
+}
+
+/// Every dialog a command opens, and every Settings panel, uses only
+/// controls the Mac draws natively, so none falls back to the canvas.
+/// The match makes a new DialogId fail to build until it is listed here.
+#[cfg(target_os = "macos")]
+#[test]
+fn every_dialog_a_command_opens_is_native_on_the_mac() {
+    fn listed(id: DialogId) -> DialogId {
+        use DialogId as D;
+        match id {
+            D::InsertTable
+            | D::PasteSpecial
+            | D::PrintMerge
+            | D::MergeHelper
+            | D::Spelling
+            | D::Hyphenation
+            | D::Grammar
+            | D::Footnote
+            | D::Toc
+            | D::Index
+            | D::Citation
+            | D::CitationSource
+            | D::Sources
+            | D::Bibliography
+            | D::TableProperties
+            | D::TableLayout
+            | D::PageSetup
+            | D::Print
+            | D::Character
+            | D::Paragraph
+            | D::SummaryInfo
+            | D::Section
+            | D::Columns
+            | D::PageBorders
+            | D::Document
+            | D::Border
+            | D::BorderCells
+            | D::BorderTable
+            | D::Style
+            | D::CharacterStyles
+            | D::Preferences
+            | D::DefaultFont
+            | D::Find
+            | D::Replace
+            | D::GoTo
+            | D::Grep
+            | D::RegexSearch
+            | D::Sed
+            | D::WordCount
+            | D::ChangeCase
+            | D::Renumber
+            | D::ShowClipboard
+            | D::Frame
+            | D::DropCap
+            | D::Hyperlink
+            | D::Picture
+            | D::PictureMetadata
+            | D::ReviewChanges
+            | D::SetNumberingValue
+            | D::BulletsAndNumbering => id,
+        }
+    }
+    use DialogId as D;
+    let ids = [
+        D::InsertTable,
+        D::PasteSpecial,
+        D::PrintMerge,
+        D::MergeHelper,
+        D::Spelling,
+        D::Hyphenation,
+        D::Grammar,
+        D::Footnote,
+        D::Toc,
+        D::Index,
+        D::Citation,
+        D::CitationSource,
+        D::Sources,
+        D::Bibliography,
+        D::TableProperties,
+        D::TableLayout,
+        D::PageSetup,
+        D::Print,
+        D::Character,
+        D::Paragraph,
+        D::SummaryInfo,
+        D::Section,
+        D::Columns,
+        D::PageBorders,
+        D::Document,
+        D::Border,
+        D::BorderCells,
+        D::BorderTable,
+        D::Style,
+        D::CharacterStyles,
+        D::Preferences,
+        D::DefaultFont,
+        D::Find,
+        D::Replace,
+        D::GoTo,
+        D::Grep,
+        D::RegexSearch,
+        D::Sed,
+        D::WordCount,
+        D::ChangeCase,
+        D::Renumber,
+        D::ShowClipboard,
+        D::Frame,
+        D::DropCap,
+        D::Hyperlink,
+        D::Picture,
+        D::PictureMetadata,
+        D::ReviewChanges,
+        D::SetNumberingValue,
+        D::BulletsAndNumbering,
+    ];
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    // Text with a misspelling and a list item, the same in a table, and a
+    // picture, so the dialogs that need one of them open.
+    let text = || {
+        let doc = quill_core::text::from_plain_text("Teh first line\nSecond line");
+        let mut state = WinState::new(DocView::new(doc, "Dialogs".into()));
+        state
+            .view
+            .set_selection(Selection::caret(Position::new(1, 0)));
+        state
+            .view
+            .exec(Cmd::NumberedList, false, &mut Clipboard::new());
+        state
+    };
+    let table = || {
+        let mut state = text();
+        let at =
+            state
+                .view
+                .doc
+                .insert_table(quill_core::StoryId::Main, Position::new(0, 0), 2, 2, 2000);
+        state.view.set_selection(Selection::caret(at));
+        state
+    };
+    let picture = || {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x30\x08\x02\0\0\0".to_vec();
+        let mut state = WinState::new(DocView::new(quill_core::Document::new(), "P".into()));
+        state
+            .view
+            .insert_picture(quill_core::Picture::from_bytes(png).unwrap());
+        let end = Position::new(0, quill_core::para::chars::OBJECT.len_utf8());
+        state
+            .view
+            .set_selection(Selection::new(Position::new(0, 0), end));
+        state
+    };
+    let mut opened = 0;
+    for id in ids.map(listed) {
+        for mut state in [text(), table(), picture()] {
+            state.open_dialog_with_clipboard(id, &env, &mut Clipboard::new());
+            for (_, d) in &state.dialogs {
+                assert!(crate::mac_dialog::supported(d), "{id:?}: {}", d.title);
+                opened += 1;
+            }
+        }
+    }
+    assert!(opened > 100, "only {opened} dialogs opened");
+    for panel in 0..8 {
+        let d = crate::prefs_dialog::preferences(panel, &[]);
+        assert!(crate::mac_dialog::supported(&d), "Settings panel {panel}");
+    }
+}
+
+#[test]
+fn pane_buttons_show_pressed_while_their_pane_is_open() {
+    use quill_core::StoryId;
+    let mut state = WinState::new(DocView::new(
+        quill_core::text::from_plain_text("Text"),
+        "Panes".into(),
+    ));
+    for cmd in [Cmd::ViewAnnotations, Cmd::Header, Cmd::Footer] {
+        assert!(!state.ribbon_command_on(cmd), "{cmd:?}");
+    }
+    state.open_pane(StoryId::Header);
+    assert!(state.ribbon_command_on(Cmd::Header));
+    assert!(!state.ribbon_command_on(Cmd::Footer));
+    state.close_pane();
+    state.open_pane(StoryId::Footer);
+    assert!(state.ribbon_command_on(Cmd::Footer));
+    assert!(!state.ribbon_command_on(Cmd::Header));
+    state.close_pane();
+    let _ = state.view.insert_annotation();
+    state.open_pane(StoryId::Annotations);
+    assert!(state.ribbon_command_on(Cmd::ViewAnnotations));
 }

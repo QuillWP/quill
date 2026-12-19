@@ -1726,9 +1726,12 @@ impl Reader {
         // styles, not a new document's.
         self.doc.notes = quill_core::document::blank_notes(&self.doc.styles);
         self.doc.annotations = quill_core::document::blank_annotations(&self.doc.styles);
-        if !self.notes.is_empty() {
+        // A `\chftn` whose note was never read still gets one, empty, so
+        // the text never refers to a note that is not there.
+        let ids = quill_core::notes::note_ids(&self.doc.main.paras);
+        if !self.notes.is_empty() || !ids.is_empty() {
             let mut story = Vec::new();
-            for id in quill_core::notes::note_ids(&self.doc.main.paras) {
+            for id in ids {
                 story.extend(self.notes.remove(&id).unwrap_or_default());
             }
             if !story.is_empty() {
@@ -1750,9 +1753,11 @@ impl Reader {
             .filter_map(|(tag, &prov)| Some((prov, *self.atn_tags.get(tag)?)))
             .collect();
         crate::comments::settle(&mut self.doc, &real);
-        if !self.annotations.is_empty() {
+        // As for notes: a `\chatn` without its annotation gets an empty one.
+        let ids = quill_core::notes::annotation_ids(&self.doc.main.paras);
+        if !self.annotations.is_empty() || !ids.is_empty() {
             let mut story = Vec::new();
-            for id in quill_core::notes::annotation_ids(&self.doc.main.paras) {
+            for id in ids {
                 story.extend(self.annotations.remove(&id).unwrap_or_default());
             }
             if !story.is_empty() {
@@ -1845,6 +1850,7 @@ fn known_destination(word: &str) -> bool {
         word,
         "cs" | "listtable"
             | "listoverridetable"
+            | "footnote"
             | "atrfstart"
             | "atrfend"
             | "atnref"
@@ -2624,6 +2630,29 @@ mod tests {
         let doc = quill_core::text::from_plain_text("Launch \u{1F680} and \u{20BB7}");
         let back = read(&crate::rtf::write(&doc)).unwrap();
         assert_eq!(back.main.paras[0].text, "Launch \u{1F680} and \u{20BB7}");
+    }
+
+    #[test]
+    fn a_starred_footnote_as_libreoffice_writes_it_is_read() {
+        let doc =
+            read(br"{\rtf1 See{\super\chftn{\*\footnote\chftn\pard\plain Note text.}} here\par}")
+                .unwrap();
+        assert_eq!(
+            doc.main.paras[0].text,
+            format!("See{} here", chars::FOOTNOTE)
+        );
+        assert!(doc.notes.paras[0].text.ends_with("Note text."));
+    }
+
+    #[test]
+    fn a_note_mark_whose_note_never_comes_gets_an_empty_note() {
+        let doc = read(br"{\rtf1 See\chftn  here\chatn\par}").unwrap();
+        let id = |c: char| {
+            let p = &doc.main.paras[0];
+            p.chp_of_char(p.text.find(c).unwrap()).object
+        };
+        assert!(doc.note_ranges().contains_key(&id(chars::FOOTNOTE)));
+        assert!(doc.annotation_ranges().contains_key(&id(chars::ANNOTATION)));
     }
 
     #[test]

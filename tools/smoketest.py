@@ -9,7 +9,7 @@ It runs the app with its own scratch HOME (and APPDATA and XDG folders, and a
 profile name of its own), so settings, recovery files and crash logs never
 touch anyone's real ones, and it only opens documents it writes itself. It checks that the program starts, reports its version, draws
 a blank page, draws typed text, and opens and draws one small document in each
-of these formats: plain text, HTML, RTF and DOCX. A panic anywhere
+of these formats: plain text, Markdown, HTML, RTF and DOCX. A panic anywhere
 shows up as a crash log in the scratch HOME and fails the run.
 
 --launch also starts the real window for a few seconds (it appears on screen),
@@ -46,6 +46,8 @@ SAMPLE_TEXT = "Smoke test heading\n\nThe quick brown fox jumps over the lazy dog
 
 SAMPLES = {
     "sample.txt": SAMPLE_TEXT,
+    "sample.md": "# Smoke test heading\n\nThe quick **brown** fox jumps over the "
+    "lazy dog.\n\n- one\n- two\n",
     "sample.html": "<html><body><h1>Smoke test heading</h1><p>The quick "
     "<b>brown</b> fox jumps over the lazy dog.</p></body></html>",
     "sample.rtf": r"{\rtf1\ansi\deff0{\fonttbl{\f0 Times New Roman;}}"

@@ -4,8 +4,8 @@
 //! Courier paragraphs a fenced code block, and tables GitHub-style tables.
 //! Underline, superscript and subscript use the HTML tags renderers
 //! accept. Pictures are copied into a folder beside the file and named where
-//! they stand; where there is nowhere to put files (Source view) they go at
-//! the end as reference definitions holding the picture itself. A picture the
+//! they stand; where there is nowhere to put files (`write`, with no file)
+//! they go at the end as reference definitions holding the picture itself. A picture the
 //! document only links to on the web stays a link.
 
 use super::is_mono;
@@ -47,8 +47,8 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
         doc,
         images: Vec::new(),
         folder: folder.map(str::to_string),
-        paren: false,
-        last_number: None,
+        numbered: Vec::new(),
+        item_quote: 0,
     };
     let mut chunks: Vec<Chunk> = Vec::new();
     // The depth of the list item last written, for indenting the next.
@@ -63,15 +63,22 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
                 item_depth = None;
             }
             Block::Paragraph(p) => {
-                // The run of code paragraphs this one starts.
+                // The block of code this paragraph starts: the code
+                // paragraphs after it in the same quote, up to the one with
+                // space after it, which ends a block as the reader makes
+                // one. Two blocks in a row stay two, as they read back.
                 if w.is_code(p) {
                     let mut lines = Vec::new();
                     let quote = quote_depth(p);
                     while let Some(Block::Paragraph(c)) = blocks.get(i)
                         && w.is_code(c)
+                        && quote_depth(c) == quote
                     {
                         lines.extend(w.code_lines(c));
                         i += 1;
+                        if c.pap.after > 0 {
+                            break;
+                        }
                     }
                     chunks.push(Chunk::other(fenced(&lines, chunks.is_empty()), quote));
                     item_depth = None;
@@ -84,8 +91,58 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
         }
         i += 1;
     }
+    // An item with only its mark says nothing unless what comes next is
+    // in it, to be written beside the mark: a paragraph that goes on in it
+    // (a quote that starts the item) or a list inside it.
+    // Decided from the end, since what comes next may be an empty item
+    // that is left out itself ("1. 2." is an item holding an empty one).
+    let mut keep = vec![true; chunks.len()];
+    for k in (0..chunks.len()).rev() {
+        if let Kind::Item {
+            empty: true, depth, ..
+        } = chunks[k].kind
+        {
+            keep[k] = chunks
+                .get(k + 1)
+                .is_some_and(|next| keep[k + 1] && starts_in(&next.kind, depth).is_some());
+        }
+    }
+    let chunks: Vec<Chunk> = chunks
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(chunk, keep)| keep.then_some(chunk))
+        .collect();
     let mut out = String::new();
     for (k, chunk) in chunks.iter().enumerate() {
+        let prefix = quote_prefix(chunk.quote);
+        // What an empty item's mark stands for goes on its line.
+        if let Some(prev) = k.checked_sub(1)
+            && let Kind::Item {
+                empty: true, depth, ..
+            } = chunks[prev].kind
+            && let Some(set_in) = starts_in(&chunk.kind, depth)
+        {
+            let mut lines = chunk.text.split('\n');
+            let first = lines.next().unwrap_or("");
+            // A list inside starts at its usual column ("-   - a"), so the
+            // items under it, written at their usual columns, stay in it.
+            let pad = match chunk.kind {
+                Kind::Item { .. } => set_in.saturating_sub(chunks[prev].text.len()).max(1),
+                _ => 1,
+            };
+            out.push_str(&" ".repeat(pad));
+            out.push_str(first.get(set_in..).unwrap_or(first.trim_start()));
+            for line in lines {
+                out.push('\n');
+                out.push_str(if line.is_empty() {
+                    prefix.trim_end()
+                } else {
+                    &prefix
+                });
+                out.push_str(line);
+            }
+            continue;
+        }
         if k > 0 {
             let prev = &chunks[k - 1];
             let tight = match (&prev.kind, &chunk.kind) {
@@ -99,6 +156,7 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
                         depth,
                         ordered: b,
                         needs_gap,
+                        ..
                     },
                 ) => a == b && !(depth > before && *needs_gap),
                 _ => false,
@@ -110,7 +168,6 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
                 out.push('\n');
             }
         }
-        let prefix = quote_prefix(chunk.quote);
         for (n, line) in chunk.text.split('\n').enumerate() {
             if n > 0 {
                 out.push('\n');
@@ -168,11 +225,13 @@ fn picture_name(n: usize, pic: &quill_core::Picture) -> String {
 }
 
 /// Whether a link's text is just its address, which Markdown readers make a
-/// link by themselves, so it is written bare.
+/// link by themselves, so it is written bare. The address is read from
+/// the text as it is written, with its escapes, as a reader sees it.
 fn shows_its_address(text: &str, link: u32) -> bool {
+    let written = escape(text, false, false);
     link != 0
-        && bare_address(text).is_some_and(|(taken, _, url)| {
-            taken == text.len() && url == quill_core::link::url(link)
+        && bare_address(&written).is_some_and(|(taken, shown, url)| {
+            taken == written.len() && shown == text && url == quill_core::link::url(link)
         })
 }
 
@@ -206,6 +265,14 @@ enum Kind {
         /// A numbered item that is not 1, which cannot start a list right
         /// after a line of text without a blank line.
         needs_gap: bool,
+        /// Only the mark: its text is the paragraph after it (a quote that
+        /// starts the item), written on the same line.
+        empty: bool,
+    },
+    /// A paragraph that goes on in the list item before it, its lines set
+    /// in by `hang` spaces after the item's quotes.
+    Continuation {
+        hang: usize,
     },
     Other,
 }
@@ -223,6 +290,16 @@ impl Chunk {
             quote,
             kind: Kind::Other,
         }
+    }
+}
+
+/// Whether a chunk of `kind` can start the list item at `depth` that is
+/// only its mark, and if so how far its first line is set in.
+fn starts_in(kind: &Kind, depth: usize) -> Option<usize> {
+    match *kind {
+        Kind::Continuation { hang } if hang == 4 * depth + 4 => Some(hang),
+        Kind::Item { depth: inner, .. } if inner == depth + 1 => Some(4 * inner),
+        _ => None,
     }
 }
 
@@ -292,6 +369,10 @@ fn with_list_marks(doc: &Document) -> std::borrow::Cow<'_, Document> {
 /// The bullet or number a paragraph starts with, and whether it counts.
 pub(super) fn list_label(text: &str) -> Option<(bool, String)> {
     let (head, _) = text.split_once('\t')?;
+    // Control characters are not written, so they do not keep a mark from
+    // being one: the text reads back without them.
+    let head: String = head.chars().filter(|c| !c.is_control()).collect();
+    let head = head.as_str();
     if matches!(
         head,
         "\u{2022}"
@@ -381,7 +462,10 @@ fn close_mark(m: Mk) -> String {
 }
 
 /// A link's address as Markdown writes it: in angle brackets when it has
-/// spaces or parentheses that would end it early.
+/// spaces or parentheses that would end it early. A "<" cannot stand in
+/// either form, so it is always written as %3C; deciding on the brackets
+/// after that means the address written is one that is written the same
+/// way again.
 fn destination(url: &str) -> String {
     let depth_ok = {
         let mut depth = 0i32;
@@ -399,12 +483,26 @@ fn destination(url: &str) -> String {
         ok && depth == 0
     };
     // A backslash before punctuation would be read as an escape.
-    let url = url.replace('\\', "\\\\");
-    if url.is_empty()
-        || url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '<')
-        || !depth_ok
-    {
-        format!("<{}>", url.replace('<', "%3C").replace('>', "%3E"))
+    // Control characters can stand in neither form either, so they are
+    // written as %XX too (tabs and line ends included).
+    let url: String = url
+        .replace('\\', "\\\\")
+        .replace('<', "%3C")
+        .chars()
+        .map(|c| {
+            if c.is_control() {
+                let mut bytes = [0; 4];
+                c.encode_utf8(&mut bytes)
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    if url.is_empty() || url.contains(char::is_whitespace) || !depth_ok {
+        format!("<{}>", url.replace('>', "%3E"))
     } else {
         url
     }
@@ -486,13 +584,23 @@ struct Inline {
     s: String,
     ws: String,
     stack: Vec<Mk>,
+    /// The open marks written as HTML tags (see `open`).
+    html: Vec<Mk>,
+    /// Where the last mark closed ends in `s`.
+    closed: usize,
     table: bool,
     heading: bool,
+    /// The code span written last: where it starts in `s`, and its text,
+    /// while nothing has been written after it.
+    code: Option<(usize, String)>,
 }
 
 impl Inline {
+    /// Whether the next word starts a line: held-back spaces there are
+    /// dropped when they are written (`flush_ws`), and only a tab, kept
+    /// as "&#9;", stands before it.
     fn at_line_start(&self) -> bool {
-        self.ws.is_empty() && (self.s.is_empty() || self.s.ends_with('\n'))
+        !self.ws.contains('\t') && (self.s.is_empty() || self.s.ends_with('\n'))
     }
 
     fn flush_ws(&mut self) {
@@ -512,13 +620,13 @@ impl Inline {
         if let Some(bad) = self.stack.iter().position(|m| !want.contains(m)) {
             while self.stack.len() > bad {
                 let m = self.stack.pop().expect("longer than bad");
-                self.s.push_str(&close_mark(m));
+                self.close(m);
             }
         }
         self.flush_ws();
         for &m in want {
             if !self.stack.contains(&m) {
-                self.s.push_str(open_mark(m));
+                self.open(m);
                 self.stack.push(m);
             }
         }
@@ -529,7 +637,20 @@ impl Inline {
         let line_start = self.at_line_start() && !self.table;
         self.switch(&want);
         if mono {
-            self.s.push_str(&code_span(text));
+            // Two code spans side by side read back as one with a run of
+            // backticks in it, so a span right after another (code split
+            // by a page break, or by a change Markdown does not keep)
+            // joins it.
+            let joined = match self.code.take() {
+                Some((at, before)) if self.s.len() == at + code_span(&before).len() => {
+                    self.s.truncate(at);
+                    before + text
+                }
+                _ => text.to_string(),
+            };
+            let at = self.s.len();
+            self.s.push_str(&code_span(&joined));
+            self.code = Some((at, joined));
         } else {
             self.s.push_str(&escape(
                 text,
@@ -549,11 +670,53 @@ impl Inline {
         self.ws.push(c);
     }
 
+    /// Open `m`. A "*" or "~" mark right after one that just closed with
+    /// the same character would run into it, and Markdown would read the
+    /// two runs as one ("***" closing bold italic, then "*" opening
+    /// italic, reads as "****"), so it is written as its HTML tag instead.
+    fn open(&mut self, m: Mk) {
+        let mark = open_mark(m);
+        // A "!" just before a link's "[" would make it a picture.
+        if matches!(m, Mk::Link(_)) && self.s.ends_with('!') {
+            self.s.insert(self.s.len() - 1, '\\');
+        }
+        let tag = match m {
+            Mk::Bold => "strong",
+            Mk::Italic => "em",
+            Mk::Strike => "s",
+            _ => "",
+        };
+        let first = mark.chars().next();
+        let after_close = self.s.len() == self.closed && self.closed > 0;
+        if !tag.is_empty() && after_close && first.is_some_and(|c| self.s.ends_with(c)) {
+            self.s.push_str(&format!("<{tag}>"));
+            self.html.push(m);
+        } else {
+            self.s.push_str(mark);
+        }
+    }
+
+    /// Close `m` the way it was opened.
+    fn close(&mut self, m: Mk) {
+        if let Some(k) = self.html.iter().position(|&h| h == m) {
+            self.html.remove(k);
+            let tag = match m {
+                Mk::Bold => "strong",
+                Mk::Italic => "em",
+                _ => "s",
+            };
+            self.s.push_str(&format!("</{tag}>"));
+        } else {
+            self.s.push_str(&close_mark(m));
+        }
+        self.closed = self.s.len();
+    }
+
     fn line_break(&mut self) {
         // The marks end before a break and start again after it: a mark
         // can't close right after the break's own characters.
         while let Some(m) = self.stack.pop() {
-            self.s.push_str(&close_mark(m));
+            self.close(m);
         }
         if self.heading {
             self.ws.push(' ');
@@ -568,7 +731,7 @@ impl Inline {
 
     fn finish(mut self) -> String {
         while let Some(m) = self.stack.pop() {
-            self.s.push_str(&close_mark(m));
+            self.close(m);
         }
         let mut s = self.s;
         while s.ends_with("\\\n") || s.ends_with("<br>") && self.table {
@@ -581,17 +744,23 @@ impl Inline {
 
 struct Writer<'a> {
     doc: &'a Document,
-    /// Pictures written so far, by object id; `[imgN]` is its place + 1.
+    /// Pictures written so far, by object id, one for each picture with
+    /// different bytes; `[imgN]` is its place + 1.
     images: Vec<u32>,
     /// The folder the pictures are saved in, beside the Markdown, if they
     /// are saved as files.
     folder: Option<String>,
-    /// Numbered lists are written with `)` instead of `.` after one that
-    /// restarts at a lower number, since only a change of mark starts a
-    /// new list in Markdown.
-    paren: bool,
-    /// The depth and number of the numbered item just written.
-    last_number: Option<(usize, u64)>,
+    /// For each depth of the list being written, the numbered list open
+    /// there: the last number written and whether its mark is `)`. In
+    /// Markdown an item goes on the list before it at its depth when the
+    /// mark is the same, and takes the next number whatever it says, so an
+    /// item whose number is not the next starts a new list with the other
+    /// mark. None at a depth with no numbered list open.
+    numbered: Vec<Option<(u64, bool)>>,
+    /// How many quotes the list item just written is in. A paragraph that
+    /// goes on in the item is written inside them, and any quote of its
+    /// own goes inside the item's indent.
+    item_quote: u8,
 }
 
 impl Writer<'_> {
@@ -627,8 +796,11 @@ impl Writer<'_> {
             s: String::new(),
             ws: String::new(),
             stack: Vec::new(),
+            html: Vec::new(),
+            closed: 0,
             table,
             heading,
+            code: None,
         };
         let mut start = 0;
         for run in &p.runs {
@@ -690,8 +862,16 @@ impl Writer<'_> {
                     }
                     chars::OBJECT => {
                         flush(&mut out, &mut word);
-                        if self.doc.picture(chp.object).is_some() {
-                            let n = match self.images.iter().position(|&id| id == chp.object) {
+                        if let Some(pic) = self.doc.picture(chp.object) {
+                            // Pictures with the same bytes are one file, as
+                            // they are one picture when the file is opened.
+                            let same = |id: &u32| {
+                                *id == chp.object
+                                    || self.doc.picture(*id).is_some_and(|other| {
+                                        other.format == pic.format && other.data == pic.data
+                                    })
+                            };
+                            let n = match self.images.iter().position(same) {
                                 Some(n) => n,
                                 None => {
                                     self.images.push(chp.object);
@@ -763,35 +943,43 @@ impl Writer<'_> {
             let wanted = ((start.max(0) + 180) / 360) as usize;
             let depth = match *item_depth {
                 Some(prev) => wanted.min(prev + 1),
-                None => 0,
+                None => {
+                    // Anything else between items ends every list.
+                    self.numbered.clear();
+                    0
+                }
             };
             *item_depth = Some(depth);
+            // The lists deeper than this item end with it.
+            self.numbered.resize(depth + 1, None);
             let mut label = label;
-            if ordered {
+            self.numbered[depth] = if ordered {
                 let number: u64 = label.trim_end_matches('.').parse().unwrap_or(1);
-                if self
-                    .last_number
-                    .is_some_and(|(d, n)| d == depth && number <= n)
-                {
-                    self.paren = !self.paren;
-                }
-                self.last_number = Some((depth, number));
-                if self.paren {
+                let paren = match self.numbered[depth] {
+                    Some((last, paren)) if last.checked_add(1) == Some(number) => paren,
+                    Some((_, paren)) => !paren,
+                    None => false,
+                };
+                if paren {
                     label = format!("{number})");
                 }
+                Some((number, paren))
             } else {
-                self.last_number = None;
-            }
+                None
+            };
             let text = self.inline(p, from, &base, false, false);
-            // A bullet with nothing after it can't start a list inside an
-            // item in Markdown, and says nothing.
-            if text.is_empty() {
-                return None;
-            }
+            self.item_quote = quote;
             let indent = " ".repeat(4 * depth);
             let hang = " ".repeat(4 * depth + 4);
             let mut lines = text.split('\n');
-            let mut out = format!("{indent}{label} {}", lines.next().unwrap_or(""));
+            // An item with no text of its own is only its mark; the
+            // paragraph after it, if it goes on in the item, is written on
+            // the same line (see `join`), and if none does it is left out.
+            let mut out = format!("{indent}{label}");
+            if let Some(first) = lines.next().filter(|_| !text.is_empty()) {
+                out.push(' ');
+                out.push_str(first);
+            }
             for line in lines {
                 out.push('\n');
                 out.push_str(&hang);
@@ -804,25 +992,39 @@ impl Writer<'_> {
                     depth,
                     ordered,
                     needs_gap: ordered && !(label.starts_with("1.") || label.starts_with("1)")),
+                    empty: text.is_empty(),
                 },
             });
         }
-        self.last_number = None;
         let text = self.inline(p, 0, &base, false, false);
         if text.is_empty() {
             return None;
         }
         // A paragraph set in under the list item before it belongs to it.
-        if let Some(depth) = *item_depth {
+        // Quotes it is in beyond the item's own are inside the item, so
+        // their marks go after the item's indent: "    > text", where
+        // ">     text" would be code in a quote.
+        if let Some(depth) = *item_depth
+            && quote >= self.item_quote
+        {
             let wanted = (p.pap.left - quote_indent + 180) / 360;
             if wanted as usize == depth + 1 && p.pap.first == 0 {
-                let hang = " ".repeat(4 * depth + 4);
+                let hang = 4 * depth + 4;
+                let inner = quote_prefix(quote - self.item_quote);
                 let text = text
                     .split('\n')
-                    .map(|l| format!("{hang}{l}"))
+                    .map(|l| {
+                        format!("{}{inner}{l}", " ".repeat(hang))
+                            .trim_end()
+                            .to_string()
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
-                return Some(Chunk::other(text, quote));
+                return Some(Chunk {
+                    text,
+                    quote: self.item_quote,
+                    kind: Kind::Continuation { hang },
+                });
             }
         }
         *item_depth = None;

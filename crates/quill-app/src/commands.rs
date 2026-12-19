@@ -14,7 +14,7 @@ macro_rules! commands {
             $($(#[$attr])* $name,)*
         }
 
-        /// Every command, for scripting and the toolbar customizer.
+        /// Every command, for scripting and command search.
         #[allow(unused_doc_comments, reason = "The enum documents each command; the list needs its cfg attributes.")]
         pub const ALL: &[Cmd] = &[$($(#[$attr])* Cmd::$name,)*];
     };
@@ -59,8 +59,6 @@ commands! {
     NormalView,
     PageLayoutView,
     OutlineView,
-    MarkdownSource,
-    MarkdownWysiwyg,
     PromoteHeading,
     DemoteHeading,
     MakeBodyText,
@@ -129,7 +127,8 @@ commands! {
     ZoomIn,
     ZoomOut,
     Zoom100,
-    ZoomFitWidth,
+    ZoomFillHorizontal,
+    ZoomFillVertical,
     Renumber,
     RepaginateNow,
     // Dialogs
@@ -192,6 +191,11 @@ commands! {
     DoubleSpace,
     SpaceBefore12,
     NormalParagraph,
+    /// Word's Normal style and Heading 1 to 3, by shortcut.
+    ApplyNormalStyle,
+    ApplyHeading1,
+    ApplyHeading2,
+    ApplyHeading3,
     RevertToStyle,
     ClearFormatting,
     FirstLineIndent,
@@ -234,6 +238,9 @@ commands! {
     ChangeBreakEvenPage,
     InsertFootnote,
     ViewFootnotes,
+    /// Open the header or footer pane (View > Header, the ribbon).
+    Header,
+    Footer,
     /// Format > Picture…: the selected picture's size and crop.
     PictureProperties,
     PictureMetadata,
@@ -282,315 +289,30 @@ commands! {
 }
 
 impl Cmd {
-    /// Whether the command changes formatting: the Format, Font and style
-    /// commands and the dialogs they open. Markdown source is plain text in
-    /// one font, so these do nothing there.
-    pub fn changes_format(self) -> bool {
+    /// Whether the command belongs to the main text only: breaks, comments
+    /// and the table of contents and index. In a header, footer, footnote
+    /// or comments pane they are greyed and do nothing. A comment made
+    /// there would leave its mark without its text, and a break or a
+    /// table of contents has no place in a header or a note.
+    pub fn main_text_only(self) -> bool {
         use Cmd::*;
         matches!(
             self,
-            CharacterDialog
-                | ParagraphDialog
-                | SectionDialog
-                | ColumnsDialog
-                | PageBordersDialog
-                | DocumentDialog
-                | BorderDialog
-                | BorderCells
-                | TableProperties
-                | TableLayout
-                | InsertRowAbove
-                | InsertRowBelow
-                | InsertColumnLeft
-                | InsertColumnRight
-                | InsertCellBefore
-                | InsertCellAfter
-                | DeleteRows
-                | DeleteColumns
-                | DeleteCells
-                | MergeCells
-                | SplitCell
-                | ReplaceFonts
-                | FrameDialog
-                | PictureProperties
-                | PictureMetadata
-                | DropCap
-                | StyleDialog
-                | CharacterStylesDialog
-                | Bold
-                | Italic
-                | Underline
-                | WordUnderline
-                | DoubleUnderline
-                | DottedUnderline
-                | Strikethru
-                | SmallCaps
-                | AllCaps
-                | Hidden
-                | Superscript
-                | Subscript
-                | PlainText
-                | FontSizeUp
-                | FontSizeDown
-                | LargerFontSize
-                | SmallerFontSize
-                | AlignLeft
-                | AlignCenter
-                | AlignRight
-                | Justify
-                | DoubleSpace
-                | SpaceBefore12
-                | NormalParagraph
-                | RevertToStyle
-                | ClearFormatting
-                | FirstLineIndent
-                | HangingIndent
-                | Nest
-                | Unnest
+            PageBreak
+                | ColumnBreak
+                | SectionBreak
+                | SectionBreakNextPage
+                | SectionBreakContinuous
+                | SectionBreakOddPage
+                | SectionBreakEvenPage
+                | ChangeBreakNextPage
+                | ChangeBreakContinuous
+                | ChangeBreakOddPage
+                | ChangeBreakEvenPage
+                | InsertAnnotation
+                | InsertToc
+                | InsertIndex
         )
-    }
-
-    /// The command's name as the original lists it.
-    // A table: one exhaustive match, so a command added without a name does
-    // not compile. Splitting it would scatter the table and lose that check.
-    #[allow(clippy::too_many_lines)]
-    pub fn name(self) -> &'static str {
-        use Cmd::*;
-        match self {
-            New => "New",
-            Open => "Open…",
-            OpenAsTemplate => "Open as Template…",
-            Close => "Close",
-            Save => "Save",
-            SaveAs => "Save As…",
-            SummaryInfo => "Summary Info…",
-            PrintPreview => "Print Preview…",
-            PageSetup => "Page Setup…",
-            Print => "Print…",
-            SavePdf => "Save as PDF…",
-            CharacterDialog => "Character…",
-            ParagraphDialog => "Paragraph…",
-            SectionDialog => "Section…",
-            ColumnsDialog => "Columns…",
-            PageBordersDialog => "Page Borders…",
-            DocumentDialog => "Document Setup…",
-            BorderDialog => "Borders and Shading…",
-            BorderCells => "Borders and Shading…",
-            InsertTable => "Table…",
-            TableProperties => "Table Properties…",
-            TableLayout => "Table Layout…",
-            SelectTable => "Select Table",
-            InsertRowAbove => "Insert Row Above",
-            InsertRowBelow => "Insert Row Below",
-            InsertColumnLeft => "Insert Column Left",
-            InsertColumnRight => "Insert Column Right",
-            InsertCellBefore => "Insert Cell Before",
-            InsertCellAfter => "Insert Cell After",
-            DeleteRows => "Delete Rows",
-            DeleteColumns => "Delete Columns",
-            DeleteCells => "Delete Cells",
-            MergeCells => "Merge Cells",
-            SplitCell => "Split Cell",
-            ReplaceFonts => "Replace Missing Fonts…",
-            ConvertToTable => "Convert to Table",
-            UpdateToc => "Update Table of Contents",
-            MakeTocEditable => "Make Table of Contents Editable",
-            StyleDialog => "Stylesheet…",
-            CharacterStylesDialog => "Character Styles…",
-            DefaultFont => "Default Font…",
-            Preferences => "Settings…",
-            Quit => "Quit",
-            Undo => "Undo",
-            Redo => "Redo",
-            Repeat => "Repeat",
-            Cut => "Cut",
-            Copy => "Copy",
-            Paste => "Paste",
-            PasteText => "Paste as Text",
-            PasteSpecial => "Paste Special…",
-            Clear => "Clear",
-            SelectAll => "Select All",
-            Find => "Find…",
-            Replace => "Replace…",
-            FindAgain => "Find Again",
-            FindPrevious => "Find Previous",
-            GoTo => "Go To…",
-            Grep => "Grep…",
-            RegexSearch => "Regex Search…",
-            Sed => "Sed…",
-            GoBack => "Go Back",
-            SplitWindow => "Split Window",
-            NewWindow => "New Window",
-            ShowClipboard => "Show Clipboard",
-            InsertDate => "Date",
-            InsertTime => "Time",
-            InsertPageNumber => "Page Number",
-            InsertPageCount => "Page Count",
-            Bullet => "Bullet",
-            NumberedList => "Numbered List",
-            ListToNumbered => "Change to Numbered List",
-            ListToBulleted => "Change to Bulleted List",
-            RestartNumbering => "Restart Numbering",
-            ContinueNumbering => "Continue Numbering",
-            SetNumberingValue => "Set Numbering Value…",
-            BulletsAndNumbering => "Bullets and Numbering…",
-            InsertPicture => "Picture…",
-            InsertFrame => "Insert Frame",
-            DropCap => "Drop Cap…",
-            FrameDialog => "Frame…",
-            WordCount => "Word Count…",
-            TrackChanges => "Track Changes",
-            ReviewChanges => "Review Changes…",
-            AcceptChange => "Accept Change",
-            RejectChange => "Reject Change",
-            NextChange => "Next Change",
-            PreviousChange => "Previous Change",
-            AcceptAllChanges => "Accept All Changes",
-            RejectAllChanges => "Reject All Changes",
-            ChangeCase => "Change Case…",
-            Uppercase => "Uppercase",
-            Lowercase => "Lowercase",
-            TitleCase => "Title Case",
-            SentenceCase => "Sentence Case",
-            CycleCase => "Cycle Case",
-            ToggleCase => "Toggle Case",
-            Sort => "Sort",
-            SortDescending => "Sort Descending",
-            Calculate => "Calculate",
-            ZoomIn => "Zoom In",
-            ZoomOut => "Zoom Out",
-            Zoom100 => "Zoom 100%",
-            ZoomFitWidth => "Fit Width",
-            Renumber => "Renumber…",
-            RepaginateNow => "Repaginate Now",
-            ShowMarks => "Show/Hide ¶",
-            ShowChanges => "Show Changes",
-            NormalView => "Normal",
-            PageLayoutView => "Page Layout",
-            OutlineView => "Outline",
-            MarkdownSource => "Source",
-            MarkdownWysiwyg => "WYSIWYG",
-            PromoteHeading => "Promote Heading",
-            DemoteHeading => "Demote Heading",
-            MakeBodyText => "Make Body Text",
-            MoveHeadingUp => "Move Heading Up",
-            MoveHeadingDown => "Move Heading Down",
-            ExpandSubtext => "Expand Subtext",
-            CollapseSubtext => "Collapse Subtext",
-            ShowHeading1 => "Show Heading 1",
-            ShowHeading2 => "Show Heading 2",
-            ShowHeading3 => "Show Heading 3",
-            ShowHeading4 => "Show Heading 4",
-            ShowHeading5 => "Show Heading 5",
-            ShowHeading6 => "Show Heading 6",
-            ShowHeading7 => "Show Heading 7",
-            ShowHeading8 => "Show Heading 8",
-            ShowHeading9 => "Show Heading 9",
-            ShowAllHeadings => "Show All Headings",
-            ShowBodyText => "Show Body Text",
-            FirstLineOnly => "Show First Line Only",
-            ShowFormatting => "Show Formatting",
-            OutlinePrefix => "Outline Command Prefix",
-            Bold => "Bold",
-            Italic => "Italic",
-            Underline => "Underline",
-            WordUnderline => "Word Underline",
-            DoubleUnderline => "Double Underline",
-            DottedUnderline => "Dotted Underline",
-            Strikethru => "Strikethru",
-            SmallCaps => "Small Caps",
-            AllCaps => "All Caps",
-            Hidden => "Hidden Text",
-            Superscript => "Superscript 3 pt",
-            Subscript => "Subscript 2 pt",
-            PlainText => "Plain Text",
-            FontSizeUp => "Up",
-            FontSizeDown => "Down",
-            LargerFontSize => "Larger Font Size",
-            SmallerFontSize => "Smaller Font Size",
-            AlignLeft => "Left",
-            AlignCenter => "Centered",
-            AlignRight => "Right",
-            Justify => "Justified",
-            DoubleSpace => "Line Spacing: Double",
-            SpaceBefore12 => "Space Before ¶: 12 points",
-            NormalParagraph => "Normal Paragraph",
-            RevertToStyle => "Revert to Style",
-            ClearFormatting => "Clear Formatting",
-            FirstLineIndent => "First Line Indent",
-            HangingIndent => "Hanging Indent",
-            Nest => "Nest Paragraph",
-            Unnest => "Unnest Paragraph",
-            Left => "Move to Previous Character",
-            Right => "Move to Next Character",
-            Up => "Move to Previous Line",
-            Down => "Move to Next Line",
-            WordLeft => "Move to Previous Word",
-            WordRight => "Move to Next Word",
-            ParaUp => "Move to Previous Paragraph",
-            ParaDown => "Move to Next Paragraph",
-            LineStart => "Move to Start of Line",
-            LineEnd => "Move to End of Line",
-            DocStart => "Move to Start of Document",
-            DocEnd => "Move to End of Document",
-            PageUp => "Scroll Screen Up",
-            PageDown => "Scroll Screen Down",
-            Backspace => "Backspace",
-            DeleteForward => "Delete Forward",
-            DeletePrevWord => "Delete Previous Word",
-            DeleteNextWord => "Delete Next Word",
-            NewParagraph => "New Paragraph",
-            LineBreak => "Line Break",
-            PageBreak => "Page Break",
-            ColumnBreak => "Column Break",
-            SectionBreak => "Section Break",
-            SectionBreakNextPage => "Section Break (Next Page)",
-            SectionBreakContinuous => "Section Break (Continuous)",
-            SectionBreakOddPage => "Section Break (Odd Page)",
-            SectionBreakEvenPage => "Section Break (Even Page)",
-            ChangeBreakNextPage => "Next Page",
-            ChangeBreakContinuous => "Continuous",
-            ChangeBreakOddPage => "Odd Page",
-            ChangeBreakEvenPage => "Even Page",
-            InsertFootnote => "Footnote…",
-            PictureProperties => "Picture…",
-            PictureMetadata => "Picture Metadata…",
-            CropInPlace => "Crop in Place",
-            ResizeInPlace => "Resize in Place",
-            Hyperlink => "Hyperlink…",
-            RemoveHyperlink => "Remove Link",
-            InsertAnnotation => "Comment",
-            ReplyToAnnotation => "Reply to Comment",
-            ResolveAnnotation => "Resolve Comment",
-            DeleteAnnotation => "Delete Comment",
-            PrintMerge => "Print Merge…",
-            PrintMergeHelper => "Print Merge Helper…",
-            ViewAnnotations => "Comments",
-            Spelling => "Spelling…",
-            #[cfg(target_os = "macos")]
-            Grammar => "Check Grammar…",
-            Hyphenation => "Hyphenation…",
-            Thesaurus => "Thesaurus…",
-            LookUp => "Look Up",
-            InsertToc => "Table of Contents…",
-            InsertIndex => "Index…",
-            InsertCitation => "Citation…",
-            EditCitationSource => "Edit Source…",
-            ConvertCitationToText => "Convert Citation to Text",
-            ConvertCitationsToText => "Convert Citations to Text",
-            ManageSources => "Manage Sources…",
-            InsertBibliography => "Bibliography…",
-            UpdateBibliography => "Update Bibliography",
-            IndexEntry => "Index Entry",
-            TocEntry => "Table of Contents Entry",
-            ViewFootnotes => "Footnotes",
-            Tab => "Insert Tab",
-            PrevCell => "Previous Cell",
-            TabChar => "Tab Character",
-            NonbreakingSpace => "Insert Nonbreaking Space",
-            OptionalHyphen => "Insert Optional Hyphen",
-            NonbreakingHyphen => "Insert Nonbreaking Hyphen",
-        }
     }
 
     /// Movement commands extend the selection when Shift is held.
@@ -655,10 +377,16 @@ fn mac_control_shortcut(key: K, mods: Mods) -> Option<Cmd> {
     use Cmd::*;
     match (key, mods.cmd, mods.shift, mods.opt) {
         (K::Ch('d'), true, false, false) => Some(LookUp),
+        (K::Named(NamedKey::Space), false, false, false) => Some(ClearFormatting),
         (K::Ch('-'), true, false, false) => Some(NonbreakingHyphen),
         (K::Ch('/'), true, false, false) => Some(Strikethru),
         (K::Ch('p'), true, false, false) => Some(NormalParagraph),
         (K::Ch('t'), true, false, false) => Some(StyleDialog),
+        (K::Ch('v'), true, false, false) => Some(PasteSpecial),
+        (K::Ch('m'), false, true, false) => Some(Nest),
+        // Word's key on Windows, Ctrl+hyphen; Option-hyphen types an en
+        // dash, so it stays free.
+        (K::Ch('-'), false, false, false) => Some(OptionalHyphen),
         _ => None,
     }
 }
@@ -730,10 +458,13 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Named(N::Tab), false, false, false) => Tab,
         (K::Named(N::Tab), false, true, false) => PrevCell,
         (K::Named(N::Space), false, false, true) if !WINDOWS => NonbreakingSpace,
-        (K::Named(N::Space), true, false, false) if !MAC && !WINDOWS => NonbreakingSpace,
+        // Ctrl+Space, Word's key; on the Mac it is Control-Space (see
+        // mac_control_shortcut).
+        (K::Named(N::Space), true, false, false) if !MAC => ClearFormatting,
         (K::Named(N::Space), true, true, false) => RevertToStyle,
         (K::Named(N::F3), false, false, false) if WINDOWS => FindAgain,
         (K::Named(N::F3), false, true, false) => CycleCase,
+        (K::Named(N::F4), false, false, false) => Repeat,
 
         (K::Ch('n'), true, false, false) => New,
         (K::Ch('o'), true, false, false) => Open,
@@ -744,11 +475,12 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('s'), true, true, false) => SaveAs,
         (K::Ch('q'), true, false, false) => Quit,
         (K::Ch('z'), true, false, false) => Undo,
-        (K::Ch('y'), true, false, false) if !MAC => Repeat,
+        (K::Ch('y'), true, false, false) => Redo,
         (K::Ch('x'), true, false, false) => Cut,
         (K::Ch('c'), true, false, false) => Copy,
         (K::Ch('v'), true, false, false) => Paste,
         (K::Ch('v'), true, true, opt) if opt == MAC => PasteText,
+        (K::Ch('v'), true, false, true) if !MAC => PasteSpecial,
         (K::Ch('a'), true, false, false) => SelectAll,
         (K::Ch('f'), true, false, false) => Find,
         (K::Ch('h'), true, false, false) if !MAC => Replace,
@@ -756,18 +488,18 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('g'), true, false, false) if MAC => FindAgain,
         (K::Ch('g'), true, true, false) if MAC => FindPrevious,
         (K::Ch('g'), true, false, opt) if opt == MAC => GoTo,
-        (K::Ch('e'), true, false, opt) if !WINDOWS && opt == MAC => InsertFootnote,
+        (K::Ch('f'), true, false, true) => InsertFootnote,
         (K::Ch('e'), true, true, false) => TrackChanges,
-        (K::Ch('l'), true, false, opt) if opt == (MAC || WINDOWS) => Spelling,
+        (K::Ch('l'), true, false, true) => Spelling,
         (K::Ch('s'), true, true, true) => ViewFootnotes,
         (K::Ch('a'), true, false, true) if !MAC && !WINDOWS => FindAgain,
         (K::Ch('z'), true, false, true) => GoBack,
-        (K::Ch('k'), true, false, true) => Hyperlink,
+        (K::Ch('k'), true, false, false) => Hyperlink,
         (K::Ch('c'), true, false, true) => InsertCitation,
         (K::Ch('s'), true, false, true) => SplitWindow,
         (K::Ch('='), true, false, false) => ZoomIn,
         (K::Ch('0'), true, false, false) => Zoom100,
-        (K::Ch('j'), true, false, opt) if opt == (MAC || WINDOWS) => ShowMarks,
+        (K::Ch('8'), true, true, false) => ShowMarks,
         (K::Ch('n'), true, false, true) => NormalView,
         (K::Ch('i'), true, false, true) => PrintPreview,
         (K::Ch('p'), true, false, false) => Print,
@@ -778,39 +510,45 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Ch('m'), true, false, opt) if opt == (MAC || WINDOWS) => ParagraphDialog,
         (K::Ch('t'), true, false, false) if !MAC => StyleDialog,
         (K::Ch(','), true, false, false) => Preferences,
-        (K::Ch('b'), true, _, false) => Bold,
-        (K::Ch('i'), true, _, false) => Italic,
-        (K::Ch('u'), true, _, false) => Underline,
+        (K::Ch('b'), true, false, false) => Bold,
+        (K::Ch('i'), true, false, false) => Italic,
+        (K::Ch('u'), true, false, false) => Underline,
         (K::Ch(']'), true, false, false) => FontSizeUp,
         (K::Ch('['), true, false, false) => FontSizeDown,
         (K::Ch('-'), true, false, false) => ZoomOut,
+        // Ctrl+hyphen, Word's key, is Zoom Out off the Mac.
+        (K::Ch('-'), true, false, true) if !MAC => OptionalHyphen,
         (K::Ch('`'), true, false, false) if !MAC => NonbreakingHyphen,
 
         (K::Ch('z'), true, true, false) => Redo,
-        (K::Ch(']'), true, true, false) => WordUnderline,
-        (K::Ch('['), true, true, false) => DoubleUnderline,
+        (K::Ch('w'), true, true, false) => WordUnderline,
+        (K::Ch('d'), true, true, false) => DoubleUnderline,
         (K::Ch('\\'), true, true, false) => DottedUnderline,
         (K::Ch('/'), true, true, false) if !MAC => Strikethru,
-        (K::Ch('h'), true, true, false) => SmallCaps,
-        (K::Ch('k'), true, true, false) => AllCaps,
-        (K::Ch('x'), true, true, false) => Hidden,
+        (K::Ch('k'), true, true, false) => SmallCaps,
+        (K::Ch('a'), true, true, false) => AllCaps,
+        (K::Ch('h'), true, true, false) => Hidden,
         (K::Ch('='), true, true, false) => Superscript,
         (K::Ch('-'), true, true, false) => Subscript,
         (K::Ch('.'), true, true, false) | (K::Ch('>'), true, true, false) => LargerFontSize,
         (K::Ch(','), true, true, false) | (K::Ch('<'), true, true, false) => SmallerFontSize,
-        (K::Ch('l'), true, false, false) if WINDOWS => AlignLeft,
-        (K::Ch('e'), true, false, false) if WINDOWS => AlignCenter,
-        (K::Ch('r'), true, false, false) if WINDOWS => AlignRight,
-        (K::Ch('j'), true, false, false) if WINDOWS => Justify,
-        (K::Ch('l'), true, true, false) if !WINDOWS => AlignLeft,
-        (K::Ch('c'), true, true, false) if !WINDOWS => AlignCenter,
-        (K::Ch('r'), true, true, false) if !WINDOWS => AlignRight,
-        (K::Ch('j'), true, true, false) if !WINDOWS => Justify,
+        (K::Ch('l'), true, false, false) => AlignLeft,
+        (K::Ch('e'), true, false, false) => AlignCenter,
+        (K::Ch('r'), true, false, false) => AlignRight,
+        (K::Ch('j'), true, false, false) => Justify,
+        (K::Ch('l'), true, true, false) => Bullet,
+        (K::Ch('n'), true, true, false) => ApplyNormalStyle,
+        (K::Ch('1'), true, false, true) => ApplyHeading1,
+        (K::Ch('2'), true, false, true) => ApplyHeading2,
+        (K::Ch('3'), true, false, true) => ApplyHeading3,
         (K::Ch('y'), true, true, false) => DoubleSpace,
         (K::Ch('o'), true, true, false) => SpaceBefore12,
         (K::Ch('p'), true, true, false) if !MAC => NormalParagraph,
         (K::Ch('t'), true, true, false) => HangingIndent,
-        (K::Ch('n'), true, true, false) => Nest,
+        // Word's Increase Indent: Ctrl+M on Windows, Control-Shift-M on
+        // the Mac (in `mac_control_shortcut`, since Command-M minimizes).
+        (K::Ch('m'), true, false, false) if WINDOWS => Nest,
+        (K::Ch('m'), true, true, true) if !MAC && !WINDOWS => Nest,
         (K::Ch('m'), true, true, false) => Unnest,
         _ => return None,
     };
@@ -843,7 +581,10 @@ fn pc_key(spec: &str) -> String {
         key = &key[c.len_utf8()..];
     }
     let key = match key {
-        "↩" | "⌅" => "Enter",
+        "↩" => "Enter",
+        // ⌅ is the keypad's Enter key, which input.rs tells apart from
+        // the main Enter key (Shift+Enter there is a line break).
+        "⌅" => "Num Enter",
         "⇥" => "Tab",
         "⌫" => "Backspace",
         "⌦" => "Delete",
@@ -874,23 +615,6 @@ pub fn tip(name: &str, cmd: Option<Cmd>) -> String {
     }
 }
 
-/// A command's name for a tooltip. Most use their menu name without the
-/// "…"; a few menu names need their menu to make sense on their own.
-pub fn tip_name(cmd: Cmd) -> &'static str {
-    use Cmd::*;
-    match cmd {
-        FontSizeUp => "Increase Font Size",
-        FontSizeDown => "Decrease Font Size",
-        NormalView => "Normal View",
-        PageLayoutView => "Page Layout View",
-        InsertTable => "Insert Table",
-        InsertPicture => "Insert Picture",
-        Superscript => "Superscript",
-        Subscript => "Subscript",
-        other => other.name().trim_end_matches('…'),
-    }
-}
-
 /// Shortcut text for menus, like "⌘B" or "⌘⇧Z".
 pub fn shortcut_label(cmd: Cmd) -> &'static str {
     use Cmd::*;
@@ -902,13 +626,17 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         SaveAs => "⌘⇧S",
         Quit => "⌘Q",
         Undo => "⌘Z",
-        Redo => "⌘⇧Z",
-        Repeat if !cfg!(target_os = "macos") => "⌘Y",
+        // Redo also takes ⌘⇧Z, unlisted.
+        Redo => "⌘Y",
+        // Word's key on Windows.
+        Repeat => "F4",
         Cut => "⌘X",
         Copy => "⌘C",
         Paste => "⌘V",
         PasteText if cfg!(target_os = "macos") => "⌥⇧⌘V",
         PasteText => "⌘⇧V",
+        PasteSpecial if cfg!(target_os = "macos") => "⌃⌘V",
+        PasteSpecial => "⌘⌥V",
         SelectAll => "⌘A",
         Find => "⌘F",
         Replace if cfg!(target_os = "windows") => "⌘H",
@@ -919,17 +647,20 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         FindPrevious if cfg!(target_os = "macos") => "⇧⌘G",
         GoTo if cfg!(target_os = "macos") => "⌥⌘G",
         GoTo => "⌘G",
-        InsertFootnote if cfg!(target_os = "macos") => "⌥⌘E",
-        InsertFootnote if !cfg!(target_os = "windows") => "⌘E",
-        Spelling if cfg!(any(target_os = "macos", target_os = "windows")) => "⌥⌘L",
-        Spelling => "⌘L",
+        InsertFootnote => "⌥⌘F",
+        InsertCitation => "⌘⌥C",
+        ViewFootnotes => "⌘⇧⌥S",
+        Preferences => "⌘,",
+        // The keypad's Enter key, which input.rs tells apart.
+        PageBreak => "⇧⌅",
+        ColumnBreak => "⌘⇧↩",
+        Spelling => "⌥⌘L",
         Thesaurus if cfg!(target_os = "macos") => "⌃⌘D",
-        Hyperlink => "⌘⌥K",
+        Hyperlink => "⌘K",
         ZoomIn => "⌘=",
         ZoomOut => "⌘-",
         Zoom100 => "⌘0",
-        ShowMarks if cfg!(any(target_os = "macos", target_os = "windows")) => "⌥⌘J",
-        ShowMarks => "⌘J",
+        ShowMarks => "⌘⇧8",
         TrackChanges => "⌘⇧E",
         NormalView => "⌘⌥N",
         SplitWindow => "⌘⌥S",
@@ -945,16 +676,33 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         Bold => "⌘B",
         Italic => "⌘I",
         Underline => "⌘U",
-        AllCaps => "⌘⇧K",
-        SmallCaps => "⌘⇧H",
+        SmallCaps => "⌘⇧K",
+        AllCaps => "⌘⇧A",
+        Hidden => "⌘⇧H",
+        WordUnderline => "⌘⇧W",
+        DoubleUnderline => "⌘⇧D",
+        Bullet => "⌘⇧L",
+        ApplyNormalStyle => "⌘⇧N",
+        ApplyHeading1 => "⌥⌘1",
+        ApplyHeading2 => "⌥⌘2",
+        ApplyHeading3 => "⌥⌘3",
+        Nest if cfg!(target_os = "macos") => "⌃⇧M",
+        Nest if cfg!(target_os = "windows") => "⌘M",
+        Nest => "⌘⇧⌥M",
+        Unnest => "⌘⇧M",
         RevertToStyle => "⌘⇧␣",
+        // Control-Space on the Mac, Ctrl+Space elsewhere.
+        ClearFormatting if cfg!(target_os = "macos") => "⌃␣",
+        ClearFormatting => "⌘␣",
         NonbreakingSpace if cfg!(target_os = "macos") => "⌥␣",
         NonbreakingHyphen if cfg!(target_os = "macos") => "⌃⌘-",
+        OptionalHyphen if cfg!(target_os = "macos") => "⌃-",
+        OptionalHyphen => "⌘⌥-",
         NonbreakingHyphen => "⌘`",
-        AlignLeft if cfg!(target_os = "windows") => "⌘L",
-        AlignCenter if cfg!(target_os = "windows") => "⌘E",
-        AlignRight if cfg!(target_os = "windows") => "⌘R",
-        Justify if cfg!(target_os = "windows") => "⌘J",
+        AlignLeft => "⌘L",
+        AlignCenter => "⌘E",
+        AlignRight => "⌘R",
+        Justify => "⌘J",
         CycleCase => "⇧F3",
         LargerFontSize => "⌘⇧>",
         SmallerFontSize => "⌘⇧<",
@@ -973,8 +721,8 @@ mod tests {
         assert_eq!(pc_key("⌘V"), "Ctrl+V");
         assert_eq!(pc_key("⌘⇧V"), "Ctrl+Shift+V");
         assert_eq!(pc_key("⌘⇧⌥C"), "Ctrl+Alt+Shift+C");
-        assert_eq!(pc_key("⌘⌅"), "Ctrl+Enter");
-        assert_eq!(pc_key("⇧⌅"), "Shift+Enter");
+        assert_eq!(pc_key("⌘↩"), "Ctrl+Enter");
+        assert_eq!(pc_key("⇧⌅"), "Shift+Num Enter");
         assert_eq!(pc_key("⌘⇧␣"), "Ctrl+Shift+Space");
         assert_eq!(pc_key("⌘⇧>"), "Ctrl+Shift+>");
         assert_eq!(pc_key("⌘⌃⌫"), "Ctrl+Backspace");
@@ -1025,17 +773,35 @@ mod tests {
         assert_eq!(lookup(&ch("z"), None, cmd()), Some(Cmd::Undo));
         assert_eq!(lookup(&ch("s"), None, cmd()), Some(Cmd::Save));
         assert_eq!(lookup(&ch("S"), Some('s'), cmd_shift()), Some(Cmd::SaveAs));
-        let justify = if cfg!(target_os = "windows") {
-            cmd()
-        } else {
-            cmd_shift()
-        };
-        assert_eq!(lookup(&ch("j"), None, justify), Some(Cmd::Justify));
-        let show_marks = Mods {
-            opt: cfg!(any(target_os = "macos", target_os = "windows")),
-            ..cmd()
-        };
-        assert_eq!(lookup(&ch("j"), None, show_marks), Some(Cmd::ShowMarks));
+        // Word's keys: alignment on L, E, R and J, Show/Hide ¶ on Shift-8,
+        // Hyperlink on K.
+        assert_eq!(lookup(&ch("j"), None, cmd()), Some(Cmd::Justify));
+        assert_eq!(lookup(&ch("e"), None, cmd()), Some(Cmd::AlignCenter));
+        assert_eq!(
+            lookup(&ch("*"), Some('8'), cmd_shift()),
+            Some(Cmd::ShowMarks)
+        );
+        assert_eq!(lookup(&ch("k"), None, cmd()), Some(Cmd::Hyperlink));
+        assert_eq!(
+            lookup(&ch("K"), Some('k'), cmd_shift()),
+            Some(Cmd::SmallCaps)
+        );
+        assert_eq!(lookup(&ch("A"), Some('a'), cmd_shift()), Some(Cmd::AllCaps));
+        assert_eq!(lookup(&ch("H"), Some('h'), cmd_shift()), Some(Cmd::Hidden));
+        assert_eq!(lookup(&ch("y"), None, cmd()), Some(Cmd::Redo));
+        assert_eq!(
+            lookup(&Key::Named(NamedKey::F4), None, Mods::default()),
+            Some(Cmd::Repeat)
+        );
+        assert_eq!(lookup(&ch("Z"), Some('z'), cmd_shift()), Some(Cmd::Redo));
+        // Bold, Italic and Underline take the plain key only.
+        for c in ["b", "i", "u"] {
+            let shifted = lookup(&ch(&c.to_uppercase()), c.chars().next(), cmd_shift());
+            assert!(
+                !matches!(shifted, Some(Cmd::Bold | Cmd::Italic | Cmd::Underline)),
+                "{c}"
+            );
+        }
         assert_eq!(lookup(&ch("]"), None, cmd()), Some(Cmd::FontSizeUp));
         assert_eq!(
             lookup(&ch(">"), Some('.'), cmd_shift()),
@@ -1058,11 +824,43 @@ mod tests {
             ("d", cmd(), Some(Cmd::CharacterDialog)),
             ("d", control, Some(Cmd::LookUp)),
             ("-", control, Some(Cmd::NonbreakingHyphen)),
+            (
+                "-",
+                Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                Some(Cmd::OptionalHyphen),
+            ),
+            (
+                "-",
+                Mods {
+                    opt: true,
+                    ..Mods::default()
+                },
+                None,
+            ),
             ("/", control, Some(Cmd::Strikethru)),
             ("p", control, Some(Cmd::NormalParagraph)),
             ("t", control, Some(Cmd::StyleDialog)),
+            ("v", control, Some(Cmd::PasteSpecial)),
+            ("v", option, None),
             ("m", option, Some(Cmd::ParagraphDialog)),
+            // Command-M minimizes; Word's Increase Indent is Control-Shift-M.
             ("m", cmd(), None),
+            (
+                "m",
+                Mods {
+                    shift: true,
+                    ..Mods {
+                        ctrl: true,
+                        ..Mods::default()
+                    }
+                },
+                Some(Cmd::Nest),
+            ),
+            ("1", option, Some(Cmd::ApplyHeading1)),
+            ("f", option, Some(Cmd::InsertFootnote)),
             ("g", control, None),
             (
                 "v",
@@ -1074,7 +872,6 @@ mod tests {
             ),
             ("v", cmd_shift(), None),
             ("h", cmd(), None),
-            ("e", cmd(), None),
             ("`", cmd(), None),
             ("/", cmd_shift(), None),
         ] {
@@ -1173,5 +970,51 @@ mod tests {
         };
         assert_eq!(lookup(&left, None, cmd_shift), Some(left_selection));
         assert_eq!(lookup(&right, None, cmd_shift), Some(right_selection));
+    }
+
+    /// Every shortcut a menu or tooltip shows is the key that runs it, so
+    /// the label table and the keymap cannot drift apart.
+    #[test]
+    fn every_shown_shortcut_runs_its_command() {
+        let mut checked = 0;
+        for &command in ALL {
+            let label = shortcut_label(command);
+            let mut mods = Mods::default();
+            let mut key = None;
+            for c in label.chars() {
+                match c {
+                    '⌘' => mods.cmd = true,
+                    '⇧' => mods.shift = true,
+                    '⌥' => mods.opt = true,
+                    '⌃' => mods.ctrl = true,
+                    c => key = Some(c),
+                }
+            }
+            // F3 is checked by its own test, and the keypad's Enter (⌅) is
+            // told apart from Return by input.rs, before lookup.
+            let Some(c) =
+                key.filter(|_| label.chars().filter(|c| !"⌘⇧⌥⌃".contains(*c)).count() == 1)
+            else {
+                continue;
+            };
+            let runs = match c {
+                '⌅' => continue,
+                '↩' => lookup(&Key::Named(NamedKey::Enter), None, mods),
+                '␣' => lookup(&Key::Named(NamedKey::Space), None, mods),
+                c => {
+                    let c = c.to_ascii_lowercase();
+                    let shown = if mods.shift && c == '8' { '*' } else { c };
+                    lookup(&ch(&shown.to_string()), Some(c), mods)
+                }
+            };
+            // On the Mac, Thesaurus is the system's Look Up and shares its key.
+            let same = runs == Some(command)
+                || (cfg!(target_os = "macos")
+                    && command == Cmd::Thesaurus
+                    && runs == Some(Cmd::LookUp));
+            assert!(same, "{label} runs {runs:?}, not {command:?}");
+            checked += 1;
+        }
+        assert!(checked > 40);
     }
 }

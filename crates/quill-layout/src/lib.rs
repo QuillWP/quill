@@ -388,6 +388,65 @@ mod tests {
         );
     }
 
+    /// An optional hyphen takes no room mid-line, but shows as Word's "¬"
+    /// with room of its own while marks are shown, and a line can still
+    /// end after it then.
+    #[test]
+    fn an_optional_hyphen_shows_with_marks() {
+        let Some(mut f) = fonts() else { return };
+        let text = "Supercali\u{00AD}fragilistic";
+        let p = para(text, ParaProps::default());
+        let hyphen = |l: &ParaLayout| *l.glyphs.iter().find(|g| g.offset == 9).unwrap();
+        let hidden = lay(&p, 400.0, &mut f);
+        assert_eq!(hyphen(&hidden).advance, 0.0);
+        let marks = LayoutOptions {
+            width: 400.0,
+            show_marks: true,
+            ..Default::default()
+        };
+        let shown = layout_paragraph(&p, &names, &mut f, &marks);
+        assert!(hyphen(&shown).advance > 0.0);
+        assert_eq!(hyphen(&shown).kind, crate::layout::Kind::Text);
+        // Too narrow for the word: it ends the first line.
+        let narrow = LayoutOptions {
+            width: hyphen(&shown).x + hyphen(&shown).advance + 4.0,
+            ..marks
+        };
+        let l = layout_paragraph(&p, &names, &mut f, &narrow);
+        assert_eq!(l.lines.len(), 2);
+        assert_eq!(l.glyphs[l.lines[1].first].offset, 11);
+    }
+
+    /// An "On" tab lines up on its own character, and its fill text is
+    /// the leader drawn before it.
+    #[test]
+    fn a_tab_lines_up_on_its_character_with_its_own_fill() {
+        let Some(mut f) = fonts() else { return };
+        let fill = quill_core::props::TabLeader::Char('>');
+        let mut pap = ParaProps::default();
+        pap.set_tab(TabStop {
+            pos: 1440,
+            align: TabAlign::Decimal,
+            leader: fill,
+            on: ',',
+        });
+        let l = lay(&para("\t1.234,50", pap), 400.0, &mut f);
+        let comma = l.glyphs.iter().find(|g| g.offset == 6).unwrap();
+        assert!(
+            (comma.x - 72.0).abs() < 0.01,
+            "comma at 1 in, got {}",
+            comma.x
+        );
+        let text = '>';
+        assert!(
+            l.rules
+                .iter()
+                .any(|r| r.kind == crate::layout::RuleKind::Leader(text)),
+            "{:?}",
+            l.rules
+        );
+    }
+
     #[test]
     fn caret_and_hit_testing_agree() {
         let Some(mut f) = fonts() else { return };
@@ -423,6 +482,7 @@ mod tests {
                 pos: 400 * 20,
                 align: TabAlign::Right,
                 leader: TabLeader::None,
+                ..Default::default()
             }],
             ..Default::default()
         };

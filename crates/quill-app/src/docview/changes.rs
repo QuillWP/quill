@@ -87,15 +87,12 @@ impl DocView {
     /// the insertion point, then select the next one. False when there was
     /// nothing to accept or reject.
     pub fn resolve_change(&mut self, accept: bool) -> bool {
-        let (s, e) = self.sel.range();
-        let (s, e) = if s != e {
-            (s, e)
-        } else {
-            match self.change_here() {
-                Some((a, b, _)) => (a, b),
-                None => return false,
-            }
+        // A selection with no change in it has nothing to accept.
+        let Some((a, b, _)) = self.change_here() else {
+            return false;
         };
+        let (s, e) = self.sel.range();
+        let (s, e) = if s != e { (s, e) } else { (a, b) };
         let label = if accept {
             "Accept Change"
         } else {

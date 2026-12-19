@@ -63,16 +63,12 @@ currently built and published by hand from the maintainer's Mac.
 
 ## Notes for the next release
 
-- Quill 0.37.0 writes .qwp format 1.15 (the template flag, which .qwt
-  files carry). Quill 0.36.0 opens its files with a "newer version of
-  Quill" warning. The 1.15 baseline file, `qwp-baseline/template.qwt`,
-  was written by this code's release build on 2026-12-13. If the format
-  changes again before 0.37.0 ships, add a file for it from the release
-  build.
-- The production repository loses `fuzz/`, `tools/overnight_fuzz.py` and
-  the `tools/make_*_seeds.py` scripts with 0.37.0 (now `export-ignore`).
-  Copy the tag with `git archive` after removing the tracked files, so
-  they are deleted there rather than left behind.
+- Quill 0.38.0 writes .qwp format 1.16 (a tab's own fill character and
+  the character a decimal tab lines up on). Quill 0.35.0 to 0.37.0 open
+  its files with a "newer version of Quill" warning. The 1.16 baseline
+  file, `qwp-baseline/tab-stops.qwp`, was written by the 0.38.0 release
+  build. A change to the format raises it to 1.17 and needs a file of its
+  own from that release's build.
 
 ## Each package
 
@@ -86,7 +82,8 @@ currently built and published by hand from the maintainer's Mac.
       not; its settings are in `~/Library/Preferences`): `codesign -d --entitlements -
       Quill.app` shows `com.apple.security.app-sandbox`, and its settings
       appear under `~/Library/Containers/com.quillwp.Quill`. Saving makes a
-      `.qwp-backup` beside the document when backups are on. Confirm `codesign --verify --deep --strict Quill.app`,
+      `.qwp-backup` beside the document when backups are on, and a Markdown
+      file with pictures asks once for its folder. Confirm `codesign --verify --deep --strict Quill.app`,
       `spctl --assess --type execute Quill.app`, and `xcrun stapler validate`
       all succeed for the public package.
 - [ ] The Mac package opens a .docx made by current Microsoft Word, and Word opens

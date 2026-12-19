@@ -7,7 +7,7 @@
 
 use crate::border_dialog::{self, BorderState};
 use crate::canvas::{Canvas, Label, Rect};
-use crate::dialog::{Dialog, units};
+use crate::dialog::{Dialog, Heading, units};
 use crate::docview::DocView;
 use crate::page_dialogs;
 use quill_core::props::{
@@ -273,79 +273,160 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
     }
 }
 
+/// The Type choices. Decimal lines up on the character in the box under
+/// it (`dec`), which is open only while Decimal is chosen, as in
+/// LibreOffice. Bar is Word's, which LibreOffice lacks.
 const TAB_TYPES: [(&str, &str, TabAlign); 5] = [
     ("t_left", "Left", TabAlign::Left),
-    ("t_center", "Center", TabAlign::Center),
     ("t_right", "Right", TabAlign::Right),
-    ("t_decimal", "Decimal", TabAlign::Decimal),
+    ("t_center", "Center", TabAlign::Center),
     ("t_bar", "Bar", TabAlign::Bar),
+    ("t_decimal", "Decimal", TabAlign::Decimal),
 ];
 
-const LEADERS: [(&str, &str, TabLeader); 4] = [
-    ("l_none", "None", TabLeader::None),
-    ("l_dots", ".....", TabLeader::Dots),
-    ("l_dashes", "-----", TabLeader::Dashes),
-    ("l_line", "_____", TabLeader::Underline),
+/// The Fill Character choices: Word's three leaders, shown as they look,
+/// then any one character in the box beside Character (`fill`), open
+/// only while Character is chosen.
+const FILLS: [(&str, &str, TabLeader); 4] = [
+    ("f_none", "None", TabLeader::None),
+    ("f_dots", "........", TabLeader::Dots),
+    ("f_dashes", "--------", TabLeader::Dashes),
+    ("f_line", "________", TabLeader::Underline),
 ];
 
-/// The Tabs dialog, with `selected` (a tab position) chosen if given.
+/// The Tabs dialog, laid out as LibreOffice's: Position with the
+/// paragraph's tab stops listed under it, Type, Fill Character, and New,
+/// Delete All and Delete. The tab at `selected` (a position) is chosen if
+/// there is one, else the first.
 pub fn tabs(view: &DocView, selected: Option<Twips>) -> (Dialog, Which) {
     let tabs = view.current_pap().tabs.clone();
-    let chosen = selected.and_then(|p| tabs.iter().find(|t| t.pos == p).copied());
-    let mut d = Dialog::new("Tabs", 312.0, 164.0);
-    d.group("Type", 10.0, 4.0, 88.0, 116.0);
-    for (k, (id, label, align)) in TAB_TYPES.into_iter().enumerate() {
-        let on = chosen.map_or(align == TabAlign::Left, |t| t.align == align);
-        d.radio(id, label, 16.0, 22.0 + 18.0 * k as f32, 1, on);
+    let row = selected
+        .and_then(|p| tabs.iter().position(|t| t.pos == p))
+        .or((!tabs.is_empty()).then_some(0));
+    let mut d = Dialog::new("Tabs", 560.0, 236.0);
+
+    d.heading("Position", Heading::Section, 16.0, 12.0, 120.0);
+    d.field("pos", "", 16.0, 36.0, 120.0);
+    let list = Rect::new(16.0, 66.0, 120.0, 112.0);
+    d.list("tabs", tab_rows(&tabs), row.unwrap_or(0), list, None);
+
+    d.heading("Type", Heading::Section, 160.0, 12.0, 120.0);
+    for (k, (id, label, _)) in TAB_TYPES.into_iter().enumerate() {
+        d.radio(id, label, 160.0, 36.0 + 22.0 * k as f32, 1, k == 0);
     }
-    d.group("Leader", 106.0, 4.0, 76.0, 98.0);
-    for (k, (id, label, leader)) in LEADERS.into_iter().enumerate() {
-        let on = chosen.map_or(leader == TabLeader::None, |t| t.leader == leader);
-        d.radio(id, label, 112.0, 22.0 + 18.0 * k as f32, 2, on);
+    d.text("Character", 178.0, 152.0);
+    d.field("dec", ".", 250.0, 148.0, 32.0);
+
+    d.heading("Fill Character", Heading::Section, 304.0, 12.0, 130.0);
+    for (k, (id, label, _)) in FILLS.into_iter().enumerate() {
+        d.radio(id, label, 304.0, 36.0 + 22.0 * k as f32, 2, k == 0);
     }
-    d.button("set", "Set", 192.0, 10.0, 52.0, false);
-    d.button("clear", "Clear", 192.0, 40.0, 52.0, false);
-    d.button("clearall", "Clear All", 192.0, 70.0, 80.0, false);
-    d.text("Position:", 192.0, 104.0);
-    let pos = chosen.map(|t| units::length(t.pos)).unwrap_or_default();
-    d.field("pos", &pos, 258.0, 102.0, 46.0);
+    d.radio("f_char", "Character", 304.0, 124.0, 2, false);
+    d.field("fill", "", 396.0, 122.0, 32.0);
+
+    d.button("new", "New", 452.0, 34.0, 92.0, false);
+    d.button("deleteall", "Delete All", 452.0, 66.0, 92.0, false);
+    d.button("delete", "Delete", 452.0, 98.0, 92.0, false);
     d.action_buttons(&[("cancel", "Cancel", 60.0, false), ("ok", "OK", 60.0, true)]);
+    show_tab(&mut d, &row.map_or_else(TabStop::default, |r| tabs[r]));
+    if row.is_none() {
+        d.set_field("pos", "");
+    }
     d.focus("pos");
-    let base = tabs.clone();
-    (
-        d,
-        Which::Tabs {
-            base,
-            tabs,
-            selected: chosen.map(|t| t.pos),
-        },
-    )
+    let mut which = Which::Tabs {
+        base: tabs.clone(),
+        selected: row.map(|r| tabs[r].pos),
+        tabs,
+    };
+    sync_tab_buttons(&mut which, &mut d);
+    (d, which)
 }
 
-/// The tab the dialog's Type, Leader and Position describe. `selected` is
-/// the chosen tab's position, kept exactly while its field is unedited.
-fn tab_from(d: &Dialog, selected: Option<Twips>) -> Option<TabStop> {
-    let pos = tab_pos(d, selected).filter(|_| !d.field_text("pos").trim().is_empty())?;
+/// The list's rows: each tab stop's position.
+fn tab_rows(tabs: &[TabStop]) -> Vec<String> {
+    tabs.iter().map(|t| units::length(t.pos)).collect()
+}
+
+/// Show a tab's settings in the dialog, as choosing it in the list or
+/// clicking it on the ruler does.
+fn show_tab(d: &mut Dialog, t: &TabStop) {
+    d.set_field("pos", &units::length(t.pos));
+    for (id, _, align) in TAB_TYPES {
+        d.set_on(id, align == t.align);
+    }
+    d.set_field("dec", &t.on.to_string());
+    for (id, _, leader) in FILLS {
+        d.set_on(id, leader == t.leader);
+    }
+    let own = match t.leader {
+        TabLeader::Char(c) => Some(c),
+        _ => None,
+    };
+    d.set_on("f_char", own.is_some());
+    d.set_field("fill", &own.map(String::from).unwrap_or_default());
+    sync_tab_fields(d);
+}
+
+/// The Decimal and fill Character boxes are open only while their
+/// choice is.
+fn sync_tab_fields(d: &mut Dialog) {
+    let decimal = d.is_on("t_decimal");
+    d.enable("dec", decimal);
+    let own = d.is_on("f_char");
+    d.enable("fill", own);
+}
+
+/// New only for a position not in the list yet, Delete only with a tab
+/// chosen, Delete All only with tabs to delete.
+fn sync_tab_buttons(which: &mut Which, d: &mut Dialog) {
+    let Which::Tabs { tabs, selected, .. } = which else {
+        return;
+    };
+    let fresh = tab_pos(d, *selected).is_some_and(|p| p >= 0 && tabs.iter().all(|t| t.pos != p));
+    d.enable("new", fresh);
+    d.enable("delete", selected.is_some());
+    d.enable("deleteall", !tabs.is_empty());
+}
+
+/// The tab the dialog's Position, Type and Fill Character describe.
+/// `old` is the chosen tab: its position stays exact while its field is
+/// unedited, and its characters stay while their boxes are closed or
+/// empty.
+fn tab_from(d: &Dialog, old: Option<TabStop>) -> Option<TabStop> {
+    if d.field_text("pos").trim().is_empty() {
+        return None;
+    }
+    let pos = tab_pos(d, old.map(|t| t.pos)).filter(|&p| p >= 0)?;
     let align = TAB_TYPES
         .iter()
         .find(|(id, _, _)| d.is_on(id))
         .map_or(TabAlign::Left, |t| t.2);
-    let leader = LEADERS
-        .iter()
-        .find(|(id, _, _)| d.is_on(id))
-        .map_or(TabLeader::None, |l| l.2);
-    (pos >= 0).then_some(TabStop { pos, align, leader })
-}
-
-/// Show a tab's settings in the dialog, as clicking it on the ruler does.
-pub fn choose_tab(d: &mut Dialog, t: &TabStop) {
-    for (id, _, align) in TAB_TYPES {
-        d.set_on(id, align == t.align);
-    }
-    for (id, _, leader) in LEADERS {
-        d.set_on(id, leader == t.leader);
-    }
-    d.set_field("pos", &units::length(t.pos));
+    // As LibreOffice: the first character typed, not a space or control
+    // character.
+    let first = |id: &str| {
+        d.field_text(id)
+            .chars()
+            .find(|c| !c.is_whitespace() && !c.is_control())
+    };
+    let kept_on = old.map_or(TabStop::POINT, |t| t.on);
+    let on = match align {
+        TabAlign::Decimal => first("dec").unwrap_or(kept_on),
+        _ => kept_on,
+    };
+    let leader = match FILLS.iter().find(|(id, _, _)| d.is_on(id)) {
+        Some(f) => f.2,
+        None => match (first("fill"), old.map(|t| t.leader)) {
+            (Some(c), _) => TabLeader::from_char(c),
+            (None, Some(l @ TabLeader::Char(_))) => l,
+            (None, _) => TabLeader::None,
+        },
+    };
+    Some(TabStop {
+        pos,
+        align,
+        leader,
+        on,
+    })
 }
 
 /// The Position field, as the chosen tab's exact position while it is
@@ -358,41 +439,85 @@ fn tab_pos(d: &Dialog, selected: Option<Twips>) -> Option<Twips> {
     }
 }
 
-/// Set, Clear and Clear All in the Tabs dialog.
-pub fn tabs_button(which: &mut Which, d: &mut Dialog, id: &str) {
+/// Add `t` to the list, replacing a tab at its position, and choose it.
+fn put_tab(tabs: &mut Vec<TabStop>, t: TabStop) -> usize {
+    tabs.retain(|x| x.pos != t.pos);
+    let at = tabs.partition_point(|x| x.pos < t.pos);
+    tabs.insert(at, t);
+    at
+}
+
+/// Choose the tab at `pos` in an open Tabs dialog, as clicking it on the
+/// ruler does.
+pub fn choose_tab(which: &mut Which, d: &mut Dialog, pos: Twips) {
+    if let Which::Tabs { tabs, selected, .. } = which
+        && let Some(row) = tabs.iter().position(|t| t.pos == pos)
+    {
+        *selected = Some(pos);
+        d.set_rows("tabs", tab_rows(tabs), row);
+        show_tab(d, &tabs[row]);
+    }
+    sync_tab_buttons(which, d);
+}
+
+/// Something changed in the Tabs dialog. Choosing a row shows that tab;
+/// New adds the tab the dialog describes; Delete and Delete All remove
+/// tabs; a new Type, Decimal character or Fill Character changes the
+/// chosen tab at once, as in LibreOffice, unless Position names another
+/// place, which New or OK will add.
+pub fn tabs_event(which: &mut Which, d: &mut Dialog, id: &str) {
     let Which::Tabs { tabs, selected, .. } = which else {
         return;
     };
+    let old = selected
+        .and_then(|p| tabs.iter().find(|t| t.pos == p))
+        .copied();
     match id {
-        "set" => {
-            if let Some(t) = tab_from(d, *selected) {
-                // Setting with the chosen tab moved replaces it.
-                if let Some(old) = *selected
-                    && old != t.pos
-                {
-                    tabs.retain(|x| x.pos != old);
-                }
-                tabs.retain(|x| x.pos != t.pos);
-                let at = tabs.partition_point(|x| x.pos < t.pos);
-                tabs.insert(at, t);
+        "tabs" => {
+            if let Some(t) = d.list_selected("tabs").and_then(|r| tabs.get(r)).copied() {
                 *selected = Some(t.pos);
+                show_tab(d, &t);
             }
         }
-        "clear" => {
-            let pos = tab_pos(d, *selected).or(*selected);
-            if let Some(p) = pos {
-                tabs.retain(|x| x.pos != p);
+        "new" => {
+            if let Some(t) = tab_from(d, old)
+                && tabs.iter().all(|x| x.pos != t.pos)
+            {
+                let at = put_tab(tabs, t);
+                *selected = Some(t.pos);
+                d.set_rows("tabs", tab_rows(tabs), at);
             }
-            *selected = None;
-            d.set_field("pos", "");
         }
-        "clearall" => {
+        "delete" => {
+            if let Some(at) = old.and_then(|o| tabs.iter().position(|t| t.pos == o.pos)) {
+                tabs.remove(at);
+                let next = at.min(tabs.len().saturating_sub(1));
+                d.set_rows("tabs", tab_rows(tabs), next);
+                *selected = tabs.get(next).map(|t| t.pos);
+                match tabs.get(next) {
+                    Some(t) => show_tab(d, &t.clone()),
+                    None => d.set_field("pos", ""),
+                }
+            }
+        }
+        "deleteall" => {
             tabs.clear();
             *selected = None;
+            d.set_rows("tabs", Vec::new(), 0);
             d.set_field("pos", "");
         }
-        _ => {}
+        "pos" => {}
+        _ => {
+            sync_tab_fields(d);
+            if let Some(old) = old
+                && tab_pos(d, Some(old.pos)) == Some(old.pos)
+                && let Some(t) = tab_from(d, Some(old))
+            {
+                put_tab(tabs, t);
+            }
+        }
     }
+    sync_tab_buttons(which, d);
 }
 
 const UNDERLINES: [&str; 5] = ["None", "Single", "Word", "Double", "Dotted"];
@@ -469,7 +594,7 @@ pub fn add_character_controls(
     let styles = [
         ("bold", "Bold", c.bold),
         ("italic", "Italic", c.italic),
-        ("strike", "Strikethru", c.strike),
+        ("strike", "Strikethrough", c.strike),
         ("smallcaps", "Small Caps", c.small_caps),
         ("allcaps", "All Caps", c.all_caps),
         ("hidden", "Hidden", c.hidden),
@@ -766,10 +891,10 @@ pub fn read_paragraph(d: &Dialog, base: &ParaProps) -> Option<ParaProps> {
     Some(p)
 }
 
-/// File > Summary Info.
+/// File > Properties.
 pub fn summary_info(view: &DocView) -> (Dialog, Which) {
     let s = &view.doc.summary;
-    let mut d = Dialog::new("Summary Info", 380.0, 186.0);
+    let mut d = Dialog::new("Properties", 380.0, 186.0);
     let rows = [
         ("title", "Title:", &s.title),
         ("subject", "Subject:", &s.subject),
@@ -839,15 +964,13 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
             tabs,
             selected,
         } => {
-            // OK sets what the dialog shows, as if Set had been pressed.
+            // OK sets what the dialog shows: the chosen tab as changed,
+            // or, with Position naming another place, a new tab there, as
+            // in Word and LibreOffice.
             let mut tabs = tabs.clone();
-            if let Some(t) = tab_from(d, *selected) {
-                if let Some(old) = *selected {
-                    tabs.retain(|x| x.pos != old);
-                }
-                tabs.retain(|x| x.pos != t.pos);
-                let at = tabs.partition_point(|x| x.pos < t.pos);
-                tabs.insert(at, t);
+            let old = selected.and_then(|p| tabs.iter().find(|t| t.pos == p).copied());
+            if let Some(t) = tab_from(d, old) {
+                put_tab(&mut tabs, t);
             }
             if tabs != *base {
                 view.format_paras("Paragraph Formatting", move |p| p.tabs = tabs.clone());
@@ -969,6 +1092,91 @@ mod tests {
             Position::new(0, text.len()),
         ));
         v
+    }
+
+    /// The Tabs dialog is AppKit's on the Mac, shows a tab's fill and
+    /// character, changes nothing on OK when nothing was edited, and
+    /// stores a typed fill and character.
+    #[test]
+    fn the_tabs_dialog_keeps_and_sets_fill_and_character() {
+        let mut v = view("Total");
+        let own = TabStop {
+            pos: 2880,
+            align: TabAlign::Decimal,
+            leader: TabLeader::Char('>'),
+            on: ',',
+        };
+        v.format_paras("Tabs", |p| p.set_tab(own));
+        let (mut d, mut which) = tabs(&v, Some(2880));
+        #[cfg(target_os = "macos")]
+        assert!(crate::mac_dialog::supported(&d));
+        assert_eq!(d.field_text("fill"), ">");
+        assert!(d.is_on("f_char") && d.is_enabled("fill"));
+        assert_eq!(d.field_text("dec"), ",");
+        assert!(d.is_on("t_decimal") && d.is_enabled("dec"));
+        let before = v.doc.undo_label();
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert_eq!(v.doc.undo_label(), before, "OK with nothing edited");
+
+        // Only the first character counts, as in LibreOffice.
+        let (mut d, mut which) = tabs(&v, Some(2880));
+        d.set_field("fill", "*+");
+        d.set_field("dec", ":");
+        assert!(apply(&mut which, &mut d, &mut v));
+        let t = v.current_pap().tabs[0];
+        assert_eq!((t.leader, t.on), (TabLeader::Char('*'), ':'));
+        // A period is Word's dot leader, which other formats keep.
+        let (mut d, mut which) = tabs(&v, Some(2880));
+        d.set_field("fill", ".");
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert_eq!(v.current_pap().tabs[0].leader, TabLeader::Dots);
+        // Choosing Left closes the Decimal box and keeps its character.
+        let (mut d, mut which) = tabs(&v, Some(2880));
+        d.set_on("t_decimal", false);
+        d.set_on("t_left", true);
+        tabs_event(&mut which, &mut d, "t_left");
+        assert!(!d.is_enabled("dec"));
+        assert!(apply(&mut which, &mut d, &mut v));
+        let t = v.current_pap().tabs[0];
+        assert_eq!((t.align, t.on), (TabAlign::Left, ':'));
+    }
+
+    /// New adds the tab at a new position, the list follows, and Delete
+    /// and Delete All remove from it; Cancel changes nothing.
+    #[test]
+    fn the_tabs_dialog_adds_and_deletes_from_its_list() {
+        let mut v = view("Total");
+        let (mut d, mut which) = tabs(&v, None);
+        assert!(!d.is_enabled("delete") && !d.is_enabled("deleteall"));
+        for pos in ["1 in", "2 in"] {
+            d.set_field("pos", pos);
+            tabs_event(&mut which, &mut d, "pos");
+            assert!(d.is_enabled("new"));
+            tabs_event(&mut which, &mut d, "new");
+        }
+        assert_eq!(d.list_selected("tabs"), Some(1));
+        assert!(!d.is_enabled("new"), "2 in is in the list");
+        d.set_on("f_none", false);
+        d.set_on("f_dashes", true);
+        tabs_event(&mut which, &mut d, "f_dashes");
+        assert!(apply(&mut which, &mut d, &mut v));
+        let got: Vec<_> = v
+            .current_pap()
+            .tabs
+            .iter()
+            .map(|t| (t.pos, t.leader))
+            .collect();
+        assert_eq!(got, [(1440, TabLeader::None), (2880, TabLeader::Dashes)]);
+
+        let (mut d, mut which) = tabs(&v, Some(1440));
+        tabs_event(&mut which, &mut d, "delete");
+        assert_eq!(d.field_text("pos"), units::length(2880));
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert_eq!(v.current_pap().tabs.len(), 1);
+        let (mut d, mut which) = tabs(&v, None);
+        tabs_event(&mut which, &mut d, "deleteall");
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert!(v.current_pap().tabs.is_empty());
     }
 
     /// Use as Default in the Document dialog of a template saved with its

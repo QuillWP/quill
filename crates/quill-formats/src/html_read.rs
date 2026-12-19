@@ -8,7 +8,7 @@ use crate::xml::{Element, Node};
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, Borders, CellProps, CharProps, LineSpacing, ParaProps, Rgb,
-    RowHeight, RowProps, TABLE_GAP, Underline, VMerge,
+    RowHeight, RowProps, TABLE_GAP, TabAlign, TabLeader, TabStop, Underline, VMerge,
 };
 use quill_core::{Document, Object};
 use std::borrow::Cow;
@@ -459,6 +459,7 @@ fn css<'a>(
                     p.first = n;
                 }
             }
+            "tab-stops" => p.tabs = tab_stops(&lower, c.size),
             "line-height" => {
                 p.line = if lower == "normal" {
                     LineSpacing::Auto
@@ -1043,6 +1044,58 @@ fn list_style_type(value: &str) -> Option<char> {
     })
 }
 
+/// The tab stops of Word's `tab-stops` CSS: each place, after its kind
+/// (left if none) and leader. "list" tabs and unknown words are passed
+/// over; after 64 tabs (Word's most) the rest are left out.
+fn tab_stops(value: &str, size: u16) -> Vec<TabStop> {
+    let mut tabs: Vec<TabStop> = Vec::new();
+    let mut t = TabStop::default();
+    for word in value.split_ascii_whitespace() {
+        match word {
+            "left" => t.align = TabAlign::Left,
+            "center" => t.align = TabAlign::Center,
+            "right" => t.align = TabAlign::Right,
+            "decimal" => t.align = TabAlign::Decimal,
+            "bar" => t.align = TabAlign::Bar,
+            "dotted" | "middot" => t.leader = TabLeader::Dots,
+            "dashed" => t.leader = TabLeader::Dashes,
+            "lined" | "heavy" => t.leader = TabLeader::Underline,
+            "blank" => t.leader = TabLeader::None,
+            w => {
+                if let Some(n) = length(w, size).filter(|n| (0.0..=1_584.0).contains(n)) {
+                    t.pos = (n * 20.).round() as i32;
+                    tabs.retain(|x| x.pos != t.pos);
+                    let at = tabs.partition_point(|x| x.pos < t.pos);
+                    tabs.insert(at, t);
+                    if tabs.len() >= 64 {
+                        break;
+                    }
+                }
+                if length(w, size).is_some() {
+                    t = TabStop::default();
+                }
+            }
+        }
+    }
+    tabs
+}
+
+/// How many tabs a span of Word's stands for (`mso-tab-count`), at most
+/// 64.
+fn tab_count(e: &Element) -> Option<usize> {
+    let style = e.attr("style")?;
+    let at = style.find("mso-tab-count")?;
+    let rest = style[at + "mso-tab-count".len()..]
+        .trim_start()
+        .strip_prefix(':')?;
+    let digits: String = rest
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse::<usize>().ok().map(|n| n.clamp(1, 64))
+}
+
 /// An element's own padding-left, in twips, from its style attribute:
 /// how far a list sits in from the one round it.
 fn padding_left(style: &str) -> Option<i32> {
@@ -1517,6 +1570,13 @@ impl<'a> Reader<'a> {
         }
         self.path.push(e);
         match name {
+            // Word's tab in its HTML: a span of spaces it reads as tabs.
+            "span" if tab_count(e).is_some() => {
+                let n = tab_count(e).unwrap_or(1);
+                self.space = None;
+                let p = self.para(&f);
+                append(p, &"\t".repeat(n), f.chp);
+            }
             "br" => {
                 let class = e.attr("class").unwrap_or_default();
                 let c = if class.contains("page-break") {

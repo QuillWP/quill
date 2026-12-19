@@ -4,7 +4,7 @@
 use super::sessions::restore_frame;
 #[cfg(not(target_os = "macos"))]
 use super::window_icon;
-use super::{App, Env, WinState, Window, alert, ask, message_box};
+use super::{App, Env, WinState, Window, alert, ask};
 use crate::build_info::{APP_NAME, app_text};
 use crate::docview::{Clipboard, DocView, Port};
 use quill_core::Document;
@@ -89,8 +89,6 @@ pub(super) struct DocWindow {
     pub(super) dialog_below: Vec<crate::win_dialog::NativeDialog>,
     #[cfg(windows)]
     pub(super) native_menu: Option<crate::win_menu::NativeMenu>,
-    #[cfg(windows)]
-    pub(super) native_toolbar: Option<crate::win_toolbar::Toolbar>,
     pub(super) window: Rc<Window>,
     pub(super) surface: WindowSurface,
     pub(super) st: WinState,
@@ -441,7 +439,7 @@ impl App {
             }
             g => g,
         };
-        let (title, port, formatting, paragraph, ruler) = {
+        let (title, port, ruler) = {
             let w = &mut self.windows[i].1;
             let v = w.st.main_view();
             (
@@ -452,8 +450,6 @@ impl App {
                     sel: v.sel,
                     upstream: v.upstream,
                 },
-                w.st.toolbar.show_formatting,
-                w.st.toolbar.show_paragraph,
                 w.st.toolbar.show_ruler,
             )
         };
@@ -465,8 +461,6 @@ impl App {
         let w = &mut self.windows[new].1;
         w.group = g;
         w.port = port;
-        w.st.toolbar.show_formatting = formatting;
-        w.st.toolbar.show_paragraph = paragraph;
         w.st.toolbar.show_ruler = ruler;
         self.retitle();
     }
@@ -478,10 +472,6 @@ impl App {
             return false;
         };
         let w = &self.windows[i].1;
-        // The dimmed document under the toolbar editor has no links to open.
-        if w.st.toolbar.edit.is_some() {
-            return false;
-        }
         let (x, y) = w.cursor;
         let Some(url) = w.st.link_at_point(x, y) else {
             return false;
@@ -507,29 +497,6 @@ impl App {
         let Some(i) = self.index(id) else {
             return true;
         };
-        // A toolbar still being edited asks what to do with its changes.
-        if self.windows[i].1.st.toolbar.edit.is_some() {
-            let w = &mut self.windows[i];
-            w.1.window.focus_window();
-            let answer = message_box(
-                rfd::MessageLevel::Warning,
-                APP_NAME,
-                "Keep your changes to the toolbar?",
-                rfd::MessageButtons::YesNoCancelCustom(
-                    "Keep".into(),
-                    "Discard".into(),
-                    "Cancel".into(),
-                ),
-            );
-            let keep = match answer {
-                rfd::MessageDialogResult::Yes => true,
-                rfd::MessageDialogResult::Custom(c) if c == "Keep" => true,
-                rfd::MessageDialogResult::No => false,
-                rfd::MessageDialogResult::Custom(c) if c == "Discard" => false,
-                _ => return false,
-            };
-            w.1.st.end_toolbar_edit(keep);
-        }
         let g = self.windows[i].1.group;
         let sibling = (g != 0)
             .then(|| {
@@ -736,8 +703,6 @@ impl App {
                 dialog_below: Vec::new(),
                 #[cfg(windows)]
                 native_menu,
-                #[cfg(windows)]
-                native_toolbar: crate::win_toolbar::Toolbar::install(&window, self.proxy.clone()),
                 window,
                 surface,
                 st,

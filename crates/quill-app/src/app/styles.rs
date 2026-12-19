@@ -46,8 +46,7 @@ impl WinState {
         }
         let top = self.text_top();
         let bottom = self.height - BAR;
-        let (x0, narrower) = self.toolbar_side();
-        let right = self.width - self.right_gutter() - (narrower - x0);
+        let right = self.width - self.right_gutter();
         let width = self.palette_dock_width();
         Some(Rect::new(
             right - width,
@@ -58,8 +57,7 @@ impl WinState {
     }
 
     fn palette_edge(&self) -> f32 {
-        let (x, right) = self.toolbar_side();
-        self.width - self.right_gutter() - (right - x)
+        self.width - self.right_gutter()
     }
 
     pub(super) fn palette_resize_hit(&self, x: f32, y: f32) -> bool {
@@ -696,7 +694,7 @@ mod tests {
         assert!(!crate::settings::with(|s| s.styles_palette_docked));
         // Docked off, this window draws and reserves nothing.
         assert!(st.palette_bounds().is_none());
-        assert_eq!(st.side_toolbar().1, st.toolbar_side().1);
+        assert_eq!(st.side_toolbar().1, 0.0);
         // The palette's own window draws it whole, with no title bar.
         st.palette.window = Some((220.0, 340.0));
         assert_eq!(st.palette_bounds(), Some(Rect::new(0.0, 0.0, 220.0, 340.0)));

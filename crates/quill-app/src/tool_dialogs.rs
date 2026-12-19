@@ -142,19 +142,13 @@ pub fn chosen_case(d: &Dialog) -> Case {
 // ----- Footnote -----
 
 /// Insert > Footnote (from memory of the original: a mark of your own or an
-/// automatic number, and the separator buttons).
+/// automatic number). The original's separator buttons are left out: Quill
+/// draws one standard separator line and has nothing for them to edit.
 pub fn footnote() -> Dialog {
-    let mut d = Dialog::new("Footnote", 384.0, 164.0);
+    let mut d = Dialog::new("Footnote", 384.0, 108.0);
     d.text("Footnote Reference Mark:", 12.0, 12.0);
     d.field("mark", "", 180.0, 9.0, 70.0);
     d.check("auto", "Auto-numbered Reference", 12.0, 38.0, true);
-    d.group("Footnote Separators", 10.0, 64.0, 364.0, 54.0);
-    d.button("sep", "Separator…", 18.0, 86.0, 104.0, false);
-    d.button("cont_sep", "Cont. Separator…", 130.0, 86.0, 124.0, false);
-    d.button("notice", "Cont. Notice…", 262.0, 86.0, 104.0, false);
-    for id in ["sep", "cont_sep", "notice"] {
-        d.enable(id, false);
-    }
     d.action_buttons(&[("cancel", "Cancel", 74.0, false), ("ok", "OK", 74.0, true)]);
     d.focus("mark");
     d

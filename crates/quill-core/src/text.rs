@@ -1,6 +1,7 @@
 //! Plain text in and out, and Word Count.
 
 use crate::document::{Document, StoryId};
+use crate::para::chars;
 use crate::story::Position;
 
 /// A new document holding `text`, one paragraph per line, in Normal.
@@ -20,6 +21,11 @@ pub fn from_plain_text(text: &str) -> Document {
 /// Line breaks become `eol` too; page breaks become form feeds.
 ///
 /// Tracked changes are taken as accepted: deleted text is left out.
+/// Quill's own marks never reach the text: a footnote reference is its
+/// number or mark, a citation is the text it shows, a field is named in
+/// brackets as HTML export writes it (plain text has no pages to number,
+/// and a date written now would be out of date when read), and comment
+/// marks and pictures are left out.
 pub fn to_plain_text(doc: &Document, eol: &str) -> String {
     let mut out = String::new();
     let accepted;
@@ -29,13 +35,31 @@ pub fn to_plain_text(doc: &Document, eol: &str) -> String {
     } else {
         &doc.main.paras
     };
+    let notes = doc.note_labels(None);
+    let citations = if doc.has_citations() {
+        doc.citation_labels()
+    } else {
+        Default::default()
+    };
     for (i, p) in paras.iter().enumerate() {
-        for c in p.text.chars() {
+        for (at, c) in p.text.char_indices() {
             match c {
                 '\u{000B}' => out.push_str(eol),
-                '\u{00AD}' | '\u{FFFC}' => {}
+                '\u{00AD}' | chars::OBJECT | chars::ANNOTATION => {}
                 '\u{00A0}' => out.push(' '),
                 '\u{2011}' => out.push('-'),
+                chars::FOOTNOTE => {
+                    let id = p.chp_of_char(at).object;
+                    out.push_str(notes.get(&id).map_or("", String::as_str));
+                }
+                chars::CITATION => {
+                    let id = p.chp_of_char(at).object;
+                    out.push_str(citations.get(&id).map_or("(?)", String::as_str));
+                }
+                chars::FIELD_PAGE => out.push_str("[Page]"),
+                chars::FIELD_PAGES => out.push_str("[Pages]"),
+                chars::FIELD_DATE => out.push_str("[Date]"),
+                chars::FIELD_TIME => out.push_str("[Time]"),
                 c => out.push(c),
             }
         }
@@ -124,6 +148,36 @@ mod tests {
         let end = Position::new(1, "three fo".len());
         assert_eq!(selected_words(&doc, Selection::new(end, start)), 4);
         assert_eq!(selected_words(&doc, Selection::caret(start)), 0);
+    }
+
+    #[test]
+    fn plain_text_writes_what_quill_s_own_marks_show() {
+        use crate::notes::AnnotationInfo;
+        use crate::sources::{Citation, CitationEntry, Source, SourceKind};
+        let mut doc = from_plain_text("Ab cd ef gh");
+        let chp = doc.main.paras[0].chp_of_char(0);
+        let at = |o: usize| Position::new(0, o);
+        // From the end back, so each offset is still in the typed text.
+        doc.insert_text(StoryId::Main, at(11), &chars::FIELD_TIME.to_string(), chp);
+        doc.insert_text(StoryId::Main, at(9), &chars::FIELD_DATE.to_string(), chp);
+        doc.insert_text(StoryId::Main, at(8), &chars::FIELD_PAGES.to_string(), chp);
+        doc.insert_text(StoryId::Main, at(6), &chars::FIELD_PAGE.to_string(), chp);
+        let mut source = Source::new("smith20", SourceKind::Book);
+        source.title = "Writing".into();
+        doc.add_source(source).unwrap();
+        let cited = Citation {
+            entries: vec![CitationEntry::new("smith20")],
+        };
+        let id = doc.insert_citation(at(5), chp, cited).unwrap();
+        doc.insert_annotation(at(4), chp, AnnotationInfo::default());
+        doc.insert_note(at(2), chp, Some("*".into()));
+        doc.insert_note(at(1), chp, None);
+        let shown = doc.citation_labels()[&id].clone();
+        assert!(!shown.is_empty());
+        assert_eq!(
+            to_plain_text(&doc, "\n"),
+            format!("A1b* cd{shown} [Page]ef[Pages] [Date]gh[Time]")
+        );
     }
 
     #[test]

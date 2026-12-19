@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.37.0.** Beta testers wanted.
+**Status: beta · version 0.38.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
@@ -39,17 +39,17 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.37.0
+## New in 0.38.0
 
-- Quill templates (.qwt): opening one starts a new document from it, and
-  File > Open as Template starts one from any document.
-- Format > Page Borders, Word's thin-thick border lines, and tables drawn
-  as Word draws them: one line where two cells meet, Word's cell spacing,
-  and row heights that match Word's.
-- Page breaks closer to Word's, and a document reopens in the window it
-  was saved from.
-- A Large ribbon in Settings > View > Ribbon Size, and a file that trips
-  a bug in one of Quill's readers is refused instead of closing Quill.
+- The ribbon is the only toolbar, with Home, Insert, Layout, References,
+  Review and View tabs, a Table tab, and one name and shortcut for every
+  command, using the keys most word processors use.
+- Markdown opens and saves again, and a file Quill saved comes back the
+  same when opened and saved again.
+- Tab stops with any fill character and decimal tabs on any character,
+  Insert > Optional Hyphen, Edit > Paste Special and a Help menu.
+- Files are .qwp format 1.16: Quill 0.35.0 to 0.37.0 open them with a
+  warning, so update first.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -70,11 +70,12 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **Lists and citations.** Lists that number themselves, as Word's do, and
   sources, citations and a bibliography in four styles.
 - **Writing tools.** Live spelling, custom dictionaries, thesaurus, hyphenation,
-  Find and Replace, word count, sorting and print merge.
+  Find and Replace, word count, sorting and mail merge.
 - **Fonts without installing them.** Load fonts from files, folders and Mac apps
   you choose without adding them to the system Fonts folder.
-- **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML and
-  plain text; save as `.qwp`, DOCX, RTF, ODT, HTML or text; and export PDF.
+- **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML, Markdown
+  and plain text; save as `.qwp`, DOCX, RTF, ODT, HTML, Markdown or text;
+  and export PDF.
   Save a document as a template (`.qwt`) to start new ones from it. Quill
   warns when a format cannot keep everything.
 - **Indexes and contents that Word can update.** Index and table of contents
@@ -95,7 +96,7 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 | | |
 |---|---|
 | ![Quill in light mode showing a title page with a drop cap, a picture and a caption](docs/images/light-mode.webp) | ![The same title page in Quill's dark mode](docs/images/dark-mode.webp) |
-| *Light mode: a centered title, a captioned picture, a chapter heading and a drop cap in Page Layout view.* | *The same document in dark mode. The toolbars, ruler and page follow the system appearance, and the document's colors are adjusted to stay readable.* |
+| *Light mode: a centered title, a captioned picture, a chapter heading and a drop cap in Page Layout view.* | *The same document in dark mode. The ribbon, ruler and page follow the system appearance, and the document's colors are adjusted to stay readable.* |
 
 **Long documents and styles**
 
@@ -130,7 +131,7 @@ GitHub, with no document data), and remembers what you opened so Open Recent
 works after a restart. (The debug build, and an app you build from source with
 `tools/package.py`, do not run in the sandbox; see Building.)
 
-When a Print Merge data document sits in a folder you did not choose, it asks
+When a Mail Merge data document sits in a folder you did not choose, it asks
 you once to allow that folder.
 
 Quill is beta software. Keep backups of important documents. The native

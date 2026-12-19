@@ -358,7 +358,7 @@ fn document_settings_and_summary_are_undoable() {
         ..SummaryInfo::default()
     };
     assert!(d.set_summary(summary.clone(), sel));
-    assert_eq!(d.undo_label(), Some("Summary Info"));
+    assert_eq!(d.undo_label(), Some("Properties"));
     assert!(d.is_modified());
 
     assert_eq!(d.undo(), Some(sel));

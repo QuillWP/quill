@@ -9,7 +9,8 @@ use std::fmt::Write as _;
 pub use crate::html_read::{is_html, read_clipboard, read_file};
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, Rgb, Underline,
+    Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, Rgb, TabAlign, TabLeader,
+    Underline,
 };
 
 fn css_string(s: &str) -> String {
@@ -171,7 +172,38 @@ fn paragraph_css(p: &ParaProps) -> String {
             let _ = write!(out, "{word};");
         }
     }
+    if !p.tabs.is_empty() {
+        out.push_str("tab-stops:");
+        out.push_str(&tab_stops_css(&p.tabs));
+        out.push(';');
+    }
     out
+}
+
+/// Word's `tab-stops` CSS, which Word reads from pasted HTML: each tab's
+/// kind, leader and place. Word has no leader of another character, so
+/// one is dotted, as in .docx and RTF.
+fn tab_stops_css(tabs: &[quill_core::TabStop]) -> String {
+    let words: Vec<String> = tabs
+        .iter()
+        .map(|t| {
+            let kind = match t.align {
+                TabAlign::Left => "left",
+                TabAlign::Center => "center",
+                TabAlign::Right => "right",
+                TabAlign::Decimal => "decimal",
+                TabAlign::Bar => "bar",
+            };
+            let leader = match t.leader {
+                TabLeader::None => "",
+                TabLeader::Dots | TabLeader::Char(_) => " dotted",
+                TabLeader::Dashes => " dashed",
+                TabLeader::Underline => " lined",
+            };
+            format!("{kind}{leader} {}pt", points(t.pos))
+        })
+        .collect();
+    words.join(" ")
 }
 
 /// Word's own name for a thin-thick line, beside the CSS double that a
@@ -446,6 +478,12 @@ impl Writer<'_> {
                     chars::FIELD_PAGES => out.push_str("[Pages]"),
                     chars::FIELD_DATE => out.push_str("[Date]"),
                     chars::FIELD_TIME => out.push_str("[Time]"),
+                    // On the clipboard, a tab as Word writes one: Word
+                    // reads the span as a tab and ignores its space, and a
+                    // tab character there would give two tabs.
+                    '\t' if self.inline => {
+                        out.push_str("<span style=\"mso-tab-count:1\"> </span>");
+                    }
                     // Codes 80-9F come from symbol fonts (Wingdings' 95).
                     // HTML has no room for them as they are, so they go
                     // in Word's private-use form, which the font draws.

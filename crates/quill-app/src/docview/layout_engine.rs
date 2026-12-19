@@ -174,6 +174,10 @@ impl DocView {
         // A new digit can reflow the field's paragraph and change the total again.
         for _ in 0..4 {
             self.layout_once(fonts);
+            let moved = self.settle_page_fields();
+            if moved {
+                continue;
+            }
             if self.layout_cache.laid_out_page_count == self.page_count().max(1) as u32
                 || !self
                     .doc
@@ -186,6 +190,43 @@ impl DocView {
                 break;
             }
         }
+    }
+
+    /// Give each Page Number field in the main text the number of the page
+    /// it is on now, and drop the layout of any paragraph where one
+    /// changed so the next pass shows it. True when one did.
+    fn settle_page_fields(&mut self) -> bool {
+        if self.in_pane || self.captions {
+            return false;
+        }
+        let mut moved = false;
+        let mut kept = std::collections::HashMap::new();
+        for (i, para) in self.doc.main.paras.iter().enumerate() {
+            if !para.text.contains(chars::FIELD_PAGE) {
+                continue;
+            }
+            let mut format = quill_core::PageNumberFormat::default();
+            let numbers = para
+                .text
+                .match_indices(chars::FIELD_PAGE)
+                .map(|(offset, _)| {
+                    let (k, _) = self.page_label(quill_core::Position::new(i, offset));
+                    let (number, f) = self.page_number(k);
+                    format = f;
+                    (offset as u32, number)
+                })
+                .collect();
+            let want = super::FieldPages { numbers, format };
+            if self.layout_cache.field_pages.get(&i) != Some(&want) {
+                moved = true;
+                if let Some(slot) = self.layout_cache.layouts.get_mut(i) {
+                    *slot = None;
+                }
+            }
+            kept.insert(i, want);
+        }
+        self.layout_cache.field_pages = kept;
+        moved
     }
 
     fn refresh_layout_options(&mut self, opts: &LayoutOptions, fonts_table: &Vec<String>) {

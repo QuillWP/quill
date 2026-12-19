@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// separated by `|`: `type:some text` types, `scroll:300` scrolls to that many points down, `cmd:Bold` runs a command
 /// (names as in `Cmd`), `shift:Left` runs a movement command extending the
 /// selection, `click:x,y`, `down:x,y`, `move:x,y` and `up:x,y` work the
-/// mouse, `edittoolbar:rows` customizes the toolbar, `pdf:path` writes every
+/// mouse, `pdf:path` writes every
 /// page as PDF and `save:path` saves the document. For tests and for checking the look without a screen.
 /// The most pixels a snapshot draws: 100 million, a 400 MB picture.
 const MAX_SNAPSHOT_PIXELS: u64 = 100_000_000;
@@ -226,18 +226,6 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
         }
         // Insert a table at the insertion point: table:rows,cols.
         "table" => insert_table(st, x as usize, y as usize),
-        // Edit > Customize Toolbar, with `edittoolbar:8` giving the
-        // toolbar that many rows to edit.
-        "edittoolbar" => {
-            st.begin_toolbar_edit();
-            if let Ok(n) = arg.parse::<usize>()
-                && n > 0
-            {
-                let row = crate::editable_toolbar::defaults()[0].clone();
-                let n = n.min(crate::editable_toolbar::MAX_ROWS);
-                st.toolbar.rows = Some(vec![row; n]);
-            }
-        }
         // Open the color editor, starting on a color as an HTML code
         // (editcolor:#336699).
         "editcolor" => {

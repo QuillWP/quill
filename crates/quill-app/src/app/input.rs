@@ -24,9 +24,7 @@ pub(super) enum TextTarget {
 
 impl WinState {
     pub(super) fn text_target(&self) -> TextTarget {
-        if self.toolbar.edit.is_some() {
-            TextTarget::Blocked
-        } else if self.zoom.edit.is_some() {
+        if self.zoom.edit.is_some() {
             TextTarget::Zoom
         } else if self.toolbar.field_edit.is_some() {
             TextTarget::Formatting
@@ -44,9 +42,8 @@ impl WinState {
     /// Candidate windows use logical window points. Toolbar and dialog
     /// rectangles are in interface units, while the text uses document zoom.
     pub(super) fn ime_cursor_area(&self) -> Option<crate::canvas::Rect> {
-        use crate::bars::{Hit, popup_rect};
+        use crate::bars::Hit;
         use crate::canvas::Rect;
-        use crate::editable_toolbar::Item;
         let rect = match self.text_target() {
             TextTarget::Document => {
                 let (x, y, h) = self.view.caret_in_window();
@@ -59,15 +56,7 @@ impl WinState {
                     super::format_edit::Kind::Font => Hit::FontPopup,
                     super::format_edit::Kind::Size => Hit::SizePopup,
                 };
-                if self.toolbar.rows.is_some() {
-                    self.editable_item_rect(Item::Control(hit))?
-                } else {
-                    popup_rect(
-                        hit,
-                        self.formatting_toolbar_top(),
-                        self.paragraph_toolbar_top(),
-                    )
-                }
+                self.toolbar_popup_rect(hit)
             }
             TextTarget::Dialog => {
                 let (_, dialog) = self.dialogs.last()?;
@@ -100,17 +89,6 @@ impl App {
             return;
         };
         let w = &mut self.windows[i].1;
-        // While the toolbar is edited the document is off: Escape puts the
-        // old layout back, Return keeps the new one and nothing else types.
-        if w.st.toolbar.edit.is_some() && w.st.dialogs.is_empty() && w.st.menu.is_none() {
-            match &event.logical_key {
-                Key::Named(NamedKey::Escape) => w.st.end_toolbar_edit(false),
-                Key::Named(NamedKey::Enter) => w.st.end_toolbar_edit(true),
-                _ => {}
-            }
-            w.window.request_redraw();
-            return;
-        }
         if w.st.zoom.edit.is_some() {
             let mods = Mods::from_winit(w.mods);
             match field_clip_key(&event.logical_key, mods) {
@@ -232,15 +210,10 @@ impl App {
             PhysicalKey::Unidentified(_) => None,
         };
         if code == Some(KeyCode::KeyR) && mods.cmd && !mods.shift {
-            let ruler =
-                !mods.opt && !cfg!(target_os = "windows") && mods.ctrl == cfg!(target_os = "macos");
+            // ⌃⌘R on the Mac only: Ctrl+R is Align Right elsewhere.
+            let ruler = cfg!(target_os = "macos") && mods.ctrl && !mods.opt;
             if ruler {
                 w.st.toolbar.show_ruler = !w.st.toolbar.show_ruler;
-                w.window.request_redraw();
-                return;
-            }
-            if mods.opt && !mods.ctrl {
-                w.st.toolbar.show_formatting = !w.st.toolbar.show_formatting;
                 w.window.request_redraw();
                 return;
             }
@@ -416,11 +389,6 @@ impl App {
             return;
         }
         if context {
-            // While the toolbar is edited the document and palette are off:
-            // a right-click (or Control-click) there does nothing.
-            if w.st.toolbar.edit.is_some() {
-                return;
-            }
             if state == ElementState::Pressed && w.st.palette_context(x / w.st.ui, y / w.st.ui) {
                 w.window.request_redraw();
                 return;

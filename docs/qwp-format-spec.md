@@ -1,8 +1,8 @@
-# The .qwp file format, version 1.15
+# The .qwp file format, version 1.16
 
 This is the technical specification of `.qwp`, Quill's own document format.
 It is meant for people writing programs that read, write or repair Quill
-documents. It describes format 1.15 as Quill's code reads and writes it.
+documents. It describes format 1.16 as Quill's code reads and writes it.
 A Quill template (`.qwt`) is the same format, marked with the template flag
 (5.22, 8.1).
 
@@ -38,8 +38,9 @@ exists in the file named (`crates/quill-formats/tests/qwp_future.rs`).
 
 The rules were first written from the source of 2026-12-11, between Quill
 0.35.0 and 0.36.0, when the tags and encoding in `native.rs` were the same
-as in Quill 0.35.0, and updated for format 1.15 on 2026-12-13 and, for
-what a row height measures (5.19), on 2026-12-16. Section 12
+as in Quill 0.35.0, and updated for format 1.15 on 2026-12-13, for
+what a row height measures (5.19) on 2026-12-16, and for format 1.16 on
+2026-12-17. Section 12
 says what was verified and when.
 
 ### 1.2 File names used in citations
@@ -90,8 +91,8 @@ then the picture and preview files (`native::write_compact`).
 `meta.txt` is two lines, each ending in a newline (`native::write_compact`):
 
 ```
-Quill document, format 1.15
-Written by Quill 0.37.0
+Quill document, format 1.16
+Written by Quill 0.38.0
 ```
 
 (A file from Quill 0.35.0 or 0.36.0 says format 1.14. The second line is
@@ -267,7 +268,7 @@ How to read the tables:
   does not mention the field; treat it as part of the format.
 - "W:" says when the writer leaves a field out. With no "W:" it is always
   written.
-- Tags not listed for a structure are unused in 1.15.
+- Tags not listed for a structure are unused in 1.16.
 
 The history, as the code gives it: 1.1 sections' own headers and footers;
 1.2 picture previews; 1.3 hyperlinks; 1.4 tracked changes, and comments'
@@ -280,7 +281,8 @@ sources, citations, the citation style and the live bibliography; 1.14
 bibliography entries marked independently of paragraph style; 1.15 the
 template flag, the window a document was saved from, the thin-thick
 border line styles, table rows' cell spacing and outline, and cells'
-hidden end marks.
+hidden end marks; 1.16 tab stops' own fill character and the character a
+Decimal tab lines up on.
 
 ### 5.1 Document
 
@@ -535,7 +537,9 @@ TabStop (`native::pap`, `native::read_pap`):
 |---|---|---|---|---|
 | 1 | pos | int | 0 | Twips from the left margin. On open clamped to 0..31680, sorted, duplicates removed |
 | 2 | align | enum | 0 | 0 left, 1 center, 2 right, 3 decimal, 4 bar. Unknown: left |
-| 3 | leader | enum | 0 | 0 none, 1 dots, 2 dashes, 3 underline. Unknown: none |
+| 3 | leader | enum | 0 | 0 none, 1 dots, 2 dashes, 3 underline; since 1.16, 4 character: tag 5 repeated across the tab. Unknown: none |
+| 4 | on | uint | 46 (`.`) | Since 1.16. The Unicode code point a decimal tab (align 3) lines its text up on: the first such character after the tab sits at the stop (`TabStop::on`). Only a decimal tab uses it; any other type keeps it, so a tab changed back to decimal lines up as before. A control character or a value that is not a character reads as the period. W: only when it is not the period |
+| 5 | fill | uint | none | Since 1.16. Leader 4's character, a Unicode code point (`TabLeader::Char`), drawn repeated from the margin on a fixed step so leaders on different lines line up. Leader 4 without it, or with a value that is not a character, a space or other whitespace, or a control character, reads as no leader; a period, hyphen or underscore reads as leader 1, 2 or 3. W: only with leader 4 |
 
 ListRef (`native::pap`, `native::read_pap`; since 1.11):
 
@@ -1143,9 +1147,9 @@ At most 250,000 citations; each text field is cut to 4,096 characters
 The bibliography settings are DocumentProps tags 22 and 23 (5.22, 5.24) and
 its entries are paragraphs flagged with Paragraph tag 8.
 
-### 5.37 Tags not used in 1.15
+### 5.37 Tags not used in 1.16
 
-Earlier builds (before the 0.35.0 baseline) wrote these. A 1.15 reader
+Earlier builds (before the 0.35.0 baseline) wrote these. A 1.16 reader
 skips them. Do not reuse them. This list comes from the repository history,
 not from the current source.
 
@@ -1462,6 +1466,7 @@ they will be lost.
 |---|---|---|
 | 1.14 | 0.35.0 | The baseline (above) |
 | 1.15 | 0.37.0 | The template flag, DocumentProps tag 24, the saved window, tag 25 (5.22), BorderLine styles 7 to 15, the thin-thick lines (5.13), Row tags 15 and 16, cell spacing and the outline (5.18), and Cell tag 13, the hidden end mark (5.20) |
+| 1.16 | 0.38.0 | TabStop leader 4 with tag 5, a tab's own fill character, and TabStop tag 4, the character a decimal tab lines up on (5.12) |
 
 Every file a Quill writes carries that Quill's minor version, whether or
 not it uses the new fields. So Quill 0.36.0, which knows 1.14, opens every
@@ -1473,6 +1478,10 @@ thin-thick border line, a style it does not know, as no line; and it skips
 a table's cell spacing and outline, so spaced cells share their edges
 there and the outline is not drawn; and it skips a cell's hidden end
 mark, so such a row is a line taller there.
+
+Quill 0.37.0, which knows 1.15, opens a 1.16 file with the same warning.
+It reads a tab's own fill character as no leader and lines every decimal tab up
+on a period.
 
 **Templates.** A `.qwt` file is a `.qwp` file in every byte (the same
 `mimetype` too, `application/x-quillwp`), with DocumentProps tag 24 set.
@@ -1585,7 +1594,7 @@ Appendix A does steps 1 to 5 with `--salvage`.
 
 **Step 4. Parse `document.bin` leniently.**
 
-1. Check the magic. If only the version bytes are damaged, assume 1.15.
+1. Check the magic. If only the version bytes are damaged, assume 1.16.
 2. Walk the fields. If a field's length runs past the end of its structure,
    take the bytes that remain as its body, parse them the same way, and stop
    that level. This recovers the first part of a cut-off story, paragraph or

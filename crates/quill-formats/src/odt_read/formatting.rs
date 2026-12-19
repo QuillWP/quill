@@ -282,6 +282,11 @@ impl<'a> Reader<'a> {
                     Some(".") | Some("·") => TabLeader::Dots,
                     Some("-") => TabLeader::Dashes,
                     Some("_") => TabLeader::Underline,
+                    // ODF's leader text is one character.
+                    Some(text) if !text.trim().is_empty() => text
+                        .chars()
+                        .next()
+                        .map_or(TabLeader::None, TabLeader::from_char),
                     _ => match t.attr("leader-style").unwrap_or("none") {
                         "dotted" => TabLeader::Dots,
                         "dash" | "long-dash" => TabLeader::Dashes,
@@ -289,7 +294,18 @@ impl<'a> Reader<'a> {
                         _ => TabLeader::None,
                     },
                 };
-                p.set_tab(TabStop { pos, align, leader });
+                // A char tab lines up on its own character, a period if
+                // none is named.
+                let on = t
+                    .attr("char")
+                    .and_then(|c| c.chars().next())
+                    .unwrap_or(TabStop::POINT);
+                p.set_tab(TabStop {
+                    pos,
+                    align,
+                    leader,
+                    on,
+                });
             }
         }
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump every field of a Quill .qwp or .qwt file (format 1.15).
+"""Dump every field of a Quill .qwp or .qwt file (format 1.16).
 
 Standard library only. The tag tables below are the ones in
 docs/qwp-format-spec.md.
@@ -22,7 +22,7 @@ import zlib
 
 MAGIC = b"QUILLDOC"
 MIMETYPE = b"application/x-quillwp"
-MAJOR, MINOR = 1, 15
+MAJOR, MINOR = 1, 16
 MAX_ENTRY_BYTES = 512 * 1024 * 1024
 
 # ----- enums: value -> name -----
@@ -33,7 +33,7 @@ ALIGN = {0: "left", 1: "center", 2: "right", 3: "justify"}
 MARK = {0: "paragraph", 1: "cell end", 2: "row end", 3: "section break"}
 LINE_KIND = {0: "auto", 1: "at least", 2: "exactly", 3: "multiple"}
 TAB_ALIGN = {0: "left", 1: "center", 2: "right", 3: "decimal", 4: "bar"}
-TAB_LEADER = {0: "none", 1: "dots", 2: "dashes", 3: "underline"}
+TAB_LEADER = {0: "none", 1: "dots", 2: "dashes", 3: "underline", 4: "char"}
 BORDER_STYLE = {0: "none", 1: "dotted", 2: "hairline", 3: "single",
                 4: "thick", 5: "double", 6: "dashed",
                 7: "thinThickSmallGap", 8: "thickThinSmallGap",
@@ -123,7 +123,8 @@ SCHEMA = {
     },
     "LineSpacing": {1: ("kind", LINE_KIND), 2: ("value", "int")},
     "TabStop": {1: ("position", "int"), 2: ("align", TAB_ALIGN),
-                3: ("leader", TAB_LEADER)},
+                3: ("leader", TAB_LEADER), 4: ("on", "uint"),
+                5: ("fill", "uint")},
     "ListRef": {1: ("list", "uint"), 2: ("level", "uint")},
     "Borders": {
         1: ("top", "BorderLine"), 2: ("bottom", "BorderLine"),

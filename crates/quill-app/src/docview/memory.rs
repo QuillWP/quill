@@ -77,6 +77,15 @@ impl DocView {
             label: self.list_label(i),
             ..opts.clone()
         };
+        // Each Page Number field shows the page it was found on last time.
+        let o = match self.layout_cache.field_pages.get(&i) {
+            Some(pages) => LayoutOptions {
+                field_pages: pages.numbers.clone(),
+                page_format: pages.format,
+                ..o
+            },
+            None => o,
+        };
         if self.captions {
             // The comments pane sets every comment in the system's own
             // interface font at one small size, whatever the document's

@@ -460,7 +460,8 @@ fn pap(out: &mut String, p: &ParaProps, style: Option<&ParaProps>, tables: &Tabl
     for t in &p.tabs {
         out.push_str(match t.leader {
             TabLeader::None => "",
-            TabLeader::Dots => "\\tldot",
+            // RTF has no leader of another character: dots are nearest.
+            TabLeader::Dots | TabLeader::Char(_) => "\\tldot",
             TabLeader::Dashes => "\\tlhyph",
             TabLeader::Underline => "\\tlul",
         });

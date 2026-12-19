@@ -6,12 +6,10 @@ use crate::app_menus::{Action, MenuContext};
 use crate::bars::{Hit, RulerState, SCALE_HEIGHT};
 use crate::canvas::{Label, Rect};
 use crate::chrome::BAR;
-use crate::commands::Cmd;
 use crate::docview::{Clipboard, Effect};
 use crate::menu::{MENU_BAR_HEIGHT, Menu};
 use crate::pane::PaneHit;
-use crate::toolbar::ToolState;
-use crate::{app_menus, bars, menu, pane, toolbar};
+use crate::{app_menus, menu, pane};
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
 
@@ -66,9 +64,9 @@ impl WinState {
         y: f32,
         clip: &mut Clipboard,
     ) -> Option<(crate::menu::Menu, Vec<Action>)> {
-        // A modal dialog, or the toolbar being edited, has the window: the
-        // document under it is left as it is.
-        if self.dialogs.iter().any(|(_, d)| !d.modeless) || self.toolbar.edit.is_some() {
+        // A modal dialog has the window: the document under it is left as
+        // it is.
+        if self.dialogs.iter().any(|(_, d)| !d.modeless) {
             return None;
         }
         let (cx, cy) = (x / self.ui, y / self.ui);
@@ -129,111 +127,10 @@ impl WinState {
         }
     }
 
-    pub(super) fn formatting_toolbar_top(&self) -> f32 {
-        self.toolbar_top()
-            + if self.toolbar.show {
-                toolbar::thickness(false)
-            } else {
-                0.0
-            }
-    }
-
-    /// Where the toolbar is and how long it is, if it is showing.
-    pub(super) fn toolbar_place(&self) -> Option<(toolbar::Place, f32)> {
-        if !self.toolbar.show || self.toolbar.rows.is_some() {
-            return None;
-        }
-        Some((
-            toolbar::Place {
-                x: 0.0,
-                y: self.toolbar_top(),
-                vertical: false,
-            },
-            (self.width - 128.0).max(0.0),
-        ))
-    }
-
     /// How far the text area starts from the left, and how much narrower
-    /// it is, for a toolbar docked at the side.
+    /// it is, for the Stylesheet palette docked at the right.
     pub(super) fn side_toolbar(&self) -> (f32, f32) {
-        let (x, narrower) = self.toolbar_side();
-        (x, narrower + self.palette_dock_width())
-    }
-
-    /// The same for the toolbar alone, without the docked Stylesheet
-    /// palette that sits between it and the text.
-    pub(super) fn toolbar_side(&self) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    /// The toolbar button under a point, if the point is on the toolbar.
-    pub(super) fn toolbar_hit(&self, x: f32, y: f32) -> Option<Option<usize>> {
-        let (at, len) = self.toolbar_place()?;
-        let strip = if at.vertical {
-            Rect::new(at.x, at.y, toolbar::thickness(true), len)
-        } else {
-            Rect::new(at.x, at.y, len, toolbar::thickness(false))
-        };
-        strip
-            .contains(x, y)
-            .then(|| toolbar::hit(at, len, x, y, &self.tool_state()))
-    }
-
-    /// The toolbar button under a point, enabled or not, for its tooltip.
-    pub(super) fn toolbar_button_at(&self, x: f32, y: f32) -> Option<usize> {
-        let (at, len) = self.toolbar_place()?;
-        toolbar::button_at(at, len, x, y)
-    }
-
-    pub(super) fn formatting_controls_width(&self) -> f32 {
-        self.width
-            - if self.styles_undock_rect().is_some() {
-                58.0
-            } else {
-                32.0
-            }
-    }
-
-    pub(super) fn styles_toggle_rect(&self) -> Rect {
-        let top = self.formatting_toolbar_top();
-        Rect::new(
-            self.width - 29.0,
-            top + 3.0,
-            24.0,
-            self.paragraph_toolbar_top() - top - 6.0,
-        )
-    }
-
-    pub(super) fn styles_undock_rect(&self) -> Option<Rect> {
-        (self.palette_dock_width() > 0.0).then(|| {
-            let toggle = self.styles_toggle_rect();
-            Rect::new(toggle.x - 26.0, toggle.y, toggle.w, toggle.h)
-        })
-    }
-
-    /// The formatting or paragraph toolbar control under a point.
-    pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if self.toolbar.rows.is_some() {
-            return match self.editable_item_at(x, y) {
-                Some(crate::editable_toolbar::Item::Control(hit)) => Some(hit),
-                _ => None,
-            };
-        }
-        if y < self.formatting_toolbar_top() {
-            return None;
-        }
-        if self.toolbar.show_formatting && y < self.paragraph_toolbar_top() {
-            return bars::formatting_toolbar_hit(
-                self.formatting_toolbar_top(),
-                self.formatting_controls_width(),
-                x,
-                y,
-            );
-        }
-        if self.toolbar.show_paragraph && y < self.ruler_top() {
-            return bars::paragraph_toolbar_hit(self.paragraph_toolbar_top(), self.width, x, y);
-        }
-        None
+        (0.0, self.palette_dock_width())
     }
 
     /// Whether the header pane's Same as Previous can be clicked: its
@@ -256,37 +153,10 @@ impl WinState {
         main.has_own_headers(p.section) || *pane_text != *main.header_story(p.section - 1, p.story)
     }
 
-    pub(super) fn tool_state(&self) -> ToolState {
-        ToolState {
-            has_selection: !self.view.sel.is_empty(),
-            can_undo: self.view.can_undo(),
-            can_redo: self.view.can_redo(),
-            show_marks: self.view.show_marks,
-        }
-    }
-
-    pub(super) fn paragraph_toolbar_top(&self) -> f32 {
-        self.formatting_toolbar_top()
-            + if self.toolbar.show_formatting {
-                bars::formatting_toolbar_height()
-            } else {
-                0.0
-            }
-    }
-
-    /// Where the ruler starts, or in outline view the outline bar.
+    /// Where the ruler starts, or in outline view the outline bar: under
+    /// the ribbon.
     pub(super) fn ruler_top(&self) -> f32 {
-        if let Some(rows) = self.editable_rows() {
-            return self.toolbar_top()
-                + self.ribbon_height()
-                + crate::editable_toolbar::rows_height(rows);
-        }
-        self.paragraph_toolbar_top()
-            + if self.toolbar.show_paragraph {
-                bars::paragraph_toolbar_height()
-            } else {
-                0.0
-            }
+        self.toolbar_top() + self.ribbon_height()
     }
 
     pub(super) fn text_top(&self) -> f32 {
@@ -341,8 +211,6 @@ impl WinState {
             view: &self.view,
             main: self.main_view(),
             font_families: env.font_families,
-            show_formatting_toolbar: self.toolbar.show_formatting,
-            show_paragraph_toolbar: self.toolbar.show_paragraph,
             show_ruler: self.toolbar.show_ruler,
             full_screen: self.native.full_screen,
             recent: env.recent,
@@ -378,88 +246,6 @@ impl WinState {
         self.menu = Some(MenuTrack {
             source: MenuSource::Bar(i),
             menus,
-            actions,
-            open,
-            submenu: None,
-            typed: (String::new(), None),
-            opened: Instant::now(),
-            held: true,
-        });
-    }
-
-    /// Drop the commands that did not fit in a narrow standard toolbar.
-    pub(super) fn open_toolbar_overflow(&mut self, label: &mut Label) {
-        let Some((at, length)) = self.toolbar_place() else {
-            return;
-        };
-        let Some(anchor) = toolbar::overflow_rect(at, length) else {
-            return;
-        };
-        let state = self.tool_state();
-        let items: Vec<_> = toolbar::hidden_slots(at, length)
-            .into_iter()
-            .map(|i| {
-                let command = toolbar::command(i);
-                (
-                    toolbar::slot_name(i).to_string(),
-                    command,
-                    toolbar::is_enabled(i, &state),
-                    command == Some(Cmd::ShowMarks) && state.show_marks,
-                )
-            })
-            .collect();
-        let (menu, actions) = app_menus::toolbar_overflow(&items);
-        self.show_bar_overflow(menu, actions, anchor, label);
-    }
-
-    pub(super) fn show_bar_overflow(
-        &mut self,
-        menu: Menu,
-        actions: Vec<Action>,
-        anchor: Rect,
-        label: &mut Label,
-    ) {
-        let bounds = Rect::new(0.0, 0.0, self.width, self.height);
-        let open = menu::place(label, &menu, anchor, bounds, true);
-        self.menu = Some(MenuTrack {
-            source: MenuSource::Context,
-            menus: vec![menu],
-            actions,
-            open,
-            submenu: None,
-            typed: (String::new(), None),
-            opened: Instant::now(),
-            held: true,
-        });
-    }
-
-    /// Drop the controls that did not fit in one of the formatting rows.
-    pub(super) fn open_bar_overflow(&mut self, paragraph: bool, label: &mut Label, env: &Env) {
-        let top = if paragraph {
-            self.paragraph_toolbar_top()
-        } else {
-            self.formatting_toolbar_top()
-        };
-        let width = if paragraph {
-            self.width
-        } else {
-            self.formatting_controls_width()
-        };
-        let Some(anchor) = bars::overflow_rect(paragraph, top, width) else {
-            return;
-        };
-        let hits = if paragraph {
-            bars::hidden_paragraph(self.width)
-        } else {
-            bars::hidden_formatting(width)
-        };
-        let (menu, actions) =
-            app_menus::bar_overflow(&self.context(env), &hits, self.toolbar.tab_type);
-        let bounds = Rect::new(0.0, 0.0, self.width, self.height);
-        let open = menu::place(label, &menu, anchor, bounds, true);
-        self.menu = Some(MenuTrack {
-            source: MenuSource::Context,
-            menus: vec![menu],
             actions,
             open,
             submenu: None,

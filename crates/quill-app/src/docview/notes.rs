@@ -444,12 +444,12 @@ impl DocView {
     }
 
     /// Whether Insert Frame has a paragraph to frame: one in the selection
-    /// that is not in a table.
+    /// that is not in a table and not framed already.
     pub fn can_insert_frame(&self) -> bool {
-        let (start, end) = self.sel.range();
-        self.doc.main.paras[start.para..=end.para]
+        let (first, last) = self.selected_paras();
+        self.doc.main.paras[first..=last]
             .iter()
-            .any(|p| !p.pap.in_table)
+            .any(|p| !p.pap.in_table && p.pap.frame.is_none())
     }
 
     /// The annotation at the insertion point: the one whose mark is just

@@ -29,6 +29,73 @@ fn font_reminder() {
     }
 }
 
+/// A Markdown file names pictures outside its own folder. They stay out
+/// unless the person says to load them, and Don't Load is the default
+/// button so a stray Return loads nothing. Show Paths lists the files and
+/// comes back to the question.
+fn ask_to_load_outside_pictures(name: &str, pictures: &[PathBuf]) -> bool {
+    const SHOWN: usize = 15;
+    let count = pictures.len();
+    let what = if count == 1 {
+        "1 picture outside its folder".to_string()
+    } else {
+        format!("{count} pictures outside its folder")
+    };
+    loop {
+        let answer = super::message_box(
+            rfd::MessageLevel::Warning,
+            APP_NAME,
+            format!(
+                "\u{201c}{name}\u{201d} links to {what}.\n\nLoading a picture copies it \
+                 into the document, and it is included when you save or share the document. \
+                 Load them only if you trust this file."
+            ),
+            rfd::MessageButtons::YesNoCancelCustom(
+                "Don't Load".into(),
+                "Show Paths".into(),
+                "Load Pictures".into(),
+            ),
+        );
+        match answer {
+            rfd::MessageDialogResult::Custom(label) if label == "Load Pictures" => return true,
+            rfd::MessageDialogResult::Custom(label) if label == "Show Paths" => {
+                super::message_box(
+                    rfd::MessageLevel::Info,
+                    APP_NAME,
+                    format!(
+                        "Pictures outside the folder:\n\n{}",
+                        path_list(pictures, SHOWN)
+                    ),
+                    rfd::MessageButtons::Ok,
+                );
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The first `shown` of `paths`, one to a line, then how many more.
+fn path_list(paths: &[PathBuf], shown: usize) -> String {
+    let mut list = paths
+        .iter()
+        .take(shown)
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if paths.len() > shown {
+        list.push_str(&format!("\n{} more.", paths.len() - shown));
+    }
+    list
+}
+
+/// The features of `lost` as lines of a warning.
+fn bullet_list(lost: &[&str]) -> String {
+    lost.iter()
+        .map(|l| format!("- {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Whether two paths name one file, however each was written.
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b
@@ -86,7 +153,7 @@ impl App {
             }
             let rtf = crate::settings::with(|s| s.interpret_rtf);
             crate::ev!("reading {path:?}");
-            let (mut doc, report) = match quill_formats::load_reported(path, rtf) {
+            let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
                 Ok(d) => d,
                 // A file named as a document that holds plain text can
                 // still be read, as text.
@@ -128,6 +195,23 @@ impl App {
                 }
             };
             crate::ev!("read with notes: {:?}", report.notes());
+            // In the App Sandbox the pictures beside a Markdown file need the
+            // person's leave for their folder, asked for once.
+            if report
+                .notes()
+                .contains(&quill_formats::report::MARKDOWN_PICTURES)
+                && Format::from_path(path) == Some(Format::Markdown)
+                && crate::folder_access::ask_for_folder_of(path, "show the pictures of")
+                && let Ok(again) = quill_formats::load_reported(path, rtf)
+            {
+                (doc, report) = again;
+            }
+            if !report.outside_pictures.is_empty()
+                && ask_to_load_outside_pictures(&file_name(path), &report.outside_pictures)
+                && let Ok(trusted) = quill_formats::load_reported_trusting(path, rtf, true)
+            {
+                (doc, report) = trusted;
+            }
             // A copy belongs to no file, and is an ordinary document: saving
             // it asks for a new name, as for a new document.
             let copy = as_template
@@ -433,7 +517,7 @@ impl App {
             Some(path) if direct => path,
             _ => {
                 chosen = true;
-                let Some(path) = self.ask_save_path(i, initial, own_path.as_deref()) else {
+                let Some(path) = self.ask_save_path(i, initial) else {
                     return false;
                 };
                 // Save As over the file this window opened is a replacement
@@ -473,16 +557,6 @@ impl App {
         let confirmed = match confirm_save(w.st.main_view(), &path, format, chosen, &mut Dialogs) {
             Ok(confirmed) => confirmed,
             Err(SaveStop::Cancelled) => return false,
-            Err(SaveStop::Failed(error)) => {
-                alert(
-                    &format!(
-                        "{APP_NAME} could not save \u{201c}{}\u{201d}.",
-                        file_name(&path)
-                    ),
-                    &error,
-                );
-                return false;
-            }
         };
         if crate::settings::with(|settings| settings.make_backup)
             && path.exists()
@@ -511,11 +585,8 @@ impl App {
         let view = w.st.main_view_mut();
         view.doc.props.view = Some(view.current_view());
         view.doc.props.window = window;
-        // In Markdown source view the text is the file for Markdown, and
-        // every other format gets the document the text stands for.
         crate::ev!("writing {path:?} as {format:?}");
-        let write =
-            |view: &DocView| write_document(view, confirmed.prepared.as_ref(), &path, format);
+        let write = |view: &DocView| quill_formats::save_checked(&view.doc, &path, format);
         let mut saved = write(w.st.main_view());
         // In the App Sandbox a Markdown file's pictures folder needs the
         // person's leave, asked for once. Only a refusal at that folder asks:
@@ -544,22 +615,10 @@ impl App {
     }
 
     /// Asks where to save window `i`, starting from the `initial` format.
-    /// `own_path` is the file the document came from. `None` when the person
-    /// cancels or declines the format Quill would save in.
-    fn ask_save_path(
-        &mut self,
-        i: usize,
-        initial: Format,
-        own_path: Option<&Path>,
-    ) -> Option<PathBuf> {
+    /// `None` when the person cancels or declines the format Quill would
+    /// save in.
+    fn ask_save_path(&mut self, i: usize, initial: Format) -> Option<PathBuf> {
         let w = &mut self.windows[i].1;
-        // Save As does not offer Markdown (see Format::SAVE_AS): a
-        // Markdown file's panel starts on Quill's own format.
-        let initial = if Format::SAVE_AS.contains(&initial) {
-            initial
-        } else {
-            Format::Quill
-        };
         let filename = format!(
             "{}.{}",
             strip_ext(&w.st.main_view().title),
@@ -596,7 +655,7 @@ impl App {
             }
         };
         match selected {
-            Some(path) if savable_by_save_as(&path, own_path) => Some(path),
+            Some(path) if Format::from_path(&path).is_some() => Some(path),
             Some(path) => {
                 // Quill does not write this kind of file, so the
                 // name changes. Say so, and say when that name is
@@ -640,8 +699,7 @@ impl App {
     ) -> bool {
         let w = &mut self.windows[i].1;
         let check = (matches!(error, quill_formats::SaveFailure::ReadBack(_))
-            && format.is_native()
-            && w.st.main_view().markdown_text().is_none())
+            && format.is_native())
         .then(|| quill_formats::native_check(&w.st.main_view().doc))
         .flatten();
         let name = file_name(path);
@@ -808,7 +866,7 @@ impl SavePrompts for Dialogs {
             "Some Features Will Be Left Out",
             format!(
                 "Markdown cannot carry these, so the saved file will leave them out:\n\n{}\n\nThe document you're editing keeps them, but the next time you open the file they will be gone. Save a .qwp copy to keep them. Save as Markdown anyway?",
-                super::markdown::bullet_list(lost)
+                bullet_list(lost)
             ),
             rfd::MessageButtons::YesNo,
         ) == rfd::MessageDialogResult::Yes
@@ -838,14 +896,10 @@ impl SavePrompts for Dialogs {
 enum SaveStop {
     /// The person said no to one of the questions.
     Cancelled,
-    /// The document could not be prepared; the reason.
-    Failed(String),
 }
 
 /// What a save settled before writing.
 struct Confirmed {
-    /// The formatted document to write, in Markdown Source view.
-    prepared: Option<quill_core::Document>,
     /// What Markdown cannot carry that the person has now been told of. Kept
     /// here until the file is written: a save that is cancelled later, or
     /// fails, has told the person nothing that should stop the next warning.
@@ -874,18 +928,14 @@ fn confirm_save(
     chosen: bool,
     prompts: &mut dyn SavePrompts,
 ) -> Result<Confirmed, SaveStop> {
-    // In Markdown Source view the window holds only the text; the other
-    // formats are written from the formatted document it stands for, so
-    // the warnings below and the write all use that one document.
-    let prepared = export_document(view, format).map_err(SaveStop::Failed)?;
     let mut md_warned = None;
     if chosen && format == Format::Docx {
-        let losses = docx_word_rewrite_losses(prepared.as_ref().unwrap_or(&view.doc));
+        let losses = docx_word_rewrite_losses(&view.doc);
         if !losses.is_empty() && !prompts.docx_losses(&losses) {
             return Err(SaveStop::Cancelled);
         }
     }
-    if format == Format::Markdown && !view.in_markdown_source() {
+    if format == Format::Markdown {
         let lost = quill_formats::markdown::losses(
             &view.doc,
             &crate::settings::with(|s| s.document.clone()),
@@ -896,8 +946,7 @@ fn confirm_save(
         }
         md_warned = Some(lost);
     }
-    if let Some(warning) =
-        save_format_warning(prepared.as_ref().unwrap_or(&view.doc), format, chosen)
+    if let Some(warning) = save_format_warning(&view.doc, format, chosen)
         && !prompts.format_warning(warning)
     {
         return Err(SaveStop::Cancelled);
@@ -916,55 +965,9 @@ fn confirm_save(
         return Err(SaveStop::Cancelled);
     }
     Ok(Confirmed {
-        prepared,
         md_warned,
         rtf_citations_warned: rtf_citations,
     })
-}
-
-/// Write the document a save settled on. In Markdown Source view the text is
-/// the file for Markdown, and every other format is written from the
-/// formatted document the text stands for (`prepared`).
-fn write_document(
-    view: &DocView,
-    prepared: Option<&quill_core::Document>,
-    path: &Path,
-    format: Format,
-) -> Result<(), quill_formats::SaveFailure> {
-    match (view.markdown_text(), format) {
-        (Some(text), Format::Markdown) => quill_formats::save_markdown_text(&text, path),
-        (Some(_), _) => match prepared {
-            Some(doc) => quill_formats::save_checked(doc, path, format),
-            None => Err("The Markdown could not be read back.".to_string().into()),
-        },
-        (None, _) => quill_formats::save_checked(&view.doc, path, format),
-    }
-}
-
-/// Whether Save As may write `path`: a format Quill writes, except Markdown
-/// (on hold, see Format::SAVE_AS) unless it is the document's own file.
-fn savable_by_save_as(path: &Path, own: Option<&Path>) -> bool {
-    match Format::from_path(path) {
-        None => false,
-        Some(Format::Markdown) => own == Some(path),
-        Some(_) => true,
-    }
-}
-
-/// The formatted document a save writes when the window is in Markdown
-/// Source view, where the window's own document is only the text: the one
-/// the text stands for, prepared once so every warning and the writer see
-/// the same thing. None outside Source view. When the text cannot be read
-/// back, a save to another format fails with the reason, before anything is
-/// replaced; a save to Markdown writes the text as it is and needs no such
-/// document.
-fn export_document(view: &DocView, format: Format) -> Result<Option<quill_core::Document>, String> {
-    match view.markdown_document() {
-        None => Ok(None),
-        Some(Ok(doc)) => Ok(Some(doc)),
-        Some(Err(_)) if format == Format::Markdown => Ok(None),
-        Some(Err(error)) => Err(error),
-    }
 }
 
 const RTF_CITATIONS: &str = "RTF keeps the text a citation shows, not the citation itself: it \
@@ -1259,7 +1262,7 @@ fn page_list(pages: &[usize]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{docx_word_rewrite_losses, export_document, record_saved_file, save_policy};
+    use super::{docx_word_rewrite_losses, record_saved_file, save_policy};
     use crate::docview::DocView;
     use quill_core::{Document, Position, StoryId};
     use quill_formats::Format;
@@ -1650,50 +1653,6 @@ mod tests {
         assert!(losses.contains(&"• Stored indents on centered or right-aligned table rows"));
     }
 
-    #[test]
-    fn docx_warning_and_write_use_one_document_in_markdown_source_view() {
-        let mut doc = Document::new();
-        doc.section.margin_page_numbers = true;
-        let mut view = DocView::new(doc, "Report.md".into());
-        // Formatted view: the window's own document is the one written.
-        assert!(export_document(&view, Format::Docx).unwrap().is_none());
-        let formatted = docx_word_rewrite_losses(&view.doc);
-        assert_eq!(formatted, ["• Margin page numbers"]);
-
-        // Source view: the window holds only the text. The warning must
-        // inspect the formatted document the writer will use.
-        view.show_markdown_source();
-        assert!(docx_word_rewrite_losses(&view.doc).is_empty());
-        let prepared = export_document(&view, Format::Docx).unwrap().unwrap();
-        assert_eq!(docx_word_rewrite_losses(&prepared), formatted);
-        // Accepting writes that same document: the setting is in the file.
-        let dir = std::env::temp_dir().join(format!("quill-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Report.docx");
-        quill_formats::save(&prepared, &path, Format::Docx).unwrap();
-        let back = quill_formats::load(&path).unwrap();
-        assert!(back.section.margin_page_numbers);
-        std::fs::remove_dir_all(&dir).unwrap();
-        // A Markdown save still gets the formatted document for its own
-        // warning, and the text is what it writes.
-        assert!(export_document(&view, Format::Markdown).unwrap().is_some());
-    }
-
-    #[test]
-    fn source_that_cannot_be_read_back_stops_every_export_but_markdown() {
-        let mut view = DocView::new(Document::new(), "Big.md".into());
-        view.show_markdown_source();
-        // More paragraphs than a document may have.
-        let big = "a\n\n".repeat(quill_core::limits::MAX_PARAGRAPHS + 1);
-        view.doc = quill_formats::markdown::source_document(&big);
-        assert!(view.source_edited());
-        for format in [Format::Docx, Format::Quill, Format::Text] {
-            let error = export_document(&view, format).unwrap_err();
-            assert!(error.contains("too large"), "{error}");
-        }
-        assert!(export_document(&view, Format::Markdown).unwrap().is_none());
-    }
-
     /// Answers a save's questions from a script and counts each question.
     #[derive(Default)]
     struct Script {
@@ -1978,30 +1937,21 @@ mod tests {
         }
         let path = dir.join("Notes.md");
         let md = Format::Markdown;
-        // Formatted view with a picture: the pictures folder is refused.
+        // A document with a picture: the pictures folder is refused.
         let (doc, _) = quill_formats::markdown::read(
             &format!("One ![a][d].\n\n[d]: data:image/png;base64,{png}\n"),
             None,
         );
-        let mut view = DocView::new(doc, "Notes.md".into());
-        let failure = super::write_document(&view, None, &path, md).unwrap_err();
+        let failure = quill_formats::save_checked(&doc, &path, md).unwrap_err();
         assert!(
             matches!(failure, quill_formats::SaveFailure::PictureFolderDenied(_)),
             "{failure}"
         );
-        // Source view saves only the text: when the file itself is refused,
-        // that is the error, and no folder is asked for.
-        view.show_markdown_source();
-        let failure = super::write_document(&view, None, &path, md).unwrap_err();
-        assert!(!matches!(
-            failure,
-            quill_formats::SaveFailure::PictureFolderDenied(_)
-        ));
-        assert!(failure.to_string().contains("Notes.md"), "{failure}");
-        // A formatted document without pictures has no pictures folder.
+        // A document without pictures has no pictures folder: when the file
+        // itself is refused, that is the error.
         let mut plain = DocView::new(Document::new(), "Notes.md".into());
         plain.type_text("Just text");
-        let failure = super::write_document(&plain, None, &path, md).unwrap_err();
+        let failure = quill_formats::save_checked(&plain.doc, &path, md).unwrap_err();
         assert!(!matches!(
             failure,
             quill_formats::SaveFailure::PictureFolderDenied(_)
@@ -2011,28 +1961,14 @@ mod tests {
     }
 
     #[test]
-    fn save_as_refuses_a_typed_markdown_name_unless_it_is_the_documents_own_file() {
-        use super::savable_by_save_as;
-        use std::path::Path;
-        let md = Path::new("/d/Notes.md");
-        // Markdown is on hold: not for a document of another format, nor
-        // another Markdown file.
-        assert!(!savable_by_save_as(md, None));
-        assert!(!savable_by_save_as(md, Some(Path::new("/d/Notes.qwp"))));
-        assert!(!savable_by_save_as(md, Some(Path::new("/d/Other.md"))));
-        // A Markdown document saving over itself is its own file.
-        assert!(savable_by_save_as(md, Some(md)));
-        // The other formats, and names Quill does not write.
-        for name in [
-            "Notes.qwp",
-            "Notes.docx",
-            "Notes.rtf",
-            "Notes.odt",
-            "Notes.html",
-            "Notes.txt",
-        ] {
-            assert!(savable_by_save_as(Path::new(name), None), "{name}");
-        }
-        assert!(!savable_by_save_as(Path::new("Notes.pages"), None));
+    fn the_outside_pictures_list_shows_fifteen_and_counts_the_rest() {
+        let paths: Vec<std::path::PathBuf> = (0..17)
+            .map(|n| std::path::PathBuf::from(format!("/p/{n}.png")))
+            .collect();
+        let list = super::path_list(&paths, 15);
+        assert_eq!(list.lines().count(), 16);
+        assert!(list.starts_with("/p/0.png\n/p/1.png"));
+        assert!(list.ends_with("/p/14.png\n2 more."));
+        assert_eq!(super::path_list(&paths[..1], 15), "/p/0.png");
     }
 }

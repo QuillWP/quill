@@ -959,6 +959,7 @@ impl Reader {
                     pos: v,
                     align,
                     leader,
+                    ..Default::default()
                 });
                 self.st.tab_align = TabAlign::Left;
                 self.st.tab_leader = TabLeader::None;

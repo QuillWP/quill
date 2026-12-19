@@ -245,6 +245,10 @@ pub enum TabAlign {
     Bar,
 }
 
+/// What fills the space before a tab stop. Dots, Dashes and Underline are
+/// Word's leaders, which every format keeps; `Char` is any other single
+/// character, repeated, as LibreOffice's Fill Character allows. Word has
+/// none such, so .docx and RTF save it as dots.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TabLeader {
     #[default]
@@ -252,14 +256,60 @@ pub enum TabLeader {
     Dots,
     Dashes,
     Underline,
+    Char(char),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+impl TabLeader {
+    /// The character that fills the tab, None for no leader.
+    pub fn fill_char(self) -> Option<char> {
+        match self {
+            TabLeader::None => None,
+            TabLeader::Dots => Some('.'),
+            TabLeader::Dashes => Some('-'),
+            TabLeader::Underline => Some('_'),
+            TabLeader::Char(c) => Some(c),
+        }
+    }
+
+    /// The leader that fills a tab with `c`: a period, hyphen or
+    /// underscore is Word's own leader, so other formats keep it; a space
+    /// or control character is no leader.
+    pub fn from_char(c: char) -> TabLeader {
+        match c {
+            '.' => TabLeader::Dots,
+            '-' => TabLeader::Dashes,
+            '_' => TabLeader::Underline,
+            c if c.is_whitespace() || c.is_control() => TabLeader::None,
+            c => TabLeader::Char(c),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabStop {
     /// Distance from the left margin, like Word.
     pub pos: Twips,
     pub align: TabAlign,
     pub leader: TabLeader,
+    /// The character a Decimal tab lines text up on: a period unless the
+    /// person chose another (a comma, a colon).
+    pub on: char,
+}
+
+impl Default for TabStop {
+    fn default() -> TabStop {
+        TabStop {
+            pos: 0,
+            align: TabAlign::Left,
+            leader: TabLeader::None,
+            on: TabStop::POINT,
+        }
+    }
+}
+
+impl TabStop {
+    /// What a Decimal tab lines up on unless told otherwise.
+    pub const POINT: char = '.';
 }
 
 /// Line styles from the Border dialog.

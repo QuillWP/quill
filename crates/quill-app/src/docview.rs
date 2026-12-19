@@ -12,6 +12,8 @@ use quill_layout::{LayoutOptions, ParaLayout};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod availability;
+pub use availability::Availability;
 mod cells;
 mod changes;
 mod comment_cards;
@@ -29,7 +31,6 @@ mod frames;
 mod language;
 mod layout_engine;
 mod link;
-#[cfg(any(target_os = "macos", windows))]
 pub(crate) use link::follow as follow_link;
 mod lists;
 mod live_spelling;
@@ -108,9 +109,6 @@ pub enum Effect {
     NativePreview,
     Print,
     SavePdf,
-    /// View > Markdown > Source and WYSIWYG.
-    MarkdownSource,
-    MarkdownWysiwyg,
     /// View > Normal, Outline or Page Layout given in a pane, for the main
     /// text.
     MainView(Cmd),
@@ -130,7 +128,7 @@ pub enum Effect {
     /// Put a field (page number or page count) in the header or footer the
     /// window has open, or open the footer for it.
     InsertField(char),
-    /// Print Merge Helper with no data document yet: choose one.
+    /// Mail Merge Helper with no data document yet: choose one.
     ChooseMergeData,
     /// Reply to the annotation at the insertion point, or resolve it (or
     /// open it again). The window finds which: it may be in the pane.
@@ -381,8 +379,6 @@ pub struct DocView {
     hyph_job: Option<language::HyphenJob>,
     /// Page Layout view: pages drawn as sheets, text placed on them.
     pub page_view: bool,
-    /// View > Markdown > Source: the formatted document the text stands for.
-    pub md_source: Option<Box<markdown::MarkdownSource>>,
     /// What Markdown cannot carry that the person has already been warned of
     /// on saving as Markdown, so Save does not ask again.
     pub md_warned: Vec<&'static str>,
@@ -435,6 +431,14 @@ pub struct DocView {
     pub(crate) outline_state: OutlineState,
 }
 
+/// The pages of a paragraph's Page Number fields: each field's text
+/// offset and page number, and how its section writes page numbers.
+#[derive(Clone, Debug, PartialEq)]
+struct FieldPages {
+    numbers: Vec<(u32, u32)>,
+    format: quill_core::PageNumberFormat,
+}
+
 /// Main-story layouts and the geometry and settings that make them current.
 #[derive(Clone)]
 struct ParagraphCache {
@@ -460,6 +464,10 @@ struct ParagraphCache {
     /// The same for tracked changes.
     laid_out_changes: bool,
     laid_out_page_count: u32,
+    /// The page numbers each main-text paragraph holding a Page Number
+    /// field was laid out with, by paragraph: the page each such field
+    /// fell on in the pass before (see `settle_page_fields`).
+    field_pages: std::collections::HashMap<usize, FieldPages>,
     /// The view the paragraphs were last placed for: Normal view leaves
     /// room for section marks, Page Layout does not.
     placed_page_view: bool,
@@ -603,7 +611,6 @@ impl DocView {
             note_rounds: 0,
             hyph_job: None,
             page_view: false,
-            md_source: None,
             md_warned: Vec::new(),
             rtf_citations_warned: false,
             headers_wanted: false,
@@ -639,6 +646,7 @@ impl DocView {
                 laid_out_hidden: false,
                 laid_out_changes: true,
                 laid_out_page_count: 1,
+                field_pages: std::collections::HashMap::new(),
                 placed_page_view: false,
                 section_pads: Vec::new(),
                 keep_all: false,

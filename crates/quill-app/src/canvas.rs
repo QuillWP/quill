@@ -266,25 +266,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Lays `color` over a rectangle, `alpha` (0-255) strong, so what is
-    /// under it shows through dimmed.
-    pub fn shade(&mut self, r: Rect, color: u32, alpha: u32) {
-        let color = self.ink(color);
-        let p = self.clipped(self.px(r));
-        if p.x0 >= p.x1 {
-            return;
-        }
-        let mix = |under: u32, over: u32| (over * alpha + under * (255 - alpha) + 127) / 255;
-        for y in p.y0..p.y1 {
-            let row = (y * self.width) as usize;
-            for d in &mut self.buf[row + p.x0 as usize..row + p.x1 as usize] {
-                let channel =
-                    |shift: u32| mix((*d >> shift) & 255, (color >> shift) & 255) << shift;
-                *d = (*d & 0xFF00_0000) | channel(16) | channel(8) | channel(0);
-            }
-        }
-    }
-
     /// A diffuse current-macOS panel shadow. The shadow is evaluated as a
     /// rounded-rectangle distance field, giving a soft halo without storing
     /// or shipping a bitmap asset. It is slightly lower than the panel, as

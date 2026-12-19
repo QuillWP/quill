@@ -174,6 +174,9 @@ pub(crate) fn widest_after(view: &DocView, first: usize, changed: &[(usize, Twip
 pub struct InsertState {
     /// The selected paragraphs, when there is text to convert.
     pub convert: Option<(usize, usize)>,
+    /// The room the table has. The width field shows it divided by the
+    /// number of columns, rounded, so an unedited field reads back as that.
+    room: Twips,
 }
 
 /// Down the first column, then the second.
@@ -212,7 +215,8 @@ pub fn insert_table(view: &DocView) -> (Dialog, InsertState) {
             rows = b - a + 1;
         }
     }
-    let width = available_width(view) / cols as Twips;
+    let room = available_width(view);
+    let width = room / cols as Twips;
     let mut d = Dialog::new("Table", 318.0, 186.0);
     d.text("Number of Columns:", 13.0, 16.0);
     d.field("cols", &cols.to_string(), 151.0, 14.0, 67.0);
@@ -238,7 +242,7 @@ pub fn insert_table(view: &DocView) -> (Dialog, InsertState) {
     }
     d.action_buttons(&[("cancel", "Cancel", 69.0, false), ("ok", "OK", 69.0, true)]);
     d.focus("cols");
-    (d, InsertState { convert })
+    (d, InsertState { convert, room })
 }
 
 /// Keep the column width in step with the number of columns.
@@ -271,7 +275,8 @@ fn insert_values(st: &InsertState, d: &Dialog) -> Result<(usize, usize, Twips), 
     // Past MAX_LENGTH, the next open would cut the width down, so the
     // document would change between saving and reopening.
     const RANGE: &str = "Column Width must be from 0.25 in to 22 in.";
-    match units::parse_length(&d.field_text("width")) {
+    let shown = st.room / cols as Twips;
+    match units::parse_length_from(&d.field_text("width"), shown) {
         Some(w) if w > quill_core::limits::MAX_LENGTH => Err(RANGE),
         Some(w) if w >= 360 => Ok((cols, rows, w)),
         // The width the dialog filled in for a wide row of text is under
@@ -1130,6 +1135,19 @@ mod tests {
         let rows = table::table_rows(&v.doc.main.paras, 0);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.cells.len() == 70));
+    }
+
+    #[test]
+    fn insert_table_keeps_the_column_width_it_showed() {
+        let v = DocView::new(Document::new(), "T".into());
+        let (mut d, st) = insert_table(&v);
+        d.set_field("cols", "7");
+        insert_changed(&v, &mut d, "cols");
+        let exact = st.room / 7;
+        // The field shows the width rounded, which reads back as another
+        // width; an unedited OK must take the width it stands for.
+        assert_ne!(units::parse_length(&d.field_text("width")), Some(exact));
+        assert_eq!(insert_values(&st, &d), Ok((7, 2, exact)));
     }
 
     #[test]

@@ -12,21 +12,19 @@ what is missing or different today, so you do not have to find it yourself.
   steps to open one.
 - The regular Mac app runs in the App Sandbox (a build from source or the
   debug package does not). It arrived in 0.30.0, so settings saved by
-  0.25.1 and earlier, which ran outside it, are not carried over. It asks once for the folder of a Print Merge data
+  0.25.1 and earlier, which ran outside it, are not carried over. It asks once for the folder of a Mail Merge data
   document.
 
 ## Not there yet
 
-- Markdown is on hold: Quill does not open or save Markdown files while its
-  format coverage improves, and the Markdown Source and WYSIWYG views are not
-  offered.
+- Markdown keeps only what it can write: saving a document as Markdown
+  leaves out fonts, colors, page layout, headers and footers, footnotes,
+  comments and tracked changes (Quill lists them first).
 - Accessibility: VoiceOver support on the Mac is experimental. Only the main
   document text is exposed, and it has not been tested by people who use
   VoiceOver every day. Reports from VoiceOver users are welcome. Voice
   Control and other accessibility tools see the text only while VoiceOver
   is running.
-- Toolbar customization uses drag and drop. Adding, removing and reordering
-  commands do not have keyboard equivalents yet.
 - Lists: plain text gets list numbers and bullets written into the text.
   HTML's ol and ul show only numbers like "1." and "a.": other numbers
   (such as "1.1." or "a)") go into the text for browsers, marked so Quill

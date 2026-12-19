@@ -1,5 +1,4 @@
-//! Markdown: opening and saving it, and the plain-text form Source view
-//! edits.
+//! Markdown: opening and saving it.
 
 mod loss;
 mod read;
@@ -9,50 +8,8 @@ pub use loss::losses;
 pub use read::{read, read_trusting};
 pub use write::{PictureFile, write, write_with_pictures};
 
-use quill_core::Document;
-
 /// The font code is set in.
 pub const MONO: &str = "Courier New";
-
-/// The fonts Markdown is shown in, set from the Preferences. Sizes are in
-/// half-points, as everywhere in a document.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fonts {
-    /// Source view, where the Markdown text is edited.
-    pub source_font: String,
-    pub source_size: u16,
-    /// The formatted document made from a Markdown file: its body text,
-    /// with the headings sized from it.
-    pub display_font: String,
-    pub display_size: u16,
-}
-
-impl Default for Fonts {
-    fn default() -> Self {
-        Fonts {
-            source_font: MONO.into(),
-            source_size: 20,
-            display_font: quill_core::default_font().into(),
-            display_size: 24,
-        }
-    }
-}
-
-static FONTS: std::sync::Mutex<Option<Fonts>> = std::sync::Mutex::new(None);
-
-/// Use `fonts` for Markdown documents opened or shown from now on.
-pub fn set_fonts(fonts: Fonts) {
-    *FONTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(fonts);
-}
-
-/// The fonts in use: the ones set, or the defaults.
-pub fn fonts() -> Fonts {
-    FONTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_default()
-}
 
 /// Whether a font is a fixed-width one, by its name.
 pub fn is_mono(name: &str) -> bool {
@@ -95,39 +52,319 @@ pub fn leave_quote(pap: &mut quill_core::ParaProps) -> bool {
     true
 }
 
-/// A document holding `text` as it stands, one paragraph per line, in a
-/// the Markdown source font (fixed-width unless chosen otherwise): what
-/// View > Markdown > Source edits.
-pub fn source_document(text: &str) -> Document {
-    source_document_in(text, &fonts())
-}
-
-fn source_document_in(text: &str, fonts: &Fonts) -> Document {
-    let mut doc = quill_core::text::from_plain_text(text);
-    let mono = doc.font_id(&fonts.source_font);
-    let set = |c: &mut quill_core::CharProps| {
-        c.font = mono;
-        c.size = fonts.source_size;
-    };
-    set(&mut doc.styles.styles[0].chp);
-    for p in &mut doc.main.paras {
-        let len = p.len();
-        p.format_range(0, len, &mut |c| set(c));
-        set(&mut p.mark_chp);
-    }
-    doc.forget_history();
-    doc
-}
-
-/// The text of a Source view document.
-pub fn source_text(doc: &Document) -> String {
-    quill_core::text::to_plain_text(doc, "\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quill_core::Document;
     use quill_core::para::chars;
+
+    /// Each list paragraph's label and text, as `label|text`.
+    fn labelled(doc: &Document) -> Vec<String> {
+        let labels = quill_core::numbering::labels(&doc.styles.numbering, &doc.main.paras);
+        labels
+            .iter()
+            .zip(&doc.main.paras)
+            .map(|(l, p)| match l {
+                Some(l) => format!("{}|{}", l.text, p.text),
+                None => p.text.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_list_of_another_kind_keeps_its_kind() {
+        // Bullets after numbers at the same depth, numbers after bullets,
+        // and another delimiter: each list keeps its own marks, and the
+        // outer list counts on after them.
+        let src = "- x\n    1. n1\n    2. n2\n\n    - b1\n    - b2\n\n\
+                   1. a\n    - b\n    1) c\n2. d\n";
+        let (doc, _) = read(src, None);
+        assert_eq!(
+            labelled(&doc),
+            [
+                "\u{2022}|x",
+                "1.|n1",
+                "2.|n2",
+                "\u{25E6}|b1",
+                "\u{25E6}|b2",
+                "1.|a",
+                "\u{25E6}|b",
+                "1)|c",
+                "2.|d"
+            ]
+        );
+        // Saved and opened again, each list keeps its kind and numbers
+        // (Quill writes numbers with "." unless a list must be told from
+        // the one before it), and saving again changes nothing.
+        let once = write(&doc);
+        let back = read(&once, None).0;
+        let expected: Vec<String> = labelled(&doc)
+            .into_iter()
+            .map(|l| l.replace("1)|", "1.|"))
+            .collect();
+        assert_eq!(labelled(&back), expected);
+        assert_eq!(write(&back), once);
+    }
+
+    #[test]
+    fn a_list_after_one_of_another_kind_starts_again() {
+        // In Markdown "1. z" after the ")" list is a list of its own.
+        let (doc, _) = read("1. a\n    1. x\n    1) y\n    1. z\n", None);
+        assert_eq!(labelled(&doc), ["1.|a", "1.|x", "1)|y", "1.|z"]);
+    }
+
+    #[test]
+    fn numbers_that_start_again_are_written_as_a_new_list() {
+        // A list that starts again after a list inside it, and one whose
+        // numbers skip, must not be read back as the list before it, where
+        // they would take the next numbers.
+        for src in [
+            "5. a\n6. b\n    1. n\n0) c\n1) d\n",
+            "1. a\n    1. x\n        1. y\n    3) z\n2. b\n",
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            let back = read(&once, None).0;
+            let numbers = |doc: &Document| -> Vec<String> {
+                labelled(doc)
+                    .into_iter()
+                    .map(|l| l.replace(")|", ".|"))
+                    .collect()
+            };
+            assert_eq!(numbers(&back), numbers(&doc), "{once}");
+            assert_eq!(write(&back), once);
+        }
+    }
+
+    #[test]
+    fn code_blocks_stay_apart_and_keep_their_quotes() {
+        // Each block is written as it was read, so writing again changes
+        // nothing: two blocks in a row with something left out between
+        // them, a block in a quote after one outside it, and front matter
+        // before a block. An item holding only an empty item says nothing.
+        for (src, written) in [
+            (
+                "```\na\n```\n\n-\n\n```\nb\n```\n",
+                "```\na\n```\n\n```\nb\n```\n",
+            ),
+            (
+                "```\na\n```\n\n> ```\n> q\n> ```\n",
+                "```\na\n```\n\n> ```\n> q\n> ```\n",
+            ),
+            (
+                "---\nt: 1\n---\n\n```\nb\n```\n",
+                "---\nt: 1\n---\n\n```\nb\n```\n",
+            ),
+            ("```\na\n\nb\n```\n", "```\na\n\nb\n```\n"),
+            ("1. 2009.\n\nText\n", "Text\n"),
+        ] {
+            let once = write(&read(src, None).0);
+            assert_eq!(once, written, "{src:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn control_characters_change_nothing_around_them() {
+        // They are not written, so what is beside them reads as it will
+        // without them: a "*" before a letter after "." does not close,
+        // and a mark and tab start a list item.
+        for (src, written) in [
+            ("*.\u{1}*B\n", "\\*.\\*B\n"),
+            ("a *x\u{1}* b\n", "a *x* b\n"),
+            ("\\-\u{1}\tX\n", "- X\n"),
+            ("4\\.\u{13}\tX\n", "4. X\n"),
+        ] {
+            let once = write(&read(src, None).0);
+            assert_eq!(once, written, "{src:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn text_after_a_line_break_and_spaces_is_escaped_as_a_line_start() {
+        // The spaces after a break are not written, so "2. Y" starts the
+        // line and must not read back as a list item.
+        let mut doc = read("X\\\n2\\. Y\n", None).0;
+        let p = &mut doc.main.paras[0];
+        let at = p.text.find('2').unwrap();
+        let chp = p.chp_of_char(at);
+        p.insert(at, "  ", chp);
+        let once = write(&doc);
+        assert_eq!(once, "X\\\n2\\. Y\n");
+        assert_eq!(write(&read(&once, None).0), once);
+    }
+
+    #[test]
+    fn a_backslash_after_a_bare_address_escapes_what_follows() {
+        // The address ends before it: "\\<", "\\*" and a line break stay
+        // what they are, and the text is written the same twice.
+        for (src, address) in [
+            ("see www.quillwp.com\\<b> now\n", "http://www.quillwp.com"),
+            ("http://x.org/a\\*\\* end\n", "http://x.org/a"),
+            ("http://x.org/s\\\nnext\n", "http://x.org/s"),
+        ] {
+            let (doc, _) = read(src, None);
+            let p = &doc.main.paras[0];
+            let at = p.text.find(['w', 'h']).unwrap();
+            assert_eq!(
+                quill_core::link::url(p.chp_of_char(at).link),
+                address,
+                "{src:?}"
+            );
+            assert!(!p.text.contains('\\'), "{src:?}");
+            let once = write(&doc);
+            assert_eq!(once, src, "{src:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn code_split_in_two_is_written_as_one_span() {
+        // Two spans side by side read back as one with "``" in it, so
+        // code split by a change Markdown does not keep is one span.
+        let mut doc = read("a `x y` b\n", None).0;
+        let p = &mut doc.main.paras[0];
+        let at = p.text.find('y').unwrap();
+        p.format_range(at, at + 1, &mut |c| {
+            c.color = quill_core::props::Rgb(0xC80000)
+        });
+        let once = write(&doc);
+        assert_eq!(once, "a `x y` b\n");
+        assert_eq!(write(&read(&once, None).0), once);
+    }
+
+    #[test]
+    fn an_address_with_escaped_characters_is_written_bare() {
+        // Read back, "\\~" in the address is "~", so the link's text is
+        // its address and it is written as it was.
+        let src = "see http://x.org/a\\~b\\\\c now\n";
+        let (doc, _) = read(src, None);
+        let once = write(&doc);
+        assert_eq!(once, src);
+        assert_eq!(write(&read(&once, None).0), once);
+    }
+
+    #[test]
+    fn a_mark_that_would_run_into_the_last_is_written_as_html() {
+        // Bold italic then italic would be "***a****b*", one run of four;
+        // the italic opens as <em> instead. Marks opened together, or
+        // apart, are written as usual.
+        for (src, written) in [
+            ("x ***a***<em>b</em> y\n", "x ***a***<em>b</em> y\n"),
+            ("*a*<strong>b</strong>\n", "*a*<strong>b</strong>\n"),
+            ("***a***\n", "***a***\n"),
+            ("**a*b*c**\n", "**a*b*c**\n"),
+            ("**a** *b*\n", "**a** *b*\n"),
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once, written, "{src:?}");
+            let back = read(&once, None).0;
+            assert_eq!(back.main.paras[0].runs, doc.main.paras[0].runs, "{src:?}");
+            assert_eq!(write(&back), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_after_an_exclamation_mark_stays_a_link() {
+        // "!" right before "[" would make the link a picture.
+        for src in ["Hi\\![x](http://a.org)\n", "a\\\\\\![x](http://a.org)\n"] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once, src);
+            let back = read(&once, None).0;
+            assert_eq!(back.main.paras[0].text, doc.main.paras[0].text);
+            assert_eq!(write(&back), once);
+        }
+    }
+
+    #[test]
+    fn control_characters_in_an_address_are_percent_encoded() {
+        // Neither form of address can hold them; encoded, the link reads
+        // back and is written the same again.
+        let (doc, _) = read("[x](<a\u{1}b>)\n", None);
+        let once = write(&doc);
+        assert_eq!(once, "[x](a%01b)\n");
+        assert_eq!(write(&read(&once, None).0), once);
+    }
+
+    #[test]
+    fn link_addresses_write_the_same_way_twice() {
+        // A "<" is written as %3C; only spaces or parentheses that would
+        // end the address early need angle brackets, so writing the
+        // address again does not take them away.
+        for (src, written) in [
+            (
+                "[data](data:text/html,<b>x</b>)\n",
+                "[data](data:text/html,%3Cb>x%3C/b>)\n",
+            ),
+            ("[sp](<a b.md>)\n", "[sp](<a b.md>)\n"),
+            ("[unbalanced](<a(b>)\n", "[unbalanced](<a(b>)\n"),
+            ("[gt](a>b)\n", "[gt](a>b)\n"),
+        ] {
+            let once = write(&read(src, None).0);
+            assert_eq!(once, written, "{src:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn headings_keep_their_look_when_opened_and_write_back_plain() {
+        // Opening a file links every style to the default character style
+        // and builds it again from its own formatting, so the reader's
+        // heading sizes and weight must be that formatting. Heading 4 and
+        // 6 are not bold by default; written back they must not gain "**".
+        let src = "# One\n\n#### Four\n\n###### Six\n";
+        let (mut doc, _) = read(src, None);
+        doc.keep_in_bounds();
+        for (level, size) in [(1, 40), (4, 26), (6, 24)] {
+            let id = doc.styles.find(&format!("heading {level}")).unwrap();
+            let chp = doc.styles.get(id).chp;
+            assert!(chp.bold && chp.size == size, "heading {level}");
+        }
+        assert_eq!(write(&doc), src);
+    }
+
+    #[test]
+    fn quotes_and_lists_inside_list_items_stay_there() {
+        // Each is written as it reads, and writing it again changes
+        // nothing. A quote inside an item has the item's indent before its
+        // mark; the other way round would read back as code. A list that
+        // starts an item starts at its usual column ("1.  - a"), so the
+        // lists under it stay in it ("-   - x" then "        - y").
+        for (src, written) in [
+            ("- > a quote in an item\n", "- > a quote in an item"),
+            (
+                "- item\n\n    > quote under the item\n",
+                "- item\n\n    > quote under the item",
+            ),
+            (
+                "1. one\n    > quoted\n2. two\n",
+                "1. one\n\n    > quoted\n\n2. two",
+            ),
+            (
+                "> - in a quote\n>\n>     continued in the item\n",
+                "> - in a quote\n>\n>     continued in the item",
+            ),
+            ("1. - a\n   - b\n2. c\n", "1.  - a\n    - b\n\n2. c"),
+            ("- - x\n      - y\n", "-   - x\n        - y"),
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once.trim_end(), written, "{src:?}");
+            let back = read(&once, None).0;
+            assert_eq!(labelled(&back), labelled(&doc), "{src:?}");
+            assert!(
+                back.main
+                    .paras
+                    .iter()
+                    .all(|p| p.pap.shading_color.is_none()),
+                "{once}"
+            );
+            assert_eq!(write(&back), once, "{src:?}");
+        }
+    }
 
     #[test]
     fn lists_are_lists_and_save_back_as_markdown_lists() {
@@ -186,32 +423,6 @@ mod tests {
             (0, quill_core::props::BorderStyle::None)
         );
         assert!(!leave_quote(&mut pap));
-    }
-
-    #[test]
-    fn source_view_uses_the_source_font_and_size() {
-        let fonts = Fonts {
-            source_font: "Menlo".into(),
-            source_size: 26,
-            ..Fonts::default()
-        };
-        let doc = source_document_in("a\nb", &fonts);
-        let chp = doc.main.paras[1].mark_chp;
-        assert_eq!((doc.font_name(chp.font), chp.size), ("Menlo", 26));
-    }
-
-    #[test]
-    fn the_display_font_sets_the_body_and_scales_the_headings() {
-        let fonts = Fonts {
-            display_font: "Georgia".into(),
-            display_size: 48,
-            ..Fonts::default()
-        };
-        let doc = read::Reader::new_with(None, &fonts).doc;
-        let normal = doc.styles.get(0).chp;
-        assert_eq!((doc.font_name(normal.font), normal.size), ("Georgia", 48));
-        let h1 = doc.styles.find("heading 1").unwrap();
-        assert_eq!(doc.styles.get(h1).chp.size, 80);
     }
 
     /// Each paragraph's text, with a list item's number or bullet before
@@ -539,6 +750,40 @@ fn main() {}
     }
 
     #[test]
+    fn the_same_picture_at_two_sizes_is_one_file() {
+        // A picture shown twice at different sizes is two objects with the
+        // same bytes. Opened again it is one picture, so it is written as
+        // one file (or one embedded copy), and the second save matches.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let (mut doc, _) = read(
+            &format!("![a][d] and ![b][d]\n\n[d]: data:image/png;base64,{png}\n"),
+            None,
+        );
+        let p = &doc.main.paras[0];
+        let at = p.text.rfind(quill_core::para::chars::OBJECT).unwrap();
+        let mut pic = doc.picture(p.chp_of_char(at).object).unwrap().clone();
+        pic.size = (pic.size.0 * 2, pic.size.1 * 2);
+        doc.set_picture(
+            quill_core::StoryId::Main,
+            quill_core::Position::new(0, at),
+            pic,
+        );
+        let p = &doc.main.paras[0];
+        assert_ne!(p.chp_of_char(0).object, p.chp_of_char(at).object);
+        let (text, files) = write_with_pictures(&doc, "Two_images");
+        assert_eq!(files.len(), 1);
+        let name = &files[0].name;
+        assert_eq!(
+            text,
+            format!("![Picture](Two_images/{name}) and ![Picture](Two_images/{name})\n")
+        );
+        let embedded = write(&doc);
+        assert_eq!(embedded.matches("[img1]").count(), 3, "{embedded}");
+        assert!(!embedded.contains("[img2]"));
+        assert_eq!(write(&read(&embedded, None).0), embedded);
+    }
+
+    #[test]
     fn saving_copies_the_pictures_into_a_folder_beside_the_file() {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         let (doc, _) = read(
@@ -663,32 +908,50 @@ fn main() {}
     }
 
     #[test]
-    fn markdown_and_its_backups_are_refused_before_opening() {
+    fn markdown_and_its_backups_open_by_name() {
+        let dir = picture_tree("open");
         for extension in ["md", "MARKDOWN", "md-backup", "markdown-backup"] {
-            let path = std::path::Path::new("quill-missing-markdown").with_extension(extension);
-            assert!(matches!(
-                crate::load_reported(&path, true),
-                Err(crate::LoadError::Unsupported(message)) if message.contains("Markdown import")
-            ));
-            assert!(!crate::READABLE.contains(&extension.to_ascii_lowercase().as_str()));
+            assert!(crate::READABLE.contains(&extension.to_ascii_lowercase().as_str()));
+            let path = dir.join("doc/Notes").with_extension(extension);
+            std::fs::write(&path, "# Release notes\n\nSome *words*.\n").unwrap();
+            let (doc, report) = crate::load_reported(&path, true).unwrap();
+            assert_eq!(report.source, Some(crate::Format::Markdown), "{extension}");
+            assert_eq!(doc.main.paras[0].text, "Release notes");
+            assert!(doc.main.paras[1].chp_of_char(5).italic);
         }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn existing_markdown_is_paused_and_plain_text_still_opens() {
-        let dir = picture_tree("paused");
-        let plain = dir.join("doc/Notes.txt");
-        let markdown = dir.join("doc/Notes.md");
-        let text = "# Release notes";
-        std::fs::write(&plain, text).unwrap();
-        std::fs::write(&markdown, text).unwrap();
-
-        assert!(matches!(
-            crate::load(&markdown),
-            Err(crate::LoadError::Unsupported(message)) if message.contains("Markdown import")
-        ));
-        assert_eq!(crate::load(&plain).unwrap().main.paras[0].text, text);
+    fn a_file_opens_in_the_default_font_and_loads_outside_pictures_only_if_trusted() {
+        let dir = picture_tree("trusting");
+        let file = dir.join("doc/Notes.md");
+        std::fs::write(&file, "Text\n\n![c](../private/photo.png)\n").unwrap();
+        let (doc, report) = crate::load_reported(&file, true).unwrap();
+        let body = doc.main.paras[0].chp_of_char(0);
+        assert_eq!(
+            (doc.font_name(body.font), body.size),
+            (quill_core::default_font(), 24)
+        );
+        // A picture outside the file's folder is left out, and listed.
+        assert_eq!(doc.objects.len(), 0);
+        assert_eq!(report.outside_pictures.len(), 1);
+        // Trusting the file loads it.
+        let (doc, report) = crate::load_reported_trusting(&file, true, true).unwrap();
+        assert_eq!(doc.objects.len(), 1);
+        assert!(report.outside_pictures.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_too_big_for_quill_is_refused_before_it_is_built() {
+        let dir = std::env::temp_dir().join(format!("quill-md-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.md");
+        std::fs::write(&path, "x\n".repeat(quill_core::limits::MAX_PARAGRAPHS + 1)).unwrap();
+        let error = crate::load(&path).unwrap_err();
+        assert!(matches!(error, crate::LoadError::TooLarge(_)), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -802,26 +1065,22 @@ fn main() {}
     }
 
     #[test]
-    fn source_view_text_is_the_markdown_itself() {
-        let text = "# Head\n\n*x*  \n";
-        let doc = source_document(text);
-        assert_eq!(source_text(&doc), text);
-        assert!(is_mono(doc.font_name(doc.main.paras[0].chp_at(0).font)));
-        assert!(!doc.is_modified());
-    }
-
-    #[test]
-    fn internal_writer_round_trips_markdown_text() {
+    fn saves_and_opens_files_by_extension() {
         let dir = std::env::temp_dir().join(format!("quill-md-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.md", "b.markdown"] {
             let path = dir.join(name);
-            let doc = read(SAMPLE, None).0;
+            std::fs::write(&path, SAMPLE).unwrap();
+            let doc = crate::load(&path).unwrap();
             assert_eq!(doc.main.paras[0].text, "Title");
-            crate::save(&doc, &path, crate::Format::Markdown).unwrap();
-            let text = std::fs::read_to_string(&path).unwrap();
+            let out = dir.join(format!("out-{name}"));
+            crate::save(&doc, &out, crate::Format::Markdown).unwrap();
+            let text = std::fs::read_to_string(&out).unwrap();
             assert_eq!(text, write(&doc));
-            assert_eq!(read(&text, None).0.main.paras.len(), doc.main.paras.len());
+            assert_eq!(
+                crate::load(&out).unwrap().main.paras.len(),
+                doc.main.paras.len()
+            );
         }
         assert_eq!(
             crate::Format::from_path(std::path::Path::new("x.MD")),

@@ -2,7 +2,7 @@
 
 #![deny(unsafe_code)]
 
-use quill_core::{APP_NAME, app_text};
+use quill_core::APP_NAME;
 pub mod bibtex;
 mod character_styles;
 mod comments;
@@ -191,19 +191,8 @@ impl Format {
         Format::Text,
     ];
 
-    /// The formats Save As offers: all but Markdown. Saving Markdown is on
-    /// hold while its round trip is looked at again (a document saved as
-    /// Markdown and used in a window loses its fonts), so it is not offered.
-    /// Opening Markdown is also on hold until more formatting survives a round trip.
-    pub const SAVE_AS: [Format; 7] = [
-        Format::Quill,
-        Format::Template,
-        Format::Docx,
-        Format::Rtf,
-        Format::Odt,
-        Format::Html,
-        Format::Text,
-    ];
+    /// The formats Save As offers: every one, in this order.
+    pub const SAVE_AS: [Format; 8] = Format::ALL;
 
     /// The name the Save As dialog shows.
     pub fn name(self) -> &'static str {
@@ -280,6 +269,8 @@ pub const READABLE: &[&str] = &[
     "fodt",
     "html",
     "htm",
+    "md",
+    "markdown",
     "txt",
     "text",
     "qwp-backup",
@@ -289,6 +280,8 @@ pub const READABLE: &[&str] = &[
     "odt-backup",
     "html-backup",
     "htm-backup",
+    "md-backup",
+    "markdown-backup",
     "txt-backup",
     "text-backup",
 ];
@@ -353,15 +346,17 @@ pub fn load_reported(
     path: &Path,
     interpret_rtf: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
-    if Format::from_path(path) == Some(Format::Markdown) {
-        return Err(LoadError::Unsupported(
-            app_text!(
-                "Markdown import is paused while ",
-                " improves format coverage."
-            )
-            .into(),
-        ));
-    }
+    load_reported_trusting(path, interpret_rtf, false)
+}
+
+/// `load_reported`, with `trust_outside_pictures` true to also load the
+/// pictures a Markdown file names outside its own folder. The report of a
+/// normal load lists those (`outside_pictures`) so the person can be asked.
+pub fn load_reported_trusting(
+    path: &Path,
+    interpret_rtf: bool,
+    trust_outside_pictures: bool,
+) -> Result<(Document, report::ImportReport), LoadError> {
     // Whatever the file says, its measurements end up within Word's range,
     // and it's no bigger than Quill can save and open again.
     // A file with more tracked changes than the table can keep is refused
@@ -371,10 +366,11 @@ pub fn load_reported(
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
     let dropped = quill_core::link::dropped();
-    let read = quill_core::revision::strict(|| read_caught(path, interpret_rtf))
-        .map_err(LoadError::RevisionLimit)
-        .and_then(|read| read)
-        .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
+    let read =
+        quill_core::revision::strict(|| read_caught(path, interpret_rtf, trust_outside_pictures))
+            .map_err(LoadError::RevisionLimit)
+            .and_then(|read| read)
+            .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
     let (mut doc, mut report) = match read {
         Ok(read) => read,
         Err(e) => {
@@ -402,8 +398,11 @@ pub fn load_reported(
 fn read_caught(
     path: &Path,
     interpret_rtf: bool,
+    trust_outside_pictures: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
-    caught(path, || read_any(path, interpret_rtf))
+    caught(path, || {
+        read_any(path, interpret_rtf, trust_outside_pictures)
+    })
 }
 
 /// Run `read` for the file at `path`; a panic becomes `ReaderFault`.
@@ -582,6 +581,7 @@ fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, LoadError> {
 fn read_any(
     path: &Path,
     interpret_rtf: bool,
+    trust_outside_pictures: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
     let plain = |doc: Document| (doc, report::ImportReport::default());
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
@@ -654,6 +654,15 @@ fn read_any(
         return rtf::read::read_reported(&bytes)
             .map(|r| read_as(r, Format::Rtf))
             .map_err(|e| document_error(path, "RTF", e));
+    }
+    // Markdown is plain text, so only its name says what it is.
+    if Format::from_path(path) == Some(Format::Markdown) && looks_like_text(&bytes) {
+        let text = decode_text(bytes);
+        too_large(path, quill_core::limits::Size::of_text(&text))?;
+        let (doc, mut report) =
+            markdown::read_trusting(&text, path.parent(), trust_outside_pictures);
+        report.no_page = true;
+        return Ok(read_as((doc, report), Format::Markdown));
     }
     if !named_text && odt_read::is_flat(&bytes) {
         return odt_read::read_flat_reported(&bytes)
@@ -1259,20 +1268,6 @@ pub fn markdown_pictures_folder(path: &Path) -> String {
     } else {
         format!("{safe}_images")
     }
-}
-
-/// Save Markdown text exactly as it is: for a document being edited as
-/// Markdown source, where the text is the file.
-pub fn save_markdown_text(text: &str, path: &Path) -> Result<(), SaveFailure> {
-    let file = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    if let Some(why) = quill_core::limits::Size::of_text(text).too_large() {
-        return Err(SaveFailure::TooLarge(format!(
-            "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
-        )));
-    }
-    Ok(write_atomic(path, text.as_bytes())?)
 }
 
 #[cfg(test)]

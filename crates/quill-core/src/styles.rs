@@ -167,11 +167,13 @@ impl StyleSheet {
                 pos: 3 * INCH,
                 align: TabAlign::Center,
                 leader: TabLeader::None,
+                ..Default::default()
             });
             p.set_tab(TabStop {
                 pos: 6 * INCH,
                 align: TabAlign::Right,
                 leader: TabLeader::None,
+                ..Default::default()
             });
         };
         add(&mut sheet, "header", Some(NORMAL), &mut |p, _| {
@@ -216,6 +218,7 @@ impl StyleSheet {
                         pos: 6 * INCH,
                         align: TabAlign::Right,
                         leader: TabLeader::Dots,
+                        ..Default::default()
                     });
                 },
             );

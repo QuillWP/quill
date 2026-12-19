@@ -46,6 +46,27 @@ fn accelerator(label: &str) -> Option<Accelerator> {
             c => key = Some(c),
         }
     }
+    // A function key: "F4", "⇧F3".
+    let rest = label.trim_start_matches(['⌘', '⇧', '⌥', '⌃']);
+    if let Some(n) = rest.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()) {
+        const KEYS: [Code; 12] = [
+            Code::F1,
+            Code::F2,
+            Code::F3,
+            Code::F4,
+            Code::F5,
+            Code::F6,
+            Code::F7,
+            Code::F8,
+            Code::F9,
+            Code::F10,
+            Code::F11,
+            Code::F12,
+        ];
+        return KEYS
+            .get(n.wrapping_sub(1))
+            .map(|&code| Accelerator::new(mods, code));
+    }
     let code = match key?.to_ascii_uppercase() {
         c @ 'A'..='Z' => {
             const LETTERS: [Code; 26] = [
@@ -397,6 +418,9 @@ impl NativeMenu {
             let sub = Submenu::new(&menu.title, true);
             if menu.title == "Window" {
                 sub.append(&PredefinedMenuItem::minimize(None))?;
+                // Zoom is the Mac's name for making a window as large as
+                // it needs (Maximize elsewhere).
+                sub.append(&PredefinedMenuItem::maximize(None))?;
                 sub.append(&PredefinedMenuItem::separator())?;
             }
             for (n, it) in menu.items.iter().enumerate() {
@@ -446,6 +470,18 @@ impl NativeMenu {
                 sub.append(&PredefinedMenuItem::separator())?;
                 sub.append(&PredefinedMenuItem::start_dictation(None))?;
                 sub.append(&PredefinedMenuItem::emoji_and_symbols(None))?;
+            }
+            // Bring All to Front ends the Window menu, as in every Mac app.
+            // It is not registered as the system's Windows menu: that would
+            // list each window a second time under Quill's own list.
+            if menu.title == "Window" {
+                sub.append(&PredefinedMenuItem::separator())?;
+                sub.append(&PredefinedMenuItem::bring_all_to_front(None))?;
+            }
+            // The system's Help menu has a Search field that finds any
+            // command in the menu bar and points at it.
+            if menu.title == "Help" {
+                sub.set_as_help_menu_for_nsapp();
             }
             bar.append(&sub)?;
         }
@@ -517,6 +553,14 @@ mod tests {
         assert_eq!(accelerator("⌘⇧>"), accelerator("⌘⇧."));
         assert_eq!(accelerator("⌘⇧<"), accelerator("⌘⇧,"));
         assert!(accelerator("⇧⌅").is_some());
+        assert_eq!(
+            accelerator("F4"),
+            Some(Accelerator::new(Modifiers::empty(), Code::F4))
+        );
+        assert_eq!(
+            accelerator("⇧F3"),
+            Some(Accelerator::new(Modifiers::SHIFT, Code::F3))
+        );
         assert!(accelerator("").is_none());
     }
 }

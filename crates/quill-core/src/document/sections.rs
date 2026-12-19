@@ -1,5 +1,5 @@
 //! Sections and document settings: section breaks, each section's
-//! settings, Document and Summary Info.
+//! settings, Document and Properties.
 
 use super::history::Record;
 use super::{Document, DocumentProps, SectionProps, StoryId, SummaryInfo};
@@ -166,13 +166,13 @@ impl Document {
         }
     }
 
-    /// Replace File > Summary Info as one undoable action.
+    /// Replace File > Properties as one undoable action.
     pub fn set_summary(&mut self, summary: SummaryInfo, sel: Selection) -> bool {
         if self.summary == summary {
             return false;
         }
         self.commit_open();
-        self.begin("Summary Info", sel);
+        self.begin("Properties", sel);
         let old = std::mem::replace(&mut self.summary, summary);
         self.history.open.as_mut().unwrap().records.push(Record {
             summary: Some(Box::new(old)),

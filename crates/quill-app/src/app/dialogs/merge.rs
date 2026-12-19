@@ -1,4 +1,4 @@
-//! Print Merge: its dialog, the questions a merge asks, and the Merge
+//! Mail Merge: its dialog, the questions a merge asks, and the Merge
 //! Helper.
 
 use crate::app::WinState;

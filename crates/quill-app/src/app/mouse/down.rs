@@ -6,15 +6,14 @@ use super::{FrameDrag, ScaleDrag};
 use crate::app::menu_track::MenuSource;
 use crate::app::scrolling::scroll_step;
 use crate::app::{Env, SPLIT_BOX, WinState, revisions};
-use crate::bars::{Hit, ScaleGrab};
+use crate::bars::ScaleGrab;
 use crate::canvas::{Label, Rect};
 use crate::chrome::BAR;
 use crate::commands::Mods;
 use crate::docview::{Clipboard, DialogId, Effect};
-use crate::format_dialogs::Which;
 use crate::menu::MENU_BAR_HEIGHT;
 use crate::pane::PaneHit;
-use crate::{bars, chrome, format_dialogs, pane, toolbar};
+use crate::{bars, chrome, format_dialogs, pane};
 use std::time::{Duration, Instant};
 
 /// A click: in interface units for the window's own parts, and in
@@ -32,8 +31,7 @@ type Handler = fn(&mut WinState, &Down, &mut Label, &Env, &mut Clipboard) -> Opt
 
 /// The handlers before the text, in order: what is open or being edited
 /// first, then the bars from the top of the window down, then a pane.
-const ABOVE_TEXT: [Handler; 16] = [
-    WinState::click_toolbar_editor,
+const ABOVE_TEXT: [Handler; 13] = [
     WinState::click_ruler_tab,
     WinState::click_dialog,
     WinState::click_tool_palette,
@@ -44,8 +42,6 @@ const ABOVE_TEXT: [Handler; 16] = [
     WinState::click_side_panels,
     WinState::click_menu_bar,
     WinState::click_toolbar,
-    WinState::click_formatting_toolbar,
-    WinState::click_paragraph_toolbar,
     WinState::click_outline_bar,
     WinState::click_ruler,
     WinState::click_pane,
@@ -98,26 +94,6 @@ impl WinState {
         self.click_text(&down)
     }
 
-    /// While the toolbar is being edited, everything below the menu bar
-    /// belongs to the editor.
-    fn click_toolbar_editor(
-        &mut self,
-        p: &Down,
-        label: &mut Label,
-        _: &Env,
-        _: &mut Clipboard,
-    ) -> Option<Effect> {
-        if self.toolbar.edit.is_some()
-            && self.dialogs.is_empty()
-            && self.menu.is_none()
-            && p.cy >= self.toolbar_top()
-        {
-            self.toolbar_edit_down(p.cx, p.cy, label);
-            return Some(Effect::None);
-        }
-        None
-    }
-
     /// With the Tabs dialog open, clicking a tab on the ruler chooses it.
     fn click_ruler_tab(
         &mut self,
@@ -137,10 +113,9 @@ impl WinState {
                 .find(|t| (rs.text_left + t.pos as f32 / 1440.0 * rs.inch - p.cx).abs() <= 4.0)
                 .copied();
             if let Some(t) = near
-                && let Some((Which::Tabs { selected, .. }, d)) = self.dialogs.last_mut()
+                && let Some((which, d)) = self.dialogs.last_mut()
             {
-                *selected = Some(t.pos);
-                format_dialogs::choose_tab(d, &t);
+                format_dialogs::choose_tab(which, d, t.pos);
             }
             return Some(Effect::None);
         }
@@ -305,7 +280,7 @@ impl WinState {
         Some(Effect::None)
     }
 
-    /// The standard toolbar, customized or not.
+    /// The ribbon: its tabs, buttons and fields.
     fn click_toolbar(
         &mut self,
         p: &Down,
@@ -313,82 +288,10 @@ impl WinState {
         env: &Env,
         clip: &mut Clipboard,
     ) -> Option<Effect> {
-        if self.ribbon_height() > 0.0 {
-            return self.ribbon_click((p.cx, p.cy), label, env, clip);
-        }
-        if self.toolbar.rows.is_some() {
-            return self.editable_toolbar_click(p.cx, p.cy, label, env, clip);
-        }
-        let press = self.toolbar_hit(p.cx, p.cy)?;
-        if press == Some(toolbar::overflow_index()) {
-            self.open_toolbar_overflow(label);
-            return Some(Effect::None);
-        }
-        self.toolbar.pressed = press;
-        Some(Effect::None)
-    }
-
-    /// The formatting toolbar, with the styles palette's buttons on it.
-    fn click_formatting_toolbar(
-        &mut self,
-        p: &Down,
-        label: &mut Label,
-        env: &Env,
-        clip: &mut Clipboard,
-    ) -> Option<Effect> {
-        if !(self.toolbar.rows.is_none()
-            && self.toolbar.show_formatting
-            && p.cy < self.paragraph_toolbar_top())
-        {
+        if self.ribbon_height() == 0.0 {
             return None;
         }
-        if self
-            .styles_undock_rect()
-            .is_some_and(|r| r.contains(p.cx, p.cy))
-        {
-            self.set_palette_docked(false);
-            return Some(Effect::None);
-        }
-        if self.styles_toggle_rect().contains(p.cx, p.cy) {
-            self.toggle_palette();
-            return Some(Effect::None);
-        }
-        if let Some(hit) = bars::formatting_toolbar_hit(
-            self.formatting_toolbar_top(),
-            self.formatting_controls_width(),
-            p.cx,
-            p.cy,
-        ) {
-            if hit == Hit::FormattingOverflow {
-                self.open_bar_overflow(false, label, env);
-                return Some(Effect::None);
-            }
-            return Some(self.bar_click(hit, p.cx, label, env, clip));
-        }
-        Some(Effect::None)
-    }
-
-    fn click_paragraph_toolbar(
-        &mut self,
-        p: &Down,
-        label: &mut Label,
-        env: &Env,
-        clip: &mut Clipboard,
-    ) -> Option<Effect> {
-        if !(self.toolbar.rows.is_none() && self.toolbar.show_paragraph && p.cy < self.ruler_top())
-        {
-            return None;
-        }
-        if let Some(hit) =
-            bars::paragraph_toolbar_hit(self.paragraph_toolbar_top(), self.width, p.cx, p.cy)
-        {
-            if hit == Hit::ParagraphOverflow {
-                self.open_bar_overflow(true, label, env);
-                return Some(Effect::None);
-            }
-            return Some(self.bar_click(hit, p.cx, label, env, clip));
-        }
-        Some(Effect::None)
+        self.ribbon_click((p.cx, p.cy), label, env, clip)
     }
 
     /// The outline bar, which takes the ruler's place in Outline view.
@@ -409,8 +312,7 @@ impl WinState {
         Some(Effect::None)
     }
 
-    /// The ruler, which sets indents, tabs and columns. Markdown source
-    /// has none of them.
+    /// The ruler, which sets indents, tabs and columns.
     fn click_ruler(
         &mut self,
         p: &Down,
@@ -421,7 +323,7 @@ impl WinState {
         if !(self.toolbar.show_ruler && p.cy < self.text_top()) {
             return None;
         }
-        if !bars::on_ruler(self.ruler_top(), p.cy) || self.main_view().in_markdown_source() {
+        if !bars::on_ruler(self.ruler_top(), p.cy) {
             return Some(Effect::None);
         }
         let (cx, cy) = (p.cx, p.cy);

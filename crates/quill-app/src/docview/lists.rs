@@ -72,9 +72,6 @@ impl DocView {
 
     /// The length of the list mark of paragraph `para`, if it has one.
     fn list_mark(&self, para: usize) -> Option<usize> {
-        if self.in_markdown_source() {
-            return None;
-        }
         let p = &self.doc.main.paras[para];
         let text = &p.text;
         list_mark_len(text).or_else(|| {
@@ -90,10 +87,7 @@ impl DocView {
     /// the selection on its text. Part of the edit's own undo step.
     pub(super) fn renumber_list_near(&mut self, sel: Selection) -> Selection {
         let at = sel.focus;
-        if self.in_markdown_source()
-            || at.para >= self.doc.main.paras.len()
-            || self.list_mark(at.para).is_none()
-        {
+        if at.para >= self.doc.main.paras.len() || self.list_mark(at.para).is_none() {
             return sel;
         }
         let before = self.mark_lengths(sel);
@@ -155,9 +149,8 @@ impl DocView {
 
     /// Whether the caret is in a paragraph of a list.
     pub fn in_list(&self) -> bool {
-        !self.in_markdown_source()
-            && (self.real_list(self.sel.focus.para).is_some()
-                || self.list_mark(self.sel.focus.para).is_some())
+        self.real_list(self.sel.focus.para).is_some()
+            || self.list_mark(self.sel.focus.para).is_some()
     }
 
     /// Whether the caret is in a numbered list of the kind Word keeps
@@ -302,9 +295,6 @@ impl DocView {
     /// with the caret just after an item's mark, or a selection across
     /// paragraphs, where they can move that way.
     pub(super) fn list_level_key(&self, deeper: bool) -> bool {
-        if self.in_markdown_source() {
-            return false;
-        }
         let at = self.sel.focus;
         let (first, last) = self.selected_paras();
         // A list item moves a level with the caret at its start, or with
@@ -428,7 +418,6 @@ impl DocView {
         let p = &self.doc.main.paras[self.sel.focus.para];
         self.sel.is_empty()
             && self.is_markdown_file()
-            && !self.in_markdown_source()
             && p.is_empty()
             && !p.pap.in_table
             && p.pap.borders.left.style != quill_core::props::BorderStyle::None
@@ -448,7 +437,7 @@ impl DocView {
     /// list. It is an undo step of its own, so Command-Z leaves what was
     /// typed. `at` is where the space went.
     pub(super) fn auto_list(&mut self, at: Position) {
-        if !crate::settings::with(|s| s.auto_lists) || self.in_markdown_source() {
+        if !crate::settings::with(|s| s.auto_lists) {
             return;
         }
         // "* ", "- " or "> " starts a bulleted list, and "1. ", "a) ",

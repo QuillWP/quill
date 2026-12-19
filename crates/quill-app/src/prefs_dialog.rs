@@ -7,14 +7,13 @@ use crate::dialog::{Dialog, Heading};
 use crate::settings::{self, Unit};
 
 /// The categories in the Settings sidebar.
-const PANELS: [(&str, &str); 9] = [
+const PANELS: [(&str, &str); 8] = [
     ("General", "gearshape"),
     ("View", "eye"),
     ("Open and Save", "doc"),
     ("Fonts", "textformat"),
     ("Font Sources", "square.stack"),
     ("Spelling", "textformat.abc"),
-    ("Toolbar", "rectangle.topthird.inset.filled"),
     ("Advanced", "slider.horizontal.3"),
     ("Colors", "paintpalette"),
 ];
@@ -31,9 +30,8 @@ pub const DEFAULT_FONT_PANEL: usize = 3;
 /// Fonts loaded from folders, apps and font files without installing them.
 pub const FONT_SOURCES_PANEL: usize = 4;
 pub const SPELLING_PANEL: usize = 5;
-pub const TOOLBAR_PANEL: usize = 6;
-pub const ADVANCED_PANEL: usize = 7;
-pub const COLORS_PANEL: usize = 8;
+pub const ADVANCED_PANEL: usize = 6;
+pub const COLORS_PANEL: usize = 7;
 
 /// How often the recovery copy is saved, in seconds (0 is never).
 const AUTOSAVE: [(&str, u32); 6] = [
@@ -44,7 +42,7 @@ const AUTOSAVE: [(&str, u32); 6] = [
     ("Every 5 minutes", 300),
     ("Every 10 minutes", 600),
 ];
-/// How large the toolbars, ruler and dialogs are drawn, in percent.
+/// How large the ribbon, ruler and dialogs are drawn, in percent.
 const INTERFACE_SIZES: [u16; 10] = [75, 80, 90, 100, 110, 115, 125, 135, 150, 175];
 /// The zooms Preferences > View offers for opening documents.
 const DOCUMENT_ZOOMS: [u16; 9] = [50, 75, 90, 100, 110, 125, 150, 175, 200];
@@ -84,9 +82,6 @@ const NOTE_CHAR: f32 = 4.6;
 const LIST_H: f32 = 170.0;
 /// The usual width of a pop-up against the right edge.
 const POPUP_W: f32 = 140.0;
-
-/// The Markdown font rows stay hidden until Markdown support is ready.
-const SHOW_MARKDOWN_FONTS: bool = false;
 
 /// Lays out a Settings panel from the top down, so every panel has the
 /// same title, section headings and rows: the label at the left with any
@@ -174,31 +169,6 @@ impl<'a> Rows<'a> {
         let y = self.row(label, help, w);
         self.d.popup_owned(id, options, at, RIGHT - w, y, w);
     }
-
-    /// A row of buttons from the left, for actions with no setting of
-    /// their own.
-    fn buttons(&mut self, buttons: &[(&'static str, &str, f32)]) {
-        let mut x = LEFT;
-        for &(id, label, w) in buttons {
-            self.d.button(id, label, x, self.y + 6.0, w, false);
-            x += w + 8.0;
-        }
-        self.y += 32.0;
-    }
-}
-
-/// Whether the toolbar has been laid out by hand rather than left standard.
-pub fn toolbar_customized(s: &settings::Settings) -> bool {
-    !s.use_standard_toolbar && s.editable_toolbar.is_some()
-}
-
-/// What the Toolbar panel says about the layout.
-pub fn toolbar_state_text(customized: bool) -> &'static str {
-    if customized {
-        "The toolbar has been customized. Change it with Edit > Customize Toolbar."
-    } else {
-        "The standard toolbar is in use. Change it with Edit > Customize Toolbar."
-    }
 }
 
 /// The Preferences window showing `panel`, with `families` for Default Font.
@@ -228,7 +198,6 @@ pub fn preferences_with(
         1 => view_panel(&mut p, s),
         2 => open_save_panel(&mut p, s),
         SPELLING_PANEL => spelling_panel(&mut p, s),
-        TOOLBAR_PANEL => toolbar_panel(&mut p, s),
         FONT_SOURCES_PANEL => font_sources_panel(&mut p, s),
         COLORS_PANEL => colors_panel(&mut p, s),
         ADVANCED_PANEL => advanced_panel(&mut p, s),
@@ -341,18 +310,6 @@ fn view_panel(p: &mut Rows, s: &settings::Settings) {
     let (zooms, at) = zoom_choices(s.document_zoom);
     let names = zooms.iter().map(|z| format!("{z}%")).collect();
     p.popup("defaultzoom", "Document Zoom", &[], names, at, POPUP_W);
-    p.toggle(
-        "formatting",
-        "Show Formatting Toolbar",
-        &[],
-        s.open_with_formatting_toolbar,
-    );
-    p.toggle(
-        "paragraph",
-        "Show Paragraph Toolbar",
-        &[],
-        s.open_with_paragraph_toolbar,
-    );
     p.toggle("ruler", "Show Ruler", &[], s.open_with_ruler);
     p.section("Interface");
     let names = settings::Appearance::ALL
@@ -380,6 +337,7 @@ fn view_panel(p: &mut Rows, s: &settings::Settings) {
         .position(|z| *z == s.ribbon_size)
         .unwrap_or(0);
     p.popup("ribbon_size", "Ribbon Size", &[], names, at, POPUP_W);
+    p.toggle("viewtb", "Show Ribbon", &[], s.view_toolbar);
     p.toggle("recent", "List Recent Documents", &[], s.recent_files);
 }
 
@@ -459,40 +417,6 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
         usize::from(s.words_to_system),
         POPUP_W + 20.0,
     );
-}
-
-/// Settings > Toolbar: which toolbars show, and resetting a customized one.
-fn toolbar_panel(p: &mut Rows, s: &settings::Settings) {
-    p.section("Visibility");
-    if cfg!(not(windows)) {
-        p.toggle("ribbon", "Use the Ribbon", &[], s.ribbon);
-    }
-    p.toggle("viewtb", "View Toolbar", &[], s.view_toolbar);
-    p.toggle(
-        "tabbuttons",
-        "Tab Buttons on the Paragraph Toolbar",
-        &[],
-        s.paragraph_toolbar_tabs,
-    );
-    p.section("Layout");
-    let custom = toolbar_customized(s);
-    // While a window customizes the toolbar, Reset waits: Done
-    // there would undo it.
-    let editing = crate::editable_toolbar::editing();
-    p.d.note(
-        "toolbar_state",
-        if editing {
-            TOOLBAR_BEING_EDITED
-        } else {
-            toolbar_state_text(custom)
-        },
-        LEFT,
-        p.y,
-        RIGHT - LEFT,
-    );
-    p.y += HELP_LINE + 2.0;
-    p.buttons(&[("restore_toolbar", "Reset Toolbar", 120.0)]);
-    p.d.enable("restore_toolbar", custom && !editing);
 }
 
 /// Settings > Advanced: recovery copies, quotes, Open Recent and warnings.
@@ -576,9 +500,6 @@ fn fonts_panel(p: &mut Rows, s: &settings::Settings, families: &[quill_layout::F
         s.show_private_fonts,
     );
     p.toggle("ligatures", "Ligatures (fi, fl, ff)", &[], s.ligatures);
-    if SHOW_MARKDOWN_FONTS {
-        markdown_fonts(p, s, families);
-    }
     p.d.focus("size");
 }
 
@@ -621,41 +542,6 @@ fn default_font_row(
         .position(|z| crate::bars::format_size(s.size) == *z)
         .unwrap_or(2);
     p.d.popup("sizes", &SIZES, at, RIGHT - 18.0, y, 18.0);
-}
-
-/// Fonts for Markdown: the plain text of Source view, and the formatted
-/// document made from a Markdown file.
-fn markdown_fonts(p: &mut Rows, s: &settings::Settings, families: &[quill_layout::FontFamilyInfo]) {
-    p.section("Markdown");
-    let rows = [
-        (
-            "Source",
-            "md_source_font",
-            "md_source_size",
-            &s.markdown_source_font,
-            s.markdown_source_size,
-        ),
-        (
-            "Display",
-            "md_display_font",
-            "md_display_size",
-            &s.markdown_display_font,
-            s.markdown_display_size,
-        ),
-    ];
-    for (label, font_id, size_id, name, size) in rows {
-        let (list, at) = plain_families(families, name);
-        let y = p.row(label, &[], 318.0);
-        p.d.font_popup(font_id, &list, at, RIGHT - 318.0, y, 242.0);
-        p.d.text_in("Size", RIGHT - 66.0, y + 3.0, 30.0);
-        p.d.field(
-            size_id,
-            &crate::bars::format_size(size),
-            RIGHT - 40.0,
-            y,
-            40.0,
-        );
-    }
 }
 
 thread_local! {
@@ -916,27 +802,6 @@ fn pick_font_source(directory: Option<&std::path::Path>) -> Option<std::path::Pa
     }
 }
 
-/// The installed families as plain rows, with `name` listed first when it
-/// is not installed so saving does not change it, and the row for `name`.
-fn plain_families(
-    families: &[quill_layout::FontFamilyInfo],
-    name: &str,
-) -> (Vec<quill_layout::FontFamilyInfo>, usize) {
-    let mut list: Vec<quill_layout::FontFamilyInfo> =
-        families.iter().map(|f| f.without_faces()).collect();
-    if !list.iter().any(|f| f.name.eq_ignore_ascii_case(name)) {
-        list.insert(
-            0,
-            quill_layout::FontFamilyInfo::missing(name).without_faces(),
-        );
-    }
-    let at = list
-        .iter()
-        .position(|f| f.name.eq_ignore_ascii_case(name))
-        .unwrap_or(0);
-    (list, at)
-}
-
 /// After the Default Font's family changes: Bold and Italic stay if the new
 /// family has that face, else it is the family's plain face. The window is
 /// then built again so its Style pop-up lists the new family's faces.
@@ -1006,13 +871,12 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 .copied()
                 .unwrap_or_default();
             s.open_with_ruler = on("ruler");
-            s.open_with_formatting_toolbar = on("formatting");
-            s.open_with_paragraph_toolbar = on("paragraph");
             s.recent_files = on("recent");
             s.appearance = settings::Appearance::ALL
                 .get(d.selected("appearance"))
                 .copied()
                 .unwrap_or_default();
+            s.view_toolbar = on("viewtb");
             s.ribbon_size = settings::RibbonSize::ALL
                 .get(d.selected("ribbon_size"))
                 .copied()
@@ -1038,13 +902,6 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 .get(d.selected("reopen"))
                 .copied()
                 .unwrap_or_default();
-        }
-        TOOLBAR_PANEL => {
-            if cfg!(not(windows)) {
-                s.ribbon = on("ribbon");
-            }
-            s.view_toolbar = on("viewtb");
-            s.paragraph_toolbar_tabs = on("tabbuttons");
         }
         SPELLING_PANEL => {
             s.always_suggest = on("suggest");
@@ -1092,34 +949,6 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 }
                 if let Some(z) = size.filter(|z| (1.0..=1638.0).contains(z)) {
                     s.size = (z * 2.0).round() as u16;
-                }
-                for (font_id, size_id, font, size) in [
-                    (
-                        "md_source_font",
-                        "md_source_size",
-                        &mut s.markdown_source_font,
-                        &mut s.markdown_source_size,
-                    ),
-                    (
-                        "md_display_font",
-                        "md_display_size",
-                        &mut s.markdown_display_font,
-                        &mut s.markdown_display_size,
-                    ),
-                ] {
-                    let chosen = d.selected_text(font_id);
-                    if !chosen.is_empty() {
-                        *font = chosen;
-                    }
-                    // The shown size is rounded, so only a size the person
-                    // changed is read back.
-                    let typed = d.field_text(size_id);
-                    if let Ok(z) = typed.trim().parse::<f32>()
-                        && (1.0..=1638.0).contains(&z)
-                        && crate::bars::format_size(*size) != typed.trim()
-                    {
-                        *size = (z * 2.0).round() as u16;
-                    }
                 }
             }
         }
@@ -1226,18 +1055,6 @@ pub fn reset_warnings(d: &mut Dialog, draft: &mut settings::Settings) {
     d.enable("reset_warnings", false);
 }
 
-/// Reset Toolbar: back to the standard toolbar in the draft, so Save keeps
-/// it and Cancel does not.
-/// What Settings > Toolbar says while a window customizes the toolbar.
-pub const TOOLBAR_BEING_EDITED: &str =
-    "The toolbar is being customized. Click Done or Cancel there to reset it.";
-
-pub fn restore_toolbar(d: &mut Dialog, draft: &mut settings::Settings) {
-    draft.use_standard_toolbar = true;
-    d.set_label("toolbar_state", toolbar_state_text(false));
-    d.enable("restore_toolbar", false);
-}
-
 pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
     settings::update(|current| {
         macro_rules! copy_changes {
@@ -1261,18 +1078,13 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             default_view,
             appearance,
             open_with_ruler,
-            open_with_formatting_toolbar,
-            open_with_paragraph_toolbar,
             recent_files,
             interpret_rtf,
             make_backup,
             foreign_as_quill,
             reopen,
             view_toolbar,
-            ribbon,
             ribbon_size,
-            paragraph_toolbar_tabs,
-            use_standard_toolbar,
             always_suggest,
             spelling_as_you_type,
             words_to_system,
@@ -1294,10 +1106,6 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             ligatures,
             suppressed,
             accepted_fonts,
-            markdown_source_font,
-            markdown_source_size,
-            markdown_display_font,
-            markdown_display_size,
             document_zoom,
             custom_dictionary,
         );
@@ -1435,37 +1243,6 @@ mod tests {
             reopened.font_name(reopened.styles.get(0).chp.font),
             "Georgia"
         );
-        settings::update(|s| *s = settings::Settings::default());
-    }
-
-    #[test]
-    #[ignore = "the Markdown font rows are hidden for now"]
-    fn saving_keeps_the_markdown_fonts() {
-        settings::update(|s| *s = settings::Settings::default());
-        let families = [family("Arial"), family("Georgia")];
-        let mut original = settings::get();
-        let mut draft = original.clone();
-        let mut d = preferences_with(DEFAULT_FONT_PANEL, &families, &draft);
-        // The saved fonts are not installed here, so each is listed first.
-        d.set_selected("md_source_font", 2);
-        d.set_selected("md_display_font", 1);
-        d.set_field("md_source_size", "13");
-        d.set_field("md_display_size", "15");
-        changed_in(DEFAULT_FONT_PANEL, &mut d, "save", &mut draft);
-        save(&mut original, &draft);
-        let s = settings::get();
-        assert_eq!(
-            (
-                s.markdown_source_font.as_str(),
-                s.markdown_source_size,
-                s.markdown_display_font.as_str(),
-                s.markdown_display_size
-            ),
-            ("Georgia", 26, "Arial", 30)
-        );
-        // And they reach the file and come back.
-        let back = settings::Settings::from_text(&s.to_text());
-        assert_eq!(back.markdown_display_size, 30);
         settings::update(|s| *s = settings::Settings::default());
     }
 
@@ -1612,7 +1389,7 @@ mod tests {
     #[test]
     fn every_note_is_short_enough_for_its_line() {
         settings::update(|s| *s = settings::Settings::default());
-        for panel in 0..9 {
+        for panel in 0..PANELS.len() {
             let d = preferences(panel, &[]);
             for item in &d.items {
                 if matches!(item.kind, crate::dialog::Kind::Note) {
@@ -1685,47 +1462,11 @@ mod tests {
                     .iter()
                     .filter(|item| !item.enabled)
                     .all(|item| item.id == "reset_warnings"
-                        || item.id == "restore_toolbar"
                         || is_source_item(item.id)
                         || item.id.starts_with("saved_color_")),
-                "only Reset Warnings, Reset Toolbar and the source buttons start off"
+                "only Reset Warnings and the source buttons start off"
             );
         }
-    }
-
-    #[test]
-    fn reset_toolbar_waits_for_save() {
-        settings::update(|s| {
-            s.editable_toolbar = Some("-".into());
-            s.use_standard_toolbar = false;
-        });
-        let mut original = settings::get();
-        let mut draft = original.clone();
-        let mut d = preferences_with(TOOLBAR_PANEL, &[], &draft);
-        assert!(d.is_enabled("restore_toolbar"));
-        restore_toolbar(&mut d, &mut draft);
-        assert!(!d.is_enabled("restore_toolbar"));
-        // Cancel saves nothing, so the toolbar stays customized.
-        assert!(toolbar_customized(&settings::get()));
-        save(&mut original, &draft);
-        assert!(!toolbar_customized(&settings::get()));
-        settings::update(|s| *s = settings::Settings::default());
-    }
-
-    #[test]
-    fn reset_toolbar_waits_while_a_window_customizes_it() {
-        settings::update(|s| {
-            s.editable_toolbar = Some("-".into());
-            s.use_standard_toolbar = false;
-        });
-        crate::editable_toolbar::set_editing(true);
-        let d = preferences_with(TOOLBAR_PANEL, &[], &settings::get());
-        assert!(!d.is_enabled("restore_toolbar"));
-        assert_eq!(d.item_label("toolbar_state"), TOOLBAR_BEING_EDITED);
-        crate::editable_toolbar::set_editing(false);
-        let d = preferences_with(TOOLBAR_PANEL, &[], &settings::get());
-        assert!(d.is_enabled("restore_toolbar"));
-        settings::update(|s| *s = settings::Settings::default());
     }
 
     #[test]

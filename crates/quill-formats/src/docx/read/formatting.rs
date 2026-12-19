@@ -425,7 +425,12 @@ impl Reader<'_, '_> {
                             _ => TabLeader::None,
                         };
                         if pos >= 0 {
-                            p.set_tab(TabStop { pos, align, leader });
+                            p.set_tab(TabStop {
+                                pos,
+                                align,
+                                leader,
+                                ..Default::default()
+                            });
                         }
                     }
                 }

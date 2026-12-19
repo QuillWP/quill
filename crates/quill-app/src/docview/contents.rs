@@ -337,6 +337,7 @@ impl DocView {
     pub fn insert_entry(&mut self, kind: char) {
         let (s, e) = self.sel.range();
         if s.para != e.para {
+            self.status = Some("An entry is marked within one paragraph. Select less.".into());
             return;
         }
         let mut chp = self

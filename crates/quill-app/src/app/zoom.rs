@@ -1,13 +1,14 @@
-//! Editable toolbar zoom and one-shot fitting of the visible page.
+//! The ribbon's zoom box and one-shot fitting of the visible page.
 use super::WinState;
 use super::menu_track::{MenuSource, MenuTrack};
 use crate::app_menus::Action;
 use crate::app_menus::{ZOOM_FILL_HORIZONTAL, ZOOM_FILL_VERTICAL};
+use crate::canvas::LabelFont;
 use crate::canvas::{Canvas, Label, Rect, color};
-use crate::canvas::{LabelFont, round_rect};
+use crate::commands::Cmd;
 use crate::dialog::DKey;
+use crate::menu;
 use crate::menu::Menu;
-use crate::{bars, menu, toolbar};
 use std::time::Instant;
 
 const WIDTH: f32 = 112.0;
@@ -61,31 +62,15 @@ impl Edit {
 }
 
 impl WinState {
+    /// The zoom box at the right end of the ribbon's tab strip, while the
+    /// ribbon shows. The status bar shows the zoom either way.
     pub(super) fn zoom_box(&self) -> Option<Rect> {
-        if self.ribbon_height() > 0.0 {
-            // A narrow window gives the tabs room for the Picture tab.
-            let narrow = self.width < 560.0;
-            return Some(self.ribbon_zoom_box(if narrow { NARROW_WIDTH } else { WIDTH }));
-        }
-        if self.toolbar.rows.is_some() {
-            return self.editable_item_rect(crate::editable_toolbar::Item::Zoom);
-        }
-        let (top, height) = if self.toolbar.show {
-            (self.toolbar_top(), toolbar::thickness(false))
-        } else if self.toolbar.show_formatting {
-            (
-                self.formatting_toolbar_top(),
-                bars::formatting_toolbar_height(),
-            )
-        } else {
+        if self.ribbon_height() == 0.0 {
             return None;
-        };
-        Some(Rect::new(
-            self.width - WIDTH - 8.0,
-            top + 3.0,
-            WIDTH,
-            (height - 6.0).max(20.0),
-        ))
+        }
+        // A narrow window gives the tabs room for the Picture tab.
+        let narrow = self.width < 560.0;
+        Some(self.ribbon_zoom_box(if narrow { NARROW_WIDTH } else { WIDTH }))
     }
 
     pub(super) fn begin_zoom_edit(&mut self) {
@@ -241,13 +226,10 @@ impl WinState {
         }
     }
 
+    /// A zoom choice: a preset, Custom (type a percentage), or Fill
+    /// Horizontally or Vertically, which fit the visible page and move to
+    /// Page Layout.
     pub(super) fn choose_zoom(&mut self, choice: u8) {
-        self.choose_zoom_in(choice, true);
-    }
-
-    /// `choose_zoom`; with `switch_view` false the fill choices zoom the
-    /// view the window is in, rather than moving to Page Layout.
-    pub(super) fn choose_zoom_in(&mut self, choice: u8, switch_view: bool) {
         if let Some(&n) = PRESETS.get(choice as usize) {
             self.apply_zoom(n);
             return;
@@ -274,9 +256,6 @@ impl WinState {
         } as f64;
         let n = space / (page + 2.0 * crate::docview::PAGE_GAP as f64) * 100.0;
         self.apply_zoom(n);
-        if !switch_view {
-            return;
-        }
         let v = self.main_view_mut();
         v.page_view = true;
         v.headers_wanted = true;
@@ -336,8 +315,8 @@ impl WinState {
             "125%",
             "150%",
             "Custom…",
-            "Fill Horizontal",
-            "Fill Vertical",
+            Cmd::ZoomFillHorizontal.name(),
+            Cmd::ZoomFillVertical.name(),
         ];
         let mut items = Vec::new();
         let mut actions = Vec::new();
@@ -366,34 +345,16 @@ impl WinState {
             return;
         };
         let font = quill_layout::fonts::UI_FONT;
-        if self.toolbar.rows.is_none() {
-            c.fill(
-                Rect::new(r.x - 8.0, r.y - 3.0, self.width - r.x + 8.0, r.h + 6.0),
-                bars::background(),
-            );
-        }
         // The ribbon's controls are square.
-        let square = self.ribbon_height() > 0.0;
-        let size = if square {
-            12.0 * crate::ribbon::text_scale()
-        } else {
-            12.0
-        };
-        let shape = |c: &mut Canvas, r: Rect, radius: f32, color: u32| {
-            if square {
-                c.fill(r, color);
-            } else {
-                round_rect(c, r, radius, color);
-            }
-        };
+        let size = 12.0 * crate::ribbon::text_scale();
         let rim = if self.zoom.edit.is_some() {
             0x0A84FF
         } else {
             0xB8B8B8
         };
-        shape(c, r, 4.0, rim);
+        c.fill(r, rim);
         let hair = c.hair();
-        shape(c, r.inset(hair), 3.0, color::WHITE);
+        c.fill(r.inset(hair), color::WHITE);
         c.vline(r.right() - 24.0, r.y + 2.0, r.bottom() - 2.0, 0xDDDDDD);
         label.draw(
             c,

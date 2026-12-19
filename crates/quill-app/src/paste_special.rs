@@ -118,4 +118,14 @@ mod tests {
         d.set_on("form1", true);
         assert_eq!(chosen(&d, &forms), Some(Form::Picture));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opens_as_a_mac_dialog() {
+        let all = [Form::Formatted, Form::Unformatted, Form::Picture];
+        for forms in [&all[..], &all[1..2], &[]] {
+            let d = dialog(forms);
+            assert!(crate::mac_dialog::supported(&d), "{forms:?}");
+        }
+    }
 }

@@ -8,8 +8,8 @@ use crate::bars::{Hit, SCALE_HEIGHT, ScaleGrab};
 use crate::canvas::{Label, Rect};
 use crate::chrome::{BAR, ScrollPart};
 use crate::docview::{BorderKind, Clipboard, DialogId, Effect, Handle};
-use crate::{bars, menu, toolbar};
-use quill_core::props::{LineSpacing, ParaProps};
+use crate::{bars, menu};
+use quill_core::props::{ParaProps, TabAlign};
 use std::time::Duration;
 use winit::window::CursorIcon;
 
@@ -42,10 +42,6 @@ impl WinState {
         env: &Env,
         clip: &mut Clipboard,
     ) -> Effect {
-        // The bars only format, and Markdown source takes no formatting.
-        if self.main_view().in_markdown_source() {
-            return Effect::None;
-        }
         match hit {
             Hit::FontPopup | Hit::SizePopup => {
                 let rect = self.toolbar_popup_rect(hit);
@@ -65,57 +61,20 @@ impl WinState {
                 self.open_popup(hit, label, env);
                 Effect::None
             }
-            Hit::FormattingOverflow | Hit::ParagraphOverflow => Effect::None,
             _ => self.apply_bar_hit(hit, clip),
         }
     }
 
     pub(super) fn apply_bar_hit(&mut self, hit: Hit, clip: &mut Clipboard) -> Effect {
-        if hit == Hit::ColorPopup {
-            let anchor = if self.toolbar.rows.is_some() {
-                self.editable_overflow_for(crate::editable_toolbar::Item::Control(hit))
-            } else {
-                bars::overflow_rect(
-                    false,
-                    self.formatting_toolbar_top(),
-                    self.formatting_controls_width(),
-                )
-            }
-            .unwrap_or_default();
-            self.open_tool_palette(anchor);
-            return Effect::None;
-        }
         let cmd = match hit {
-            Hit::Spacing(i) => {
-                let line = match i {
-                    0 => LineSpacing::Auto,
-                    1 => LineSpacing::AtLeast(360),
-                    _ => LineSpacing::AtLeast(480),
-                };
-                self.view
-                    .format_paras("Paragraph Formatting", move |p| p.line = line);
-                return Effect::None;
-            }
-            Hit::SpaceBefore(open) => {
-                self.view.format_paras("Paragraph Formatting", move |p| {
-                    p.before = if open { 240 } else { 0 }
-                });
-                return Effect::None;
-            }
-            Hit::TabType(t) => {
-                self.toolbar.tab_type = t;
-                return Effect::None;
-            }
             Hit::Columns(n) => {
                 self.view.format_sections(move |s| s.columns = n as u16);
                 return Effect::None;
             }
-            // The rest run the command the toolbar's table names. The
-            // pop-ups, the overflow buttons and Normal Scale (the only
-            // ruler mode) have none.
+            // The rest run the command `bars::control` names; the pop-ups
+            // have none.
             _ => match bars::control(hit).1 {
                 Some(cmd) => cmd,
-                // A reserved or customized slot can have no command.
                 None => return Effect::None,
             },
         };
@@ -137,7 +96,9 @@ impl WinState {
             self.view.column_drag(&rows, edge, dx);
             return;
         }
-        let kind = self.toolbar.tab_type;
+        // A click on the ruler's scale sets a left tab, as Word's does
+        // until another kind is chosen.
+        let kind = TabAlign::Left;
         let width = self.view.caret_column_twips();
         let start = drag.start.clone();
         self.view.ruler_drag(&start, |p, st| {
@@ -150,12 +111,6 @@ impl WinState {
         let (cx, cy) = (x / self.ui, y / self.ui);
         let (dx, dy) = self.document_point(x, y);
         self.pointer = (cx, cy);
-        if let Some(edit) = &mut self.toolbar.edit {
-            edit.pointer = (cx, cy);
-            if edit.drag.is_some() {
-                return true;
-            }
-        }
         if self.resize_palette(cx) {
             return true;
         }
@@ -229,9 +184,7 @@ impl WinState {
             self.main_view_mut().scroll_x = (scroll + (cx - start) / span * max).clamp(0.0, max);
             return true;
         }
-        // The toolbars and ruler light the control under the pointer.
-        let hover = self.toolbar_button_at(cx, cy);
-        let bar = self.bar_hit(cx, cy);
+        // The ribbon lights the control under the pointer.
         let ribbon = self.ribbon_index_at(cx, cy);
         let badge = self
             .review
@@ -241,15 +194,6 @@ impl WinState {
         let badge_tip_changed = badge
             .and_then(|i| self.review.badges.get(i))
             .is_some_and(|b| self.toolbar.tip.as_ref().is_none_or(|t| t.text != b.tip));
-        let edit_item = self.edit_item_under(cx, cy);
-        let edit_changed = self
-            .toolbar
-            .edit
-            .as_ref()
-            .is_some_and(|e| e.hover != edit_item);
-        if let Some(edit) = &mut self.toolbar.edit {
-            edit.hover = edit_item;
-        }
         let pal = self.tool_palette_item_at(cx, cy);
         let pal_changed = self
             .toolbar
@@ -259,16 +203,11 @@ impl WinState {
         if let Some(t) = &mut self.toolbar.color_palette {
             t.hover = pal;
         }
-        let lit = edit_changed
-            || pal_changed
-            || hover != self.toolbar.hover
-            || bar != self.toolbar.bar_hover
+        let lit = pal_changed
             || ribbon != self.toolbar.ribbon_hover
             || badge != self.review.badge_hover
             || badge_tip_changed;
         self.review.badge_hover = badge;
-        self.toolbar.hover = hover;
-        self.toolbar.bar_hover = bar;
         self.toolbar.ribbon_hover = ribbon;
         if lit {
             self.retip(cx, cy);
@@ -312,10 +251,6 @@ impl WinState {
             return (Effect::None, None);
         }
         let (x, y) = (x / self.ui, y / self.ui);
-        if self.toolbar.edit.as_ref().is_some_and(|e| e.drag.is_some()) {
-            self.toolbar_edit_up(x, y);
-            return (Effect::None, None);
-        }
         if self.review.resize.is_some() {
             self.resize_review(x);
             self.review.resize = None;
@@ -330,15 +265,6 @@ impl WinState {
             return (Effect::None, None);
         }
 
-        if let Some(i) = self.toolbar.pressed.take() {
-            let r = self.toolbar_hit(x, y).flatten();
-            if r == Some(i)
-                && let Some(cmd) = toolbar::command(i)
-            {
-                return (self.view.exec(cmd, false, clip), None);
-            }
-            return (Effect::None, None);
-        }
         if let Some((_, d)) = self.dialogs.last_mut()
             && (self.dialog_mouse || !d.modeless)
         {
@@ -414,11 +340,6 @@ impl WinState {
 
     pub(super) fn cursor_icon(&self, x: f32, y: f32) -> CursorIcon {
         let (cx, cy) = (x / self.ui, y / self.ui);
-        if self.dialogs.is_empty()
-            && let Some(icon) = self.edit_cursor(cx, cy)
-        {
-            return icon;
-        }
         if self.toolbar.color_palette.is_some() {
             return if self.tool_palette_item_at(cx, cy).is_some() {
                 CursorIcon::Pointer

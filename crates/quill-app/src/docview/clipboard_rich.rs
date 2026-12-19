@@ -91,7 +91,8 @@ impl RichContent {
         Some(missing)
     }
 
-    pub fn from_document(doc: Document, plain: Option<&str>) -> Self {
+    pub fn from_document(mut doc: Document, plain: Option<&str>) -> Self {
+        plain_screen_text(&mut doc);
         let last = doc.main.paras.len() - 1;
         let mut frag = doc.copy(
             StoryId::Main,
@@ -285,6 +286,41 @@ fn each_para(fragment: &mut Fragment, f: &mut impl FnMut(&mut Paragraph)) {
     }
 }
 
+/// Turn the text color an app shows on a dark screen back into ordinary
+/// text color. In dark mode, Notes, Mail and other apps copy their text
+/// white or light gray, the color it has on their dark background; kept,
+/// it is invisible on a white page and, turned over like every color in
+/// Quill's dark mode, near-black on a dark one. Light neutral text is
+/// kept where the paragraph or its row has a background of its own,
+/// since there it was chosen to stand out from that background.
+fn plain_screen_text(doc: &mut Document) {
+    let screen_text = |c: quill_core::props::Rgb| {
+        let [_, r, g, b] = c.0.to_be_bytes();
+        r.min(g).min(b) >= 0xC0 && r.max(g).max(b) - r.min(g).min(b) <= 0x18
+    };
+    let mut shaded_row = false;
+    for p in doc.main.paras.iter_mut().rev() {
+        // A row's properties sit on its last paragraph, which comes first
+        // going backwards.
+        if let Some(row) = &p.row {
+            shaded_row = row.cells.iter().any(|c| c.shading_color.is_some());
+        } else if !p.pap.in_table {
+            shaded_row = false;
+        }
+        if p.pap.shading_color.is_some() || (p.pap.in_table && shaded_row) {
+            continue;
+        }
+        p.format_range(0, p.len(), &mut |c| {
+            if screen_text(c.color) {
+                c.color = quill_core::props::Rgb::BLACK;
+            }
+        });
+        if screen_text(p.mark_chp.color) {
+            p.mark_chp.color = quill_core::props::Rgb::BLACK;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +500,22 @@ mod tests {
         assert!(c.bold, "only the font changes");
         let c = pasted.paras[0].chp_of_char(3);
         assert_eq!(target.font_name(c.font), "Georgia");
+    }
+
+    #[test]
+    fn text_copied_from_a_dark_screen_pastes_in_ordinary_color() {
+        // White and light gray text, as apps in dark mode copy it, becomes
+        // ordinary text color; other colors, and light text on a
+        // background of its own, stay.
+        let rtf = br"{\rtf1\ansi{\fonttbl\f0 Helvetica;}{\colortbl;\red255\green255\blue255;\red223\green223\blue223;\red200\green0\blue0;\red0\green0\blue128;}\f0\cf1 White \cf2 gray \cf3 red\par\pard\cbpat4\cf1 On navy\par}";
+        let doc = quill_formats::rtf::read(rtf).unwrap();
+        let rich = RichContent::from_document(doc, None);
+        let paras = &rich.fragment.paras;
+        let color = |p: usize, at: usize| paras[p].chp_of_char(at).color.0;
+        assert_eq!(color(0, 0), 0x000000, "white");
+        assert_eq!(color(0, 6), 0x000000, "light gray");
+        assert_eq!(color(0, 11), 0xC80000, "red stays");
+        assert_eq!(color(1, 0), 0xFFFFFF, "white on navy stays");
     }
 
     #[test]

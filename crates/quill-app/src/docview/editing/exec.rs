@@ -189,6 +189,10 @@ impl DocView {
             UpdateBibliography => self.update_bibliography(),
             IndexEntry => self.insert_entry('i'),
             TocEntry => self.insert_entry('c'),
+            InsertFrame if !self.can_insert_frame() => {
+                // Nothing to frame: say so rather than do nothing.
+                self.status = Some("The selected paragraphs are framed already.".into());
+            }
             InsertFrame => {
                 // Frame the selected paragraphs where they are. The view
                 // stays as it is: Normal view outlines a frame (see
@@ -566,14 +570,6 @@ impl DocView {
                     self.finish_edit(Selection::caret(at));
                 }
             }
-            // Markdown source is plain text in one fixed-width font, so
-            // whatever is pasted goes in as text in that font. A Markdown
-            // file shown formatted takes text only too: its fonts come from
-            // Markdown, not from what was copied, so there are no missing
-            // fonts to ask about.
-            Paste if self.in_markdown_source() || self.is_markdown_file() => {
-                self.paste_as(crate::paste_special::Form::Unformatted, clip);
-            }
             Paste => return Some(self.paste(clip)),
             PasteSpecial => return Some(Effect::Dialog(DialogId::PasteSpecial)),
             PasteText => {
@@ -596,6 +592,7 @@ impl DocView {
     /// Replace Missing Fonts.
     fn paste(&mut self, clip: &mut Clipboard) -> Effect {
         let Some(mut content) = clip.get() else {
+            self.status = Some("The Clipboard is empty.".into());
             return Effect::None;
         };
         let font_here = {
@@ -689,8 +686,6 @@ impl DocView {
                 self.set_view(cmd);
                 Effect::None
             }
-            MarkdownSource => Effect::MarkdownSource,
-            MarkdownWysiwyg => Effect::MarkdownWysiwyg,
             ShowMarks => {
                 self.show_marks = !self.show_marks;
                 self.invalidate_layout();

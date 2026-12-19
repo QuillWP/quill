@@ -134,9 +134,6 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let window = &mut self.windows[i].1;
                 window.recovery_opening = Some(r.opening);
-                if let Some(original) = r.original {
-                    window.st.main_view_mut().resume_markdown_source(original);
-                }
             }
         }
         let mut files = std::mem::take(&mut self.pending);
@@ -212,8 +209,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
             #[cfg(windows)]
             UserEvent::WindowsMenuRefresh => {}
-            #[cfg(windows)]
-            UserEvent::WindowsToolbar { window, x, y } => self.windows_toolbar(el, window, x, y),
             #[cfg(target_os = "linux")]
             UserEvent::LinuxFocus(id) => {
                 if let Some(i) = self.index(id) {
@@ -325,7 +320,7 @@ impl ApplicationHandler<UserEvent> for App {
                             Ok(path) => {
                                 jobs.push(crate::recovery::Job {
                                     path: path.clone(),
-                                    documents: view.recovery_documents(),
+                                    doc: view.doc.snapshot_for_save(),
                                 });
                                 w.recovery = Some(path);
                             }
@@ -442,11 +437,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.cursor_moved(id, position.x, position.y)
             }
             WindowEvent::CursorLeft { .. } => {
-                // No toolbar button stays lit once the pointer has gone.
+                // No ribbon button stays lit once the pointer has gone.
                 let w = &mut self.windows[i].1;
-                let lit = w.st.toolbar.hover.take().is_some()
-                    | w.st.toolbar.bar_hover.take().is_some()
-                    | w.st.toolbar.tip.take().is_some();
+                let lit =
+                    w.st.toolbar.ribbon_hover.take().is_some() | w.st.toolbar.tip.take().is_some();
                 if lit {
                     w.window.request_redraw();
                 }
@@ -468,13 +462,6 @@ impl ApplicationHandler<UserEvent> for App {
         if ligatures != self.ligatures {
             self.ligatures = ligatures;
             for (_, w) in &self.windows {
-                w.window.request_redraw();
-            }
-        }
-        // New Markdown fonts from the Preferences reach the open windows.
-        if let Some((old, new)) = crate::settings::take_markdown_font_change() {
-            for (_, w) in &mut self.windows {
-                w.st.main_view_mut().restyle_markdown_fonts(&old, &new);
                 w.window.request_redraw();
             }
         }
@@ -914,21 +901,6 @@ impl App {
             dialog.popout = None;
             w.st.color_pop = None;
             w.window.request_redraw();
-        }
-    }
-
-    /// A press on the native toolbar, at `x`, `y` in the window.
-    #[cfg(windows)]
-    fn windows_toolbar(&mut self, el: &ActiveEventLoop, window: WindowId, x: f32, y: f32) {
-        if let Some(i) = self.index(window)
-            && self.windows[i].1.st.windows_toolbar_visible()
-        {
-            self.front = Some(window);
-            self.take_doc(i);
-            let w = &mut self.windows[i].1;
-            w.cursor = (x * w.st.ui, y * w.st.ui);
-            self.mouse_button(el, window, ElementState::Pressed, false);
-            self.mouse_button(el, window, ElementState::Released, false);
         }
     }
 }

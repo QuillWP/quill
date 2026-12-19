@@ -911,7 +911,9 @@ pub(super) fn bare_address(text: &str) -> Option<(usize, String, String)> {
         let shown = &text[..end];
         let last = shown.chars().next_back()?;
         let unbalanced = last == ')' && shown.matches(')').count() > shown.matches('(').count();
-        if "?!.,:;*_~'\"".contains(last) || unbalanced {
+        // A backslash at the end escapes what comes after the address
+        // ("\<", "\*", or a line break), so it is not part of it.
+        if "?!.,:;*_~'\"\\".contains(last) || unbalanced {
             end -= last.len_utf8();
         } else {
             break;
@@ -994,6 +996,10 @@ pub(super) struct Reader {
     /// The list the outermost list being read became, on a definition of
     /// its own, and which of its levels the lists inside it have set.
     list: Option<(u32, u32, [bool; quill_core::numbering::LEVELS])>,
+    /// The depth at which a list of another kind has just ended: a list
+    /// that comes next at that depth is a new one in Markdown, so it
+    /// starts again rather than going on from the one before it.
+    interrupted: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1003,18 +1009,15 @@ struct Ctx {
 }
 
 impl Reader {
+    /// A reader whose document has the default font at 12 pt, as plain
+    /// text opens.
     fn new(base: Option<&Path>) -> Reader {
-        Reader::new_with(base, &super::fonts())
-    }
-
-    pub(super) fn new_with(base: Option<&Path>, fonts: &super::Fonts) -> Reader {
-        let mut doc = Document::with_default_font(&fonts.display_font, fonts.display_size);
+        let mut doc = Document::with_default_font(quill_core::default_font(), 24);
         let font = doc.styles.styles[0].chp.font;
         doc.styles.styles[0].pap.after = 120;
-        // Headings by size and weight alone, in the body font. Their sizes
-        // are the usual ones for a 12 pt body, scaled to the body size.
-        for (level, size) in [40u32, 32, 28, 26, 24, 24].into_iter().enumerate() {
-            let size = (size * u32::from(fonts.display_size) / 24).clamp(2, 3276) as u16;
+        // Headings by size and weight alone, in the body font, at the
+        // usual sizes for a 12 pt body.
+        for (level, size) in [40u16, 32, 28, 26, 24, 24].into_iter().enumerate() {
             if let Some(id) = doc.styles.find(&format!("heading {}", level + 1)) {
                 let style = &mut doc.styles.styles[id as usize];
                 style.chp.font = font;
@@ -1025,6 +1028,9 @@ impl Reader {
                 style.pap.left = 0;
                 style.pap.before = 240;
                 style.pap.after = 120;
+                // What the style is built from when a load links it to the
+                // default character style.
+                style.own_chp = style.chp;
             }
         }
         Reader {
@@ -1037,6 +1043,7 @@ impl Reader {
             trust_outside: false,
             picture_bytes: 0,
             list: None,
+            interrupted: None,
         }
     }
 
@@ -1508,7 +1515,7 @@ impl Reader {
                     items,
                 } => {
                     let depth = cx.list as usize;
-                    self.list_level(depth, *ordered, *start, *delim);
+                    let outer = self.list_level(depth, *ordered, *start, *delim);
                     for (n, item) in items.iter().enumerate() {
                         let label = if *ordered {
                             format!("{}{delim}", start.saturating_add(n as i32))
@@ -1530,6 +1537,10 @@ impl Reader {
                     }
                     if depth == 0 {
                         self.list = None;
+                    } else if outer.is_some() {
+                        // The items after this list go on in their own.
+                        self.list = outer;
+                        self.interrupted = Some(depth);
                     }
                 }
                 Block::Rule => {
@@ -1557,7 +1568,18 @@ impl Reader {
     /// with `delim` after the number or bulleted, the first time a list
     /// that deep comes; a later one that starts elsewhere starts the
     /// level again. An outermost one starts a list of its own.
-    fn list_level(&mut self, depth: usize, ordered: bool, start: i32, delim: char) {
+    ///
+    /// A level has one kind, so a later list that deep of another kind (a
+    /// bulleted one where a numbered one was, or `1)` where `1.` was) gets
+    /// a list of its own whose level is that kind. Then the list it
+    /// interrupts is returned, for the items after it to go on in.
+    fn list_level(
+        &mut self,
+        depth: usize,
+        ordered: bool,
+        start: i32,
+        delim: char,
+    ) -> Option<(u32, u32, [bool; quill_core::numbering::LEVELS])> {
         use quill_core::limits::MAX_LISTS;
         use quill_core::numbering::{LEVELS, ListDefinition, ListLevel};
         let numbering = &mut self.doc.styles.numbering;
@@ -1574,17 +1596,15 @@ impl Reader {
                 self.list = Some((list, def, [false; LEVELS]));
             }
         }
+        let interrupted = self.interrupted.take() == Some(depth);
         let Some((list, def, set)) = &mut self.list else {
-            return;
+            return None;
         };
         if depth >= LEVELS {
-            return;
+            return None;
         }
-        if !set[depth] {
-            set[depth] = true;
-            let level = &mut numbering.definitions[*def as usize].levels[depth];
-            let (left, hanging) = (level.left, level.hanging);
-            *level = if ordered {
+        let kind = |level: &ListLevel| {
+            let mut new = if ordered {
                 ListLevel {
                     format: "decimal".into(),
                     text: format!("%{}{delim}", depth + 1),
@@ -1595,17 +1615,37 @@ impl Reader {
             } else {
                 ListLevel::bulleted(depth)
             };
-            (level.left, level.hanging) = (left, hanging);
+            (new.left, new.hanging) = (level.left, level.hanging);
+            new
+        };
+        let level = &numbering.definitions[*def as usize].levels[depth];
+        let other_kind = level.is_bullet() == ordered
+            || (ordered && level.text != format!("%{}{delim}", depth + 1));
+        let wanted = kind(level);
+        if !set[depth] {
+            set[depth] = true;
+            numbering.definitions[*def as usize].levels[depth] = wanted;
+        } else if other_kind {
+            let mut definition = numbering.definitions[*def as usize].clone();
+            definition.levels[depth] = wanted;
+            let outer = (*list, *def, *set);
+            if let Some(new) = numbering.add_with_definition(definition) {
+                *list = new;
+                *def = numbering.definitions.len() as u32 - 1;
+                return Some(outer);
+            }
         } else if ordered
-            && numbering
-                .levels(*list)
-                .is_some_and(|l| l[depth].start != start)
+            && (interrupted
+                || numbering
+                    .levels(*list)
+                    .is_some_and(|l| l[depth].start != start))
             && numbering.lists.len() < MAX_LISTS
         {
             *list = numbering
                 .restart(*list, depth as u8, start.max(0))
                 .unwrap_or(*list);
         }
+        None
     }
 
     /// A list item: its first paragraph is in list `r` (or, past Quill's
@@ -1973,8 +2013,12 @@ fn delimiter(s: &str, i: usize, c: char, sc: &mut Scan) -> usize {
         sc.text.push_str(&rest[..run]);
         return i + run;
     }
-    let prev = s[..i].chars().next_back().unwrap_or(' ');
-    let next = s[i + run..].chars().next().unwrap_or(' ');
+    // What is beside the run once control characters are passed over:
+    // they are not saved, so the run must open and close the same way in
+    // the file written without them.
+    let shown = |c: &char| !c.is_control() || c.is_whitespace();
+    let prev = s[..i].chars().rev().find(shown).unwrap_or(' ');
+    let next = s[i + run..].chars().find(shown).unwrap_or(' ');
     let left = !next.is_whitespace() && (!is_punct(next) || prev.is_whitespace() || is_punct(prev));
     let right =
         !prev.is_whitespace() && (!is_punct(prev) || next.is_whitespace() || is_punct(next));

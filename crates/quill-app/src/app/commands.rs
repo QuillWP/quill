@@ -35,26 +35,22 @@ impl App {
             Some(i) => self.window_list(self.windows[i].0),
             None => Vec::new(),
         };
-        let (view, main, formatting, paragraph, ruler, full_screen) = match front {
+        let (view, main, ruler, full_screen) = match front {
             Some(i) => {
                 let st = &self.windows[i].1.st;
                 (
                     &st.view,
                     st.main_view(),
-                    st.toolbar.show_formatting,
-                    st.toolbar.show_paragraph,
                     st.toolbar.show_ruler,
                     st.native.full_screen,
                 )
             }
-            None => (&self.blank, &self.blank, true, true, true, false),
+            None => (&self.blank, &self.blank, true, false),
         };
         let cx = MenuContext {
             view,
             main,
             font_families: &self.font_families,
-            show_formatting_toolbar: formatting,
-            show_paragraph_toolbar: paragraph,
             show_ruler: ruler,
             full_screen,
             recent: &self.recent,
@@ -274,19 +270,6 @@ impl App {
                 };
                 self.take_doc(i);
                 self.redraw_group(i);
-                // One window edits the toolbar at a time: Customize Toolbar
-                // in another brings the one editing it forward.
-                if action == Action::EditToolbar
-                    && let Some((_, other)) = self
-                        .windows
-                        .iter()
-                        .enumerate()
-                        .find(|(k, (_, w))| *k != i && w.st.toolbar.edit.is_some())
-                {
-                    other.1.window.focus_window();
-                    other.1.window.request_redraw();
-                    return;
-                }
                 let clip = self.clipboard.get_or_insert_with(Clipboard::new);
                 let w = &mut self.windows[i].1;
                 let action = match action {
@@ -297,7 +280,7 @@ impl App {
                 };
                 let fits_visible_page = matches!(
                     action,
-                    Action::Cmd(Cmd::ZoomFitWidth)
+                    Action::Cmd(Cmd::ZoomFillHorizontal | Cmd::ZoomFillVertical)
                         | Action::Zoom(
                             crate::app_menus::ZOOM_FILL_HORIZONTAL
                                 | crate::app_menus::ZOOM_FILL_VERTICAL

@@ -188,7 +188,12 @@ fn kitchen_sink() -> Document {
             (2880, TabAlign::Decimal, TabLeader::Underline),
             (3600, TabAlign::Bar, TabLeader::None),
         ] {
-            p.set_tab(TabStop { pos, align, leader });
+            p.set_tab(TabStop {
+                pos,
+                align,
+                leader,
+                ..Default::default()
+            });
         }
         p.page_break_before = true;
         p.keep_with_next = true;
@@ -407,7 +412,7 @@ fn kitchen_sink() -> Document {
     let chp = doc.story(StoryId::Header).paras[0].mark_chp;
     doc.insert_picture(StoryId::Header, Position::new(0, 0), logo, chp);
 
-    // The document's settings and Summary Info.
+    // The document's settings and Properties.
     let p = &mut doc.props;
     p.page_width = 11906;
     p.page_height = 16838;

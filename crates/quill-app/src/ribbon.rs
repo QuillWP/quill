@@ -116,21 +116,24 @@ pub enum Tab {
     Home,
     Insert,
     Layout,
+    References,
     Review,
-    Cite,
     View,
+    /// Shown only while the insertion point is in a table.
+    Table,
     /// Shown only while a picture is selected.
     Picture,
 }
 
 impl Tab {
+    /// The tabs always shown, in Word's order.
     const MAIN: [Tab; 6] = [
         Tab::Home,
         Tab::Insert,
-        Tab::View,
         Tab::Layout,
+        Tab::References,
         Tab::Review,
-        Tab::Cite,
+        Tab::View,
     ];
 
     pub fn name(self) -> &'static str {
@@ -138,11 +141,17 @@ impl Tab {
             Tab::Home => "Home",
             Tab::Insert => "Insert",
             Tab::Layout => "Layout",
+            Tab::References => "References",
             Tab::Review => "Review",
-            Tab::Cite => "Citations",
             Tab::View => "View",
+            Tab::Table => "Table",
             Tab::Picture => "Picture",
         }
+    }
+
+    /// Whether the tab shows only for what is selected.
+    pub fn is_contextual(self) -> bool {
+        matches!(self, Tab::Table | Tab::Picture)
     }
 }
 
@@ -158,8 +167,17 @@ pub enum What {
 #[derive(Clone, Copy, Debug)]
 pub struct Btn {
     pub icon: &'static str,
-    pub label: &'static str,
     pub what: What,
+}
+
+impl Btn {
+    /// The caption, from the command's name table or the control's.
+    pub fn label(&self) -> &'static str {
+        match self.what {
+            What::Cmd(cmd) => cmd.caption(),
+            What::Bar(hit) => crate::bars::control(hit).0,
+        }
+    }
 }
 
 /// One row of a stacked column.
@@ -265,9 +283,10 @@ impl State {
         }
     }
 
-    /// The tab to show: the picture tab goes when there is no picture.
-    pub fn shown_tab(&self, picture: bool) -> Tab {
-        if self.tab == Tab::Picture && !picture {
+    /// The tab to show: a contextual tab (Table, Picture) goes when what it
+    /// is for is no longer selected. `context` is the one shown now, if any.
+    pub fn shown_tab(&self, context: Option<Tab>) -> Tab {
+        if self.tab.is_contextual() && Some(self.tab) != context {
             Tab::Home
         } else {
             self.tab
@@ -378,7 +397,7 @@ impl State {
                 crate::commands::tip("Reopen Comment", Some(Cmd::ResolveAnnotation))
             }
             // Captions are short; the tip names the command in full.
-            Target::Cmd(cmd) => crate::commands::tip(crate::commands::tip_name(cmd), Some(cmd)),
+            Target::Cmd(cmd) => crate::commands::tip(cmd.full_name(), Some(cmd)),
             Target::Bar(hit) => bars::tip(hit).unwrap_or_else(|| item.text.to_owned()),
         })
     }
@@ -431,18 +450,14 @@ pub fn fold_rect(edge: f32) -> Rect {
 /// `scroll` is how far the groups are scrolled, kept within range.
 pub fn build_scrolled(
     top: f32,
-    (tab, picture, folded): (Tab, bool, bool),
+    (tab, context, folded): (Tab, Option<Tab>, bool),
     (width, edge): (f32, f32),
     scroll: f32,
     measure: &mut dyn FnMut(f32, &str) -> f32,
 ) -> Layout {
     let z = Sizes::now();
     let mut out = Layout::default();
-    let shown: Vec<Tab> = Tab::MAIN
-        .iter()
-        .copied()
-        .chain(picture.then_some(Tab::Picture))
-        .collect();
+    let shown: Vec<Tab> = Tab::MAIN.iter().copied().chain(context).collect();
     // Tabs squeeze together before they would run under the fold arrow.
     let text: f32 = shown.iter().map(|t| measure(z.tab_text(), t.name())).sum();
     let room = (fold_rect(edge).x - 8.0 - text) / shown.len() as f32;
@@ -575,7 +590,7 @@ fn place_col(
     let z = Sizes::now();
     match col {
         Col::Large(btn) => {
-            let (first, second) = caption_lines(btn.label);
+            let (first, second) = caption_lines(btn.label());
             let text =
                 measure(z.tab_text(), first).max(second.map_or(0.0, |s| measure(z.tab_text(), s)));
             let w = (text + 14.0).max(LARGE_MIN);
@@ -614,7 +629,7 @@ fn placed(rect: Rect, shape: Shape, btn: &Btn) -> Placed {
         rect,
         shape,
         icon: btn.icon,
-        text: btn.label,
+        text: btn.label(),
         target: match btn.what {
             What::Cmd(c) => Target::Cmd(c),
             What::Bar(h) => Target::Bar(h),
@@ -625,7 +640,7 @@ fn placed(rect: Rect, shape: Shape, btn: &Btn) -> Placed {
 fn cell_width(cell: &Cell, measure: &mut dyn FnMut(f32, &str) -> f32) -> f32 {
     let z = Sizes::now();
     match cell {
-        Cell::Btn(b) => 6.0 + SMALL_ICON + 6.0 + measure(z.tab_text(), b.label) + 10.0,
+        Cell::Btn(b) => 6.0 + SMALL_ICON + 6.0 + measure(z.tab_text(), b.label()) + 10.0,
         Cell::Icons(list) => list.len() as f32 * ICON_BTN,
         Cell::Fields(list) => list.iter().map(|f| f.1 + 4.0).sum::<f32>() - 4.0,
     }
@@ -698,7 +713,10 @@ fn draw_icon(
     if draw_letters(c, label, name, size, at, on) {
         return;
     }
-    let Some(spec) = ribbon_icons::spec(name) else {
+    let Some((spec, grid)) = ribbon_icons::spec(name)
+        .map(|s| (s, 24))
+        .or_else(|| bars::column_icon(name).map(|s| (s, 16)))
+    else {
         return;
     };
     let face = bars::background();
@@ -708,7 +726,7 @@ fn draw_icon(
         let mut cache = cache.borrow_mut();
         let im = cache
             .entry(key)
-            .or_insert_with(|| icon::render(spec, 24, 24, c.scale * size / 24.0, face));
+            .or_insert_with(|| icon::render(spec, grid, grid, c.scale * size / grid as f32, face));
         icon::paint(c, label, im, at.0, at.1, alpha, face);
     });
 }
@@ -861,7 +879,7 @@ fn draw_strip(c: &mut Canvas, label: &mut Label, layout: &Layout, tab: Tab, widt
             );
         }
         let color = match (current, t) {
-            (_, Tab::Picture) => ACCENT,
+            (_, t) if t.is_contextual() => ACCENT,
             (true, _) => 0x1B1F24,
             _ => 0x4A5260,
         };
@@ -1001,21 +1019,22 @@ mod tests {
         6.0 * s.chars().count() as f32
     }
 
-    fn all_tabs() -> [Tab; 7] {
+    fn all_tabs() -> [Tab; 8] {
         [
             Tab::Home,
             Tab::Insert,
             Tab::Layout,
+            Tab::References,
             Tab::Review,
-            Tab::Cite,
             Tab::View,
+            Tab::Table,
             Tab::Picture,
         ]
     }
 
     fn build(
         top: f32,
-        state: (Tab, bool, bool),
+        state: (Tab, Option<Tab>, bool),
         size: (f32, f32),
         measure: &mut dyn FnMut(f32, &str) -> f32,
     ) -> Layout {
@@ -1023,7 +1042,12 @@ mod tests {
     }
 
     fn built(tab: Tab) -> Layout {
-        build(0.0, (tab, true, false), (1400.0, 900.0), &mut six)
+        build(
+            0.0,
+            (tab, tab.is_contextual().then_some(tab), false),
+            (1400.0, 900.0),
+            &mut six,
+        )
     }
 
     #[test]
@@ -1048,7 +1072,9 @@ mod tests {
             for item in &built(tab).items {
                 if item.shape != Shape::Field {
                     assert!(
-                        ribbon_icons::spec(item.icon).is_some(),
+                        ribbon_icons::spec(item.icon)
+                            .or_else(|| bars::column_icon(item.icon))
+                            .is_some(),
                         "{tab:?}: no icon {:?} for {:?}",
                         item.icon,
                         item.text
@@ -1056,6 +1082,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_column_buttons_each_show_their_own_number_of_columns() {
+        let icons: Vec<_> = built(Tab::Layout)
+            .items
+            .iter()
+            .filter(|i| matches!(i.target, Target::Bar(Hit::Columns(_))))
+            .map(|i| bars::column_icon(i.icon).unwrap())
+            .collect();
+        assert_eq!(icons.len(), 3);
+        assert!(icons[0] != icons[1] && icons[1] != icons[2] && icons[0] != icons[2]);
     }
 
     #[test]
@@ -1118,7 +1156,12 @@ mod tests {
     #[test]
     fn home_fits_a_normal_window() {
         let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
-        let wide = build(0.0, (Tab::Home, true, false), (1700.0, 900.0), &mut six);
+        let wide = build(
+            0.0,
+            (Tab::Home, Some(Tab::Picture), false),
+            (1700.0, 900.0),
+            &mut six,
+        );
         assert!(
             wide.max_scroll == 0.0 && end(&wide) <= 1700.0,
             "{}",
@@ -1134,7 +1177,7 @@ mod tests {
 
     #[test]
     fn a_folded_ribbon_keeps_the_tabs_and_the_fold_arrow_only() {
-        let layout = build(0.0, (Tab::Home, false, true), (1400.0, 900.0), &mut six);
+        let layout = build(0.0, (Tab::Home, None, true), (1400.0, 900.0), &mut six);
         assert_eq!(layout.tabs.len(), 6);
         assert_eq!(layout.items.len(), 1);
         assert_eq!(layout.items[0].target, Target::Fold);
@@ -1142,25 +1185,32 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_tab_appears_only_with_a_picture() {
-        assert_eq!(
-            build(0.0, (Tab::Home, false, false), (1400.0, 900.0), &mut six)
+    fn contextual_tabs_appear_only_for_their_selection() {
+        let tabs = |context| {
+            build(0.0, (Tab::Home, context, false), (1400.0, 900.0), &mut six)
                 .tabs
-                .len(),
-            6
-        );
-        assert_eq!(
-            build(0.0, (Tab::Home, true, false), (1400.0, 900.0), &mut six)
-                .tabs
-                .len(),
-            7
-        );
+                .iter()
+                .map(|&(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tabs(None).len(), 6);
+        assert_eq!(tabs(Some(Tab::Picture)).last(), Some(&Tab::Picture));
+        assert_eq!(tabs(Some(Tab::Table)).last(), Some(&Tab::Table));
+        for tab in [Tab::Picture, Tab::Table] {
+            let state = State {
+                tab,
+                ..State::default()
+            };
+            assert_eq!(state.shown_tab(None), Tab::Home);
+            assert_eq!(state.shown_tab(Some(tab)), tab);
+        }
+        // A picture selected in a table shows the Picture tab, so a chosen
+        // Table tab gives way to Home.
         let state = State {
-            tab: Tab::Picture,
+            tab: Tab::Table,
             ..State::default()
         };
-        assert_eq!(state.shown_tab(false), Tab::Home);
-        assert_eq!(state.shown_tab(true), Tab::Picture);
+        assert_eq!(state.shown_tab(Some(Tab::Picture)), Tab::Home);
     }
 
     #[test]
@@ -1185,7 +1235,7 @@ mod tests {
 
     #[test]
     fn a_narrow_window_scrolls_the_groups_between_arrows() {
-        let state = (Tab::Home, false, false);
+        let state = (Tab::Home, None, false);
         let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
         let wide = build(0.0, state, (3000.0, 900.0), &mut six);
         assert!(arrows(&wide).is_empty() && wide.max_scroll == 0.0);
@@ -1215,7 +1265,7 @@ mod tests {
 
     #[test]
     fn a_narrower_window_drops_captions_one_group_at_a_time_from_the_right() {
-        let state = (Tab::Home, false, false);
+        let state = (Tab::Home, None, false);
         let end = |l: &Layout| l.dividers.last().copied().unwrap_or(0.0);
         let captioned = |l: &Layout| {
             l.items
@@ -1249,7 +1299,7 @@ mod tests {
         let build_now = |state: &State| {
             build_scrolled(
                 0.0,
-                (Tab::Home, false, false),
+                (Tab::Home, None, false),
                 (500.0, 500.0),
                 state.scroll(),
                 &mut six,
@@ -1305,9 +1355,16 @@ mod tests {
             let edge = width - if width < 560.0 { 88.0 } else { 120.0 };
             for tab in all_tabs() {
                 for folded in [false, true] {
-                    let l = build(0.0, (tab, true, folded), (width, edge), &mut six);
+                    // The widest strip: a contextual tab shows, the
+                    // Picture tab, the longer one, if this tab is not one.
+                    let context = Some(if tab.is_contextual() {
+                        tab
+                    } else {
+                        Tab::Picture
+                    });
+                    let l = build(0.0, (tab, context, folded), (width, edge), &mut six);
                     let fold = fold_rect(edge);
-                    // Every tab shows, the Picture tab too.
+                    // Every tab shows, the contextual one too.
                     assert_eq!(l.tabs.len(), Tab::MAIN.len() + 1, "{tab:?} at {width}");
                     for (t, r) in &l.tabs {
                         assert!(
@@ -1333,7 +1390,7 @@ mod tests {
         let at = |state: &State, width: f32, folded: bool| {
             build_scrolled(
                 0.0,
-                (Tab::Home, false, folded),
+                (Tab::Home, None, folded),
                 (width, width),
                 state.scroll(),
                 &mut six,
@@ -1405,6 +1462,7 @@ mod tests {
         let title = |s: &str| {
             s.split(' ').all(|w| {
                 w == "of"
+                    || w == "&"
                     || w.chars()
                         .next()
                         .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())

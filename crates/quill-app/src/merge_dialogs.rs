@@ -1,4 +1,4 @@
-//! File > Print Merge and View > Print Merge Helper. The Print Merge
+//! File > Mail Merge and View > Mail Merge Helper. The Mail Merge
 //! dialog is laid out from the original; the helper,
 //! a bar under the formatting toolbar in the original, is a small window here.
 
@@ -13,9 +13,9 @@ use quill_core::merge::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// File > Print Merge.
+/// File > Mail Merge.
 pub fn print_merge() -> Dialog {
-    let mut d = Dialog::new("Print Merge", 291.0, 208.0);
+    let mut d = Dialog::new("Mail Merge", 291.0, 208.0);
     d.group("Records", 9.0, 17.0, 133.0, 68.0);
     d.radio("all", "All", 15.0, 26.0, 1, true);
     d.radio("range", "From:", 15.0, 43.0, 1, false);
@@ -81,7 +81,7 @@ pub enum Progress {
 /// Check a document-supplied path before opening it or resolving symlinks.
 fn merge_path(base: Option<&Path>, name: &str) -> Result<PathBuf, String> {
     quill_formats::local_document_reference(base, Path::new(name)).ok_or_else(|| {
-        format!("Print Merge cannot access “{name}” through a document link. Choose the data file in Print Merge Helper, or use a local copy for INCLUDE.")
+        format!("Mail Merge cannot access “{name}” through a document link. Choose the data file in Mail Merge Helper, or use a local copy for INCLUDE.")
     })
 }
 
@@ -139,7 +139,7 @@ fn allow_outside(kind: &str, name: &str, path: &std::path::Path) -> bool {
 /// the main document when the name has no folder.
 pub fn data_for(view: &DocView) -> Result<(String, Data), String> {
     let Some((name, _, _)) = data_instruction(&view.doc) else {
-        return Err("This document has no DATA instruction. Use View > Print Merge Helper to choose a data document.".into());
+        return Err("This document has no DATA instruction. Use View > Mail Merge Helper to choose a data document.".into());
     };
     let path = if let Some(chosen) = chosen_data(view, &name) {
         chosen.to_path_buf()
@@ -160,7 +160,7 @@ pub fn data_for(view: &DocView) -> Result<(String, Data), String> {
     Ok((name, Data::from_document(&doc)?))
 }
 
-/// Start an interactive merge from the choices in the Print Merge dialog.
+/// Start an interactive merge from the choices in the Mail Merge dialog.
 pub fn start(d: &Dialog, view: &DocView) -> Result<Session, String> {
     let (_, data) = data_for(view)?;
     let range = if d.radio_on(1) == "range" {
@@ -250,7 +250,7 @@ pub fn answer(session: &mut Session, request: &AskRequest, answer: String) {
 
 /// A standard native-control ASK prompt for one recipient.
 pub fn ask(request: &AskRequest) -> Dialog {
-    let mut d = Dialog::new("Print Merge", 370.0, 118.0);
+    let mut d = Dialog::new("Mail Merge", 370.0, 118.0);
     d.text(&format!("Record {}", request.key.record + 1), 12.0, 12.0);
     d.text(&request.prompt, 12.0, 34.0);
     d.field("answer", &request.default, 12.0, 57.0, 346.0);
@@ -290,11 +290,11 @@ const INSTRUCTIONS: [(&str, &str); 10] = [
     ("ASK", "\u{AB}ASK =\u{BB}"),
 ];
 
-/// View > Print Merge Helper, once a data document is named: its fields
+/// View > Mail Merge Helper, once a data document is named: its fields
 /// and the original's merge instructions, each inserted at the insertion point.
 pub fn helper(view: &DocView) -> Result<(Dialog, Vec<String>), String> {
     let (name, data) = data_for(view)?;
-    let mut d = Dialog::new("Print Merge Helper", 460.0, 118.0);
+    let mut d = Dialog::new("Mail Merge Helper", 460.0, 118.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Data:", 10.0, 8.0);
@@ -304,7 +304,7 @@ pub fn helper(view: &DocView) -> Result<(Dialog, Vec<String>), String> {
     let names: Vec<&str> = INSTRUCTIONS.iter().map(|x| x.0).collect();
     d.menu_button(
         "instruction",
-        "Insert Print Merge Field",
+        "Insert Mail Merge Field",
         &names,
         190.0,
         32.0,
@@ -345,13 +345,13 @@ pub fn attach_data(view: &mut DocView, path: &std::path::Path) {
     match data_instruction(&view.doc) {
         Some((_, s, e)) => {
             view.set_selection(quill_core::Selection::new(s, e));
-            view.insert_plain_text("Print Merge Helper", &instruction);
+            view.insert_plain_text("Mail Merge Helper", &instruction);
         }
         None => {
             view.set_selection(quill_core::Selection::caret(quill_core::Position::new(
                 0, 0,
             )));
-            view.insert_plain_text("Print Merge Helper", &format!("{instruction}\n"));
+            view.insert_plain_text("Mail Merge Helper", &format!("{instruction}\n"));
         }
     }
 }

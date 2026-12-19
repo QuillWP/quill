@@ -495,7 +495,7 @@ impl DocumentProps {
     }
 }
 
-/// File > Summary Info.
+/// File > Properties.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SummaryInfo {
     pub title: String,

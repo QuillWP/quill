@@ -793,7 +793,7 @@ fn a_backup_is_named_after_its_document_and_opens_as_its_format() {
                 backup.display()
             );
             let ext = backup.extension().unwrap().to_str().unwrap();
-            assert_eq!(READABLE.contains(&ext), format != Format::Markdown);
+            assert!(READABLE.contains(&ext), "{ext} is not readable");
             // The Mac only lets a sandboxed Quill write a backup whose
             // extension its Info.plist declares.
             let plist = include_str!("../../../tools/Info.plist");
@@ -1839,17 +1839,9 @@ fn only_a_refused_pictures_folder_is_flagged_as_one() {
 }
 
 #[test]
-fn save_as_offers_every_format_but_markdown_in_the_usual_order() {
-    let expected: Vec<Format> = Format::ALL
-        .into_iter()
-        .filter(|f| *f != Format::Markdown)
-        .collect();
-    assert_eq!(Format::SAVE_AS.to_vec(), expected);
-    // Markdown is still a format Quill reads and writes by name.
-    assert_eq!(
-        Format::from_path(Path::new("Notes.md")),
-        Some(Format::Markdown)
-    );
+fn save_as_offers_every_format_markdown_included_in_the_usual_order() {
+    assert_eq!(Format::SAVE_AS, Format::ALL);
+    assert!(Format::SAVE_AS.contains(&Format::Markdown));
 }
 
 /// A document whose picture has a description, a caption and a link.
@@ -3456,4 +3448,31 @@ fn a_template_is_a_marked_qwp_and_only_a_qwt_is_marked() {
     assert!(back.props.template);
     assert!(load(&template).unwrap().props.template);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_docx_names_no_note_or_comment_it_does_not_write() {
+    // Word refuses a file whose text refers to a footnote or comment that
+    // footnotes.xml or comments.xml leaves out, so a reference with no
+    // text behind it is written with an empty one.
+    use quill_core::{CharProps, para::chars};
+    let mut doc = quill_core::text::from_plain_text("ab");
+    let p = &mut doc.main.paras[0];
+    let note = CharProps {
+        object: 7,
+        ..p.chp_of_char(0)
+    };
+    let comment = CharProps { object: 9, ..note };
+    p.insert(1, &chars::FOOTNOTE.to_string(), note);
+    p.insert(p.len(), &chars::ANNOTATION.to_string(), comment);
+    let bytes = docx::write(&doc, 0);
+    let archive = zip::Archive::open(&bytes).unwrap();
+    let part = |name: &str| String::from_utf8(archive.read(name).unwrap().unwrap()).unwrap();
+    assert!(part("word/document.xml").contains(r#"<w:footnoteReference w:id="7"/>"#));
+    assert!(
+        part("word/footnotes.xml").contains(r#"<w:footnote w:id="7"><w:p></w:p></w:footnote>"#)
+    );
+    assert!(part("word/document.xml").contains(r#"<w:commentReference w:id="9"/>"#));
+    assert!(part("word/comments.xml").contains(r#"<w:comment w:id="9""#));
+    assert!(docx::read(&bytes).is_ok());
 }

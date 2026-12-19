@@ -66,8 +66,6 @@ impl App {
             Effect::FindPrevious => self.on_window(id, |st| st.find_again(true)),
             Effect::Split => self.on_window(id, |st| st.toggle_split()),
             Effect::Mirror => self.mirror(el, id),
-            Effect::MarkdownSource => self.markdown_view(id, true),
-            Effect::MarkdownWysiwyg => self.markdown_view(id, false),
             Effect::MainView(cmd) => self.on_window(id, |st| st.main_view_mut().set_view(cmd)),
             Effect::FullScreen => self.toggle_full_screen(id),
             Effect::LookUp => self.look_up(id),

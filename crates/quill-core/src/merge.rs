@@ -1,4 +1,4 @@
-//! File > Print Merge, as the original does it. The main document starts with
+//! File > Mail Merge, as the original does it. The main document starts with
 //! «DATA file» naming the data document; merge fields are written between
 //! « and » (Option-\ and Option-Shift-\). The data document's first
 //! paragraph (or a table's first row) names the fields, separated by tabs
@@ -42,12 +42,12 @@ impl DataBudget {
     fn cell(&mut self, in_record: usize) -> Result<(), String> {
         if in_record >= MAX_DATA_FIELDS_PER_RECORD {
             return Err(format!(
-                "Print Merge data has more than {MAX_DATA_FIELDS_PER_RECORD} fields in one record"
+                "Mail Merge data has more than {MAX_DATA_FIELDS_PER_RECORD} fields in one record"
             ));
         }
         if self.cells == 0 {
             return Err(format!(
-                "Print Merge data has more than {MAX_DATA_CELLS} cells"
+                "Mail Merge data has more than {MAX_DATA_CELLS} cells"
             ));
         }
         self.cells -= 1;
@@ -58,7 +58,7 @@ impl DataBudget {
         self.bytes = self
             .bytes
             .checked_sub(bytes)
-            .ok_or_else(|| "Print Merge data has too much text".to_string())?;
+            .ok_or_else(|| "Mail Merge data has too much text".to_string())?;
         Ok(())
     }
 }
@@ -118,7 +118,7 @@ impl Data {
         let mut i = 0;
         while i < paras.len() {
             if rows.len() >= crate::limits::MAX_PARAGRAPHS {
-                return Err("Print Merge data has too many records".into());
+                return Err("Mail Merge data has too many records".into());
             }
             if paras[i].pap.in_table
                 && let Some(row) = crate::table::row_at(paras, i)

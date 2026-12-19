@@ -6,6 +6,193 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.38.0 - 2026-12-18
+
+This beta makes the ribbon Quill's only toolbar, with tabs in the usual
+order (Home, Insert, Layout, References, Review, View), a Table tab and
+the missing buttons, and gives every command one name and one shortcut
+table, with the keys most word processors use. Markdown opens and saves
+again. The Tabs dialog gains any fill character and decimal tabs on any
+character, Insert > Optional Hyphen arrives, and there is a Help menu.
+Files saved by this version are .qwp format 1.16: Quill 0.35.0 to 0.37.0
+open them with a "newer version of Quill" warning, so update before
+opening them there. Intel builds are made but have not been run on an
+Intel Mac.
+
+### Ribbon and menus
+
+- The ribbon is now the only toolbar, on the Mac, Windows and Linux. The
+  classic formatting, paragraph and standard toolbars, Edit > Customize
+  Toolbar and Settings > Toolbar are gone, and so are their settings
+  (old settings files still open; the unused lines are ignored). View >
+  Ribbon and Settings > View > Show Ribbon show or hide it. Windows uses
+  the same drawn ribbon as the Mac in place of its native toolbar.
+- The ribbon's tabs are Home, Insert, Layout, References, Review and View.
+  Citations became References and gained the table of contents,
+  footnotes, the index and mail merge. A Table tab appears in a table
+  (insert and delete rows and columns, merge and split cells, borders,
+  properties). Home gains Paste Special, Paste Text, Clear Formatting and
+  Show/Hide ¶; Insert gains Hyperlink, Comment, Header and Footer; Layout
+  gains Hyphenation.
+- The ribbon greys out the same commands the menus do, from one table:
+  Cut and Copy without a selection, Change Case without a selection,
+  Update Table of Contents without one, the Review tab's change buttons in
+  a document with no tracked changes, table and picture commands outside a
+  table or picture, and so on.
+- Every command has one set of names, kept in one table: its menu label,
+  the full name its tooltip shows and its ribbon caption, so a button and
+  its menu item can no longer disagree. Several use the names people
+  know from other word processors: Strikethrough (was Strikethru),
+  Increase and Decrease Indent (Nest and Unnest Paragraph), Bullets and
+  Numbering on the ribbon, Mail Merge and Mail Merge Helper (Print Merge),
+  File > Properties (Summary Info), Align Left, Center, Align Right and
+  Justify, and Superscript and Subscript. View > Show/Hide ¶ is one
+  checked item instead of switching between Show ¶ and Hide ¶. Repeat's
+  menu item no longer shows a dialog's "…".
+- A Help menu with Quill Help (this version's user guide) and Report a
+  Problem. On the Mac it is the system's Help menu, so its Search field
+  finds any menu command. Elsewhere About, Licenses and Check for Updates
+  stay in it. The Mac's Window menu gains Zoom and Bring All to Front.
+- Edit > Paste Special… is back (Control-Command-V on the Mac,
+  Ctrl+Alt+V elsewhere). It offers Formatted Text, Unformatted Text and,
+  on the Mac, Picture, as the clipboard allows.
+- Fill Horizontally and Fill Vertically are one pair of commands, in the
+  View menu, the zoom pop-up and the ribbon's View tab (which called it
+  Fit Width). Both fit the visible page and move to Page Layout.
+- Format > Default Font… is back. It left the menus by accident in
+  0.31.0, when the font commands were regrouped; it opens Settings at
+  Default Font.
+- File > Print Preview… and Insert > Time are in the menus; the first had
+  only its shortcut and the second only its ribbon button.
+- Tools > Thesaurus… is called that on the Mac too (it read "Thesaurus
+  (Look Up)").
+- The ribbon's View Comments, Header and Footer buttons show pressed
+  while their pane is open, as Footnotes did, and Crop and Resize show
+  which one is on for the selected picture. The One, Two and Three
+  Columns buttons each show their own number of columns; all three showed
+  two.
+- Page Break, Column Break, View Footnotes, Settings and Insert Citation
+  show their shortcuts on the ribbon's tooltips and in the context menu,
+  not only in the menu bar. Settings shows Ctrl+, on Windows and Linux,
+  where it always worked, and Insert Citation shows Command-Option-C.
+
+### Keyboard
+
+- The common word-processor shortcuts (Command on the Mac, Ctrl
+  elsewhere): L, E, R and J align left, center, right and justify; K is
+  Hyperlink; Y is Redo (Command-Shift-Z still works); Shift-8 shows and
+  hides ¶; Shift-K is Small Caps, Shift-A All Caps, Shift-H Hidden Text,
+  Shift-D Double Underline, Shift-W Word Underline, Shift-L Bullets and
+  Shift-N the Normal style; Option-1, 2 and 3 apply Heading 1 to 3;
+  Option-F inserts a footnote and Option-L checks spelling. Increase
+  Indent is Control-Shift-M on the Mac and Ctrl+M on Windows; Shift-M
+  decreases it. Several of these keys did something else before (Shift-K
+  was All Caps, Shift-H Small Caps, Shift-N Increase Indent,
+  Shift-L/C/R/J alignment).
+- Repeat moves to F4 (on a Mac keyboard, Fn-F4 unless the function keys
+  are set to act as standard keys).
+- Format > Clear Formatting has a key: Control-Space on the Mac,
+  Ctrl+Space on Windows and Linux (where it was Nonbreaking Space on
+  Linux, which keeps Alt+Space).
+- Bold, Italic and Underline take only Command-B, I and U; with Shift
+  added they no longer toggle too.
+- Formatting keys toggle over the whole selection: Bold, Italic, the
+  underlines, Strikethrough, Small Caps, All Caps, Hidden, Superscript and
+  Subscript turn on for the whole selection unless all of it has the
+  format, then off (before, the first selected character decided, so a
+  selection starting in bold text lost its bold). Center, Align Right and
+  Justify on paragraphs already aligned that way return them to the left.
+- Linux: Ctrl+R is Align Right again; it toggled the ruler. Full Screen
+  no longer shows a key that could not work there. On Windows and Linux,
+  Insert > Break > Page Break's shortcut now reads Shift+Num Enter, the
+  keypad's Enter key that it takes; it read Shift+Enter, which makes a
+  line break.
+
+### Tabs and hyphens
+
+- The Tabs dialog lists the paragraph's tab stops under Position, then
+  Type, Fill Character, and New, Delete All and Delete. A Decimal tab
+  lines up on the character in the Character box under it (a period by
+  default; a comma or colon works too), open only while Decimal is
+  chosen. Fill Character is None, dots, dashes, a line, or any one
+  character of your own. .qwp format 1.16 keeps both; .docx and RTF keep
+  the dot, hyphen and line leaders and decimal tabs.
+- Copying paragraphs with tab stops into Microsoft Word keeps the tab
+  stops and their leaders: Quill's clipboard HTML now carries them in
+  the form Word reads, where Word used to turn them into spaces. Pasting
+  Word's HTML into Quill keeps them too.
+- Insert > Optional Hyphen, Control-hyphen on the Mac and Ctrl+Alt+hyphen
+  on Windows and Linux. With Show/Hide ¶ on, optional hyphens show as
+  "¬" with room of their own; before, they could not be seen at all.
+
+### Markdown
+
+- Markdown (.md and .markdown) opens and saves again, and Save As offers
+  it. A Markdown file opens as an ordinary document in the standard font,
+  and saving as Markdown lists what the file cannot carry first. The
+  Markdown Source and WYSIWYG views, and the Markdown fonts in Settings,
+  which were hidden while Markdown was on hold, are gone.
+- A file that names pictures outside its folder asks whether to load
+  them, with Don't Load as the default and Show Paths to list them.
+- Headings open at their sizes (they had opened at body size), and a file
+  Quill saved no longer changes when it is opened and saved again: nested
+  lists keep their kind and numbers, quotes and lists inside list items
+  stay there, code blocks stay apart, link addresses, backslashes,
+  backticks, runs of asterisks and control characters are written the
+  same way each time, and Heading 4 and 6 no longer gain bold marks. A
+  picture used more than once is written as one file.
+
+### Files and pasting
+
+- Footnotes in RTF files written by LibreOffice (`{\*\footnote ...}`)
+  open with their text; Quill used to drop the note and keep only its
+  mark. A footnote or comment mark whose note an RTF file leaves out now
+  gets an empty note.
+- A .docx Quill saves always holds each footnote and comment its text
+  refers to (an empty one where the document has none), so Word no longer
+  reports such a file as unreadable.
+- Text Only (.txt) saves no longer carry Quill's own marker characters:
+  footnote references are written as their numbers or marks, citations as
+  their text, fields as `[Page]`, `[Pages]`, `[Date]` and `[Time]`, and
+  comment marks are left out.
+- Text pasted from an app in dark mode (Notes, Mail and others copy it
+  white or light gray) comes in as ordinary text color, so it no longer
+  disappears on a white page or shows near-black in dark mode. Light text
+  on a background of its own keeps its color.
+- Paste and Paste as Text say "The Clipboard is empty." (or that it holds
+  no text) instead of doing nothing.
+
+### Commands that did the wrong thing
+
+- Insert > Page Number and Page Count put the field at the insertion
+  point in the text, and it shows the page it is on. They used to open
+  the footer and insert only if it was empty. In a header or footer pane
+  they insert there as before; footnotes and comments take neither.
+- In a header, footer, footnote or comments pane, page, column and section
+  breaks, Insert Comment, Table of Contents and Index are greyed out, on
+  the ribbon, in the menus and from the keyboard. They used to put a break
+  or a table of contents in the pane's text, and a comment made there left
+  its mark without the comment.
+- Accept Change and Reject Change are greyed out unless the insertion
+  point is at a tracked change or the selection holds one. Next and
+  Previous Change still need only a change somewhere in the document.
+- Index Entry and Table of Contents Entry are greyed out when the
+  selection spans paragraphs, and say why if run from the keyboard.
+  Insert Frame is greyed out when every selected paragraph is framed
+  already, and says so if run from the keyboard.
+- Insert Table keeps the exact column width it showed when it is left as
+  it was. It used the rounded width the field displays, which could make
+  a table of many columns slightly wider than the text.
+- The Footnote dialog no longer shows the Separator, Cont. Separator and
+  Cont. Notice buttons, which were always disabled.
+
+### Platforms
+
+- These packages are for the Mac; there are no Windows or Linux packages.
+  Two errors that stopped the Linux source from compiling are fixed, and
+  there Check for Updates and Help open their pages in the browser as on
+  the Mac, but this release has not been built on Linux.
+
 ## 0.37.0 - 2026-12-16
 
 This beta adds Quill templates (.qwt) and Format > Page Borders, and draws

@@ -1,8 +1,7 @@
 //! The application: windows, the event loop, and routing input to the
-//! menu bar, toolbars, ruler and text.
+//! menu bar, ribbon, ruler and text.
 
 use crate::app_menus::Action;
-use crate::bars::Hit;
 #[cfg(not(target_os = "macos"))]
 use crate::build_info::{APP_NAME, app_text};
 use crate::canvas::Rect;
@@ -14,7 +13,6 @@ use crate::format_dialogs::Which;
 #[cfg(target_os = "linux")]
 use crate::linux_window::Window;
 use crate::pane::Pane;
-use quill_core::props::TabAlign;
 use quill_layout::{Catalog, FontFamilyInfo, Fonts, GlyphCache};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -37,7 +35,6 @@ mod fonts;
 mod format_edit;
 mod format_preview;
 mod input;
-mod markdown;
 mod menu_track;
 mod mouse;
 mod paint;
@@ -61,7 +58,6 @@ mod styles;
 #[cfg(not(target_os = "macos"))]
 mod system_preview;
 mod tips;
-mod toolbar_layout;
 mod toolbar_palette;
 mod updates;
 mod window_ui;
@@ -71,8 +67,6 @@ use menu_track::MenuTrack;
 #[cfg(target_os = "macos")]
 pub(crate) use tips::TIP_DELAY;
 use tips::Tip;
-#[cfg(windows)]
-mod windows_toolbars;
 mod zoom;
 
 use doc_windows::DocWindow;
@@ -184,34 +178,22 @@ struct ReviewPane {
     rows: Vec<revisions::Row>,
 }
 
-/// Visibility, editing and pointer feedback for the toolbars and ruler.
+/// Visibility and pointer feedback for the ribbon and ruler.
 struct ToolbarState {
-    pub show_formatting: bool,
-    pub show_paragraph: bool,
     pub show_ruler: bool,
-    tab_type: TabAlign,
     scale_drag: Option<ScaleDrag>,
     field_edit: Option<format_edit::Edit>,
-    /// The formatting toolbar's color palette, while it is open.
+    /// The ribbon's Font Color palette, while it is open.
     color_palette: Option<toolbar_palette::ToolPalette>,
     /// Where the Font Color palette opens, and whether it comes back when
     /// the color editor it started is done.
     color_anchor: Rect,
     return_to_color: bool,
+    /// View > Ribbon: whether the ribbon shows.
     pub show: bool,
-    rows: Option<crate::editable_toolbar::Rows>,
-    /// The ribbon is in use instead of the classic toolbars.
-    ribbon_on: bool,
     ribbon: crate::ribbon::State,
     /// The ribbon button under the pointer.
     ribbon_hover: Option<usize>,
-    /// Set while the toolbar is being edited in this window.
-    edit: Option<crate::editable_toolbar::Live>,
-    pressed: Option<usize>,
-    /// The toolbar button under the pointer.
-    hover: Option<usize>,
-    /// The formatting toolbar or ruler control under the pointer.
-    bar_hover: Option<Hit>,
     /// The tooltip for the control under the pointer, once it has rested.
     tip: Option<Tip>,
     /// When and where the ruler was last clicked, to spot double-clicks.
@@ -276,14 +258,8 @@ pub struct Env<'a> {
 
 impl WinState {
     pub fn new(view: DocView) -> Self {
-        let (formatting, paragraph, ruler, zoom) = crate::settings::with(|s| {
-            (
-                s.open_with_formatting_toolbar,
-                s.open_with_paragraph_toolbar,
-                s.open_with_ruler,
-                s.document_zoom as f32 / 100.0,
-            )
-        });
+        let (ruler, zoom) =
+            crate::settings::with(|s| (s.open_with_ruler, s.document_zoom as f32 / 100.0));
         let zoom = zoom::saved_zoom(&view.doc).unwrap_or(zoom);
         let mut view = view;
         view.open_in_its_view();
@@ -334,26 +310,15 @@ impl WinState {
                 rows: Vec::new(),
             },
             toolbar: ToolbarState {
-                show_formatting: formatting,
-                show_paragraph: paragraph,
                 show_ruler: ruler,
-                tab_type: TabAlign::Left,
                 scale_drag: None,
                 field_edit: None,
                 color_palette: None,
                 color_anchor: Rect::default(),
                 return_to_color: false,
                 show: true,
-                rows: crate::settings::ribbon_enabled()
-                    .then(Vec::new)
-                    .or_else(crate::editable_toolbar::current),
-                ribbon_on: crate::settings::ribbon_enabled(),
                 ribbon: crate::ribbon::State::default(),
                 ribbon_hover: None,
-                edit: None,
-                pressed: None,
-                hover: None,
-                bar_hover: None,
                 tip: None,
                 last_ruler_click: None,
             },
@@ -380,22 +345,6 @@ impl WinState {
     /// Run a menu action. Returns what the application should do.
     pub fn act(&mut self, action: Action, clip: &mut Clipboard) -> Effect {
         crate::ev!("action: {action:?}");
-        // While the toolbar is edited the document is off, so no menu
-        // command or shortcut may change it behind the dimmed view.
-        if self.toolbar.edit.is_some()
-            && !matches!(
-                action,
-                Action::None
-                    | Action::Window(_)
-                    | Action::About
-                    | Action::Licenses
-                    | Action::EditToolbar
-                    | Action::RemoveToolbarItem(..)
-                    | Action::Cmd(Cmd::New | Cmd::Close | Cmd::Quit | Cmd::Preferences)
-            )
-        {
-            return Effect::None;
-        }
         if self.zoom.edit.is_some() {
             match action {
                 Action::Cmd(Cmd::SelectAll) => {
@@ -446,24 +395,26 @@ impl WinState {
                 _ => {}
             }
         }
-        if self.main_view().in_markdown_source() && action.changes_format() {
-            return Effect::None;
-        }
         match action {
             Action::None | Action::Window(_) => {}
             Action::About => return Effect::About,
             Action::CheckForUpdates => return Effect::CheckForUpdates,
             Action::Licenses => return Effect::Licenses,
+            Action::OpenPage(url) => open_page(url),
             #[cfg(target_os = "macos")]
             Action::ReadAloud | Action::StopReading | Action::SizeWindow | Action::MoveWindow => {}
             Action::Recent(index) => return Effect::OpenRecent(index),
             Action::RemoveRecent(index) => return Effect::RemoveRecent(index),
             Action::ClearRecent => return Effect::ClearRecent,
             Action::Zoom(choice) => self.choose_zoom(choice),
-            Action::Cmd(Cmd::ZoomFitWidth) => {
-                self.choose_zoom_in(crate::app_menus::ZOOM_FILL_HORIZONTAL, false);
+            Action::Cmd(Cmd::ZoomFillHorizontal) => {
+                self.choose_zoom(crate::app_menus::ZOOM_FILL_HORIZONTAL);
             }
-            Action::Bar(hit) => return self.apply_bar_hit(hit, clip),
+            Action::Cmd(Cmd::Header) => self.open_pane(quill_core::StoryId::Header),
+            Action::Cmd(Cmd::Footer) => self.open_pane(quill_core::StoryId::Footer),
+            Action::Cmd(Cmd::ZoomFillVertical) => {
+                self.choose_zoom(crate::app_menus::ZOOM_FILL_VERTICAL);
+            }
             Action::Cmd(c) => return self.view.exec(c, false, clip),
             Action::FontVariant(name, bold, italic) => {
                 let id = self.view.doc.font_id(&name);
@@ -493,25 +444,12 @@ impl WinState {
             Action::NoStyle => self.view.clear_styles(),
             Action::ClearFormatting => self.view.clear_formatting(),
             Action::Pane(story) => self.open_pane(story),
-            Action::ToggleFormattingToolbar => {
-                self.toolbar.show_formatting = !self.toolbar.show_formatting
-            }
-            Action::ToggleParagraphToolbar => {
-                self.toolbar.show_paragraph = !self.toolbar.show_paragraph
-            }
             Action::ToggleToolbar => {
                 crate::settings::update(|s| s.view_toolbar = !s.view_toolbar);
                 self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
             }
             Action::ToggleRuler => self.toolbar.show_ruler = !self.toolbar.show_ruler,
             Action::ToggleStylesPalette => self.toggle_palette(),
-            Action::EditToolbar => {
-                self.leave_ribbon();
-                self.begin_toolbar_edit();
-            }
-            Action::RemoveToolbarItem(row, place) => {
-                self.remove_toolbar_item(row as usize, place as usize)
-            }
             Action::ToggleMissingFonts => crate::settings::update(|s| {
                 s.highlight_missing_fonts = !s.highlight_missing_fonts;
             }),
@@ -603,12 +541,6 @@ pub enum UserEvent {
     },
     #[cfg(windows)]
     WindowsMenuRefresh,
-    #[cfg(windows)]
-    WindowsToolbar {
-        window: WindowId,
-        x: f32,
-        y: f32,
-    },
     #[cfg(target_os = "linux")]
     LinuxClose(WindowId),
     #[cfg(target_os = "linux")]
@@ -863,6 +795,20 @@ fn about() {
         ),
         rfd::MessageButtons::Ok,
     );
+}
+
+/// Open a Help page in the browser, or say where it is.
+fn open_page(url: &str) {
+    let opened = crate::docview::follow_link(url);
+    if !opened {
+        let app = crate::build_info::APP_NAME;
+        message_box(
+            rfd::MessageLevel::Error,
+            app,
+            format!("{app} could not open your web browser. The page is at {url}"),
+            rfd::MessageButtons::Ok,
+        );
+    }
 }
 
 #[cfg(test)]

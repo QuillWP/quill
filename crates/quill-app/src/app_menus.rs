@@ -2,12 +2,11 @@
 //! been built yet are shown disabled, so the menus already have the
 //! original's shape and fill in milestone by milestone.
 
-use crate::bars::Hit as BarHit;
 use crate::build_info::{APP_NAME, app_text};
 use crate::commands::{Cmd, shortcut_label};
 use crate::docview::DocView;
 use crate::menu::{Item, ItemStyle, Menu};
-use quill_core::{StoryId, Underline};
+use quill_core::StoryId;
 use quill_layout::FontFamilyInfo;
 use std::path::PathBuf;
 
@@ -20,8 +19,6 @@ pub enum Action {
     None,
     /// Toolbar zoom preset, custom entry or current-page fit.
     Zoom(u8),
-    /// A formatting or paragraph toolbar control chosen from overflow.
-    Bar(BarHit),
     Cmd(Cmd),
     FontVariant(String, bool, bool),
     /// Font size in half-points.
@@ -35,16 +32,11 @@ pub enum Action {
     CharacterStyle(u16),
     /// Open a header or footer in the pane.
     Pane(quill_core::StoryId),
-    ToggleFormattingToolbar,
-    ToggleParagraphToolbar,
+    /// View > Ribbon: show or hide the ribbon.
     ToggleToolbar,
     ToggleRuler,
     /// Show or hide the Stylesheet palette.
     ToggleStylesPalette,
-    /// Edit the toolbar where it is, with a palette of controls under it.
-    EditToolbar,
-    /// Take the control at this place in this row off the toolbar.
-    RemoveToolbarItem(u8, u8),
     ToggleMissingFonts,
     /// View > Hidden Text: show hidden text on screen and print it.
     ToggleHidden,
@@ -52,6 +44,8 @@ pub enum Action {
     About,
     CheckForUpdates,
     Licenses,
+    /// Help > Quill Help or Report a Problem: open this page in the browser.
+    OpenPage(&'static str),
     #[cfg(target_os = "macos")]
     ReadAloud,
     #[cfg(target_os = "macos")]
@@ -135,8 +129,6 @@ pub struct MenuContext<'a> {
     /// keyboard. The View menu's checkmarks show its view.
     pub main: &'a DocView,
     pub font_families: &'a [FontFamilyInfo],
-    pub show_formatting_toolbar: bool,
-    pub show_paragraph_toolbar: bool,
     pub show_ruler: bool,
     pub full_screen: bool,
     pub recent: &'a [PathBuf],
@@ -157,7 +149,7 @@ fn edit_source_item(b: &mut Builder, view: &DocView, citation: u32) -> Item {
         .map(|c| c.entries.as_slice())
         .unwrap_or_default();
     if entries.len() < 2 {
-        return b.cmd("Edit Source…", Cmd::EditCitationSource);
+        return b.cmd(Cmd::EditCitationSource);
     }
     // In the order the source lists show them, by author and year, which
     // is also the order APA and Chicago print them in.
@@ -186,31 +178,21 @@ impl Builder {
         Item::new(label, (self.actions.len() - 1) as u32)
     }
 
-    fn cmd(&mut self, label: &str, cmd: Cmd) -> Item {
-        self.item(label, Action::Cmd(cmd)).key(shortcut_label(cmd))
+    /// A command's item, labelled from the name table.
+    fn cmd(&mut self, cmd: Cmd) -> Item {
+        self.cmd_as(cmd.name(), cmd)
     }
 
-    /// Bring another menu's actions into this builder and rewrite its item
-    /// ids. Overflow uses this to embed the ordinary Font, Size and Style
-    /// pop-ups without maintaining second copies of those menus.
-    fn absorb(&mut self, mut menu: Menu, actions: &[Action]) -> Menu {
-        fn remap(items: &mut [Item], actions: &[Action], into: &mut Vec<Action>) {
-            for item in items {
-                if !item.separator {
-                    let action = actions
-                        .get(item.id as usize)
-                        .cloned()
-                        .unwrap_or(Action::None);
-                    into.push(action);
-                    item.id = (into.len() - 1) as u32;
-                }
-                if let Some(submenu) = &mut item.submenu {
-                    remap(&mut submenu.items, actions, into);
-                }
-            }
-        }
-        remap(&mut menu.items, actions, &mut self.actions);
-        menu
+    /// A command's item in its editing form (Edit Hyperlink…).
+    fn edit_cmd(&mut self, cmd: Cmd) -> Item {
+        self.cmd_as(cmd.edit_name().unwrap_or(cmd.name()), cmd)
+    }
+
+    /// A command's item whose label says what it would act on now (Undo
+    /// Typing, Reopen Comment, Look Up "word"), so it cannot come from the
+    /// name table.
+    fn cmd_as(&mut self, label: impl Into<String>, cmd: Cmd) -> Item {
+        self.item(label, Action::Cmd(cmd)).key(shortcut_label(cmd))
     }
 }
 
@@ -271,45 +253,36 @@ fn font_item(
 /// The menu bar's menus and the action for each item id.
 pub fn build(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
     let (mut menus, actions) = build_menus(cx);
-    let b = Builder { actions };
-    if cx.view.in_markdown_source() {
-        for menu in &mut menus {
-            disable_formatting(&mut menu.items, &b.actions);
-        }
+    let available = cx.view.availability();
+    for menu in &mut menus {
+        grey_unavailable(&mut menu.items, &actions, &available);
     }
-    (menus, b.actions)
+    (menus, actions)
 }
 
-/// Grey out every item that would change formatting, submenus included,
-/// for Markdown source, which takes none.
-fn disable_formatting(items: &mut [Item], actions: &[Action]) {
+/// Grey out every command the availability table says cannot run now,
+/// submenus included, the same way the ribbon does. A submenu of commands that are all greyed is greyed itself. An item an
+/// earlier rule greyed (the clipboard's Paste) stays greyed.
+fn grey_unavailable(
+    items: &mut [Item],
+    actions: &[Action],
+    available: &crate::docview::Availability<'_>,
+) {
     for it in items {
-        if actions
-            .get(it.id as usize)
-            .is_some_and(Action::changes_format)
-        {
-            it.enabled = false;
+        match actions.get(it.id as usize) {
+            Some(Action::Cmd(cmd)) if !available.can(*cmd) => it.enabled = false,
+            _ => {}
         }
         if let Some(sub) = &mut it.submenu {
-            disable_formatting(&mut sub.items, actions);
-        }
-    }
-}
-
-impl Action {
-    /// Whether choosing this changes the document's formatting.
-    pub fn changes_format(&self) -> bool {
-        match self {
-            Action::Cmd(c) => c.changes_format(),
-            Action::Bar(_) => true,
-            Action::FontVariant(..)
-            | Action::Size(_)
-            | Action::Style(_)
-            | Action::NoStyle
-            | Action::ClearFormatting
-            | Action::CharacterStyle(_)
-            | Action::CellAlign(_) => true,
-            _ => false,
+            grey_unavailable(&mut sub.items, actions, available);
+            let commands = sub.items.iter().filter(|i| !i.separator);
+            let all_greyed = commands.clone().count() > 0
+                && commands.clone().all(|i| {
+                    !i.enabled && matches!(actions.get(i.id as usize), Some(Action::Cmd(_)))
+                });
+            if all_greyed {
+                it.enabled = false;
+            }
         }
     }
 }
@@ -340,14 +313,25 @@ fn build_menus(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
     let mut menus = vec![file, edit, view, insert, format, font, tools, window];
     if mac {
         menus.insert(0, app);
+        menus.push(help_menu(&mut b, Vec::new()));
     } else {
-        menus.push(app);
+        menus.push(help_menu(&mut b, app.items));
     }
     (menus, b.actions)
 }
 
+/// The user guide for this version of Quill.
+pub(crate) const HELP_PAGE: &str = concat!(
+    "https://github.com/quillwp/quill/blob/v",
+    env!("CARGO_PKG_VERSION"),
+    "/docs/user-guide.md"
+);
+
+/// Where bug reports go (CONTRIBUTING.md says what to include).
+pub(crate) const REPORT_PAGE: &str = "https://github.com/quillwp/quill/issues";
+
 /// The application menu: About and Licenses, and on the Mac Settings and
-/// Quit. Elsewhere it is the Help menu.
+/// Quit. Elsewhere its items go at the end of the Help menu.
 fn app_menu(b: &mut Builder, mac: bool) -> Menu {
     let sep = Item::separator;
     let mut app_items = vec![
@@ -359,12 +343,32 @@ fn app_menu(b: &mut Builder, mac: bool) -> Menu {
     if mac {
         // Mac apps keep their settings here too, under ⌘,.
         app_items.push(sep());
-        app_items.push(b.cmd("Settings…", Cmd::Preferences).key("⌘,"));
-        app_items.push(b.cmd(app_text!("Quit ", ""), Cmd::Quit));
+        app_items.push(b.cmd(Cmd::Preferences));
+        app_items.push(b.cmd_as(app_text!("Quit ", ""), Cmd::Quit));
     }
     Menu {
-        title: if mac { APP_NAME } else { "Help" }.into(),
+        title: APP_NAME.into(),
         items: app_items,
+    }
+}
+
+/// Help: the user guide and where to report a problem, then `rest` (About
+/// and the like, where there is no application menu). On the Mac the
+/// system adds a Search field that finds any menu command.
+fn help_menu(b: &mut Builder, rest: Vec<Item>) -> Menu {
+    let mut items = Vec::new();
+    // Linux has no way to open a browser page yet.
+    if cfg!(any(target_os = "macos", windows)) {
+        items.push(b.item(app_text!("", " Help"), Action::OpenPage(HELP_PAGE)));
+        items.push(b.item("Report a Problem…", Action::OpenPage(REPORT_PAGE)));
+    }
+    if !items.is_empty() && !rest.is_empty() {
+        items.push(Item::separator());
+    }
+    items.extend(rest);
+    Menu {
+        title: "Help".into(),
+        items,
     }
 }
 
@@ -372,23 +376,24 @@ fn app_menu(b: &mut Builder, mac: bool) -> Menu {
 /// when they are not in the application menu.
 fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
     let sep = Item::separator;
-    let mut file_items = vec![b.cmd("New", Cmd::New), b.cmd("Open…", Cmd::Open)];
+    let mut file_items = vec![b.cmd(Cmd::New), b.cmd(Cmd::Open)];
     if crate::settings::with(|settings| settings.recent_files) {
         file_items.push(open_recent(b, cx));
     }
-    file_items.push(b.cmd("Open as Template…", Cmd::OpenAsTemplate));
+    file_items.push(b.cmd(Cmd::OpenAsTemplate));
     file_items.extend([
-        b.cmd("Close", Cmd::Close),
-        b.cmd("Save", Cmd::Save),
-        b.cmd("Save As…", Cmd::SaveAs),
-        b.cmd("Summary Info…", Cmd::SummaryInfo),
+        b.cmd(Cmd::Close),
+        b.cmd(Cmd::Save),
+        b.cmd(Cmd::SaveAs),
+        b.cmd(Cmd::SummaryInfo),
         sep(),
-        b.cmd("Document Setup…", Cmd::DocumentDialog),
+        b.cmd(Cmd::DocumentDialog),
         sep(),
-        b.cmd("Page Setup…", Cmd::PageSetup),
-        b.cmd("Print…", Cmd::Print),
-        b.cmd("Save as PDF…", Cmd::SavePdf),
-        b.cmd("Print Merge…", Cmd::PrintMerge),
+        b.cmd(Cmd::PageSetup),
+        b.cmd(Cmd::PrintPreview),
+        b.cmd(Cmd::Print),
+        b.cmd(Cmd::SavePdf),
+        b.cmd(Cmd::PrintMerge),
     ]);
     let file = Menu {
         title: "File".into(),
@@ -397,9 +402,9 @@ fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
     let mut file = file;
     if !mac {
         file.items.push(sep());
-        file.items.push(b.cmd("Settings…", Cmd::Preferences));
+        file.items.push(b.cmd(Cmd::Preferences));
         file.items.push(sep());
-        file.items.push(b.cmd("Quit", Cmd::Quit));
+        file.items.push(b.cmd(Cmd::Quit));
     }
     file
 }
@@ -446,53 +451,44 @@ fn open_recent(b: &mut Builder, cx: &MenuContext) -> Item {
 /// Edit: undo, the clipboard, finding and links.
 fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
-    let has_sel = !v.sel.is_empty();
     let undo = v.undo_label();
-    let can_undo = v.can_undo();
     let redo = v.redo_label();
     let repeat = v.repeat_label();
-    let can_repeat = !repeat.starts_with("Can't");
     Menu {
         title: "Edit".into(),
         items: vec![
-            b.cmd(&undo, Cmd::Undo).enabled(can_undo),
-            b.cmd(&redo, Cmd::Redo).enabled(v.can_redo()),
-            b.cmd(&repeat, Cmd::Repeat).enabled(can_repeat),
+            b.cmd_as(&undo, Cmd::Undo),
+            b.cmd_as(&redo, Cmd::Redo),
+            b.cmd_as(&repeat, Cmd::Repeat),
             sep(),
-            b.cmd("Cut", Cmd::Cut).enabled(has_sel),
-            b.cmd("Copy", Cmd::Copy).enabled(has_sel),
-            b.cmd("Paste", Cmd::Paste),
-            b.cmd("Paste as Text", Cmd::PasteText),
-            b.cmd("Clear", Cmd::Clear).enabled(has_sel),
-            b.cmd("Select All", Cmd::SelectAll),
+            b.cmd(Cmd::Cut),
+            b.cmd(Cmd::Copy),
+            b.cmd(Cmd::Paste),
+            b.cmd(Cmd::PasteText),
+            b.cmd(Cmd::PasteSpecial),
+            b.cmd(Cmd::Clear),
+            b.cmd(Cmd::SelectAll),
             sep(),
-            b.cmd("Find…", Cmd::Find),
-            b.cmd("Find Again", Cmd::FindAgain),
+            b.cmd(Cmd::Find),
+            b.cmd(Cmd::FindAgain),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            b.cmd("Find Previous", Cmd::FindPrevious),
-            b.cmd("Replace…", Cmd::Replace),
+            b.cmd(Cmd::FindPrevious),
+            b.cmd(Cmd::Replace),
             b.item("Missing Fonts", Action::None).submenu(Menu {
                 title: "Missing Fonts".into(),
                 items: vec![
                     b.item("Highlight Missing Fonts", Action::ToggleMissingFonts)
                         .checked(crate::settings::with(|s| s.highlight_missing_fonts)),
-                    b.cmd("Replace Missing Fonts…", Cmd::ReplaceFonts),
+                    b.cmd(Cmd::ReplaceFonts),
                 ],
             }),
             b.item("Advanced", Action::None).submenu(Menu {
                 title: "Advanced".into(),
-                items: vec![
-                    b.cmd("Grep…", Cmd::Grep),
-                    b.cmd("Regex Search…", Cmd::RegexSearch),
-                    b.cmd("Sed…", Cmd::Sed),
-                ],
+                items: vec![b.cmd(Cmd::Grep), b.cmd(Cmd::RegexSearch), b.cmd(Cmd::Sed)],
             }),
-            b.cmd("Go To…", Cmd::GoTo),
-            b.cmd("Hyperlink…", Cmd::Hyperlink).key("⌘⌥K"),
-            b.cmd("Remove Link", Cmd::RemoveHyperlink)
-                .enabled(v.has_link()),
-            sep(),
-            b.item("Customize Toolbar…", Action::EditToolbar),
+            b.cmd(Cmd::GoTo),
+            b.cmd(Cmd::Hyperlink),
+            b.cmd(Cmd::RemoveHyperlink),
         ],
     }
 }
@@ -502,13 +498,14 @@ fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
 fn header_footer_items(b: &mut Builder, v: &DocView) -> Vec<Item> {
     let mut hf = Vec::new();
     let even = v.doc.props.even_odd_headers;
-    let (h, f) = if even {
-        ("Odd Header", "Odd Footer")
+    // With different odd and even pages, the first pair is the odd pages'.
+    if even {
+        hf.push(b.cmd_as("Odd Header", Cmd::Header));
+        hf.push(b.cmd_as("Odd Footer", Cmd::Footer));
     } else {
-        ("Header", "Footer")
-    };
-    hf.push(b.item(h, Action::Pane(StoryId::Header)));
-    hf.push(b.item(f, Action::Pane(StoryId::Footer)));
+        hf.push(b.cmd(Cmd::Header));
+        hf.push(b.cmd(Cmd::Footer));
+    }
     if even {
         hf.push(b.item("Even Header", Action::Pane(StoryId::EvenHeader)));
         hf.push(b.item("Even Footer", Action::Pane(StoryId::EvenFooter)));
@@ -534,11 +531,10 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
     let view = Menu {
         title: "View".into(),
         items: vec![
-            b.cmd("Normal", Cmd::NormalView)
+            b.cmd(Cmd::NormalView)
                 .checked(!cx.main.page_view && !cx.main.outline),
-            b.cmd("Outline", Cmd::OutlineView).checked(cx.main.outline),
-            b.cmd("Page Layout", Cmd::PageLayoutView)
-                .checked(cx.main.page_view),
+            b.cmd(Cmd::OutlineView).checked(cx.main.outline),
+            b.cmd(Cmd::PageLayoutView).checked(cx.main.page_view),
             b.item(
                 if cx.full_screen {
                     "Exit Full Screen"
@@ -547,56 +543,41 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
                 },
                 Action::ToggleFullScreen,
             )
-            .key(if cfg!(windows) { "" } else { "⌃⌘F" }),
-            // No View > Markdown (Source and WYSIWYG) while Markdown is on
-            // hold: see Format::SAVE_AS. The commands still exist.
+            // Only the Mac has a key for it: input.rs takes Control and
+            // Command together, which off the Mac are one key.
+            .key(if cfg!(target_os = "macos") {
+                "⌃⌘F"
+            } else {
+                ""
+            }),
             sep(),
-            b.item(
-                if crate::settings::ribbon_enabled() {
-                    "Ribbon"
-                } else {
-                    "Standard Toolbar"
-                },
-                Action::ToggleToolbar,
-            )
-            .checked(crate::settings::with(|s| s.view_toolbar)),
-            b.item("Formatting Toolbar", Action::ToggleFormattingToolbar)
-                .key("⌘⌥R")
-                .enabled(!crate::settings::ribbon_enabled())
-                .checked(!crate::settings::ribbon_enabled() && cx.show_formatting_toolbar),
-            b.item("Paragraph Toolbar", Action::ToggleParagraphToolbar)
-                .enabled(!crate::settings::ribbon_enabled())
-                .checked(!crate::settings::ribbon_enabled() && cx.show_paragraph_toolbar),
+            b.item("Ribbon", Action::ToggleToolbar)
+                .checked(crate::settings::with(|s| s.view_toolbar)),
             b.item("Stylesheet", Action::ToggleStylesPalette)
                 .checked(crate::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
+                // Ctrl+R is Align Right elsewhere, as in Word.
                 .key(if cfg!(target_os = "macos") {
                     "⌃⌘R"
-                } else if cfg!(target_os = "windows") {
-                    ""
                 } else {
-                    "⌘R"
+                    ""
                 })
                 .checked(cx.show_ruler),
-            b.cmd("Print Merge Helper…", Cmd::PrintMergeHelper),
+            b.cmd(Cmd::PrintMergeHelper),
             sep(),
-            b.cmd("Zoom In", Cmd::ZoomIn),
-            b.cmd("Zoom Out", Cmd::ZoomOut),
-            b.cmd("Zoom 100%", Cmd::Zoom100),
-            b.item("Fill Vertically", Action::Zoom(ZOOM_FILL_VERTICAL)),
-            b.item("Fill Horizontally", Action::Zoom(ZOOM_FILL_HORIZONTAL)),
+            b.cmd(Cmd::ZoomIn),
+            b.cmd(Cmd::ZoomOut),
+            b.cmd(Cmd::Zoom100),
+            b.cmd(Cmd::ZoomFillVertical),
+            b.cmd(Cmd::ZoomFillHorizontal),
             sep(),
-            b.cmd(
-                if v.show_marks { "Hide ¶" } else { "Show ¶" },
-                Cmd::ShowMarks,
-            ),
-            b.cmd("Show Changes", Cmd::ShowChanges)
-                .checked(v.show_changes),
+            b.cmd(Cmd::ShowMarks).checked(v.show_marks),
+            b.cmd(Cmd::ShowChanges).checked(v.show_changes),
             b.item("Hidden Text", Action::ToggleHidden)
                 .checked(crate::settings::with(|s| s.show_hidden)),
             sep(),
-            b.cmd("Footnotes", Cmd::ViewFootnotes).key("⌘⇧⌥S"),
-            b.cmd("Comments", Cmd::ViewAnnotations),
+            b.cmd(Cmd::ViewFootnotes),
+            b.cmd(Cmd::ViewAnnotations),
         ],
     };
     let mut view = view;
@@ -615,55 +596,51 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.item("Break", Action::None).submenu(Menu {
                 title: "Break".into(),
                 items: vec![
-                    b.cmd("Page Break", Cmd::PageBreak).key("⇧⌅"),
-                    b.cmd("Column Break", Cmd::ColumnBreak).key("⌘⇧↩"),
+                    b.cmd(Cmd::PageBreak),
+                    b.cmd(Cmd::ColumnBreak),
                     sep(),
-                    b.cmd("Section Break (Next Page)", Cmd::SectionBreakNextPage),
-                    b.cmd("Section Break (Continuous)", Cmd::SectionBreakContinuous),
-                    b.cmd("Section Break (Odd Page)", Cmd::SectionBreakOddPage),
-                    b.cmd("Section Break (Even Page)", Cmd::SectionBreakEvenPage),
+                    b.cmd(Cmd::SectionBreakNextPage),
+                    b.cmd(Cmd::SectionBreakContinuous),
+                    b.cmd(Cmd::SectionBreakOddPage),
+                    b.cmd(Cmd::SectionBreakEvenPage),
                 ],
             }),
-            b.cmd("Table…", Cmd::InsertTable),
-            b.cmd("Footnote…", Cmd::InsertFootnote),
+            b.cmd(Cmd::InsertTable),
+            b.cmd(Cmd::InsertFootnote),
             b.item("Comments", Action::None).submenu(Menu {
                 title: "Comments".into(),
                 items: vec![
-                    b.cmd("Add Comment", Cmd::InsertAnnotation),
-                    b.cmd("Reply to Comment", Cmd::ReplyToAnnotation)
-                        .enabled(v.annotation_here().is_some()),
-                    b.cmd(v.resolve_comment_label(), Cmd::ResolveAnnotation)
-                        .enabled(v.annotation_here().is_some()),
-                    b.cmd("Delete Comment", Cmd::DeleteAnnotation)
-                        .enabled(v.annotation_here().is_some()),
+                    b.cmd(Cmd::InsertAnnotation),
+                    b.cmd(Cmd::ReplyToAnnotation),
+                    b.cmd_as(v.resolve_comment_label(), Cmd::ResolveAnnotation),
+                    b.cmd(Cmd::DeleteAnnotation),
                 ],
             }),
             sep(),
-            b.cmd("Date", Cmd::InsertDate),
-            b.cmd("Page Number", Cmd::InsertPageNumber),
-            b.cmd("Page Count", Cmd::InsertPageCount),
+            b.cmd(Cmd::InsertDate),
+            b.cmd(Cmd::InsertTime),
+            b.cmd(Cmd::InsertPageNumber),
+            b.cmd(Cmd::InsertPageCount),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            b.cmd("Nonbreaking Space", Cmd::NonbreakingSpace),
+            b.cmd(Cmd::NonbreakingSpace),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            b.cmd("Nonbreaking Hyphen", Cmd::NonbreakingHyphen),
+            b.cmd(Cmd::NonbreakingHyphen),
+            b.cmd(Cmd::OptionalHyphen),
             sep(),
-            b.cmd("Index Entry", Cmd::IndexEntry),
-            b.cmd("Index…", Cmd::InsertIndex),
-            b.cmd("Table of Contents Entry", Cmd::TocEntry),
-            b.cmd("Table of Contents…", Cmd::InsertToc),
+            b.cmd(Cmd::IndexEntry),
+            b.cmd(Cmd::InsertIndex),
+            b.cmd(Cmd::TocEntry),
+            b.cmd(Cmd::InsertToc),
             sep(),
-            b.cmd("Citation…", Cmd::InsertCitation),
-            b.cmd("Manage Sources…", Cmd::ManageSources),
-            b.cmd("Bibliography…", Cmd::InsertBibliography),
-            b.cmd("Update Bibliography", Cmd::UpdateBibliography)
-                .enabled(v.can_update_bibliography()),
-            b.cmd("Convert Citations to Text", Cmd::ConvertCitationsToText)
-                .enabled(v.doc.has_citations()),
+            b.cmd(Cmd::InsertCitation),
+            b.cmd(Cmd::ManageSources),
+            b.cmd(Cmd::InsertBibliography),
+            b.cmd(Cmd::UpdateBibliography),
+            b.cmd(Cmd::ConvertCitationsToText),
             sep(),
-            b.cmd("Frame", Cmd::InsertFrame)
-                .enabled(v.can_insert_frame()),
-            b.cmd("Picture…", Cmd::InsertPicture),
-            b.cmd("Drop Cap…", Cmd::DropCap),
+            b.cmd(Cmd::InsertFrame),
+            b.cmd(Cmd::InsertPicture),
+            b.cmd(Cmd::DropCap),
         ],
     }
 }
@@ -671,40 +648,36 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
 /// Format: character, paragraph and document formatting, and tables.
 fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
-    let has_sel = !v.sel.is_empty();
     let chp = v.current_chp();
-    let in_table = v.current_pap().in_table;
     let mut plain = chp;
     plain.clear_styles();
     Menu {
         title: "Format".into(),
         items: vec![
-            b.cmd("Character…", Cmd::CharacterDialog),
-            b.cmd("Paragraph…", Cmd::ParagraphDialog),
-            b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
-            b.cmd("Stylesheet…", Cmd::StyleDialog),
-            b.cmd("Columns…", Cmd::ColumnsDialog),
-            b.cmd("Section…", Cmd::SectionDialog),
-            b.cmd("Borders and Shading…", Cmd::BorderDialog),
-            b.cmd("Page Borders…", Cmd::PageBordersDialog),
+            b.cmd(Cmd::CharacterDialog),
+            b.cmd(Cmd::DefaultFont),
+            b.cmd(Cmd::ParagraphDialog),
+            b.cmd(Cmd::BulletsAndNumbering),
+            b.cmd(Cmd::StyleDialog),
+            b.cmd(Cmd::ColumnsDialog),
+            b.cmd(Cmd::SectionDialog),
+            b.cmd(Cmd::BorderDialog),
+            b.cmd(Cmd::PageBordersDialog),
             sep(),
-            b.cmd("Table Properties…", Cmd::TableProperties)
-                .enabled(in_table),
-            b.cmd("Table Layout…", Cmd::TableLayout).enabled(in_table),
-            b.cmd("Select Table", Cmd::SelectTable).enabled(in_table),
-            table_insert_menu(b).enabled(in_table),
-            table_delete_menu(b).enabled(in_table),
-            b.cmd("Merge Cells", Cmd::MergeCells)
-                .enabled(cells_to_merge(v)),
-            b.cmd("Split Cell", Cmd::SplitCell).enabled(in_table),
-            b.cmd("Frame…", Cmd::FrameDialog),
-            b.cmd("Picture…", Cmd::PictureProperties)
-                .enabled(v.selected_picture().is_some()),
+            b.cmd(Cmd::TableProperties),
+            b.cmd(Cmd::TableLayout),
+            b.cmd(Cmd::SelectTable),
+            table_insert_menu(b),
+            table_delete_menu(b),
+            b.cmd(Cmd::MergeCells),
+            b.cmd(Cmd::SplitCell),
+            b.cmd(Cmd::FrameDialog),
+            b.cmd(Cmd::PictureProperties),
             sep(),
-            b.cmd("Revert to Style", Cmd::RevertToStyle),
-            b.cmd("Clear Formatting", Cmd::ClearFormatting),
+            b.cmd(Cmd::RevertToStyle),
+            b.cmd(Cmd::ClearFormatting),
             sep(),
-            b.cmd("Change Case…", Cmd::ChangeCase).enabled(has_sel),
+            b.cmd(Cmd::ChangeCase),
         ],
     }
 }
@@ -712,37 +685,33 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
 /// Tools: proofing, tracked changes, and Renumber, Sort and Calculate.
 fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
-    let has_sel = !v.sel.is_empty();
     Menu {
         title: "Tools".into(),
         items: vec![
-            b.cmd("Spelling…", Cmd::Spelling),
+            b.cmd(Cmd::Spelling),
             #[cfg(target_os = "macos")]
-            b.cmd("Check Grammar…", Cmd::Grammar),
+            b.cmd(Cmd::Grammar),
             #[cfg(not(target_os = "macos"))]
             b.item("Grammar…", Action::None).enabled(false),
             #[cfg(not(target_os = "macos"))]
-            b.cmd("Thesaurus…", Cmd::Thesaurus),
+            b.cmd(Cmd::Thesaurus),
             #[cfg(target_os = "macos")]
-            b.cmd("Thesaurus (Look Up)", Cmd::Thesaurus),
-            b.cmd("Hyphenation…", Cmd::Hyphenation),
-            b.cmd("Word Count…", Cmd::WordCount),
+            b.cmd(Cmd::Thesaurus),
+            b.cmd(Cmd::Hyphenation),
+            b.cmd(Cmd::WordCount),
             #[cfg(target_os = "macos")]
             b.item("Read Aloud", Action::ReadAloud),
             #[cfg(target_os = "macos")]
             b.item("Stop Reading", Action::StopReading),
             sep(),
-            b.cmd("Track Changes", Cmd::TrackChanges)
-                .checked(v.doc.props.track_changes),
-            b.cmd("Review Changes…", Cmd::ReviewChanges),
-            b.cmd("Accept All Changes", Cmd::AcceptAllChanges)
-                .enabled(v.doc.has_changes()),
-            b.cmd("Reject All Changes", Cmd::RejectAllChanges)
-                .enabled(v.doc.has_changes()),
+            b.cmd(Cmd::TrackChanges).checked(v.doc.props.track_changes),
+            b.cmd(Cmd::ReviewChanges),
+            b.cmd(Cmd::AcceptAllChanges),
+            b.cmd(Cmd::RejectAllChanges),
             sep(),
-            b.cmd("Renumber…", Cmd::Renumber),
-            b.cmd("Sort", Cmd::Sort).enabled(has_sel),
-            b.cmd("Calculate", Cmd::Calculate).enabled(has_sel),
+            b.cmd(Cmd::Renumber),
+            b.cmd(Cmd::Sort),
+            b.cmd(Cmd::Calculate),
         ],
     }
 }
@@ -751,13 +720,13 @@ fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
 fn window_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
     let sep = Item::separator;
     let mut window_items = vec![
-        b.cmd("Show Clipboard", Cmd::ShowClipboard),
+        b.cmd(Cmd::ShowClipboard),
         #[cfg(target_os = "macos")]
         b.item("Size To…", Action::SizeWindow),
         #[cfg(target_os = "macos")]
         b.item("Move To…", Action::MoveWindow),
-        b.cmd("Split Window", Cmd::SplitWindow),
-        b.cmd("New Window", Cmd::NewWindow),
+        b.cmd(Cmd::SplitWindow),
+        b.cmd(Cmd::NewWindow),
         sep(),
     ];
     for (i, (title, current)) in cx.windows.iter().enumerate() {
@@ -772,12 +741,12 @@ fn window_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
 /// Insert, with what a table can gain.
 fn table_insert_menu(b: &mut Builder) -> Item {
     let items = vec![
-        b.cmd("Row Above", Cmd::InsertRowAbove),
-        b.cmd("Row Below", Cmd::InsertRowBelow),
-        b.cmd("Column Left", Cmd::InsertColumnLeft),
-        b.cmd("Column Right", Cmd::InsertColumnRight),
-        b.cmd("Cell Before", Cmd::InsertCellBefore),
-        b.cmd("Cell After", Cmd::InsertCellAfter),
+        b.cmd(Cmd::InsertRowAbove),
+        b.cmd(Cmd::InsertRowBelow),
+        b.cmd(Cmd::InsertColumnLeft),
+        b.cmd(Cmd::InsertColumnRight),
+        b.cmd(Cmd::InsertCellBefore),
+        b.cmd(Cmd::InsertCellAfter),
     ];
     let menu = Menu {
         title: "Insert".into(),
@@ -789,21 +758,15 @@ fn table_insert_menu(b: &mut Builder) -> Item {
 /// Delete, with what a table can lose.
 fn table_delete_menu(b: &mut Builder) -> Item {
     let items = vec![
-        b.cmd("Row", Cmd::DeleteRows),
-        b.cmd("Column", Cmd::DeleteColumns),
-        b.cmd("Cell", Cmd::DeleteCells),
+        b.cmd(Cmd::DeleteRows),
+        b.cmd(Cmd::DeleteColumns),
+        b.cmd(Cmd::DeleteCells),
     ];
     let menu = Menu {
         title: "Delete".into(),
         items,
     };
     b.item("Delete", Action::None).submenu(menu)
-}
-
-/// Whether more than one cell of a row is selected, which Merge Cells needs.
-fn cells_to_merge(v: &DocView) -> bool {
-    v.selected_cells()
-        .is_some_and(|block| block.from < block.to || block.rows.len() > 1)
 }
 
 /// Editing actions at the current selection/insertion point.
@@ -818,17 +781,17 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     let insert = Menu {
         title: "Insert".into(),
         items: vec![
-            b.cmd("Table\u{2026}", Cmd::InsertTable),
+            b.cmd(Cmd::InsertTable),
             Item::separator(),
-            b.cmd("Picture\u{2026}", Cmd::InsertPicture),
+            b.cmd(Cmd::InsertPicture),
             Item::separator(),
-            b.cmd("Page Break", Cmd::PageBreak),
-            b.cmd("Column Break", Cmd::ColumnBreak),
+            b.cmd(Cmd::PageBreak),
+            b.cmd(Cmd::ColumnBreak),
             Item::separator(),
-            b.cmd("Section Break (Next Page)", Cmd::SectionBreakNextPage),
-            b.cmd("Section Break (Continuous)", Cmd::SectionBreakContinuous),
-            b.cmd("Section Break (Odd Page)", Cmd::SectionBreakOddPage),
-            b.cmd("Section Break (Even Page)", Cmd::SectionBreakEvenPage),
+            b.cmd(Cmd::SectionBreakNextPage),
+            b.cmd(Cmd::SectionBreakContinuous),
+            b.cmd(Cmd::SectionBreakOddPage),
+            b.cmd(Cmd::SectionBreakEvenPage),
         ],
     };
     // In a table of contents: update it, or turn it into ordinary text.
@@ -839,47 +802,44 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         .map(|_| view.doc.props.live_toc.is_some());
     let mut toc_items = Vec::new();
     if let Some(live) = toc {
-        toc_items.push(b.cmd("Update Table of Contents", Cmd::UpdateToc));
+        toc_items.push(b.cmd(Cmd::UpdateToc));
         if live {
-            toc_items.push(b.cmd("Make Editable", Cmd::MakeTocEditable));
+            toc_items.push(b.cmd(Cmd::MakeTocEditable));
         }
         toc_items.push(Item::separator());
     }
     // On a citation: change it or its source, or make it plain text.
     if let Some((id, _)) = view.citation_here() {
-        toc_items.push(b.cmd("Edit Citation…", Cmd::InsertCitation));
+        toc_items.push(b.edit_cmd(Cmd::InsertCitation));
         toc_items.push(edit_source_item(&mut b, view, id));
-        toc_items.push(b.cmd("Convert Citation to Text", Cmd::ConvertCitationToText));
+        toc_items.push(b.cmd(Cmd::ConvertCitationToText));
         toc_items.push(Item::separator());
     }
     // By an annotation or in the text it is about.
     if view.annotation_here().is_some() {
-        toc_items.push(b.cmd("Reply to Comment", Cmd::ReplyToAnnotation));
-        toc_items.push(b.cmd(view.resolve_comment_label(), Cmd::ResolveAnnotation));
-        toc_items.push(b.cmd("Delete Comment", Cmd::DeleteAnnotation));
+        toc_items.push(b.cmd(Cmd::ReplyToAnnotation));
+        toc_items.push(b.cmd_as(view.resolve_comment_label(), Cmd::ResolveAnnotation));
+        toc_items.push(b.cmd(Cmd::DeleteAnnotation));
         toc_items.push(Item::separator());
     }
     // On a picture: its size and crop.
     if picture {
         let cropping = view.cropping_in_place();
-        toc_items.push(b.cmd("Crop in Place", Cmd::CropInPlace).checked(cropping));
-        toc_items.push(
-            b.cmd("Resize in Place", Cmd::ResizeInPlace)
-                .checked(!cropping),
-        );
+        toc_items.push(b.cmd(Cmd::CropInPlace).checked(cropping));
+        toc_items.push(b.cmd(Cmd::ResizeInPlace).checked(!cropping));
         toc_items.push(Item::separator());
     }
     // On a link: change it or take it off. On other selected text: make one.
     // A selection that runs past a link is new text for the dialog, but
     // Remove Link still takes off what it holds.
     if view.link_target().link != 0 {
-        toc_items.push(b.cmd("Edit Hyperlink\u{2026}", Cmd::Hyperlink));
-        toc_items.push(b.cmd("Remove Link", Cmd::RemoveHyperlink));
+        toc_items.push(b.edit_cmd(Cmd::Hyperlink));
+        toc_items.push(b.cmd(Cmd::RemoveHyperlink));
         toc_items.push(Item::separator());
     } else if selected && view.selected_cells().is_none() {
-        toc_items.push(b.cmd("Hyperlink\u{2026}", Cmd::Hyperlink));
+        toc_items.push(b.cmd(Cmd::Hyperlink));
         if view.has_link() {
-            toc_items.push(b.cmd("Remove Link", Cmd::RemoveHyperlink));
+            toc_items.push(b.cmd(Cmd::RemoveHyperlink));
         }
         toc_items.push(Item::separator());
     }
@@ -890,7 +850,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         let short: String = word.chars().take(30).collect();
         toc_items.insert(
             0,
-            b.cmd(&format!("Look Up \u{201c}{short}\u{201d}"), Cmd::LookUp),
+            b.cmd_as(format!("Look Up \u{201c}{short}\u{201d}"), Cmd::LookUp),
         );
         toc_items.insert(1, Item::separator());
     }
@@ -898,12 +858,12 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     if in_table {
         toc_items.push(table_insert_menu(&mut b));
         toc_items.push(table_delete_menu(&mut b));
-        if cells_to_merge(view) {
-            toc_items.push(b.cmd("Merge Cells", Cmd::MergeCells));
+        if view.can(Cmd::MergeCells) {
+            toc_items.push(b.cmd(Cmd::MergeCells));
         }
-        toc_items.push(b.cmd("Split Cell", Cmd::SplitCell));
-        toc_items.push(b.cmd("Borders and Shading\u{2026}", Cmd::BorderCells));
-        toc_items.push(b.cmd("Table Properties\u{2026}", Cmd::TableProperties));
+        toc_items.push(b.cmd(Cmd::SplitCell));
+        toc_items.push(b.cmd(Cmd::BorderCells));
+        toc_items.push(b.cmd(Cmd::TableProperties));
         toc_items.push(Item::separator());
         let now = view.cell_alignment();
         let items = crate::docview::CELL_ALIGNMENTS
@@ -923,7 +883,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     }
     // Selected tab or comma separated lines can become a table.
     if crate::table_dialogs::convert_plan(view).is_some() {
-        toc_items.push(b.cmd("Convert to Table", Cmd::ConvertToTable));
+        toc_items.push(b.cmd(Cmd::ConvertToTable));
         toc_items.push(Item::separator());
     }
     // On a section break mark: the kinds it can be, the current one checked.
@@ -931,34 +891,30 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         let now = view.doc.section_props_at(view.sel.focus.para).start;
         use quill_core::SectionStart::*;
         let kinds = [
-            ("Next Page", Cmd::ChangeBreakNextPage, NewPage),
-            ("Continuous", Cmd::ChangeBreakContinuous, NoBreak),
-            ("Odd Page", Cmd::ChangeBreakOddPage, OddPage),
-            ("Even Page", Cmd::ChangeBreakEvenPage, EvenPage),
+            (Cmd::ChangeBreakNextPage, NewPage),
+            (Cmd::ChangeBreakContinuous, NoBreak),
+            (Cmd::ChangeBreakOddPage, OddPage),
+            (Cmd::ChangeBreakEvenPage, EvenPage),
         ];
         let mut items: Vec<Item> = kinds
             .iter()
-            .map(|&(label, cmd, start)| b.cmd(label, cmd).checked(now == start))
+            .map(|&(cmd, start)| b.cmd(cmd).checked(now == start))
             .collect();
         items.push(Item::separator());
         toc_items.splice(0..0, items);
     }
     if view.in_list() {
-        let mut list = vec![
-            b.cmd("Bullets and Numbering…", Cmd::BulletsAndNumbering),
-            Item::separator(),
-        ];
+        let mut list = vec![b.cmd(Cmd::BulletsAndNumbering), Item::separator()];
         if view.in_numbered_list() {
-            list.push(b.cmd("Restart Numbering", Cmd::RestartNumbering));
-            list.push(b.cmd("Continue Numbering", Cmd::ContinueNumbering));
-            list.push(b.cmd("Set Numbering Value…", Cmd::SetNumberingValue));
+            list.push(b.cmd(Cmd::RestartNumbering));
+            list.push(b.cmd(Cmd::ContinueNumbering));
+            list.push(b.cmd(Cmd::SetNumberingValue));
         }
-        let (label, command) = if view.list_is_numbered() {
-            ("Change to Bulleted List", Cmd::ListToBulleted)
+        list.push(b.cmd(if view.list_is_numbered() {
+            Cmd::ListToBulleted
         } else {
-            ("Change to Numbered List", Cmd::ListToNumbered)
-        };
-        list.push(b.cmd(label, command));
+            Cmd::ListToNumbered
+        }));
         list.push(Item::separator());
         toc_items.splice(0..0, list);
     }
@@ -967,11 +923,10 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         items: toc_items
             .into_iter()
             .chain([
-                b.cmd("Cut", Cmd::Cut).enabled(selected),
-                b.cmd("Copy", Cmd::Copy).enabled(selected),
-                b.cmd("Paste", Cmd::Paste).enabled(can_paste),
-                b.cmd("Paste as Text", Cmd::PasteText)
-                    .enabled(can_paste_text),
+                b.cmd(Cmd::Cut),
+                b.cmd(Cmd::Copy),
+                b.cmd(Cmd::Paste).enabled(can_paste),
+                b.cmd(Cmd::PasteText).enabled(can_paste_text),
                 Item::separator(),
             ])
             .chain(
@@ -985,19 +940,16 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
                     .into_iter()
                     .flatten(),
             )
-            .chain([
-                b.cmd("Character…", Cmd::CharacterDialog),
-                b.cmd("Paragraph…", Cmd::ParagraphDialog),
-            ])
+            .chain([b.cmd(Cmd::CharacterDialog), b.cmd(Cmd::ParagraphDialog)])
             .collect(),
     };
     if picture {
         menu.items.push(Item::separator());
-        menu.items
-            .push(b.cmd("Properties\u{2026}", Cmd::PictureProperties));
-        menu.items
-            .push(b.cmd("Edit Metadata\u{2026}", Cmd::PictureMetadata));
+        menu.items.push(b.cmd(Cmd::PictureProperties));
+        menu.items.push(b.cmd(Cmd::PictureMetadata));
     }
+    let available = view.availability();
+    grey_unavailable(&mut menu.items, &b.actions, &available);
     (menu, b.actions)
 }
 
@@ -1035,149 +987,6 @@ pub fn size_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
                 .checked(current == pt * 2)
         })
         .collect();
-    (
-        Menu {
-            title: String::new(),
-            items,
-        },
-        b.actions,
-    )
-}
-
-/// Commands clipped from the standard toolbar in a narrow window.
-pub fn toolbar_overflow(items: &[(String, Option<Cmd>, bool, bool)]) -> (Menu, Vec<Action>) {
-    let mut b = Builder {
-        actions: vec![Action::None],
-    };
-    let mut menu_items = Vec::new();
-    for (label, command, enabled, checked) in items {
-        menu_items.push(match command {
-            Some(command) => {
-                let item = b.cmd(label, *command).enabled(*enabled);
-                if *command == Cmd::ShowMarks {
-                    item.checked(*checked)
-                } else {
-                    item
-                }
-            }
-            None => b.item(label, Action::None).enabled(false),
-        });
-    }
-    (
-        Menu {
-            title: String::new(),
-            items: menu_items,
-        },
-        b.actions,
-    )
-}
-
-fn bar_checked(cx: &MenuContext, hit: BarHit, tab_type: quill_core::TabAlign) -> bool {
-    let chp = cx.view.current_chp();
-    let pap = cx.view.current_pap();
-    match hit {
-        BarHit::Bold => chp.bold,
-        BarHit::Italic => chp.italic,
-        BarHit::Underline => chp.underline != Underline::None,
-        BarHit::Superscript => chp.script == quill_core::Script::Super,
-        BarHit::Subscript => chp.script == quill_core::Script::Sub,
-        BarHit::Columns(n) => cx.view.current_section().columns == n as u16,
-        BarHit::Align(align) => pap.align == align,
-        BarHit::Spacing(0) => pap.line == quill_core::LineSpacing::Auto,
-        BarHit::Spacing(1) => pap.line == quill_core::LineSpacing::AtLeast(360),
-        BarHit::Spacing(_) => pap.line == quill_core::LineSpacing::AtLeast(480),
-        BarHit::SpaceBefore(open) => (pap.before > 0) == open,
-        BarHit::TabType(kind) => tab_type == kind,
-        BarHit::Scale => true,
-        BarHit::Tool("Show/Hide ¶") => cx.view.show_marks,
-        _ => false,
-    }
-}
-
-fn bar_checkable(hit: BarHit) -> bool {
-    matches!(
-        hit,
-        BarHit::Bold
-            | BarHit::Italic
-            | BarHit::Underline
-            | BarHit::Superscript
-            | BarHit::Subscript
-            | BarHit::Columns(_)
-            | BarHit::Align(_)
-            | BarHit::Spacing(_)
-            | BarHit::SpaceBefore(_)
-            | BarHit::TabType(_)
-            | BarHit::Scale
-            | BarHit::Tool("Show/Hide ¶")
-    )
-}
-
-/// Controls clipped from a formatting or paragraph toolbar. Font, Size and
-/// Style keep their ordinary checked submenus; every other item invokes the
-/// same operation as its toolbar button.
-/// A clipped toolbar control's name in the overflow menu: its tooltip
-/// name, with the "…" its menu command carries when it opens a dialog.
-pub fn overflow_label(hit: BarHit) -> String {
-    let (name, command) = crate::bars::control(hit);
-    match command {
-        Some(c) if c.name().ends_with('…') && !name.ends_with('…') => {
-            format!("{name}…")
-        }
-        _ => name.to_string(),
-    }
-}
-
-pub fn bar_overflow(
-    cx: &MenuContext,
-    hits: &[BarHit],
-    tab_type: quill_core::TabAlign,
-) -> (Menu, Vec<Action>) {
-    let mut b = Builder {
-        actions: vec![Action::None],
-    };
-    let mut items = Vec::new();
-    for &hit in hits {
-        let popup = match hit {
-            BarHit::FontPopup => Some(font_popup(cx)),
-            BarHit::SizePopup => Some(size_popup(cx)),
-            BarHit::StylePopup => Some(style_popup(cx)),
-            _ => None,
-        };
-        if let Some((menu, actions)) = popup {
-            let submenu = b.absorb(menu, &actions);
-            items.push(
-                b.item(crate::bars::control(hit).0, Action::None)
-                    .submenu(submenu),
-            );
-            continue;
-        }
-        let (action, enabled) = if let BarHit::Tool(name) = hit {
-            let command = crate::bars::tool_command(name);
-            let enabled = crate::toolbar::enabled(
-                command,
-                &crate::toolbar::ToolState {
-                    has_selection: !cx.view.sel.is_empty(),
-                    can_undo: cx.view.can_undo(),
-                    can_redo: cx.view.can_redo(),
-                    show_marks: cx.view.show_marks,
-                },
-            );
-            (command.map_or(Action::None, Action::Cmd), enabled)
-        } else {
-            (Action::Bar(hit), true)
-        };
-        let mut item = b.item(overflow_label(hit), action).enabled(enabled);
-        if bar_checkable(hit) {
-            item = item.checked(bar_checked(cx, hit, tab_type));
-        }
-        if let Some(command) = crate::bars::control(hit).1 {
-            item = item.key(shortcut_label(command));
-        }
-        items.push(item);
-    }
-    if cx.view.in_markdown_source() {
-        disable_formatting(&mut items, &b.actions);
-    }
     (
         Menu {
             title: String::new(),
@@ -1394,8 +1203,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1430,8 +1237,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1449,8 +1254,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1477,6 +1280,56 @@ mod tests {
         }
     }
 
+    /// A menu item shows its command's key from `shortcut_label`, the one
+    /// table that tooltips and `every_shown_shortcut_runs_its_command` read,
+    /// so no menu can show a key that the rest do not.
+    #[test]
+    fn menu_items_show_their_commands_own_shortcuts() {
+        fn check(items: &[Item], actions: &[Action], path: &str) {
+            for it in items {
+                if let Some(Action::Cmd(cmd)) = actions.get(it.id as usize)
+                    && !it.key.is_empty()
+                {
+                    assert_eq!(it.key, shortcut_label(*cmd), "{path} > {}", it.label);
+                }
+                if let Some(sub) = &it.submenu {
+                    check(&sub.items, actions, &format!("{path} > {}", it.label));
+                }
+            }
+        }
+        let view = DocView::new(quill_core::Document::new(), String::new());
+        let cx = MenuContext {
+            view: &view,
+            main: &view,
+            font_families: &[],
+            show_ruler: true,
+            full_screen: false,
+            recent: &[],
+            windows: &[],
+        };
+        let (menus, actions) = build_menus(&cx);
+        for m in &menus {
+            check(&m.items, &actions, &m.title);
+        }
+        // Default Font… once left the menus unnoticed in a regrouping.
+        let format = menus.iter().find(|m| m.title == "Format").unwrap();
+        assert!(
+            format
+                .items
+                .iter()
+                .any(|i| actions[i.id as usize] == Action::Cmd(Cmd::DefaultFont))
+        );
+        // The keys moved out of menu overrides are shown everywhere now.
+        for cmd in [
+            Cmd::PageBreak,
+            Cmd::ColumnBreak,
+            Cmd::ViewFootnotes,
+            Cmd::Preferences,
+        ] {
+            assert!(!shortcut_label(cmd).is_empty(), "{cmd:?}");
+        }
+    }
+
     #[test]
     fn the_licenses_item_sits_under_about_in_the_help_or_application_menu() {
         let view = DocView::new(quill_core::Document::new(), String::new());
@@ -1484,8 +1337,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1624,8 +1475,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &families,
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1654,40 +1503,6 @@ mod tests {
     }
 
     #[test]
-    fn formatting_items_are_greyed_out_in_markdown_source() {
-        let (doc, _) = quill_formats::markdown::read("Some text\n", None);
-        let mut view = DocView::new(doc, String::new());
-        fn enabled(view: &DocView, title: &str, label: &str) -> bool {
-            let cx = MenuContext {
-                view,
-                main: view,
-                font_families: &[],
-                show_formatting_toolbar: true,
-                show_paragraph_toolbar: true,
-                show_ruler: true,
-                full_screen: false,
-                recent: &[],
-                windows: &[],
-            };
-            let (menus, _) = build(&cx);
-            let menu = menus.iter().find(|m| m.title == title).unwrap();
-            let mut items = menu.items.as_slice();
-            let mut item = None;
-            for label in label.split(" > ") {
-                let found = items.iter().find(|i| i.label == label).unwrap();
-                item = Some(found);
-                items = found.submenu.as_ref().map_or(&[], |m| m.items.as_slice());
-            }
-            item.unwrap().enabled
-        }
-        assert!(enabled(&view, "Format", "Character…"));
-        view.show_markdown_source();
-        assert!(!enabled(&view, "Format", "Character…"));
-        // Editing and the switch back are still there.
-        assert!(enabled(&view, "Edit", "Select All"));
-    }
-
-    #[test]
     fn recent_documents_are_paths_in_a_clearable_submenu() {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let recent = vec![PathBuf::from("/Documents/First.qwp")];
@@ -1695,8 +1510,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &recent,
@@ -1737,8 +1550,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1765,20 +1576,18 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
             windows: &[],
         });
         let menu = menus.iter().find(|menu| menu.title == "View").unwrap();
-        for (label, choice) in [
-            ("Fill Vertically", ZOOM_FILL_VERTICAL),
-            ("Fill Horizontally", ZOOM_FILL_HORIZONTAL),
+        for (label, cmd) in [
+            ("Fill Vertically", Cmd::ZoomFillVertical),
+            ("Fill Horizontally", Cmd::ZoomFillHorizontal),
         ] {
             let item = menu.items.iter().find(|item| item.label == label).unwrap();
-            assert_eq!(actions[item.id as usize], Action::Zoom(choice));
+            assert_eq!(actions[item.id as usize], Action::Cmd(cmd));
         }
     }
 
@@ -1789,8 +1598,6 @@ mod tests {
             view: &view,
             main: &view,
             font_families: &[],
-            show_formatting_toolbar: true,
-            show_paragraph_toolbar: true,
             show_ruler: true,
             full_screen: false,
             recent: &[],
@@ -1830,5 +1637,116 @@ mod tests {
             assert_eq!(action("Window", "Size To…"), Some(Action::SizeWindow));
             assert_eq!(action("Window", "Move To…"), Some(Action::MoveWindow));
         }
+    }
+
+    #[test]
+    fn every_menu_command_is_greyed_exactly_when_the_table_says() {
+        // Plain text, with and without a selection, and nothing to undo,
+        // repeat, merge or review.
+        let doc = quill_core::text::from_plain_text("Words here");
+        let mut view = DocView::new(doc, String::new());
+        for selected in [false, true] {
+            view.sel = if selected {
+                quill_core::Selection::new(
+                    quill_core::Position::new(0, 0),
+                    quill_core::Position::new(0, 5),
+                )
+            } else {
+                quill_core::Selection::caret(quill_core::Position::new(0, 0))
+            };
+            let cx = MenuContext {
+                view: &view,
+                main: &view,
+                font_families: &[],
+                show_ruler: true,
+                full_screen: false,
+                recent: &[],
+                windows: &[],
+            };
+            let (menus, actions) = build(&cx);
+            let available = view.availability();
+            fn walk(items: &[Item], actions: &[Action], check: &mut dyn FnMut(&Item, Cmd)) {
+                for item in items {
+                    if let Some(Action::Cmd(cmd)) = actions.get(item.id as usize) {
+                        check(item, *cmd);
+                    }
+                    if let Some(sub) = &item.submenu {
+                        walk(&sub.items, actions, check);
+                    }
+                }
+            }
+            let mut seen = 0;
+            for menu in &menus {
+                walk(&menu.items, &actions, &mut |item, cmd| {
+                    seen += 1;
+                    assert_eq!(item.enabled, available.can(cmd), "{} ({cmd:?})", item.label);
+                });
+            }
+            assert!(seen > 50);
+            // The cases a Word user notices first.
+            assert_eq!(available.can(Cmd::Cut), selected);
+            assert_eq!(available.can(Cmd::ChangeCase), selected);
+            assert!(!available.can(Cmd::Undo) && !available.can(Cmd::Repeat));
+            assert!(!available.can(Cmd::UpdateToc));
+            assert!(!available.can(Cmd::NextChange) && !available.can(Cmd::AcceptAllChanges));
+            assert!(!available.can(Cmd::TableProperties) && !available.can(Cmd::MergeCells));
+            assert!(available.can(Cmd::Paste) && available.can(Cmd::Bold));
+        }
+    }
+
+    #[test]
+    fn the_context_menu_greys_from_the_same_table() {
+        let view = DocView::new(quill_core::text::from_plain_text("Words"), String::new());
+        let (menu, actions) = context_menu(&view, true, true);
+        let cut = menu
+            .items
+            .iter()
+            .find(|i| actions[i.id as usize] == Action::Cmd(Cmd::Cut))
+            .expect("Cut");
+        assert!(!cut.enabled, "nothing is selected");
+        let (menu, actions) = context_menu(&view, false, false);
+        let paste = menu
+            .items
+            .iter()
+            .find(|i| actions[i.id as usize] == Action::Cmd(Cmd::Paste))
+            .expect("Paste");
+        assert!(!paste.enabled, "the clipboard is empty");
+    }
+
+    #[test]
+    fn help_ends_the_menu_bar_with_the_guide_and_where_to_report() {
+        let view = DocView::new(quill_core::Document::new(), String::new());
+        let cx = MenuContext {
+            view: &view,
+            main: &view,
+            font_families: &[],
+            show_ruler: true,
+            full_screen: false,
+            recent: &[],
+            windows: &[],
+        };
+        let (menus, actions) = build(&cx);
+        let help = menus.last().unwrap();
+        assert_eq!(help.title, "Help");
+        let action = |label: &str| {
+            help.items
+                .iter()
+                .find(|i| i.label == label)
+                .map(|i| actions[i.id as usize].clone())
+        };
+        if cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(
+                action(app_text!("", " Help")),
+                Some(Action::OpenPage(HELP_PAGE))
+            );
+            assert_eq!(
+                action("Report a Problem…"),
+                Some(Action::OpenPage(REPORT_PAGE))
+            );
+        }
+        assert!(HELP_PAGE.contains(env!("CARGO_PKG_VERSION")));
+        // About lives in the application menu on the Mac, in Help elsewhere.
+        let about = action(app_text!("About ", "…"));
+        assert_eq!(about.is_some(), !cfg!(target_os = "macos"));
     }
 }

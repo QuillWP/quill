@@ -179,8 +179,6 @@ static ENTRIES: &[Entry] = &[
             .unwrap_or_default()
     }),
     flag!("open_with_ruler", open_with_ruler),
-    flag!("open_with_formatting_toolbar", open_with_formatting_toolbar),
-    flag!("open_with_paragraph_toolbar", open_with_paragraph_toolbar),
     flag!("recent_files", recent_files),
     scalar!("recent_count", |s| s.recent_count.to_string(), |s, v| s
         .recent_count =
@@ -301,9 +299,11 @@ static ENTRIES: &[Entry] = &[
             }
         }
     ),
-    heading!("Toolbar", Some("Settings > Toolbar")),
+    heading!(
+        "Ribbon",
+        Some("View > Ribbon, Settings > View and the Stylesheet palette")
+    ),
     flag!("view_toolbar", view_toolbar),
-    flag!("ribbon", ribbon),
     scalar!(
         "ribbon_size",
         |s| s.ribbon_size.key().to_string(),
@@ -314,7 +314,6 @@ static ENTRIES: &[Entry] = &[
                 .unwrap_or_default()
         }
     ),
-    flag!("paragraph_toolbar_tabs", paragraph_toolbar_tabs),
     flag!("show_styles_palette", show_styles_palette),
     flag!("styles_palette_docked", styles_palette_docked),
     scalar!(
@@ -335,24 +334,6 @@ static ENTRIES: &[Entry] = &[
                 .split_once(',')
                 .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
         }
-    ),
-    entry!(
-        "editable_toolbar",
-        |s, emit| {
-            if let Some(layout) = &s.editable_toolbar {
-                emit(layout.clone());
-            }
-        },
-        |s, v| s.editable_toolbar = Some(v.to_owned())
-    ),
-    entry!(
-        "use_standard_toolbar",
-        |s, emit| {
-            if s.editable_toolbar.is_some() {
-                emit(write_flag(s.use_standard_toolbar));
-            }
-        },
-        |s, v| s.use_standard_toolbar = v == "1"
     ),
     heading!(
         "Colors",
@@ -396,34 +377,6 @@ static ENTRIES: &[Entry] = &[
                 .filter(|w| !w.session_only())
                 .collect();
         }
-    ),
-    scalar!(
-        "markdown_source_font",
-        |s| s.markdown_source_font.clone(),
-        |s, v| {
-            if !v.is_empty() {
-                s.markdown_source_font = v.into();
-            }
-        }
-    ),
-    scalar!(
-        "markdown_source_size",
-        |s| s.markdown_source_size.to_string(),
-        |s, v| { s.markdown_source_size = v.parse().unwrap_or(20u16).clamp(2, 3276) }
-    ),
-    scalar!(
-        "markdown_display_font",
-        |s| s.markdown_display_font.clone(),
-        |s, v| {
-            if !v.is_empty() {
-                s.markdown_display_font = v.into();
-            }
-        }
-    ),
-    scalar!(
-        "markdown_display_size",
-        |s| s.markdown_display_size.to_string(),
-        |s, v| { s.markdown_display_size = v.parse().unwrap_or(24u16).clamp(2, 3276) }
     ),
     entry!(
         "named_color",

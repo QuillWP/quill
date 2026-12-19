@@ -126,31 +126,22 @@ impl WinState {
         self.focus_pane();
     }
 
-    /// A page number or page count field at the insertion point of the
-    /// header or footer in the pane. From the text, this opens the footer,
-    /// and puts the field in it when it has nothing yet.
+    /// A page number or page count field at the insertion point: in the
+    /// main text, or in the header or footer pane when it has the
+    /// insertion point. Notes and comments are not laid out by page, so
+    /// they take neither.
     pub fn insert_field(&mut self, ch: char) {
-        use quill_core::StoryId;
-        let in_header = self
+        let in_notes = self
             .pane
             .as_ref()
-            .is_some_and(|p| p.story.header_index_checked().is_some());
-        if in_header {
-            self.focus_pane();
-            self.view.type_text(&ch.to_string());
+            .is_some_and(|p| p.focused && p.story.header_index_checked().is_none());
+        if in_notes {
+            self.view.status = Some(
+                "Page numbers go in the main text or a header or footer. Click there first.".into(),
+            );
             return;
         }
-        self.open_pane(StoryId::Footer);
-        let empty = self.view.doc.main.paras.iter().all(|p| p.text.is_empty());
-        if empty {
-            self.view.type_text(&ch.to_string());
-        } else {
-            self.view.status = Some(
-                "This footer has text already. Put the insertion point where the field goes, \
-                 then click it again."
-                    .into(),
-            );
-        }
+        self.view.type_text(&ch.to_string());
     }
 
     /// Reply to Comment (`reply`) or Resolve Comment, from the text

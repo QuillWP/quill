@@ -5,8 +5,6 @@ use super::doc_windows::DocWindow;
 use super::doc_windows::WindowContext;
 use super::{App, ui_scale};
 use crate::canvas::Canvas;
-#[cfg(windows)]
-use crate::canvas::Label;
 #[cfg(target_os = "macos")]
 use crate::chrome::BAR;
 use std::num::NonZeroU32;
@@ -52,15 +50,6 @@ impl App {
         w.st.ui = ui_scale(scale);
         let mut c = Canvas::new(&mut buffer, size.width, size.height, scale);
         w.st.paint(&mut c, fonts, cache, &env, w.focused);
-        #[cfg(windows)]
-        if let Some(toolbar) = &mut w.native_toolbar {
-            let visible = w.st.windows_toolbar_visible();
-            toolbar.set_visible(visible);
-            if visible {
-                let mut label = Label { fonts, cache };
-                toolbar.sync(w.st.windows_toolbar_buttons(), scale * w.st.ui, &mut label);
-            }
-        }
         if buffer.present().is_err() {
             return;
         }
@@ -225,9 +214,8 @@ fn sync_scrollbars(w: &mut DocWindow) {
     if let Some(scrollbars) = &w.scrollbars {
         // The scroll bars are AppKit views above everything Quill draws,
         // so they must be hidden while a drawn dialog covers the document.
-        let hidden = w.st.toolbar.edit.is_some()
-            || w.st
-                .dialogs
+        let hidden =
+            w.st.dialogs
                 .iter()
                 .any(|(_, dialog)| !w.st.native.dialogs || !crate::mac_dialog::supported(dialog));
         let max = w.st.main_view().max_scroll();
