@@ -6,6 +6,26 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.40.1 - 2026-12-21
+
+This patch cleans up the Windows downloads and changes no program behavior.
+Files are still .qwp format 1.17, as in 0.40.0. Intel Mac builds are made but
+have not been run on an Intel Mac.
+
+### Windows
+
+- The Windows ZIPs (release and debug) now hold only `quill.exe`, the `data`
+  folder with the hyphenation and thesaurus files, `LICENSE-MIT`,
+  `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt` and `README.md`. The 0.39.0 and
+  0.40.0 ZIPs also carried loose icon, picture and file-type files that the
+  program never reads, since it has its icons and About artwork built in. The
+  Linux package keeps the files its install script uses.
+
+### All platforms
+
+- The About box, the Linux desktop entry, the README and the user guide
+  describe Quill on its own terms.
+
 ## 0.40.0 - 2026-12-21
 
 This beta is mostly about Word documents and fields: a table of contents,

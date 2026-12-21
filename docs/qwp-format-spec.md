@@ -93,7 +93,7 @@ then the picture and preview files (`native::write_compact`).
 
 ```
 Quill document, format 1.17
-Written by Quill 0.40.0
+Written by Quill 0.40.1
 ```
 
 (A file from Quill 0.35.0 or 0.36.0 says format 1.14. The second line is

@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.40.0.** Beta testers wanted.
+**Status: beta · version 0.40.1.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Windows.** Quill comes for 64-bit Windows as well as the Mac. The Windows
@@ -150,10 +150,10 @@ Quill is beta software. Keep backups of important documents. The native
 
 ## Why Quill exists
 
-In 1992 a capable Mac word processor fit in under a megabyte and still had
-styles, tables, footnotes, pictures and outlines. Quill explores what that idea
-looks like on a modern computer: focused word processing, modern document
-formats and useful writing tools, in an app measured in megabytes.
+A capable word processor does not need hundreds of megabytes. Quill has
+styles, tables, footnotes, pictures and outlines, and explores what focused
+word processing looks like on a modern computer: modern document formats and
+useful writing tools, in an app measured in megabytes.
 
 ## Help test the beta
 

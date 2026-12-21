@@ -75,15 +75,21 @@ class PackageTests(unittest.TestCase):
                         self.assertTrue(bundle.getmember(prefix + "quill").mode & 0o111)
                     binary = "quill"
                     self.assertIn("quill.desktop", names)
-                for name in [binary, "quill.png", "quill.ico", "quill-document.png", "quill-document.ico",
-                             "quill-about.jpg", "quill-mime.xml", "data/language.dat", "data/licenses/notice.txt",
+                for name in [binary, "data/language.dat", "data/licenses/notice.txt",
                              "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "README.md"]:
                     self.assertIn(name, names)
+                loose = ["quill.png", "quill.ico", "quill-document.png", "quill-document.ico",
+                         "quill-about.jpg", "quill-mime.xml"]
+                for name in loose:
+                    # Only Linux installs from loose icons; Windows embeds them.
+                    if system == "windows":
+                        self.assertNotIn(name, names)
+                    else:
+                        self.assertIn(name, names)
 
-    def test_windows_debug_zip_uses_the_red_icon(self):
+    def test_windows_zips_hold_only_the_program_data_licenses_and_readme(self):
         executable = Path(self.tmp.name) / "quill.exe"
         executable.write_bytes(b"executable")
-        (self.root / "assets/quill-debug.ico").write_bytes(b"red icon")
         with patch.object(package, "ROOT", self.root):
             for debug in (False, True):
                 archive = package.portable_package(
@@ -91,7 +97,11 @@ class PackageTests(unittest.TestCase):
                     "-debug" if debug else "", debug,
                 )
                 with zipfile.ZipFile(archive) as bundle:
-                    self.assertEqual(bundle.read("quill.ico"), b"red icon" if debug else b"fixture")
+                    names = set(bundle.namelist())
+                self.assertEqual(
+                    {n for n in names if "/" not in n},
+                    {"quill.exe", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "README.md"},
+                )
 
     def assert_claims_nothing(self, info):
         # Every type is still declared, which the App Sandbox needs before it

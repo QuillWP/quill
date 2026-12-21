@@ -238,8 +238,7 @@ fn credits() -> *mut AnyObject {
     unsafe {
         let summary = crate::licenses::SUMMARY;
         let link = crate::licenses::LINK_TEXT;
-        let introduction =
-            "A small word processor inspired by Lucas's favorite word processor from 1992.";
+        let introduction = "A small word processor written in Rust.";
         let all = format!("{introduction}\n\nquillwp.com\n\n{summary}\n\n{link}");
         let text = NSString::from_str(&all);
         let attributed: *mut AnyObject = msg_send![class!(NSMutableAttributedString), alloc];

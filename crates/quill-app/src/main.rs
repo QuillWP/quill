@@ -1,4 +1,4 @@
-//! Quill: a word processor in the spirit of Lucas's favorite word processor from 1992.
+//! Quill: a small word processor written in Rust.
 // A Windows release build is a GUI program, so starting it opens no console
 // window. Debug builds keep the console for their diagnostic output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]

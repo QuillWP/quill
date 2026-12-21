@@ -106,6 +106,13 @@ without asking. macOS is the primary target; Windows and Linux come second.
   remove it from that list. Where a command lives in the menus (Settings is
   in the application menu on the Mac and in File elsewhere) is the menu
   builder's choice, not availability.
+- The Windows ZIPs (release and debug) hold only `quill.exe`, `data/` (the
+  hyphenation and thesaurus files the program reads at run time, which the
+  Mac gets from the system), `LICENSE-MIT`, `LICENSE-APACHE`,
+  `THIRD-PARTY-NOTICES.txt` and `README.md`. The program embeds its icons and
+  About artwork, so do not add loose `.ico`, `.png`, `.jpg` or `.xml` files to
+  that package. Those loose files are for the Linux install only
+  (`portable_package` in `tools/package.py`, `tools/test_package.py`).
 - Test with copies of documents, and run test copies of Quill with their own
   `HOME` so they do not touch anyone's settings or recovery files.
 - When committing to quill-review, an AI agent may use its own author name

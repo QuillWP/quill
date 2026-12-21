@@ -800,7 +800,7 @@ fn about() {
         rfd::MessageLevel::Info,
         app_text!("About ", ""),
         format!(
-            "{APP_NAME} {}{}\n\nA small word processor written in Rust, inspired by Lucas's favorite word processor from 1992.\n\n{}\nhttps://quillwp.com\nSee Help > Licenses… for the full text.",
+            "{APP_NAME} {}{}\n\nA small word processor written in Rust.\n\n{}\nhttps://quillwp.com\nSee Help > Licenses… for the full text.",
             env!("CARGO_PKG_VERSION"),
             if cfg!(debug_assertions) {
                 format!("\n{}", crate::build_info::summary())

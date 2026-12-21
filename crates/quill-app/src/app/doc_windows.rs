@@ -25,10 +25,9 @@ pub(super) fn window_surface(
     softbuffer::Surface::new(&context, window.clone())
 }
 
-/// Interface scale. At 100% (`interface_scale`) the 1992 app's 16-point
-/// controls are drawn at 1.2375, about 20 points tall: a little under a
-/// Mac's own 22 (Pages) and the original's 26, which looked best next to the
-/// document. Points, not pixels, so a Retina display shows the same size
+/// Interface scale. At 100% (`interface_scale`) the 16-point controls are
+/// drawn at 1.2375, about 20 points tall: a little under a Mac's own 22
+/// (Pages) and the earlier 26, which looked best next to the document. Points, not pixels, so a Retina display shows the same size
 /// as any other; icons are vector and text is drawn at size, so the uneven
 /// pixel scale does not blur them. Windows and Linux use 1.25, nearer
 /// their own menus.

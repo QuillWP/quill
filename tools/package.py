@@ -207,16 +207,19 @@ def portable_package(executable: Path, output: Path, version: str,
         stage.mkdir()
         shutil.copy2(executable, stage / program_name(system, debug))
         copy_common(stage)
-        shutil.copy2(ROOT / "assets/quill.png", stage / "quill.png")
-        for asset in ("quill.ico", "quill-document.png", "quill-document.ico", "quill-mime.xml", "quill-about.jpg"):
-            # A debug package must not register itself as Quill for .qwp.
-            if debug and asset == "quill-mime.xml":
-                continue
-            source = ROOT / ("tools" if asset.endswith(".xml") else "assets") / asset
-            if debug and system == "windows" and asset == "quill.ico":
-                source = source.with_name("quill-debug.ico")
-            if source.is_file():
-                shutil.copy2(source, stage / asset)
+        # The Windows program embeds its icons and About artwork, so its
+        # package carries only the program, the language data, the licenses
+        # and the README. The loose icons and the file-type registration are
+        # for installing on Linux.
+        if system != "windows":
+            shutil.copy2(ROOT / "assets/quill.png", stage / "quill.png")
+            for asset in ("quill.ico", "quill-document.png", "quill-document.ico", "quill-mime.xml", "quill-about.jpg"):
+                # A debug package must not register itself as Quill for .qwp.
+                if debug and asset == "quill-mime.xml":
+                    continue
+                source = ROOT / ("tools" if asset.endswith(".xml") else "assets") / asset
+                if source.is_file():
+                    shutil.copy2(source, stage / asset)
         if system == "linux" and not debug:
             shutil.copy2(ROOT / "tools/quill.desktop", stage / "quill.desktop")
             shutil.copy2(ROOT / "tools/install-linux.sh", stage / "install-linux.sh")

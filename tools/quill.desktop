@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Quill
-Comment=Inspired by Lucas's favorite word processor from 1992
+Comment=A small word processor
 Exec=quill %f
 Icon=quill
 Terminal=false

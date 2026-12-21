@@ -1,7 +1,6 @@
 # Quill
 
-Quill is inspired by Lucas's favorite word processor from 1992. It is built
-in Rust for the Mac.
+Quill is a word processor built in Rust for the Mac.
 The website is [quillwp.com](https://quillwp.com).
 Documents use `.qwp`.
 Beta builds do not import earlier versions' settings, dictionary or
@@ -85,8 +84,7 @@ editing keeps them, but they are gone the next time the file is opened, so
 save a .qwp copy to keep them. In a Markdown file, Return on an empty
 paragraph in a quote takes it out of the quote, one level each time.
 
-DOCX itself can carry all the document content of Lucas's favorite word
-processor from 1992 that Quill implements. Two Quill preferences have no
+DOCX itself can carry all the document content that Quill implements. Two Quill preferences have no
 standard DOCX equivalent (margin page numbers and Print
 Hidden Text), so Quill stores them as
 ignorable private XML. Current Microsoft Word removes that private XML
