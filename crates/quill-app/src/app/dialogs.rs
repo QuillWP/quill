@@ -134,11 +134,6 @@ impl WinState {
                 Which::RegexSearch(false),
             ),
             DialogId::Sed => (crate::advanced_dialog::sed(&self.view), Which::Sed),
-            DialogId::WordCount => {
-                let (d, counts) = crate::tool_dialogs::word_count(&self.view);
-                let checks = crate::tool_dialogs::count_checks(&d);
-                (d, Which::WordCount(counts, checks))
-            }
             DialogId::ChangeCase => (crate::tool_dialogs::change_case(), Which::ChangeCase),
             DialogId::Footnote => (crate::tool_dialogs::footnote(), Which::Footnote),
             DialogId::Hyperlink => {
@@ -155,34 +150,25 @@ impl WinState {
                 let d = crate::picture_dialog::text_dialog(&picture);
                 (d, Which::PictureText((at, picture)))
             }
-            DialogId::Toc => (crate::contents_dialogs::toc(), Which::Toc),
-            DialogId::Index => (crate::contents_dialogs::index(), Which::Index),
+            DialogId::Toc
+            | DialogId::Index
+            | DialogId::Document
+            | DialogId::PageSetup
+            | DialogId::Section
+            | DialogId::Columns
+            | DialogId::PageBorders => self.page_dialog(id)?,
             DialogId::Citation
             | DialogId::CitationSource
             | DialogId::Sources
             | DialogId::Bibliography
-                if self.pane.as_ref().is_some_and(|p| p.focused) =>
+                if self.main_document_needed() =>
             {
-                self.alert(
-                    "Citations, sources and the bibliography belong to the main document. \
-                     Click in the main text first.",
-                    format_dialogs::Alert::Info,
-                );
                 return None;
             }
-            DialogId::Citation => {
-                let (d, st) = crate::source_dialogs::citation(&self.view);
-                (d, Which::Citation(st))
-            }
-            DialogId::CitationSource => return self.citation_source_dialog(0),
-            DialogId::Sources => (
-                crate::source_dialogs::manage(&self.view),
-                Which::ManageSources,
-            ),
-            DialogId::Bibliography => (
-                crate::source_dialogs::bibliography(&self.view),
-                Which::Bibliography,
-            ),
+            DialogId::Citation
+            | DialogId::CitationSource
+            | DialogId::Sources
+            | DialogId::Bibliography => return self.citation_dialog(id),
             DialogId::Renumber => (crate::tool_dialogs::renumber(), Which::Renumber),
             DialogId::SetNumberingValue => (
                 crate::tool_dialogs::numbering_value(&self.view),
@@ -214,40 +200,12 @@ impl WinState {
             DialogId::Character => format_dialogs::character(&self.view, env.font_families),
             DialogId::Paragraph => format_dialogs::paragraph(&self.view),
             DialogId::SummaryInfo => format_dialogs::summary_info(&self.view),
-            DialogId::Border => {
-                let target =
-                    usize::from(crate::table_dialogs::table_selection(&self.view).is_some());
-                let (d, st) = crate::border_dialog::border_at(&self.view, target);
-                (d, Which::Border(st))
-            }
-            DialogId::BorderCells | DialogId::BorderTable => {
-                let target = if id == DialogId::BorderTable { 2 } else { 1 };
-                let (d, st) = crate::border_dialog::border_at(&self.view, target);
-                (d, Which::Border(st))
-            }
-            DialogId::Document => (crate::page_dialogs::document(&self.view), Which::Document),
-            DialogId::InsertTable => {
-                let (d, st) = crate::table_dialogs::insert_table(&self.view);
-                (d, Which::InsertTable(st))
-            }
-            DialogId::TableProperties => {
-                let (d, st) = crate::table_properties::table_properties(&self.view)?;
-                (d, Which::TableProperties(st))
-            }
-            DialogId::TableLayout => {
-                let d = crate::table_dialogs::table_layout(&self.view)?;
-                (d, Which::TableLayout)
-            }
-            DialogId::PageSetup => (
-                crate::page_dialogs::page_setup(&self.view),
-                Which::PageSetup,
-            ),
-            DialogId::Section => (crate::page_dialogs::section(&self.view), Which::Section),
-            DialogId::Columns => (crate::page_dialogs::columns(&self.view), Which::Columns),
-            DialogId::PageBorders => {
-                let (d, st) = crate::page_border_dialog::page_borders(&self.view);
-                (d, Which::PageBorders(st))
-            }
+            DialogId::Border
+            | DialogId::BorderCells
+            | DialogId::BorderTable
+            | DialogId::InsertTable
+            | DialogId::TableProperties
+            | DialogId::TableLayout => self.table_dialog(id)?,
             #[cfg(any(test, target_os = "linux"))]
             DialogId::Print => (crate::page_dialogs::print(), Which::Print),
             #[cfg(not(any(test, target_os = "linux")))]
@@ -275,6 +233,93 @@ impl WinState {
                     return None;
                 }
             },
+        })
+    }
+
+    /// Whether a pane has the keyboard, in which case the citation,
+    /// source and bibliography dialogs say they belong to the main
+    /// document instead of opening.
+    fn main_document_needed(&mut self) -> bool {
+        if !self.pane.as_ref().is_some_and(|p| p.focused) {
+            return false;
+        }
+        self.alert(
+            "Citations, sources and the bibliography belong to the main document. \
+             Click in the main text first.",
+            format_dialogs::Alert::Info,
+        );
+        true
+    }
+
+    /// A citation, source or bibliography dialog; None for other ids and
+    /// for a citation source that was handled without a window.
+    fn citation_dialog(&mut self, id: DialogId) -> Option<(Dialog, Which)> {
+        Some(match id {
+            DialogId::Citation => {
+                let (d, st) = crate::source_dialogs::citation(&self.view);
+                (d, Which::Citation(st))
+            }
+            DialogId::CitationSource => return self.citation_source_dialog(0),
+            DialogId::Sources => (
+                crate::source_dialogs::manage(&self.view),
+                Which::ManageSources,
+            ),
+            DialogId::Bibliography => (
+                crate::source_dialogs::bibliography(&self.view),
+                Which::Bibliography,
+            ),
+            _ => return None,
+        })
+    }
+
+    /// A border or table dialog, or None when the caret is not in the
+    /// table a dialog needs.
+    fn table_dialog(&mut self, id: DialogId) -> Option<(Dialog, Which)> {
+        Some(match id {
+            DialogId::Border => {
+                let target =
+                    usize::from(crate::table_dialogs::table_selection(&self.view).is_some());
+                let (d, st) = crate::border_dialog::border_at(&self.view, target);
+                (d, Which::Border(st))
+            }
+            DialogId::BorderCells | DialogId::BorderTable => {
+                let target = if id == DialogId::BorderTable { 2 } else { 1 };
+                let (d, st) = crate::border_dialog::border_at(&self.view, target);
+                (d, Which::Border(st))
+            }
+            DialogId::InsertTable => {
+                let (d, st) = crate::table_dialogs::insert_table(&self.view);
+                (d, Which::InsertTable(st))
+            }
+            DialogId::TableProperties => {
+                let (d, st) = crate::table_properties::table_properties(&self.view)?;
+                (d, Which::TableProperties(st))
+            }
+            DialogId::TableLayout => {
+                let d = crate::table_dialogs::table_layout(&self.view)?;
+                (d, Which::TableLayout)
+            }
+            _ => return None,
+        })
+    }
+
+    /// A contents, index or page layout dialog.
+    fn page_dialog(&self, id: DialogId) -> Option<(Dialog, Which)> {
+        Some(match id {
+            DialogId::Toc => (crate::contents_dialogs::toc(), Which::Toc),
+            DialogId::Index => (crate::contents_dialogs::index(), Which::Index),
+            DialogId::Document => (crate::page_dialogs::document(&self.view), Which::Document),
+            DialogId::PageSetup => (
+                crate::page_dialogs::page_setup(&self.view),
+                Which::PageSetup,
+            ),
+            DialogId::Section => (crate::page_dialogs::section(&self.view), Which::Section),
+            DialogId::Columns => (crate::page_dialogs::columns(&self.view), Which::Columns),
+            DialogId::PageBorders => {
+                let (d, st) = crate::page_border_dialog::page_borders(&self.view);
+                (d, Which::PageBorders(st))
+            }
+            _ => return None,
         })
     }
 
@@ -484,7 +529,6 @@ impl WinState {
             Which::PrintMergeAsk(..) => self.print_merge_ask_outcome(o),
             Which::MergeHelper(_) => self.merge_helper_outcome(o),
             // tools.rs
-            Which::WordCount(..) => self.word_count_outcome(o),
             Which::Footnote => self.footnote_outcome(o),
             Which::ChangeCase => self.change_case_outcome(o),
             Which::Lists(_) => self.lists_outcome(o),

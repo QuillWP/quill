@@ -105,7 +105,6 @@ commands! {
     DropCap,
     FrameDialog,
     // Tools
-    WordCount,
     TrackChanges,
     ReviewChanges,
     AcceptChange,
@@ -259,7 +258,6 @@ commands! {
     PrintMerge,
     PrintMergeHelper,
     Spelling,
-    #[cfg(target_os = "macos")]
     Grammar,
     Hyphenation,
     Thesaurus,
@@ -285,9 +283,28 @@ commands! {
     NonbreakingHyphen,
     /// Paste using only text and the insertion point's formatting.
     PasteText,
+    /// Help > Quill Help: the user guide in the browser. F1.
+    Help,
 }
 
 impl Cmd {
+    /// Whether the command does anything on this platform. A command is
+    /// everywhere by default; list one in `missing` (by `std::env::consts::OS`
+    /// name) only when the system service behind it is not there (Check
+    /// Grammar off the Mac). It keeps its name in the table, but menus and
+    /// command lists leave it out. When another platform gets the feature,
+    /// remove that platform from the list.
+    pub fn is_it_available_for_this_os(self) -> bool {
+        let missing: &[&str] = match self {
+            Cmd::Grammar => &["windows", "linux"],
+            // Linux's Help menu has no page items yet (a known menu gap,
+            // not a missing service), so F1 does nothing there for now.
+            Cmd::Help => &["linux"],
+            _ => &[],
+        };
+        !missing.contains(&std::env::consts::OS)
+    }
+
     /// Whether the command belongs to the main text only: breaks, comments
     /// and the table of contents and index. In a header, footer, footnote
     /// or comments pane they are greyed and do nothing. A comment made
@@ -393,8 +410,6 @@ fn mac_control_shortcut(key: K, mods: Mods) -> Option<Cmd> {
 /// Find the command bound to a key press. Shift is part of the binding for
 /// non-movement commands; for movement it means "extend".
 pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd> {
-    use Cmd::*;
-    use NamedKey as N;
     let k = match key {
         Key::Named(n) => K::Named(*n),
         Key::Character(s) => {
@@ -410,9 +425,22 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
     if mods.ctrl {
         return mac_control_shortcut(k, mods);
     }
-    const MAC: bool = cfg!(target_os = "macos");
+    if let Some(found) = movement_key(k, cmd, shift, opt) {
+        return Some(found);
+    }
+    if let Some(found) = editing_key(k, cmd, shift, opt) {
+        return Some(found);
+    }
+    if cmd { letter_key(k, shift, opt) } else { None }
+}
+
+/// Movement keys: arrows, Home, End and paging. Shift is ignored here and
+/// extends the selection instead.
+fn movement_key(k: K, cmd: bool, shift: bool, opt: bool) -> Option<Cmd> {
+    use Cmd::*;
+    use NamedKey as N;
     const WINDOWS: bool = cfg!(target_os = "windows");
-    let found = match (k, cmd, shift, opt) {
+    Some(match (k, cmd, shift, opt) {
         // Movement: Shift is ignored here and extends instead.
         (K::Named(N::ArrowLeft), false, _, false) => Left,
         (K::Named(N::ArrowRight), false, _, false) => Right,
@@ -442,6 +470,17 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Named(N::PageUp), _, _, _) => PageUp,
         (K::Named(N::PageDown), _, _, _) => PageDown,
 
+        _ => return None,
+    })
+}
+
+/// Named editing keys: Backspace, Delete, Enter, Tab, Space and the F keys.
+fn editing_key(k: K, cmd: bool, shift: bool, opt: bool) -> Option<Cmd> {
+    use Cmd::*;
+    use NamedKey as N;
+    const MAC: bool = cfg!(target_os = "macos");
+    const WINDOWS: bool = cfg!(target_os = "windows");
+    Some(match (k, cmd, shift, opt) {
         (K::Named(N::Backspace), true, false, false) if WINDOWS => DeletePrevWord,
         (K::Named(N::Delete), true, false, false) if WINDOWS => DeleteNextWord,
         (K::Named(N::Backspace), true, false, true)
@@ -464,94 +503,107 @@ pub fn lookup(key: &Key, physical_char: Option<char>, mods: Mods) -> Option<Cmd>
         (K::Named(N::F3), false, false, false) if WINDOWS => FindAgain,
         (K::Named(N::F3), false, true, false) => CycleCase,
         (K::Named(N::F4), false, false, false) => Repeat,
+        // Word's F keys (Lucas 2026-12-19): spelling, thesaurus and help.
+        (K::Named(N::F7), false, false, false) => Spelling,
+        (K::Named(N::F7), false, true, false) => Thesaurus,
+        (K::Named(N::F1), false, false, false) => Help,
 
-        (K::Ch('n'), true, false, false) => New,
-        (K::Ch('o'), true, false, false) => Open,
-        (K::Ch('w'), true, false, false) => Close,
-        (K::Ch('s'), true, false, false) => Save,
+        _ => return None,
+    })
+}
+
+/// Command-letter shortcuts; `cmd` is already known to be held.
+fn letter_key(k: K, shift: bool, opt: bool) -> Option<Cmd> {
+    use Cmd::*;
+    const MAC: bool = cfg!(target_os = "macos");
+    const WINDOWS: bool = cfg!(target_os = "windows");
+    Some(match (k, shift, opt) {
+        (K::Ch('n'), false, false) => New,
+        (K::Ch('o'), false, false) => Open,
+        (K::Ch('w'), false, false) => Close,
+        (K::Ch('s'), false, false) => Save,
         // Decided 2026-10-30 (Lucas): ⌘⇧S is Save As, as in other Mac apps.
         // ⌘⌥S stays Split Window.
-        (K::Ch('s'), true, true, false) => SaveAs,
-        (K::Ch('q'), true, false, false) => Quit,
-        (K::Ch('z'), true, false, false) => Undo,
-        (K::Ch('y'), true, false, false) => Redo,
-        (K::Ch('x'), true, false, false) => Cut,
-        (K::Ch('c'), true, false, false) => Copy,
-        (K::Ch('v'), true, false, false) => Paste,
-        (K::Ch('v'), true, true, opt) if opt == MAC => PasteText,
-        (K::Ch('v'), true, false, true) if !MAC => PasteSpecial,
-        (K::Ch('a'), true, false, false) => SelectAll,
-        (K::Ch('f'), true, false, false) => Find,
-        (K::Ch('h'), true, false, false) if !MAC => Replace,
-        (K::Ch('f'), true, true, false) if !WINDOWS => Replace,
-        (K::Ch('g'), true, false, false) if MAC => FindAgain,
-        (K::Ch('g'), true, true, false) if MAC => FindPrevious,
-        (K::Ch('g'), true, false, opt) if opt == MAC => GoTo,
-        (K::Ch('f'), true, false, true) => InsertFootnote,
-        (K::Ch('e'), true, true, false) => TrackChanges,
-        (K::Ch('l'), true, false, true) => Spelling,
-        (K::Ch('s'), true, true, true) => ViewFootnotes,
-        (K::Ch('a'), true, false, true) if !MAC && !WINDOWS => FindAgain,
-        (K::Ch('z'), true, false, true) => GoBack,
-        (K::Ch('k'), true, false, false) => Hyperlink,
-        (K::Ch('c'), true, false, true) => InsertCitation,
-        (K::Ch('s'), true, false, true) => SplitWindow,
-        (K::Ch('='), true, false, false) => ZoomIn,
-        (K::Ch('0'), true, false, false) => Zoom100,
-        (K::Ch('8'), true, true, false) => ShowMarks,
-        (K::Ch('n'), true, false, true) => NormalView,
-        (K::Ch('i'), true, false, true) => PrintPreview,
-        (K::Ch('p'), true, false, false) => Print,
-        (K::Ch('p'), true, false, true) => PageLayoutView,
-        (K::Ch('o'), true, false, true) => OutlineView,
-        (K::Ch('t'), true, false, true) => OutlinePrefix,
-        (K::Ch('d'), true, false, false) => CharacterDialog,
-        (K::Ch('m'), true, false, opt) if opt == (MAC || WINDOWS) => ParagraphDialog,
-        (K::Ch('t'), true, false, false) if !MAC => StyleDialog,
-        (K::Ch(','), true, false, false) => Preferences,
-        (K::Ch('b'), true, false, false) => Bold,
-        (K::Ch('i'), true, false, false) => Italic,
-        (K::Ch('u'), true, false, false) => Underline,
-        (K::Ch(']'), true, false, false) => FontSizeUp,
-        (K::Ch('['), true, false, false) => FontSizeDown,
-        (K::Ch('-'), true, false, false) => ZoomOut,
+        (K::Ch('s'), true, false) => SaveAs,
+        (K::Ch('q'), false, false) => Quit,
+        (K::Ch('z'), false, false) => Undo,
+        (K::Ch('y'), false, false) => Redo,
+        (K::Ch('x'), false, false) => Cut,
+        (K::Ch('c'), false, false) => Copy,
+        (K::Ch('v'), false, false) => Paste,
+        (K::Ch('v'), true, opt) if opt == MAC => PasteText,
+        (K::Ch('v'), false, true) if !MAC => PasteSpecial,
+        (K::Ch('a'), false, false) => SelectAll,
+        (K::Ch('f'), false, false) => Find,
+        (K::Ch('h'), false, false) if !MAC => Replace,
+        (K::Ch('f'), true, false) if !WINDOWS => Replace,
+        (K::Ch('g'), false, false) if MAC => FindAgain,
+        (K::Ch('g'), true, false) if MAC => FindPrevious,
+        (K::Ch('g'), false, opt) if opt == MAC => GoTo,
+        (K::Ch('f'), false, true) => InsertFootnote,
+        (K::Ch('e'), true, false) => TrackChanges,
+        (K::Ch('l'), false, true) => Spelling,
+        (K::Ch('s'), true, true) => ViewFootnotes,
+        (K::Ch('a'), false, true) if !MAC && !WINDOWS => FindAgain,
+        (K::Ch('z'), false, true) => GoBack,
+        (K::Ch('k'), false, false) => Hyperlink,
+        (K::Ch('c'), false, true) => InsertCitation,
+        (K::Ch('s'), false, true) => SplitWindow,
+        (K::Ch('='), false, false) => ZoomIn,
+        (K::Ch('0'), false, false) => Zoom100,
+        (K::Ch('8'), true, false) => ShowMarks,
+        (K::Ch('n'), false, true) => NormalView,
+        (K::Ch('i'), false, true) => PrintPreview,
+        (K::Ch('p'), false, false) => Print,
+        (K::Ch('p'), false, true) => PageLayoutView,
+        (K::Ch('o'), false, true) => OutlineView,
+        (K::Ch('t'), false, true) => OutlinePrefix,
+        (K::Ch('d'), false, false) => CharacterDialog,
+        (K::Ch('m'), false, opt) if opt == (MAC || WINDOWS) => ParagraphDialog,
+        (K::Ch('t'), false, false) if !MAC => StyleDialog,
+        (K::Ch(','), false, false) => Preferences,
+        (K::Ch('b'), false, false) => Bold,
+        (K::Ch('i'), false, false) => Italic,
+        (K::Ch('u'), false, false) => Underline,
+        (K::Ch(']'), false, false) => FontSizeUp,
+        (K::Ch('['), false, false) => FontSizeDown,
+        (K::Ch('-'), false, false) => ZoomOut,
         // Ctrl+hyphen, Word's key, is Zoom Out off the Mac.
-        (K::Ch('-'), true, false, true) if !MAC => OptionalHyphen,
-        (K::Ch('`'), true, false, false) if !MAC => NonbreakingHyphen,
+        (K::Ch('-'), false, true) if !MAC => OptionalHyphen,
+        (K::Ch('`'), false, false) if !MAC => NonbreakingHyphen,
 
-        (K::Ch('z'), true, true, false) => Redo,
-        (K::Ch('w'), true, true, false) => WordUnderline,
-        (K::Ch('d'), true, true, false) => DoubleUnderline,
-        (K::Ch('\\'), true, true, false) => DottedUnderline,
-        (K::Ch('/'), true, true, false) if !MAC => Strikethru,
-        (K::Ch('k'), true, true, false) => SmallCaps,
-        (K::Ch('a'), true, true, false) => AllCaps,
-        (K::Ch('h'), true, true, false) => Hidden,
-        (K::Ch('='), true, true, false) => Superscript,
-        (K::Ch('-'), true, true, false) => Subscript,
-        (K::Ch('.'), true, true, false) | (K::Ch('>'), true, true, false) => LargerFontSize,
-        (K::Ch(','), true, true, false) | (K::Ch('<'), true, true, false) => SmallerFontSize,
-        (K::Ch('l'), true, false, false) => AlignLeft,
-        (K::Ch('e'), true, false, false) => AlignCenter,
-        (K::Ch('r'), true, false, false) => AlignRight,
-        (K::Ch('j'), true, false, false) => Justify,
-        (K::Ch('l'), true, true, false) => Bullet,
-        (K::Ch('n'), true, true, false) => ApplyNormalStyle,
-        (K::Ch('1'), true, false, true) => ApplyHeading1,
-        (K::Ch('2'), true, false, true) => ApplyHeading2,
-        (K::Ch('3'), true, false, true) => ApplyHeading3,
-        (K::Ch('y'), true, true, false) => DoubleSpace,
-        (K::Ch('o'), true, true, false) => SpaceBefore12,
-        (K::Ch('p'), true, true, false) if !MAC => NormalParagraph,
-        (K::Ch('t'), true, true, false) => HangingIndent,
+        (K::Ch('z'), true, false) => Redo,
+        (K::Ch('w'), true, false) => WordUnderline,
+        (K::Ch('d'), true, false) => DoubleUnderline,
+        (K::Ch('\\'), true, false) => DottedUnderline,
+        (K::Ch('/'), true, false) if !MAC => Strikethru,
+        (K::Ch('k'), true, false) => SmallCaps,
+        (K::Ch('a'), true, false) => AllCaps,
+        (K::Ch('h'), true, false) => Hidden,
+        (K::Ch('='), true, false) => Superscript,
+        (K::Ch('-'), true, false) => Subscript,
+        (K::Ch('.'), true, false) | (K::Ch('>'), true, false) => LargerFontSize,
+        (K::Ch(','), true, false) | (K::Ch('<'), true, false) => SmallerFontSize,
+        (K::Ch('l'), false, false) => AlignLeft,
+        (K::Ch('e'), false, false) => AlignCenter,
+        (K::Ch('r'), false, false) => AlignRight,
+        (K::Ch('j'), false, false) => Justify,
+        (K::Ch('l'), true, false) => Bullet,
+        (K::Ch('n'), true, false) => ApplyNormalStyle,
+        (K::Ch('1'), false, true) => ApplyHeading1,
+        (K::Ch('2'), false, true) => ApplyHeading2,
+        (K::Ch('3'), false, true) => ApplyHeading3,
+        (K::Ch('y'), true, false) => DoubleSpace,
+        (K::Ch('o'), true, false) => SpaceBefore12,
+        (K::Ch('p'), true, false) if !MAC => NormalParagraph,
+        (K::Ch('t'), true, false) => HangingIndent,
         // Word's Increase Indent: Ctrl+M on Windows, Control-Shift-M on
         // the Mac (in `mac_control_shortcut`, since Command-M minimizes).
-        (K::Ch('m'), true, false, false) if WINDOWS => Nest,
-        (K::Ch('m'), true, true, true) if !MAC && !WINDOWS => Nest,
-        (K::Ch('m'), true, true, false) => Unnest,
+        (K::Ch('m'), false, false) if WINDOWS => Nest,
+        (K::Ch('m'), true, true) if !MAC && !WINDOWS => Nest,
+        (K::Ch('m'), true, false) => Unnest,
         _ => return None,
-    };
-    Some(found)
+    })
 }
 
 /// A key spec as this system writes shortcuts: "⌘⇧V" on the Mac and
@@ -653,8 +705,11 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         // The keypad's Enter key, which input.rs tells apart.
         PageBreak => "⇧⌅",
         ColumnBreak => "⌘⇧↩",
-        Spelling => "⌥⌘L",
-        Thesaurus if cfg!(target_os = "macos") => "⌃⌘D",
+        // Word's F keys, shown in the menus (Lucas 2026-12-19). The former
+        // keys still work, unlisted: ⌥⌘L runs Spelling, and on the Mac
+        // ⌃⌘D opens Look Up, which is what Thesaurus runs there.
+        Spelling => "F7",
+        Thesaurus => "⇧F7",
         Hyperlink => "⌘K",
         ZoomIn => "⌘=",
         ZoomOut => "⌘-",
@@ -707,6 +762,7 @@ pub fn shortcut_label(cmd: Cmd) -> &'static str {
         SmallerFontSize => "⌘⇧<",
         FontSizeUp => "⌘]",
         FontSizeDown => "⌘[",
+        Help => "F1",
         _ => "",
     }
 }
@@ -791,6 +847,27 @@ mod tests {
         assert_eq!(
             lookup(&Key::Named(NamedKey::F4), None, Mods::default()),
             Some(Cmd::Repeat)
+        );
+        // Word's F keys: F7 Spelling, Shift+F7 Thesaurus, F1 Help.
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            lookup(&Key::Named(NamedKey::F7), None, Mods::default()),
+            Some(Cmd::Spelling)
+        );
+        assert_eq!(
+            lookup(&Key::Named(NamedKey::F7), None, shift),
+            Some(Cmd::Thesaurus)
+        );
+        assert_eq!(
+            lookup(&Key::Named(NamedKey::F1), None, Mods::default()),
+            Some(Cmd::Help)
+        );
+        assert_eq!(
+            lookup(&Key::Named(NamedKey::F3), None, shift),
+            Some(Cmd::CycleCase)
         );
         assert_eq!(lookup(&ch("Z"), Some('z'), cmd_shift()), Some(Cmd::Redo));
         // Bold, Italic and Underline take the plain key only.
@@ -989,8 +1066,9 @@ mod tests {
                     c => key = Some(c),
                 }
             }
-            // F3 is checked by its own test, and the keypad's Enter (⌅) is
-            // told apart from Return by input.rs, before lookup.
+            // The F keys (F1, F3, F4, F7) are checked by their own tests,
+            // and the keypad's Enter (⌅) is told apart from Return by
+            // input.rs, before lookup.
             let Some(c) =
                 key.filter(|_| label.chars().filter(|c| !"⌘⇧⌥⌃".contains(*c)).count() == 1)
             else {
@@ -1006,12 +1084,7 @@ mod tests {
                     lookup(&ch(&shown.to_string()), Some(c), mods)
                 }
             };
-            // On the Mac, Thesaurus is the system's Look Up and shares its key.
-            let same = runs == Some(command)
-                || (cfg!(target_os = "macos")
-                    && command == Cmd::Thesaurus
-                    && runs == Some(Cmd::LookUp));
-            assert!(same, "{label} runs {runs:?}, not {command:?}");
+            assert_eq!(runs, Some(command), "{label} runs {runs:?}");
             checked += 1;
         }
         assert!(checked > 40);

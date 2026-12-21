@@ -168,6 +168,86 @@ impl Reader<'_, '_> {
         p
     }
 
+    /// A simple field (w:fldSimple): page numbers, dates and times become
+    /// Quill's fields; a link, an index entry, or a table of contents,
+    /// index or sequence number kept for Word is handled as the complex
+    /// form of each is; any other keeps its result.
+    fn read_simple_field(
+        &mut self,
+        child: &Element,
+        p: &mut Paragraph,
+        base: CharProps,
+        field: &mut FieldState,
+    ) {
+        let locked = child
+            .attr("fldLock")
+            .is_some_and(|v| matches!(v, "1" | "true" | "on"));
+        match child.attr("instr").and_then(|instr| {
+            // A locked field, or one Quill would show differently,
+            // keeps its stored result when it has one.
+            let stored = child.child("r").is_some();
+            known_field(instr)
+                .filter(|_| !locked)
+                .or_else(|| field_kind(instr).filter(|_| !stored))
+        }) {
+            // Page numbers, dates and times become Quill's fields,
+            // in the format of the field's first run.
+            Some(c) => {
+                let mut chp = base;
+                if let Some(rpr) = child.child("r").and_then(|r| r.child("rPr")) {
+                    let rpr = rpr.clone();
+                    self.apply_rpr(&rpr, &mut chp);
+                }
+                let at = p.len();
+                p.insert(at, &c.to_string(), chp);
+            }
+            None if child.attr("instr").and_then(hyperlink_field).is_some() => {
+                let link = child.attr("instr").and_then(hyperlink_field);
+                let link = link.map_or(0, quill_core::link::intern);
+                self.read_runs(child, p, CharProps { link, ..base }, field)
+            }
+            None if child
+                .attr("instr")
+                .and_then(crate::docx::write::marked_entry)
+                .is_some() =>
+            {
+                let entry = child
+                    .attr("instr")
+                    .and_then(crate::docx::write::marked_entry)
+                    .unwrap_or_default();
+                let at = p.len();
+                p.insert(
+                    at,
+                    &entry,
+                    CharProps {
+                        hidden: true,
+                        ..base
+                    },
+                );
+            }
+            None if child
+                .attr("instr")
+                .is_some_and(|i| self.keeps_field(i) && child.child("r").is_some()) =>
+            {
+                let instr = child.attr("instr").unwrap_or_default();
+                self.mark_field_start(p, base, instr, locked);
+                self.read_runs(child, p, base, field);
+                self.mark_field_end(p, base);
+            }
+            None => {
+                let instr = child.attr("instr").unwrap_or_default();
+                self.note_field(instr);
+                match button_text(instr).filter(|_| child.child("r").is_none()) {
+                    Some(shown) => {
+                        let at = p.len();
+                        p.insert(at, &shown, base);
+                    }
+                    None => self.read_runs(child, p, base, field),
+                }
+            }
+        }
+    }
+
     fn read_runs(
         &mut self,
         e: &Element,
@@ -178,64 +258,7 @@ impl Reader<'_, '_> {
         for child in e.elements() {
             match child.name.as_str() {
                 "r" => self.read_run(child, p, base, field),
-                "fldSimple" => match child.attr("instr").and_then(|instr| {
-                    // A locked field, or one Quill would show differently,
-                    // keeps its stored result when it has one.
-                    let locked = child
-                        .attr("fldLock")
-                        .is_some_and(|v| v == "1" || v == "true" || v == "on");
-                    let stored = child.child("r").is_some();
-                    known_field(instr)
-                        .filter(|_| !locked)
-                        .or_else(|| field_kind(instr).filter(|_| !stored))
-                }) {
-                    // Page numbers, dates and times become Quill's fields,
-                    // in the format of the field's first run.
-                    Some(c) => {
-                        let mut chp = base;
-                        if let Some(rpr) = child.child("r").and_then(|r| r.child("rPr")) {
-                            let rpr = rpr.clone();
-                            self.apply_rpr(&rpr, &mut chp);
-                        }
-                        let at = p.len();
-                        p.insert(at, &c.to_string(), chp);
-                    }
-                    None if child.attr("instr").and_then(hyperlink_field).is_some() => {
-                        let link = child.attr("instr").and_then(hyperlink_field);
-                        let link = link.map_or(0, quill_core::link::intern);
-                        self.read_runs(child, p, CharProps { link, ..base }, field)
-                    }
-                    None if child
-                        .attr("instr")
-                        .and_then(crate::docx::write::marked_entry)
-                        .is_some() =>
-                    {
-                        let entry = child
-                            .attr("instr")
-                            .and_then(crate::docx::write::marked_entry)
-                            .unwrap_or_default();
-                        let at = p.len();
-                        p.insert(
-                            at,
-                            &entry,
-                            CharProps {
-                                hidden: true,
-                                ..base
-                            },
-                        );
-                    }
-                    None => {
-                        let instr = child.attr("instr").unwrap_or_default();
-                        self.note_field(instr);
-                        match button_text(instr).filter(|_| child.child("r").is_none()) {
-                            Some(shown) => {
-                                let at = p.len();
-                                p.insert(at, &shown, base);
-                            }
-                            None => self.read_runs(child, p, base, field),
-                        }
-                    }
-                },
+                "fldSimple" => self.read_simple_field(child, p, base, field),
                 "hyperlink" => {
                     let target = child.attr("id").and_then(|id| self.links.get(id));
                     if target.is_some() && child.attr("docLocation").is_some_and(|s| !s.is_empty())
@@ -382,6 +405,8 @@ impl Reader<'_, '_> {
                 "instrText" | "delInstrText" if field.depth == 1 && field.showing < 1 => {
                     field.instr.push_str(&x.text());
                 }
+                // A tab inside an instruction, such as an index's \e switch.
+                "tab" if field.depth == 1 && field.showing < 1 => field.instr.push('\t'),
                 "instrText" | "delInstrText"
                     if field.depth == 2 && field.showing == 1 && field.link != 0 =>
                 {

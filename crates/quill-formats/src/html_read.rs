@@ -327,182 +327,219 @@ fn css<'a>(
             return;
         }
         let lower = value.to_ascii_lowercase();
-        let c = &mut frame.chp;
-        let p = &mut frame.pap;
-        let twips =
-            || length(value, c.size).map(|n| (n * 20.).round().clamp(-288_000., 288_000.) as i32);
-        match name.as_ref() {
-            "font-family" => {
-                if let Some(id) = font(doc, value) {
-                    c.font = id;
-                }
-            }
-            "font-size" => {
-                if let Some(size) = length(value, c.size) {
-                    c.size = (size * 2.).round().clamp(2., 3276.) as u16;
-                }
-            }
-            "font-weight" => {
-                c.bold = lower == "bold"
-                    || lower == "bolder"
-                    || lower.parse::<u16>().is_ok_and(|n| n >= 600)
-            }
-            "font-style" => c.italic = lower == "italic" || lower == "oblique",
-            "color" => {
-                if let Some(color) = color(value) {
-                    c.color = color;
-                } else if lower == "inherit" {
-                    c.color = frame.parent_color;
-                }
-            }
-            "text-decoration" | "text-decoration-line" => {
-                c.underline = if lower.contains("underline") {
-                    Underline::Single
-                } else {
-                    Underline::None
-                };
-                c.strike = lower.contains("line-through");
-            }
-            "text-decoration-style" if c.underline != Underline::None => {
-                c.underline = match lower.as_str() {
-                    "double" => Underline::Double,
-                    "dotted" => Underline::Dotted,
-                    _ => Underline::Single,
-                }
-            }
-            "font-variant" | "font-variant-caps" => c.small_caps = lower == "small-caps",
-            "text-transform" => c.all_caps = lower == "uppercase",
-            "letter-spacing" => c.spacing = twips().unwrap_or(0),
-            "vertical-align" => match lower.as_str() {
-                "super" => c.script = quill_core::Script::Super,
-                "sub" => c.script = quill_core::Script::Sub,
-                "baseline" => {
-                    c.script = quill_core::Script::None;
-                    c.position = 0;
-                }
-                _ => c.position = twips().unwrap_or(0),
-            },
-            // The text's own size under a superscript or subscript Quill
-            // wrote, drawn smaller.
-            "--quill-size" => {
-                if let Some(t) = twips() {
-                    c.size = (t / 10).clamp(2, 3276) as u16;
-                }
-            }
-            "background-color" => {
-                if lower == "transparent" {
-                    p.shading_color = None;
-                } else if let Some(c) = color(value) {
-                    p.shading_color = Some(c);
-                }
-            }
-            "text-align" => {
-                p.align = match lower.as_str() {
-                    "right" | "end" => Align::Right,
-                    "center" => Align::Center,
-                    "justify" => Align::Justify,
-                    _ => Align::Left,
-                }
-            }
-            // The shorthand, as Quill's own HTML and most browsers write it:
-            // one to four values for top, right, bottom and left.
-            "margin" => {
-                let parts: Vec<&str> = value.split_ascii_whitespace().collect();
-                let [top, right, bottom, left] = match parts.len() {
-                    1 => [0, 0, 0, 0],
-                    2 => [0, 1, 0, 1],
-                    3 => [0, 1, 2, 1],
-                    4 => [0, 1, 2, 3],
-                    _ => continue,
-                };
-                let side = |i: usize| {
-                    length(parts[i], c.size)
-                        .map(|n| (n * 20.).round().clamp(-288_000., 288_000.) as i32)
-                };
-                if let Some(n) = side(top) {
-                    p.before = n.max(0);
-                }
-                if let Some(n) = side(right) {
-                    p.right = n;
-                }
-                if let Some(n) = side(bottom) {
-                    p.after = n.max(0);
-                }
-                if let Some(n) = side(left) {
-                    p.left = n;
-                    frame.own_left = true;
-                }
-            }
-            "margin-left" => {
-                if let Some(n) = twips() {
-                    p.left = n;
-                    frame.own_left = true;
-                }
-            }
-            "margin-right" => {
-                if let Some(n) = twips() {
-                    p.right = n;
-                }
-            }
-            "margin-top" => {
-                if let Some(n) = twips() {
-                    p.before = n.max(0);
-                }
-            }
-            "margin-bottom" => {
-                if let Some(n) = twips() {
-                    p.after = n.max(0);
-                }
-            }
-            "text-indent" => {
-                if let Some(n) = twips() {
-                    p.first = n;
-                }
-            }
-            "tab-stops" => p.tabs = tab_stops(&lower, c.size),
-            "line-height" => {
-                p.line = if lower == "normal" {
-                    LineSpacing::Auto
-                } else if let Ok(n) = lower.parse::<f64>() {
-                    LineSpacing::Multiple((n * 240.).clamp(1., 65535.) as u16)
-                } else {
-                    twips()
-                        .map(LineSpacing::AtLeast)
-                        .unwrap_or(LineSpacing::Auto)
-                }
-            }
-            "white-space" => frame.pre = lower.starts_with("pre") || lower == "break-spaces",
-            "break-before" | "page-break-before" => {
-                p.page_break_before = matches!(lower.as_str(), "page" | "always")
-            }
-            "break-after" | "page-break-after" => p.keep_with_next = lower == "avoid",
-            "break-inside" | "page-break-inside" => p.keep_together = lower == "avoid",
-            "width" | "height" => {
-                let size = match lower.strip_suffix('%') {
-                    Some(n) => n.trim().parse::<f64>().ok().map(Size::Percent),
-                    None => twips().map(Size::Twips),
-                };
-                if name == "width" {
-                    frame.width = size;
-                } else if let Some(Size::Twips(h)) = size {
-                    frame.height = Some(h);
-                }
-            }
-            "list-style" | "list-style-type" => {
-                frame.list_none = lower.contains("none");
-                if let Some(kind) = list_style_type(value) {
-                    frame.list_type = Some(kind);
-                }
-            }
-            "border" | "border-style" | "border-top" | "border-bottom" | "border-left"
-            | "border-right" => {
-                frame.border =
-                    !(lower.contains("none") || lower.contains("hidden") || lower.starts_with('0'))
-            }
-            "display" if lower == "none" => frame.skip = true,
-            "visibility" if lower == "hidden" => frame.skip = true,
-            _ => {}
+        let name = name.as_ref();
+        if !apply_char_css(doc, frame, name, value, &lower)
+            && !apply_paragraph_css(frame, name, value, &lower)
+        {
+            apply_frame_css(frame, name, value, &lower);
         }
+    }
+}
+
+/// A CSS length in twips, as the declarations keep them.
+fn css_twips(value: &str, size: u16) -> Option<i32> {
+    length(value, size).map(|n| (n * 20.).round().clamp(-288_000., 288_000.) as i32)
+}
+
+/// Apply a character declaration (font, size, weight, color, decoration,
+/// spacing, vertical alignment). Returns whether `name` was one.
+fn apply_char_css(
+    doc: &mut Document,
+    frame: &mut Frame,
+    name: &str,
+    value: &str,
+    lower: &str,
+) -> bool {
+    let c = &mut frame.chp;
+    match name {
+        "font-family" => {
+            if let Some(id) = font(doc, value) {
+                c.font = id;
+            }
+        }
+        "font-size" => {
+            if let Some(size) = length(value, c.size) {
+                c.size = (size * 2.).round().clamp(2., 3276.) as u16;
+            }
+        }
+        "font-weight" => {
+            c.bold =
+                lower == "bold" || lower == "bolder" || lower.parse::<u16>().is_ok_and(|n| n >= 600)
+        }
+        "font-style" => c.italic = lower == "italic" || lower == "oblique",
+        "color" => {
+            if let Some(color) = color(value) {
+                c.color = color;
+            } else if lower == "inherit" {
+                c.color = frame.parent_color;
+            }
+        }
+        "text-decoration" | "text-decoration-line" => {
+            c.underline = if lower.contains("underline") {
+                Underline::Single
+            } else {
+                Underline::None
+            };
+            c.strike = lower.contains("line-through");
+        }
+        "text-decoration-style" if c.underline != Underline::None => {
+            c.underline = match lower {
+                "double" => Underline::Double,
+                "dotted" => Underline::Dotted,
+                _ => Underline::Single,
+            }
+        }
+        "font-variant" | "font-variant-caps" => c.small_caps = lower == "small-caps",
+        "text-transform" => c.all_caps = lower == "uppercase",
+        "letter-spacing" => c.spacing = css_twips(value, c.size).unwrap_or(0),
+        "vertical-align" => match lower {
+            "super" => c.script = quill_core::Script::Super,
+            "sub" => c.script = quill_core::Script::Sub,
+            "baseline" => {
+                c.script = quill_core::Script::None;
+                c.position = 0;
+            }
+            _ => c.position = css_twips(value, c.size).unwrap_or(0),
+        },
+        // The text's own size under a superscript or subscript Quill
+        // wrote, drawn smaller.
+        "--quill-size" => {
+            if let Some(t) = css_twips(value, c.size) {
+                c.size = (t / 10).clamp(2, 3276) as u16;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Apply a paragraph declaration (shading, alignment, margins, indent, tab
+/// stops, line height). Returns whether `name` was one.
+fn apply_paragraph_css(frame: &mut Frame, name: &str, value: &str, lower: &str) -> bool {
+    let size = frame.chp.size;
+    let p = &mut frame.pap;
+    match name {
+        "background-color" => {
+            if lower == "transparent" {
+                p.shading_color = None;
+            } else if let Some(c) = color(value) {
+                p.shading_color = Some(c);
+            }
+        }
+        "text-align" => {
+            p.align = match lower {
+                "right" | "end" => Align::Right,
+                "center" => Align::Center,
+                "justify" => Align::Justify,
+                _ => Align::Left,
+            }
+        }
+        // The shorthand, as Quill's own HTML and most browsers write it:
+        // one to four values for top, right, bottom and left.
+        "margin" => {
+            let parts: Vec<&str> = value.split_ascii_whitespace().collect();
+            let [top, right, bottom, left] = match parts.len() {
+                1 => [0, 0, 0, 0],
+                2 => [0, 1, 0, 1],
+                3 => [0, 1, 2, 1],
+                4 => [0, 1, 2, 3],
+                _ => return true,
+            };
+            let side = |i: usize| css_twips(parts[i], size);
+            if let Some(n) = side(top) {
+                p.before = n.max(0);
+            }
+            if let Some(n) = side(right) {
+                p.right = n;
+            }
+            if let Some(n) = side(bottom) {
+                p.after = n.max(0);
+            }
+            if let Some(n) = side(left) {
+                p.left = n;
+                frame.own_left = true;
+            }
+        }
+        "margin-left" => {
+            if let Some(n) = css_twips(value, size) {
+                p.left = n;
+                frame.own_left = true;
+            }
+        }
+        "margin-right" => {
+            if let Some(n) = css_twips(value, size) {
+                p.right = n;
+            }
+        }
+        "margin-top" => {
+            if let Some(n) = css_twips(value, size) {
+                p.before = n.max(0);
+            }
+        }
+        "margin-bottom" => {
+            if let Some(n) = css_twips(value, size) {
+                p.after = n.max(0);
+            }
+        }
+        "text-indent" => {
+            if let Some(n) = css_twips(value, size) {
+                p.first = n;
+            }
+        }
+        "tab-stops" => p.tabs = tab_stops(lower, size),
+        "line-height" => {
+            p.line = if lower == "normal" {
+                LineSpacing::Auto
+            } else if let Ok(n) = lower.parse::<f64>() {
+                LineSpacing::Multiple((n * 240.).clamp(1., 65535.) as u16)
+            } else {
+                css_twips(value, size)
+                    .map(LineSpacing::AtLeast)
+                    .unwrap_or(LineSpacing::Auto)
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Apply a block-level or frame declaration (white space, page breaks,
+/// size, list style, borders, skipping the element).
+fn apply_frame_css(frame: &mut Frame, name: &str, value: &str, lower: &str) {
+    let size = frame.chp.size;
+    let p = &mut frame.pap;
+    match name {
+        "white-space" => frame.pre = lower.starts_with("pre") || lower == "break-spaces",
+        "break-before" | "page-break-before" => {
+            p.page_break_before = matches!(lower, "page" | "always")
+        }
+        "break-after" | "page-break-after" => p.keep_with_next = lower == "avoid",
+        "break-inside" | "page-break-inside" => p.keep_together = lower == "avoid",
+        "width" | "height" => {
+            let size = match lower.strip_suffix('%') {
+                Some(n) => n.trim().parse::<f64>().ok().map(Size::Percent),
+                None => css_twips(value, size).map(Size::Twips),
+            };
+            if name == "width" {
+                frame.width = size;
+            } else if let Some(Size::Twips(h)) = size {
+                frame.height = Some(h);
+            }
+        }
+        "list-style" | "list-style-type" => {
+            frame.list_none = lower.contains("none");
+            if let Some(kind) = list_style_type(value) {
+                frame.list_type = Some(kind);
+            }
+        }
+        "border" | "border-style" | "border-top" | "border-bottom" | "border-left"
+        | "border-right" => {
+            frame.border =
+                !(lower.contains("none") || lower.contains("hidden") || lower.starts_with('0'))
+        }
+        "display" if lower == "none" => frame.skip = true,
+        "visibility" if lower == "hidden" => frame.skip = true,
+        _ => {}
     }
 }
 
@@ -1539,42 +1576,50 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn element(&mut self, e: &'a Element, parent: &Frame, out: &mut Vec<Paragraph>) {
-        let name = e.name.as_str();
+    /// Elements whose content is not read at all, with the note their
+    /// presence earns. Returns true when the element is left out.
+    fn ignored_element(&mut self, name: &str) -> bool {
         match name {
             "script" | "style" | "head" | "template" | "noscript" | "title" | "meta" | "link"
             | "base" | "param" | "source" | "track" | "datalist" | "option" | "map" | "area" => {
-                return;
+                true
             }
             "iframe" | "frame" | "frameset" => {
                 self.report.note(notes::EMBEDDED_DOCUMENTS);
-                return;
+                true
             }
             "object" | "embed" | "applet" | "video" | "audio" | "canvas" => {
                 self.report.note(notes::OBJECTS);
-                return;
+                true
             }
             "svg" => {
                 self.report.note(notes::DRAWINGS);
-                return;
+                true
             }
             "input" | "select" | "textarea" => {
                 self.report.note(notes::CONTROLS);
-                return;
+                true
             }
-            _ => {}
+            _ => false,
         }
-        let f = self.frame_for(e, parent);
-        if f.skip {
-            return;
-        }
-        self.path.push(e);
+    }
+
+    /// The elements that finish without the general children walk: a tab
+    /// span, a break, a picture, math, a rule, a quote, or a block.
+    /// Returns whether `name` was one of them.
+    fn inline_element(
+        &mut self,
+        e: &'a Element,
+        name: &str,
+        f: &Frame,
+        out: &mut Vec<Paragraph>,
+    ) -> bool {
         match name {
             // Word's tab in its HTML: a span of spaces it reads as tabs.
             "span" if tab_count(e).is_some() => {
                 let n = tab_count(e).unwrap_or(1);
                 self.space = None;
-                let p = self.para(&f);
+                let p = self.para(f);
                 append(p, &"\t".repeat(n), f.chp);
             }
             "br" => {
@@ -1587,18 +1632,18 @@ impl<'a> Reader<'a> {
                     chars::LINE_BREAK
                 };
                 self.space = None;
-                let p = self.para(&f);
+                let p = self.para(f);
                 append(p, &c.to_string(), f.chp);
             }
-            "img" => self.picture(e, &f),
+            "img" => self.picture(e, f),
             "math" => {
                 self.report.note(notes::EQUATIONS);
                 self.space = None;
-                let p = self.para(&f);
+                let p = self.para(f);
                 crate::math::mathml(e, p, f.chp);
             }
             "hr" => {
-                self.start(out, &f, true);
+                self.start(out, f, true);
                 if let Some(p) = &mut self.cur {
                     p.pap.borders.bottom = BorderLine {
                         style: BorderStyle::Single,
@@ -1608,135 +1653,14 @@ impl<'a> Reader<'a> {
                 }
                 self.flush(out);
             }
-            "table" => self.table(e, &f, out),
-            "ul" | "ol" | "menu" | "dir" => {
-                self.flush(out);
-                let ordered = name == "ol";
-                let depth = self.lists.len();
-                // The list's own CSS, then its type, then the default.
-                let kind = f
-                    .list_type
-                    .filter(|k| ordered == matches!(k, '1' | 'a' | 'A' | 'i' | 'I'))
-                    .or_else(|| {
-                        e.attr("type")
-                            .and_then(|t| t.chars().next())
-                            .filter(|_| ordered)
-                    })
-                    .unwrap_or(if ordered { '1' } else { bullet(depth + 1) });
-                let start = list_value(e.attr("start"));
-                let padding = e.attr("style").and_then(padding_left);
-                self.list_level(depth, ordered, kind, start, padding, Some(e));
-                self.lists.push(List {
-                    ordered,
-                    n: start.unwrap_or(1) - 1,
-                    kind,
-                    none: f.list_none,
-                });
-                self.children(e, &f, out);
-                self.flush(out);
-                self.lists.pop();
-                if self.lists.is_empty() {
-                    self.html_list = None;
-                }
-            }
-            "li" => {
-                let depth = self.lists.len().max(1);
-                let mut f = f;
-                // Each list sits a level in from what holds it.
-                f.pap.left = parent.pap.left + 360;
-                f.pap.first = -360;
-                // An item outside any list is a bullet of a list of its own.
-                let stray = self.lists.is_empty();
-                if stray {
-                    self.list_level(0, false, bullet(1), None, None, None);
-                }
-                // Quill's export marks an item whose number it writes as
-                // text, since a browser cannot show it.
-                let own = e
-                    .attr("class")
-                    .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-numbered"));
-                let numbered = own || (self.lists.last().is_none_or(|l| !l.none) && !f.list_none);
-                let ordered = self.lists.last().is_some_and(|l| l.ordered);
-                if let Some(h) = self.html_list.as_mut().filter(|_| numbered) {
-                    let level = (depth - 1).min(quill_core::numbering::LEVELS - 1);
-                    let numbering = &mut self.doc.styles.numbering;
-                    if let Some(value) = list_value(e.attr("value")).filter(|_| ordered)
-                        && numbering.lists.len() < quill_core::limits::MAX_LISTS
-                    {
-                        h.list = numbering
-                            .restart(h.list, level as u8, value.max(0))
-                            .unwrap_or(h.list);
-                    }
-                    let lvl = numbering
-                        .levels(h.list)
-                        .and_then(|l| l.get(level).cloned())
-                        .unwrap_or_else(|| quill_core::numbering::ListLevel::numbered(level));
-                    let r = quill_core::numbering::ListRef {
-                        list: h.list,
-                        level: level as u8,
-                    };
-                    self.flush(out);
-                    self.item = Some((r, lvl.left, lvl.hanging));
-                    // The item's later paragraphs line up with its text.
-                    f.pap.left = lvl.left;
-                    f.pap.first = 0;
-                    self.children(e, &f, out);
-                    // An empty item is still an item.
-                    if self.item.is_some() {
-                        self.para(&f);
-                        self.keep = true;
-                    }
-                    self.flush(out);
-                    if stray {
-                        self.html_list = None;
-                    }
-                    self.path.pop();
-                    return;
-                }
-                if stray {
-                    self.html_list = None;
-                }
-                let label = match self.lists.last_mut() {
-                    Some(l) if !l.none && !f.list_none => {
-                        if l.ordered {
-                            l.n = match list_value(e.attr("value")) {
-                                Some(n) => n,
-                                None => l.n + 1,
-                            };
-                            Some(format!("{}.", list_number(l.n, l.kind)))
-                        } else {
-                            Some(bullet(depth).to_string())
-                        }
-                    }
-                    None => Some(bullet(1).to_string()),
-                    Some(_) => None,
-                };
-                if let Some(label) = label {
-                    self.start(out, &f, true);
-                    self.report.note(notes::NUMBERING);
-                    let p = self.para(&f);
-                    append(p, &format!("{label}\t"), f.chp);
-                }
-                // Text after a list inside this item lines up with it.
-                f.pap.first = 0;
-                self.children(e, &f, out);
-                self.flush(out);
-            }
-            // The number Quill's export writes for a browser that cannot
-            // show it; a list item Quill reads shows its own.
-            "span"
-                if e.attr("class")
-                    .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-label"))
-                    && (self.item.is_some()
-                        || self.cur.as_ref().is_some_and(|p| p.pap.list.is_some())) => {}
             "q" => {
-                self.text("\u{201C}", &f);
-                self.children(e, &f, out);
-                self.text("\u{201D}", &f);
+                self.text("\u{201C}", f);
+                self.children(e, f, out);
+                self.text("\u{201D}", f);
             }
             _ if block(name) => {
                 let keep = name == "p";
-                let mut f = f;
+                let mut f = f.clone();
                 if let Some(style) = e.attr("data-quill-style") {
                     f.pap.style = self.named_style(style, e, &f);
                 }
@@ -1744,9 +1668,155 @@ impl<'a> Reader<'a> {
                 self.children(e, &f, out);
                 self.flush(out);
             }
-            _ => self.children(e, &f, out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn element(&mut self, e: &'a Element, parent: &Frame, out: &mut Vec<Paragraph>) {
+        let name = e.name.as_str();
+        if self.ignored_element(name) {
+            return;
+        }
+        let f = self.frame_for(e, parent);
+        if f.skip {
+            return;
+        }
+        self.path.push(e);
+        if !self.inline_element(e, name, &f, out) {
+            match name {
+                "table" => self.table(e, &f, out),
+                "ul" | "ol" | "menu" | "dir" => self.list_element(e, name, &f, out),
+                "li" => self.list_item(e, parent, &f, out),
+                // The number Quill's export writes for a browser that
+                // cannot show it; a list item Quill reads shows its own.
+                "span"
+                    if e.attr("class")
+                        .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-label"))
+                        && (self.item.is_some()
+                            || self.cur.as_ref().is_some_and(|p| p.pap.list.is_some())) => {}
+                _ => self.children(e, &f, out),
+            }
         }
         self.path.pop();
+    }
+
+    /// A `ul`, `ol`, `menu` or `dir` list: its level's format and the
+    /// list's items.
+    fn list_element(&mut self, e: &'a Element, name: &str, f: &Frame, out: &mut Vec<Paragraph>) {
+        self.flush(out);
+        let ordered = name == "ol";
+        let depth = self.lists.len();
+        // The list's own CSS, then its type, then the default.
+        let kind = f
+            .list_type
+            .filter(|k| ordered == matches!(k, '1' | 'a' | 'A' | 'i' | 'I'))
+            .or_else(|| {
+                e.attr("type")
+                    .and_then(|t| t.chars().next())
+                    .filter(|_| ordered)
+            })
+            .unwrap_or(if ordered { '1' } else { bullet(depth + 1) });
+        let start = list_value(e.attr("start"));
+        let padding = e.attr("style").and_then(padding_left);
+        self.list_level(depth, ordered, kind, start, padding, Some(e));
+        self.lists.push(List {
+            ordered,
+            n: start.unwrap_or(1) - 1,
+            kind,
+            none: f.list_none,
+        });
+        self.children(e, f, out);
+        self.flush(out);
+        self.lists.pop();
+        if self.lists.is_empty() {
+            self.html_list = None;
+        }
+    }
+
+    /// An `li` item, numbered through the document's numbering when the
+    /// list is numbered, or with its bullet or number written as text.
+    fn list_item(&mut self, e: &'a Element, parent: &Frame, f: &Frame, out: &mut Vec<Paragraph>) {
+        let depth = self.lists.len().max(1);
+        let mut f = f.clone();
+        // Each list sits a level in from what holds it.
+        f.pap.left = parent.pap.left + 360;
+        f.pap.first = -360;
+        // An item outside any list is a bullet of a list of its own.
+        let stray = self.lists.is_empty();
+        if stray {
+            self.list_level(0, false, bullet(1), None, None, None);
+        }
+        // Quill's export marks an item whose number it writes as
+        // text, since a browser cannot show it.
+        let own = e
+            .attr("class")
+            .is_some_and(|c| c.split_whitespace().any(|c| c == "quill-numbered"));
+        let numbered = own || (self.lists.last().is_none_or(|l| !l.none) && !f.list_none);
+        let ordered = self.lists.last().is_some_and(|l| l.ordered);
+        if let Some(h) = self.html_list.as_mut().filter(|_| numbered) {
+            let level = (depth - 1).min(quill_core::numbering::LEVELS - 1);
+            let numbering = &mut self.doc.styles.numbering;
+            if let Some(value) = list_value(e.attr("value")).filter(|_| ordered)
+                && numbering.lists.len() < quill_core::limits::MAX_LISTS
+            {
+                h.list = numbering
+                    .restart(h.list, level as u8, value.max(0))
+                    .unwrap_or(h.list);
+            }
+            let lvl = numbering
+                .levels(h.list)
+                .and_then(|l| l.get(level).cloned())
+                .unwrap_or_else(|| quill_core::numbering::ListLevel::numbered(level));
+            let r = quill_core::numbering::ListRef {
+                list: h.list,
+                level: level as u8,
+            };
+            self.flush(out);
+            self.item = Some((r, lvl.left, lvl.hanging));
+            // The item's later paragraphs line up with its text.
+            f.pap.left = lvl.left;
+            f.pap.first = 0;
+            self.children(e, &f, out);
+            // An empty item is still an item.
+            if self.item.is_some() {
+                self.para(&f);
+                self.keep = true;
+            }
+            self.flush(out);
+            if stray {
+                self.html_list = None;
+            }
+            return;
+        }
+        if stray {
+            self.html_list = None;
+        }
+        let label = match self.lists.last_mut() {
+            Some(l) if !l.none && !f.list_none => {
+                if l.ordered {
+                    l.n = match list_value(e.attr("value")) {
+                        Some(n) => n,
+                        None => l.n + 1,
+                    };
+                    Some(format!("{}.", list_number(l.n, l.kind)))
+                } else {
+                    Some(bullet(depth).to_string())
+                }
+            }
+            None => Some(bullet(1).to_string()),
+            Some(_) => None,
+        };
+        if let Some(label) = label {
+            self.start(out, &f, true);
+            self.report.note(notes::NUMBERING);
+            let p = self.para(&f);
+            append(p, &format!("{label}\t"), f.chp);
+        }
+        // Text after a list inside this item lines up with it.
+        f.pap.first = 0;
+        self.children(e, &f, out);
+        self.flush(out);
     }
 
     /// The style a paragraph from Quill's own export names, adding it (with
@@ -1828,28 +1898,11 @@ impl<'a> Reader<'a> {
     /// mark, then the row's end with its cells' widths.
     fn table(&mut self, e: &'a Element, f: &Frame, out: &mut Vec<Paragraph>) {
         self.flush(out);
-        let mut rows: Vec<&'a Element> = Vec::new();
-        let mut captions = Vec::new();
-        for c in e.elements() {
-            match c.name.as_str() {
-                "tr" => rows.push(c),
-                "thead" | "tbody" | "tfoot" => rows.extend(c.children_named("tr")),
-                "caption" => captions.push(c),
-                _ => {}
-            }
-        }
+        let (rows, captions) = table_children(e);
         for c in captions {
             self.element(c, f, out);
             self.flush(out);
         }
-        let value = |name| e.attr(name).unwrap_or_default().to_string();
-        let mut alt =
-            quill_core::props::TableAlt::new(value("aria-label"), value("aria-description"));
-        let float = e
-            .attr("data-quill-float")
-            .and_then(crate::table_float::read);
-        let cells_of =
-            |row: &'a Element| row.elements().filter(|c| c.name == "td" || c.name == "th");
         if self.tables >= quill_core::limits::MAX_TABLE_LEVEL as u32 {
             // Past the depth Quill keeps, the inner table's text becomes
             // paragraphs of the cell it is in.
@@ -1864,172 +1917,276 @@ impl<'a> Reader<'a> {
             }
             return;
         }
-        let span = |c: &Element| {
-            c.attr("colspan")
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .unwrap_or(1)
-                .clamp(1, MAX_COLUMNS)
-        };
-        let columns = rows
-            .iter()
-            .map(|r| cells_of(r).map(span).sum::<usize>())
-            .max()
-            .unwrap_or(0)
-            .clamp(1, MAX_COLUMNS);
-        let text_width = self.doc.props.text_width();
-        let table_width = match f.width {
-            Some(Size::Twips(t)) => t,
-            Some(Size::Percent(p)) => (text_width as f64 * p / 100.) as i32,
-            None => text_width,
-        }
-        .clamp(720, 31_680);
-        let ruled = e.attr("border").is_some_and(|b| b.trim() != "0") || f.border;
-        let align = match e.attr("align").map(str::to_ascii_lowercase).as_deref() {
-            Some("center") => Align::Center,
-            Some("right") => Align::Right,
-            _ => Align::Left,
-        };
-        let line = BorderLine {
-            style: BorderStyle::Single,
-            space: 0,
-            ..Default::default()
-        };
-        let (cell_spacing, outline) = spaced(e, ruled, line);
+        let mut t = table_state(e, f, &self.doc, &rows);
         self.path.push(e);
-        // Cells with rowspan still covering columns below: by column, the
-        // rows left, the columns wide and their settings.
-        let mut down: Vec<Option<(usize, usize, CellProps)>> = Vec::new();
         for row in rows {
-            self.path.push(row);
-            let rf = self.frame_for(row, f);
-            let mut cells: Vec<CellProps> = Vec::new();
-            let mut row_chp = f.chp;
-            self.tables += 1;
-            let mut col = 0;
-            let level = self.tables as u8;
-            for cell in cells_of(row) {
-                continue_down(
-                    &mut down, &mut col, out, &mut cells, &rf.pap, row_chp, level,
-                );
-                let at = col;
-                col += span(cell);
-                let rows_spanned = cell
-                    .attr("rowspan")
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                    .unwrap_or(1)
-                    .clamp(1, MAX_ROWS_SPANNED);
-                let full = cells.len() >= MAX_COLUMNS;
-                if full {
-                    // Past the most cells a row can have, the text joins
-                    // the row's last cell rather than being lost.
-                    self.report.note(notes::WIDE_ROWS);
-                    if let Some(last) = out.last_mut() {
-                        last.mark = Mark::Paragraph;
-                    }
-                }
-                let cf = self.frame_for(cell, &rf);
-                let start = out.len();
-                self.start(out, &cf, false);
-                self.path.push(cell);
-                self.children(cell, &cf, out);
-                self.path.pop();
-                self.flush(out);
-                // A cell ends in a paragraph of its own, even after a table
-                // in it.
-                if out.len() == start
-                    || out
-                        .last()
-                        .is_some_and(|p| p.pap.level() as u32 > self.tables)
-                {
-                    let mut p = Paragraph::new(cf.pap.clone(), cf.chp);
-                    p.pap.set_level(self.tables as u8);
-                    out.push(p);
-                }
-                let last = out.last_mut().expect("pushed");
-                last.mark = Mark::CellEnd;
-                row_chp = last.mark_chp;
-                if full {
-                    continue;
-                }
-                // A width the page states can be as narrow as a column goes;
-                // one worked out here keeps room to read the text.
-                let (width, least) = match cf.width {
-                    Some(Size::Twips(t)) => (t, quill_core::props::MIN_CELL_TEXT),
-                    Some(Size::Percent(p)) => ((table_width as f64 * p / 100.) as i32, 144),
-                    None => (table_width * span(cell) as i32 / columns as i32, 144),
-                };
-                let width = width.clamp(least, 31_680);
-                let edge = if ruled || cf.border {
-                    line
-                } else {
-                    BorderLine::default()
-                };
-                cells.push(CellProps {
-                    pad: Default::default(),
-                    hide_mark: false,
-                    width,
-                    borders: Borders {
-                        top: edge,
-                        bottom: edge,
-                        left: edge,
-                        right: edge,
-                        ..Borders::default()
-                    },
-                    shading_color: cf.pap.shading_color,
-                    diagonal_down: Default::default(),
-                    diagonal_up: Default::default(),
-                    valign: Default::default(),
-                    vmerge: if rows_spanned > 1 {
-                        VMerge::Restart
-                    } else {
-                        VMerge::None
-                    },
-                });
-                if rows_spanned > 1 {
-                    if down.len() < at + 1 {
-                        down.resize(at + 1, None);
-                    }
-                    let props = cells.last().cloned().unwrap_or_default();
-                    down[at] = Some((rows_spanned - 1, span(cell), props));
-                }
-            }
-            // Spans still coming down at the end of the row.
-            while col < down.len() {
-                let before = col;
-                continue_down(
-                    &mut down, &mut col, out, &mut cells, &rf.pap, row_chp, level,
-                );
-                if col == before {
-                    col += 1;
-                }
-            }
-            self.tables -= 1;
-            self.path.pop();
-            if cells.is_empty() {
-                continue;
-            }
-            let n = self.doc.styles.get(0);
-            let mut end = Paragraph::new(n.pap.clone(), row_chp);
-            end.pap.set_level(self.tables as u8 + 1);
-            end.mark = Mark::RowEnd;
-            end.row = Some(Box::new(RowProps {
-                repeat_header: false,
-                cells,
-                gap: TABLE_GAP,
-                indent: 0,
-                height: RowHeight::Auto,
-                align,
-                spacing: Default::default(),
-                keep_whole: row.attr("style").is_some_and(keeps_whole),
-                // On the first row only.
-                alt: alt.take(),
-                float,
-                cell_spacing,
-                outline,
-            }));
-            out.push(end);
+            self.table_row(row, f, out, &mut t);
         }
         self.path.pop();
+    }
+
+    /// Read one table row's cells and push its RowEnd paragraph.
+    fn table_row(
+        &mut self,
+        row: &'a Element,
+        f: &Frame,
+        out: &mut Vec<Paragraph>,
+        t: &mut TableState,
+    ) {
+        self.path.push(row);
+        let rf = self.frame_for(row, f);
+        self.tables += 1;
+        let level = self.tables as u8;
+        let mut build = RowBuild {
+            cells: Vec::new(),
+            col: 0,
+            row_chp: f.chp,
+        };
+        for cell in cells_of(row) {
+            self.table_cell(cell, &rf, out, t, &mut build, level);
+        }
+        // Spans still coming down at the end of the row.
+        while build.col < t.down.len() {
+            let before = build.col;
+            continue_down(
+                &mut t.down,
+                &mut build.col,
+                out,
+                &mut build.cells,
+                &rf.pap,
+                build.row_chp,
+                level,
+            );
+            if build.col == before {
+                build.col += 1;
+            }
+        }
+        self.tables -= 1;
+        self.path.pop();
+        if build.cells.is_empty() {
+            return;
+        }
+        let n = self.doc.styles.get(0);
+        let mut end = Paragraph::new(n.pap.clone(), build.row_chp);
+        end.pap.set_level(self.tables as u8 + 1);
+        end.mark = Mark::RowEnd;
+        end.row = Some(Box::new(RowProps {
+            repeat_header: false,
+            cells: build.cells,
+            gap: TABLE_GAP,
+            indent: 0,
+            height: RowHeight::Auto,
+            align: t.align,
+            spacing: Default::default(),
+            keep_whole: row.attr("style").is_some_and(keeps_whole),
+            // On the first row only.
+            alt: t.alt.take(),
+            float: t.float,
+            cell_spacing: t.spacing,
+            outline: t.outline,
+        }));
+        out.push(end);
+    }
+
+    /// One cell of a row: its text, its trailing cell-end paragraph, and
+    /// its CellProps added to the row; a rowspan is noted in `t.down`.
+    fn table_cell(
+        &mut self,
+        cell: &'a Element,
+        rf: &Frame,
+        out: &mut Vec<Paragraph>,
+        t: &mut TableState,
+        build: &mut RowBuild,
+        level: u8,
+    ) {
+        continue_down(
+            &mut t.down,
+            &mut build.col,
+            out,
+            &mut build.cells,
+            &rf.pap,
+            build.row_chp,
+            level,
+        );
+        let at = build.col;
+        build.col += span_of(cell);
+        let rows_spanned = cell
+            .attr("rowspan")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, MAX_ROWS_SPANNED);
+        let full = build.cells.len() >= MAX_COLUMNS;
+        if full {
+            // Past the most cells a row can have, the text joins
+            // the row's last cell rather than being lost.
+            self.report.note(notes::WIDE_ROWS);
+            if let Some(last) = out.last_mut() {
+                last.mark = Mark::Paragraph;
+            }
+        }
+        let cf = self.frame_for(cell, rf);
+        let start = out.len();
+        self.start(out, &cf, false);
+        self.path.push(cell);
+        self.children(cell, &cf, out);
+        self.path.pop();
+        self.flush(out);
+        // A cell ends in a paragraph of its own, even after a table
+        // in it.
+        if out.len() == start
+            || out
+                .last()
+                .is_some_and(|p| p.pap.level() as u32 > self.tables)
+        {
+            let mut p = Paragraph::new(cf.pap.clone(), cf.chp);
+            p.pap.set_level(self.tables as u8);
+            out.push(p);
+        }
+        let last = out.last_mut().expect("pushed");
+        last.mark = Mark::CellEnd;
+        build.row_chp = last.mark_chp;
+        if full {
+            return;
+        }
+        // A width the page states can be as narrow as a column goes;
+        // one worked out here keeps room to read the text.
+        let (width, least) = match cf.width {
+            Some(Size::Twips(tw)) => (tw, quill_core::props::MIN_CELL_TEXT),
+            Some(Size::Percent(pc)) => ((t.width as f64 * pc / 100.) as i32, 144),
+            None => (t.width * span_of(cell) as i32 / t.columns as i32, 144),
+        };
+        let width = width.clamp(least, 31_680);
+        let edge = if t.ruled || cf.border {
+            t.line
+        } else {
+            BorderLine::default()
+        };
+        build.cells.push(CellProps {
+            pad: Default::default(),
+            hide_mark: false,
+            width,
+            borders: Borders {
+                top: edge,
+                bottom: edge,
+                left: edge,
+                right: edge,
+                ..Borders::default()
+            },
+            shading_color: cf.pap.shading_color,
+            diagonal_down: Default::default(),
+            diagonal_up: Default::default(),
+            valign: Default::default(),
+            vmerge: if rows_spanned > 1 {
+                VMerge::Restart
+            } else {
+                VMerge::None
+            },
+        });
+        if rows_spanned > 1 {
+            if t.down.len() < at + 1 {
+                t.down.resize(at + 1, None);
+            }
+            let props = build.cells.last().cloned().unwrap_or_default();
+            t.down[at] = Some((rows_spanned - 1, span_of(cell), props));
+        }
+    }
+}
+
+/// What every row of a table being read shares.
+struct TableState {
+    width: i32,
+    columns: usize,
+    ruled: bool,
+    line: BorderLine,
+    spacing: i32,
+    outline: Borders,
+    align: Align,
+    float: Option<quill_core::props::TableFloat>,
+    alt: Option<std::sync::Arc<quill_core::props::TableAlt>>,
+    /// Cells with rowspan still covering columns below: by column, the
+    /// rows left, the columns wide and their settings.
+    down: Vec<Option<(usize, usize, CellProps)>>,
+}
+
+/// One row's cells while it is read.
+struct RowBuild {
+    cells: Vec<CellProps>,
+    col: usize,
+    row_chp: CharProps,
+}
+
+/// A table's row elements and its caption elements.
+fn table_children(e: &Element) -> (Vec<&Element>, Vec<&Element>) {
+    let mut rows: Vec<&Element> = Vec::new();
+    let mut captions = Vec::new();
+    for c in e.elements() {
+        match c.name.as_str() {
+            "tr" => rows.push(c),
+            "thead" | "tbody" | "tfoot" => rows.extend(c.children_named("tr")),
+            "caption" => captions.push(c),
+            _ => {}
+        }
+    }
+    (rows, captions)
+}
+
+/// The `td` and `th` elements of one table row.
+fn cells_of(row: &Element) -> impl Iterator<Item = &Element> {
+    row.elements().filter(|c| c.name == "td" || c.name == "th")
+}
+
+/// A table cell's colspan, held to the most columns a row can have.
+fn span_of(c: &Element) -> usize {
+    c.attr("colspan")
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_COLUMNS)
+}
+
+/// The values shared by every row of a table, from the table element and
+/// its rows.
+fn table_state(e: &Element, f: &Frame, doc: &Document, rows: &[&Element]) -> TableState {
+    let value = |name| e.attr(name).unwrap_or_default().to_string();
+    let alt = quill_core::props::TableAlt::new(value("aria-label"), value("aria-description"));
+    let float = e
+        .attr("data-quill-float")
+        .and_then(crate::table_float::read);
+    let columns = rows
+        .iter()
+        .map(|r| cells_of(r).map(span_of).sum::<usize>())
+        .max()
+        .unwrap_or(0)
+        .clamp(1, MAX_COLUMNS);
+    let text_width = doc.props.text_width();
+    let table_width = match f.width {
+        Some(Size::Twips(t)) => t,
+        Some(Size::Percent(p)) => (text_width as f64 * p / 100.) as i32,
+        None => text_width,
+    }
+    .clamp(720, 31_680);
+    let ruled = e.attr("border").is_some_and(|b| b.trim() != "0") || f.border;
+    let align = match e.attr("align").map(str::to_ascii_lowercase).as_deref() {
+        Some("center") => Align::Center,
+        Some("right") => Align::Right,
+        _ => Align::Left,
+    };
+    let line = BorderLine {
+        style: BorderStyle::Single,
+        space: 0,
+        ..Default::default()
+    };
+    let (spacing, outline) = spaced(e, ruled, line);
+    TableState {
+        width: table_width,
+        columns,
+        ruled,
+        line,
+        spacing,
+        outline,
+        align,
+        float,
+        alt,
+        down: Vec::new(),
     }
 }
 

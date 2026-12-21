@@ -85,6 +85,24 @@ impl PartialEq for Picture {
 
 impl Eq for Picture {}
 
+// Match PartialEq, which ignores the preview and decoded pixel dimensions.
+impl std::hash::Hash for Picture {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (
+            &self.data,
+            self.format,
+            self.size,
+            self.crop,
+            self.natural,
+            &self.description,
+            &self.caption,
+            &self.link,
+            self.decorative,
+        )
+            .hash(state);
+    }
+}
+
 /// What a paragraph's object character stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {

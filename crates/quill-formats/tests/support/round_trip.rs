@@ -20,10 +20,66 @@ pub fn check_imported(doc: &Document) {
     let symbols = symbol_chars(doc);
     assert_eq!(symbols, symbol_chars(&docx), "DOCX symbols");
     assert_eq!(symbols, symbol_chars(&rtf), "RTF symbols");
+    // A page-number field in the text stays a live field through DOCX and RTF.
+    let pages = page_fields(doc);
+    assert_eq!(pages, page_fields(&docx), "DOCX page fields");
+    assert_eq!(pages, page_fields(&rtf), "RTF page fields");
     quill_formats::html::read_file(&quill_formats::html::write(doc))
         .expect("Quill must reopen its own HTML save");
-    quill_formats::odt_read::read(&quill_formats::odt::write(doc, 0))
+    let odt = quill_formats::odt_read::read(&quill_formats::odt::write(doc, 0))
         .expect("Quill must reopen its own ODT save");
+    assert_odt_tabs(doc, &odt);
+}
+
+/// ODT keeps a paragraph's tab stops (not bar tabs) with their kind and
+/// leader, and a decimal tab's character, counted from the indent.
+fn odt_tabs(p: &quill_core::para::Paragraph) -> Vec<quill_core::props::TabStop> {
+    use quill_core::props::{TabAlign, TabStop};
+    p.pap
+        .tabs
+        .iter()
+        .filter(|t| t.align != TabAlign::Bar)
+        .map(|t| TabStop {
+            on: if t.align == TabAlign::Decimal {
+                t.on
+            } else {
+                TabStop::POINT
+            },
+            ..*t
+        })
+        .collect()
+}
+
+fn assert_odt_tabs(doc: &Document, back: &Document) {
+    // Paragraphs can merge or split in an export; compare only when they line up.
+    if doc.main.paras.len() != back.main.paras.len() {
+        return;
+    }
+    for (i, (a, b)) in doc.main.paras.iter().zip(&back.main.paras).enumerate() {
+        // Table structure is not a text paragraph in ODT: a row's end mark
+        // and the cells merged down have none, so their tab stops go.
+        let row_end = a.pap.in_table;
+        // A stop left of the indent cannot be counted from it.
+        if row_end || a.pap.tabs.iter().any(|t| t.pos < a.pap.left) || a.pap.left != b.pap.left {
+            continue;
+        }
+        assert_eq!(odt_tabs(a), odt_tabs(b), "ODT tab stops of paragraph {i}");
+    }
+}
+
+/// How many PAGE and NUMPAGES fields the main text holds. Headers and
+/// footers are left out: their first-page, even and odd variants move
+/// fields between stories on export, and notes do not keep them.
+fn page_fields(doc: &Document) -> (usize, usize) {
+    use quill_core::para::chars;
+    let n = |c| {
+        doc.main
+            .paras
+            .iter()
+            .map(|p| p.text.matches(c).count())
+            .sum()
+    };
+    (n(chars::FIELD_PAGE), n(chars::FIELD_PAGES))
 }
 
 /// The characters set in symbol fonts in the main text, in order, with

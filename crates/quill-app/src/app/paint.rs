@@ -69,6 +69,19 @@ impl WinState {
         c.set_scale(old);
     }
 
+    /// Give the Grammar dialog the main view's current text generation,
+    /// so its mark is redrawn when the text changes.
+    #[cfg(target_os = "macos")]
+    fn sync_grammar_mark(&mut self) {
+        self.view.grammar_mark = self.dialogs.iter_mut().find_map(|(which, dialog)| {
+            if let Which::Grammar(state) = which {
+                state.mark(dialog, self.view.text_generation)
+            } else {
+                None
+            }
+        });
+    }
+
     /// Size the window's parts and give each view and scroll bar its
     /// place. Clears the text area to white.
     fn lay_out_window(&mut self, c: &mut Canvas) -> Layout {
@@ -81,15 +94,7 @@ impl WinState {
         self.height = h;
         self.ensure_review();
         #[cfg(target_os = "macos")]
-        {
-            self.view.grammar_mark = self.dialogs.iter_mut().find_map(|(which, dialog)| {
-                if let Which::Grammar(state) = which {
-                    state.mark(dialog, self.view.text_generation)
-                } else {
-                    None
-                }
-            });
-        }
+        self.sync_grammar_mark();
         self.sync_pane();
         self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
@@ -123,8 +128,8 @@ impl WinState {
         let main_right = panel
             .filter(|_| sidebar)
             .map_or(available.right(), |r| r.x - revisions::DIVIDER_WIDTH);
-        let badges = self.main_view().show_changes && self.main_view().doc.has_changes();
-        let badge_lane = if badges { revisions::BADGE_LANE } else { 0.0 };
+        let badge_lane = self.badge_lane(main_right - x0);
+        self.review.lane = badge_lane;
         let main_area = Rect::new(
             x0 * k / z,
             top * k / z,

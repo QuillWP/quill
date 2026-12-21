@@ -658,6 +658,114 @@ fn document_reading_refuses_devices_before_reading() {
 }
 
 #[test]
+fn malformed_unicode_is_refused_in_text_and_markdown() {
+    let dir = std::env::temp_dir().join(format!("quill-unicode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["bad.txt", "bad.md"] {
+        let path = dir.join(name);
+        for bytes in [
+            &b"\xff\xfeA\0B"[..],
+            b"\xfe\xff\0AB",
+            b"\xff\xfeA\0\0\xd8",
+            b"\xfe\xff\xdc\0",
+            b"\xef\xbb\xbfA\xc3",
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(
+                matches!(load(&path), Err(LoadError::InvalidDocument(_))),
+                "{bytes:?}"
+            );
+            assert!(matches!(
+                load_as_text(&path),
+                Err(LoadError::InvalidDocument(_))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::write(&path, "\u{feff}Café").unwrap();
+        assert_eq!(load(&path).unwrap().main.paras[0].text, "Café");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_valid_zip_with_invalid_utf8_in_a_native_paragraph_is_refused() {
+    let doc = quill_core::text::from_plain_text("ABCDE");
+    let bytes = native::write(&doc, 0);
+    let original = zip::Archive::open(&bytes).unwrap();
+    let mut changed = zip::Writer::new(0);
+    for name in original.names() {
+        let mut part = original.read(name).unwrap().unwrap();
+        if name == "document.bin" {
+            let i = part.windows(5).position(|w| w == b"ABCDE").unwrap();
+            part[i + 4] = 0xff;
+        }
+        changed.add(name, &part);
+    }
+    let bytes = changed.finish();
+    assert!(
+        zip::Archive::open(&bytes)
+            .unwrap()
+            .read("document.bin")
+            .unwrap()
+            .is_some()
+    );
+    assert!(native::read(&bytes).is_err());
+}
+
+#[test]
+fn text_and_markdown_export_field_results_without_the_private_markers() {
+    let mut zip = zip::Writer::new(0);
+    zip.add(
+        "word/document.xml",
+        r#"<w:document xmlns:w="w"><w:body><w:p>
+        <w:r><w:t>Café </w:t></w:r>
+        <w:fldSimple w:instr="SEQ Table"><w:r><w:t>1</w:t></w:r></w:fldSimple>
+        <w:r><w:t> / </w:t></w:r>
+        <w:fldSimple w:instr="SEQ Table" w:fldLock="1"><w:r><w:t>2</w:t></w:r></w:fldSimple>
+        </w:p></w:body></w:document>"#
+            .as_bytes(),
+    );
+    let doc = docx::read(&zip.finish()).unwrap();
+    let dir = std::env::temp_dir().join(format!("quill-field-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, format) in [
+        ("result.txt", Format::Text),
+        ("result.md", Format::Markdown),
+    ] {
+        let path = dir.join(name);
+        save(&doc, &path, format).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim_end(),
+            "Café 1 / 2"
+        );
+        assert_eq!(quill_core::contents::field_pairs(&doc.main.paras).len(), 2);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_interrupted_picture_write_never_occupies_the_final_name() {
+    let dir = std::env::temp_dir().join(format!("quill-picture-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("image1.png");
+    let result = stage_picture(&path, |file| {
+        file.write_all(b"part")?;
+        assert!(!path.exists());
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // A stopped process can leave the temporary file behind. Retry with it present.
+    let leftover = stage_picture(&path, |file| file.write_all(b"part")).unwrap();
+    assert!(!path.exists());
+    write_picture_file(&path, b"complete").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+    drop(leftover);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn picture_files_are_created_once_and_never_overwritten() {
     let dir = std::env::temp_dir().join(format!("quill-immutable-pictures-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

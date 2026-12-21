@@ -143,6 +143,16 @@ fn quoted(title: &str) -> String {
     }
 }
 
+/// The values every IEEE entry computes before its kind's own layout.
+struct Parts<'a> {
+    title: &'a str,
+    date: String,
+    pages: String,
+    pp: &'static str,
+    place: String,
+    edition: String,
+}
+
 pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
     let mut r = Rich::default();
     r.t(&match number(ctx, &s.tag) {
@@ -178,129 +188,21 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
     } else {
         link_text(s, false)
     };
+    let p = &Parts {
+        title,
+        date,
+        pages,
+        pp,
+        place,
+        edition,
+    };
     match s.kind {
-        SourceKind::Book | SourceKind::Misc => {
-            if title.is_empty() {
-                r.0.clear();
-                r.t(&format!(
-                    "[{}] ",
-                    number(ctx, &s.tag).map_or("?".into(), |n| n.to_string())
-                ));
-            } else {
-                r.i(title);
-            }
-            let tail = match (place.is_empty(), date.is_empty()) {
-                (true, true) => String::new(),
-                (false, true) => place.clone(),
-                (true, false) => date.clone(),
-                (false, false) => format!("{place}, {date}"),
-            };
-            if !edition.is_empty() {
-                r.t(&format!(", {edition}"));
-                if !tail.is_empty() {
-                    r.t(&format!(" {tail}"));
-                }
-            } else if !tail.is_empty() {
-                r.t(&format!(". {tail}"));
-            }
-        }
-        SourceKind::Report => {
-            if !title.is_empty() {
-                r.t(&format!("{} ", quoted(title)));
-            }
-            let mut bits: Vec<String> = [s.publisher.trim(), s.city.trim()]
-                .into_iter()
-                .filter(|b| !b.is_empty())
-                .map(str::to_string)
-                .collect();
-            bits.push(match s.issue.trim() {
-                "" => "Rep.".into(),
-                n => format!("Rep. {n}"),
-            });
-            if !date.is_empty() {
-                bits.push(date.clone());
-            }
-            r.t(&bits.join(", "));
-        }
-        SourceKind::JournalArticle => {
-            if !title.is_empty() {
-                r.t(&format!("{} ", quoted(title)));
-            }
-            if !s.container.trim().is_empty() {
-                r.i(s.container.trim());
-            }
-            for (label, value) in [("vol.", s.volume.trim()), ("no.", s.issue.trim())] {
-                if !value.is_empty() {
-                    r.t(&format!(", {label} {value}"));
-                }
-            }
-            if !pages.is_empty() {
-                r.t(&format!(", {pp} {pages}"));
-            }
-            if !date.is_empty() {
-                r.t(&format!(", {date}"));
-            }
-            if !s.doi.trim().is_empty() {
-                r.t(&format!(", doi: {}", crate::sources::bare_doi(&s.doi)));
-            }
-        }
-        SourceKind::BookChapter => {
-            if !title.is_empty() {
-                r.t(&format!("{} ", quoted(title)));
-            }
-            r.t("in ");
-            r.i(s.container.trim());
-            if !s.editors.is_empty() {
-                let eds = if s.editors.len() == 1 { "Ed." } else { "Eds." };
-                r.t(&format!(", {}, {eds}", names_list(&s.editors)));
-            }
-            if !edition.is_empty() {
-                r.t(&format!(", {edition}"));
-            }
-            if !place.is_empty() {
-                // "Eds." already has its period.
-                let stopped =
-                    r.0.last()
-                        .is_some_and(|p| !p.italic && ends_with_stop(&p.text));
-                r.t(&format!("{} {place}", if stopped { "" } else { "." }));
-            }
-            if !date.is_empty() {
-                r.t(&format!(", {date}"));
-            }
-            if !pages.is_empty() {
-                r.t(&format!(", {pp} {pages}"));
-            }
-        }
-        SourceKind::Conference => {
-            if !title.is_empty() {
-                r.t(&format!("{} ", quoted(title)));
-            }
-            r.t("in ");
-            r.i(s.container.trim());
-            for b in [s.city.trim(), date.as_str()] {
-                if !b.is_empty() {
-                    r.t(&format!(", {b}"));
-                }
-            }
-            if !pages.is_empty() {
-                r.t(&format!(", {pp} {pages}"));
-            }
-        }
-        SourceKind::Website => {
-            if !title.is_empty() {
-                r.t(&format!("{} ", quoted(title)));
-            }
-            let site = s.container.trim();
-            if !site.is_empty() {
-                r.t(&crate::bibstyle::stop(site));
-                r.t(" ");
-            }
-            // The address follows the site name directly.
-            r.t(&std::mem::take(&mut link));
-            if !s.accessed.trim().is_empty() {
-                r.t(&format!(" (accessed {})", s.accessed.trim()));
-            }
-        }
+        SourceKind::Book | SourceKind::Misc => book_or_misc(ctx, &mut r, s, p),
+        SourceKind::Report => report(&mut r, s, p),
+        SourceKind::JournalArticle => journal_article(&mut r, s, p),
+        SourceKind::BookChapter => book_chapter(&mut r, s, p),
+        SourceKind::Conference => conference(&mut r, s, p),
+        SourceKind::Website => website(&mut r, s, p, &mut link),
     }
     if !link.is_empty() {
         r.t(&format!(
@@ -331,4 +233,132 @@ pub(crate) fn entry(ctx: &Context, s: &Source) -> Vec<Piece> {
     }
     let _ = short_title;
     out
+}
+
+fn book_or_misc(ctx: &Context, r: &mut Rich, s: &Source, p: &Parts) {
+    if p.title.is_empty() {
+        r.0.clear();
+        r.t(&format!(
+            "[{}] ",
+            number(ctx, &s.tag).map_or("?".into(), |n| n.to_string())
+        ));
+    } else {
+        r.i(p.title);
+    }
+    let tail = match (p.place.is_empty(), p.date.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => p.place.clone(),
+        (true, false) => p.date.clone(),
+        (false, false) => format!("{}, {}", p.place, p.date),
+    };
+    if !p.edition.is_empty() {
+        r.t(&format!(", {}", p.edition));
+        if !tail.is_empty() {
+            r.t(&format!(" {tail}"));
+        }
+    } else if !tail.is_empty() {
+        r.t(&format!(". {tail}"));
+    }
+}
+
+fn report(r: &mut Rich, s: &Source, p: &Parts) {
+    if !p.title.is_empty() {
+        r.t(&format!("{} ", quoted(p.title)));
+    }
+    let mut bits: Vec<String> = [s.publisher.trim(), s.city.trim()]
+        .into_iter()
+        .filter(|b| !b.is_empty())
+        .map(str::to_string)
+        .collect();
+    bits.push(match s.issue.trim() {
+        "" => "Rep.".into(),
+        n => format!("Rep. {n}"),
+    });
+    if !p.date.is_empty() {
+        bits.push(p.date.clone());
+    }
+    r.t(&bits.join(", "));
+}
+
+fn journal_article(r: &mut Rich, s: &Source, p: &Parts) {
+    if !p.title.is_empty() {
+        r.t(&format!("{} ", quoted(p.title)));
+    }
+    if !s.container.trim().is_empty() {
+        r.i(s.container.trim());
+    }
+    for (label, value) in [("vol.", s.volume.trim()), ("no.", s.issue.trim())] {
+        if !value.is_empty() {
+            r.t(&format!(", {label} {value}"));
+        }
+    }
+    if !p.pages.is_empty() {
+        r.t(&format!(", {} {}", p.pp, p.pages));
+    }
+    if !p.date.is_empty() {
+        r.t(&format!(", {}", p.date));
+    }
+    if !s.doi.trim().is_empty() {
+        r.t(&format!(", doi: {}", crate::sources::bare_doi(&s.doi)));
+    }
+}
+
+fn book_chapter(r: &mut Rich, s: &Source, p: &Parts) {
+    if !p.title.is_empty() {
+        r.t(&format!("{} ", quoted(p.title)));
+    }
+    r.t("in ");
+    r.i(s.container.trim());
+    if !s.editors.is_empty() {
+        let eds = if s.editors.len() == 1 { "Ed." } else { "Eds." };
+        r.t(&format!(", {}, {eds}", names_list(&s.editors)));
+    }
+    if !p.edition.is_empty() {
+        r.t(&format!(", {}", p.edition));
+    }
+    if !p.place.is_empty() {
+        // "Eds." already has its period.
+        let stopped =
+            r.0.last()
+                .is_some_and(|p| !p.italic && ends_with_stop(&p.text));
+        r.t(&format!("{} {}", if stopped { "" } else { "." }, p.place));
+    }
+    if !p.date.is_empty() {
+        r.t(&format!(", {}", p.date));
+    }
+    if !p.pages.is_empty() {
+        r.t(&format!(", {} {}", p.pp, p.pages));
+    }
+}
+
+fn conference(r: &mut Rich, s: &Source, p: &Parts) {
+    if !p.title.is_empty() {
+        r.t(&format!("{} ", quoted(p.title)));
+    }
+    r.t("in ");
+    r.i(s.container.trim());
+    for b in [s.city.trim(), p.date.as_str()] {
+        if !b.is_empty() {
+            r.t(&format!(", {b}"));
+        }
+    }
+    if !p.pages.is_empty() {
+        r.t(&format!(", {} {}", p.pp, p.pages));
+    }
+}
+
+fn website(r: &mut Rich, s: &Source, p: &Parts, link: &mut String) {
+    if !p.title.is_empty() {
+        r.t(&format!("{} ", quoted(p.title)));
+    }
+    let site = s.container.trim();
+    if !site.is_empty() {
+        r.t(&crate::bibstyle::stop(site));
+        r.t(" ");
+    }
+    // The address follows the site name directly.
+    r.t(&std::mem::take(link));
+    if !s.accessed.trim().is_empty() {
+        r.t(&format!(" (accessed {})", s.accessed.trim()));
+    }
 }

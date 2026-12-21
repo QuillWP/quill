@@ -617,6 +617,7 @@ pub struct Document {
     pub palette_hidden: Vec<crate::props::Rgb>,
     history: History,
     changes: Vec<Change>,
+    main_story_revision: u64,
     saved_state: u64,
     /// Removing replies whose annotation went, so the removal's own edits
     /// do not start another round.
@@ -718,6 +719,7 @@ impl Document {
             palette_hidden: Vec::new(),
             history: History::default(),
             changes: Vec::new(),
+            main_story_revision: history::next_main_story_revision(),
             saved_state: 0,
             pruning: false,
         }

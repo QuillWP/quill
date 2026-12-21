@@ -353,6 +353,13 @@ impl<'a> Reader<'a> {
             }
         }
         self.doc.styles.break_based_on_loops();
+        self.read_character_styles();
+        self.resolved.clear();
+    }
+
+    /// The named character styles: Quill's own encoded format when the
+    /// style is ours, else the properties it and its parents state.
+    fn read_character_styles(&mut self) {
         let mut names: Vec<_> = self
             .st
             .named
@@ -418,7 +425,6 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.resolved.clear();
     }
 
     /// The definition of named text style `name` from another program: the

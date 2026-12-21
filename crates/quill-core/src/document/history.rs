@@ -87,6 +87,12 @@ const MAX_UNDO_STEPS: usize = 100;
 
 const MAX_UNDO_BYTES: usize = 32 * 1024 * 1024;
 
+pub(super) fn next_main_story_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 fn story_owned_bytes(story: &Story) -> usize {
     story.paras.capacity() * std::mem::size_of::<Paragraph>()
         + story.paras.iter().map(paragraph_owned_bytes).sum::<usize>()
@@ -259,6 +265,19 @@ impl Document {
     /// Paragraph changes since the last call.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// Identifies the main story for tools that hold positions across edits.
+    /// Unlike the layout journal, this also detects edits before a redraw.
+    pub fn main_story_revision(&self) -> u64 {
+        self.main_story_revision
+    }
+
+    pub(super) fn log_change(&mut self, change: Change) {
+        if change.story == StoryId::Main {
+            self.main_story_revision = next_main_story_revision();
+        }
+        self.changes.push(change);
     }
 
     /// Start an undoable step. Every edit until `commit` undoes as one.
@@ -443,6 +462,11 @@ impl Document {
         if self.history.open.is_some() {
             return;
         }
+        // A follow-up edit must leave the saved state reachable by Undo.
+        if self.state_id() == self.saved_state {
+            self.begin(label, sel);
+            return;
+        }
         match self.history.undo.pop() {
             Some(step) => self.history.open = Some(step),
             None => self.begin(label, sel),
@@ -548,7 +572,7 @@ impl Document {
                 .paras
                 .splice(r.first..r.first + r.new_len, r.old)
                 .collect();
-            self.changes.push(Change {
+            self.log_change(Change {
                 story: r.story,
                 first: r.first,
                 removed: old.len(),

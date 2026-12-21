@@ -1,8 +1,8 @@
-# The .qwp file format, version 1.16
+# The .qwp file format, version 1.17
 
 This is the technical specification of `.qwp`, Quill's own document format.
 It is meant for people writing programs that read, write or repair Quill
-documents. It describes format 1.16 as Quill's code reads and writes it.
+documents. It describes format 1.17 as Quill's code reads and writes it.
 A Quill template (`.qwt`) is the same format, marked with the template flag
 (5.22, 8.1).
 
@@ -39,8 +39,9 @@ exists in the file named (`crates/quill-formats/tests/qwp_future.rs`).
 The rules were first written from the source of 2026-12-11, between Quill
 0.35.0 and 0.36.0, when the tags and encoding in `native.rs` were the same
 as in Quill 0.35.0, and updated for format 1.15 on 2026-12-13, for
-what a row height measures (5.19) on 2026-12-16, and for format 1.16 on
-2026-12-17. Section 12
+what a row height measures (5.19) on 2026-12-16, for format 1.16 on
+2026-12-17 and for format 1.17 on 2026-12-21, which adds the field marker in
+section 5.7. Section 12
 says what was verified and when.
 
 ### 1.2 File names used in citations
@@ -91,8 +92,8 @@ then the picture and preview files (`native::write_compact`).
 `meta.txt` is two lines, each ending in a newline (`native::write_compact`):
 
 ```
-Quill document, format 1.16
-Written by Quill 0.38.0
+Quill document, format 1.17
+Written by Quill 0.40.0
 ```
 
 (A file from Quill 0.35.0 or 0.36.0 says format 1.14. The second line is
@@ -162,7 +163,7 @@ Entries Quill never reads (`meta.txt`, unused pictures) are never checked.
 |---|---|---|
 | 0 | 8 | ASCII `QUILLDOC` (`native::MAGIC`) |
 | 8 | 2 | Major version, u16 little-endian, 1 (`native::MAJOR`, `native::write_compact`) |
-| 10 | 2 | Minor version, u16 little-endian, 14 (`native::MINOR`, `native::write_compact`) |
+| 10 | 2 | Minor version, u16 little-endian, 17 (`native::MINOR`, `native::write_compact`) |
 | 12 | rest | The fields of the Document structure (section 5.1) |
 
 A file with the wrong magic or fewer than 12 bytes is damaged
@@ -268,7 +269,7 @@ How to read the tables:
   does not mention the field; treat it as part of the format.
 - "W:" says when the writer leaves a field out. With no "W:" it is always
   written.
-- Tags not listed for a structure are unused in 1.16.
+- Tags not listed for a structure are unused in 1.17.
 
 The history, as the code gives it: 1.1 sections' own headers and footers;
 1.2 picture previews; 1.3 hyperlinks; 1.4 tracked changes, and comments'
@@ -282,7 +283,7 @@ bibliography entries marked independently of paragraph style; 1.15 the
 template flag, the window a document was saved from, the thin-thick
 border line styles, table rows' cell spacing and outline, and cells'
 hidden end marks; 1.16 tab stops' own fill character and the character a
-Decimal tab lines up on.
+Decimal tab lines up on; 1.17 imported DOCX field boundaries.
 
 ### 5.1 Document
 
@@ -366,7 +367,7 @@ Writer: `native::paragraph`. Reader: `native::read_paragraph`. Model:
 
 | Tag | Field | Type | Default | Since | Meaning |
 |---|---|---|---|---|---|
-| 1 | text | text | empty | - | The paragraph's characters, without its end mark (section 6) |
+| 1 | text | text | empty | - | The paragraph's characters, without its end mark (section 6). Invalid UTF-8 refuses the file |
 | 2 | run | Run (5.6), repeated | none | - | Character formatting, in order |
 | 3 | pap | ParaProps (5.10) | 5.10 defaults | - | Paragraph formatting |
 | 4 | mark | enum | 0 | - | What ends the paragraph: 0 paragraph mark, 1 end of table cell, 2 end of table row, 3 section break. Unknown: 0 (`native::read_paragraph`, `para::Mark`) |
@@ -413,6 +414,21 @@ Writer: `native::chp`. Reader: `native::read_chp_in`. Defaults:
 | 19 | character_style | uint (u16) | 0 | 1.7 | Character style id, from 1. W: only when non-zero |
 | 20 | direct_format | uint (u16) | 0 | 1.7 | Bit mask of fields set directly, over the character style. Masked with `0x7F3F` (`native::read_chp_in`). W: only with tag 19 |
 | 21 | script | enum (u16) | 0 | 1.10 | 0 normal, 1 superscript, 2 subscript. Unknown: normal. W: only when 1 or 2 |
+| 22 | field_marker | bool | false | 1.17 | Imported DOCX field boundary. W: only when true |
+
+A hidden boundary run contains `.quill-field.begin.INSTRUCTION;` or
+`.quill-field.locked.INSTRUCTION;` and its paired end is `.quill-field.end;`.
+A field is a begin or locked marker and the next unmatched end marker
+after it, in the same story (the main text, a header or footer, a note),
+possibly in a later paragraph, and nested fields pair innermost first. Every
+character of both markers must be hidden (tag 11) and carry tag 22. The
+instruction is trimmed of white space and may contain anything but the `;`
+that ends the marker. A marker missing either flag, an unpaired marker and
+a partly copied marker are ordinary hidden text that happens to look like
+one, and are kept as such. `locked` records that the field's lock flag was
+set in the .docx, so Quill saves it locked again. A reader that does not know
+tag 22 (Quill 0.35.0 to 0.39.0) shows the markers as hidden text and loses
+the tag when it saves, so the fields come back as plain text.
 
 Tags 1 to 6 and 9 to 15 are always written.
 
@@ -1147,9 +1163,9 @@ At most 250,000 citations; each text field is cut to 4,096 characters
 The bibliography settings are DocumentProps tags 22 and 23 (5.22, 5.24) and
 its entries are paragraphs flagged with Paragraph tag 8.
 
-### 5.37 Tags not used in 1.16
+### 5.37 Tags not used in 1.17
 
-Earlier builds (before the 0.35.0 baseline) wrote these. A 1.16 reader
+Earlier builds (before the 0.35.0 baseline) wrote these. A 1.17 reader
 skips them. Do not reuse them. This list comes from the repository history,
 not from the current source.
 
@@ -1379,7 +1395,7 @@ complete rows become ordinary paragraphs, keeping their text
 - An empty, over-long or duplicate character style name.
 - A list naming a missing definition; too many definitions, lists, levels or
   overrides.
-- Invalid UTF-8 in a font alternate or a page border style.
+- Invalid UTF-8 in paragraph text, a font alternate or a page border style.
 - Any size limit below marked "refused".
 - When opening: more distinct tracked changes than Quill can hold
   (`quill_formats::load_reported`, `revision::intern`).
@@ -1467,6 +1483,7 @@ they will be lost.
 | 1.14 | 0.35.0 | The baseline (above) |
 | 1.15 | 0.37.0 | The template flag, DocumentProps tag 24, the saved window, tag 25 (5.22), BorderLine styles 7 to 15, the thin-thick lines (5.13), Row tags 15 and 16, cell spacing and the outline (5.18), and Cell tag 13, the hidden end mark (5.20) |
 | 1.16 | 0.38.0 | TabStop leader 4 with tag 5, a tab's own fill character, and TabStop tag 4, the character a decimal tab lines up on (5.12) |
+| 1.17 | 0.40.0 | CharProps tag 22 identifies imported DOCX field boundaries |
 
 Every file a Quill writes carries that Quill's minor version, whether or
 not it uses the new fields. So Quill 0.36.0, which knows 1.14, opens every
@@ -1594,7 +1611,7 @@ Appendix A does steps 1 to 5 with `--salvage`.
 
 **Step 4. Parse `document.bin` leniently.**
 
-1. Check the magic. If only the version bytes are damaged, assume 1.16.
+1. Check the magic. If only the version bytes are damaged, assume 1.17.
 2. Walk the fields. If a field's length runs past the end of its structure,
    take the bytes that remain as its body, parse them the same way, and stop
    that level. This recovers the first part of a cut-off story, paragraph or
@@ -1816,7 +1833,7 @@ These run with the test suite, so they hold for every commit
   file it names, and no citation is a line number.
 - The decoder and this document's title name the format version Quill
   writes.
-- The decoder reads every baseline file (1.14 and 1.15), and a template
+- The decoder reads every baseline file (1.14 to 1.16), and a template
   Quill writes now, with no unknown tags.
 - Each baseline file opens with no warning, reads as its description says,
   and saves and reopens the same.
@@ -1828,7 +1845,30 @@ What these cannot check is whether each table row's description (its
 default, meaning and "W:" rule) is right. That is checked by reading the
 row against `native.rs` when the format changes.
 
-### 12.2 Verified for 1.15, on 2026-12-13
+### 12.2 Verified for 1.17, on 2026-12-21
+
+With the debug build of the code that became Quill 0.40.0, and its
+`convert` example:
+
+- `complex.docx`, a Word document with a contents list, a table of figures,
+  a SEQ caption number and an index, saved as `.qwp`: `meta.txt` says
+  "format 1.17" and "Written by Quill 0.40.0", the decoder reads
+  `document.bin` as format 1.17 with no unknown tags and no problems, and the
+  four fields it finds (two TOCs, a SEQ and an INDEX, each a begin and an
+  end marker) are hidden runs with tag 22, with the marker text in 5.7.
+- The rules in 5.7 about pairing, hiding and unpaired markers were read
+  against the writer, reader and the field code in `quill-core`, not
+  exercised on files from other writers.
+- The permanent 1.17 baseline is `tests/qwp-baseline/field-markers.qwp`,
+  written by the release build of this code from a small .docx: a locked
+  and an unlocked SEQ caption number (four tag-22 runs), ordinary hidden
+  text, and hidden text that only looks like a field end, which stays
+  without tag 22. It opens with no warning and saves and reopens the same.
+- Quill 0.36.0 to 0.39.0 opening a 1.17 file with their warning, and
+  0.35.0 opening it without one, were not run again; they follow from the
+  version rules in 8.
+
+### 12.3 Verified for 1.15, on 2026-12-13
 
 On a Mac, with the release build of the code that became Quill 0.37.0, run
 with its own scratch settings:
@@ -1849,7 +1889,7 @@ with its own scratch settings:
   "toc 1" paragraph is not in a section of its own, loses tag 19 when it is
   opened in the window and saved.
 
-### 12.3 Verified for 1.14, on 2026-12-11
+### 12.4 Verified for 1.14, on 2026-12-11
 
 With the decoder in Appendix A and helper scripts:
 
@@ -1869,16 +1909,18 @@ With the decoder in Appendix A and helper scripts:
   refused and major 0 accepted; a bad checksum, a cut-off `document.bin`, a
   missing picture entry, a duplicate character style name, a list without a
   definition, an empty number and data before the archive are refused;
-  invalid UTF-8 in text and an unknown paragraph mark are accepted.
+  the reader tested then accepted invalid UTF-8 in text and an unknown
+  paragraph mark. The current reader rejects invalid paragraph text even
+  when the archive checksum is valid.
 
-### 12.4 Not verified, and open questions
+### 12.5 Not verified, and open questions
 
 - The rebuilt descriptions cannot check what the `.txt` files do not
   contain: font alternates, list definitions and lists, sources, citations
   and picture alt text are not listed in them.
 - Most clamps and limits in section 7 are taken from the code and were not
   exercised.
-- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.2,
+- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.3,
   "Quill opens it" means the library's reader accepted it.
 - What Quill displays for the unrepaired dangling ids in 7.1.
 - What happens with a "row end" paragraph that has no Row record, or whose

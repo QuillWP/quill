@@ -903,31 +903,30 @@ pub const UI_FONT: &str = "Quill UI";
 /// Cousine and Gelasio for Arial, Times New Roman, Courier New and Georgia)
 /// come first when someone has installed them, so lines break where they
 /// did in Word.
+/// Stand-ins for the interface fonts and the Mac's system font.
+#[cfg(target_os = "macos")]
+const UI_SANS: &[&str] = &[
+    // The system font's file is named "System Font" (San Francisco);
+    // ".SF NS" is not a family on current macOS.
+    "System Font",
+    ".SF NS",
+    ".SF Compact",
+    "Helvetica Neue",
+    "Helvetica",
+    "Arial",
+];
+
+/// Stand-ins for the interface fonts and the Mac's system font.
+#[cfg(windows)]
+const UI_SANS: &[&str] = &["Segoe UI", "Arial"];
+
+/// Stand-ins for the interface fonts and the Mac's system font.
+#[cfg(not(any(target_os = "macos", windows)))]
+const UI_SANS: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"];
+
 fn aliases(name: &str) -> &'static [&'static str] {
     match name.to_ascii_lowercase().as_str() {
-        "quill ui" | ".applesystemuifont" | ".sfns-regular" | ".sf ns" | ".sf compact" => {
-            #[cfg(target_os = "macos")]
-            {
-                // The system font's file is named "System Font" (San
-                // Francisco); ".SF NS" is not a family on current macOS.
-                &[
-                    "System Font",
-                    ".SF NS",
-                    ".SF Compact",
-                    "Helvetica Neue",
-                    "Helvetica",
-                    "Arial",
-                ]
-            }
-            #[cfg(windows)]
-            {
-                &["Segoe UI", "Arial"]
-            }
-            #[cfg(not(any(target_os = "macos", windows)))]
-            {
-                &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"]
-            }
-        }
+        "quill ui" | ".applesystemuifont" | ".sfns-regular" | ".sf ns" | ".sf compact" => UI_SANS,
         "new york" => &[
             ".New York",
             "Times",

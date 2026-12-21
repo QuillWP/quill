@@ -1,4 +1,4 @@
-//! Word Count, Footnote, Change Case, lists and numbering, Show Clipboard
+//! Footnote, Change Case, lists and numbering, Show Clipboard
 //! and Review Changes.
 
 use crate::app::WinState;
@@ -7,23 +7,6 @@ use crate::format_dialogs;
 use crate::format_dialogs::Which;
 
 impl WinState {
-    /// The counts and which of them are shown.
-    pub(super) fn word_count_outcome(&mut self, o: &Outcome) {
-        let Some((Which::WordCount(counts, checks), d)) = self.dialogs.last_mut() else {
-            return;
-        };
-        match *o {
-            Outcome::Changed(_) => {
-                *checks = crate::tool_dialogs::count_checks(d);
-                crate::tool_dialogs::update_count_labels(d, counts, *checks);
-            }
-            Outcome::Cancel | Outcome::Ok => {
-                self.dialogs.pop();
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn footnote_outcome(&mut self, o: &Outcome) {
         let Some((_, d)) = self.dialogs.last_mut() else {
             return;

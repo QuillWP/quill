@@ -293,14 +293,6 @@ path k/1.5 M 3 6 l 0 13
 path k/1.5 M 12 6 l 0 13
 path k/1.5 M 21 6 l 0 13
 "),
-    ("word-count", "\
-path k/1.5 M 3 3 v 18 h 18
-path k/1.5 M 9 9 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0
-path k/1.5 M 19 7 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0
-path k/1.5 M 14 15 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0
-path k/1.5 M 10.16 10.62 l 2.34 2.88
-path k/1.5 M 15.088 13.328 l 2.837 -4.586
-"),
     ("track-changes", "\
 path k/1.5 M 6 18 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0
 path k/1.5 M 6 6 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0
@@ -582,6 +574,60 @@ path k/1.5 M 15 15.803 l -1.285 -.773
 path k/1.5 M 10.285 12.97 l -1.285 -.773
 path k/1.5 M 14 3 v 4 a 1 1 0 0 0 1 1 h 4
 path k/1.5 M 17 21 h -10 a 2 2 0 0 1 -2 -2 v -14 a 2 2 0 0 1 2 -2 h 7 l 5 5 v 11 a 2 2 0 0 1 -2 2 z
+"),
+    ("previous-change", "\
+path k/1.5 M 12 5 l 0 14
+path k/1.5 M 18 11 l -6 -6
+path k/1.5 M 6 11 l 6 -6
+"),
+    ("reply", "\
+path k/1.5 M 18 4 a 3 3 0 0 1 3 3 v 8 a 3 3 0 0 1 -3 3 h -5 l -5 3 v -3 h -2 a 3 3 0 0 1 -3 -3 v -8 a 3 3 0 0 1 3 -3 h 12 z
+path k/1.5 M 11 8 l -3 3 l 3 3
+path k/1.5 M 16 11 h -8
+"),
+    ("review", "\
+path k/1.5 M 3.5 5.5 l 1.5 1.5 l 2.5 -2.5
+path k/1.5 M 3.5 11.5 l 1.5 1.5 l 2.5 -2.5
+path k/1.5 M 3.5 17.5 l 1.5 1.5 l 2.5 -2.5
+path k/1.5 M 11 6 l 9 0
+path k/1.5 M 11 12 l 9 0
+path k/1.5 M 11 18 l 9 0
+"),
+    ("paste-text", "\
+path k/1.5 M 9 5 h -2 a 2 2 0 0 0 -2 2 v 12 a 2 2 0 0 0 2 2 h 10 a 2 2 0 0 0 2 -2 v -12 a 2 2 0 0 0 -2 -2 h -2
+path k/1.5 M 9 3 m 0 2 a 2 2 0 0 1 2 -2 h 2 a 2 2 0 0 1 2 2 v 0 a 2 2 0 0 1 -2 2 h -2 a 2 2 0 0 1 -2 -2 z
+path k/1.5 M 9 12 h 6
+path k/1.5 M 9 16 h 6
+"),
+    ("style", "\
+path k/1.5 M 3 21 v -4 a 4 4 0 1 1 4 4 h -4
+path k/1.5 M 21 3 a 16 16 0 0 0 -12.8 10.2
+path k/1.5 M 21 3 a 16 16 0 0 1 -10.2 12.8
+path k/1.5 M 10.6 9 a 9 9 0 0 1 4.4 4.4
+"),
+    ("column-break", "\
+path k/1.5 M 4 6 h 2
+path k/1.5 M 4 10 h 5.5
+path k/1.5 M 4 14 h 5.5
+path k/1.5 M 4 18 h 5.5
+path k/1.5 M 14.5 6 h 5.5
+path k/1.5 M 14.5 10 h 5.5
+path k/1.5 M 18 14 h 2
+path k/1.5 M 14.5 18 h 3.5
+path k/1.5 M 3 3 l 18 18
+"),
+    ("header", "\
+path k/1.5 M 4 4 m 0 2 a 2 2 0 0 1 2 -2 h 12 a 2 2 0 0 1 2 2 v 12 a 2 2 0 0 1 -2 2 h -12 a 2 2 0 0 1 -2 -2 z
+path k/1.5 M 4 9 l 16 0
+"),
+    ("footer", "\
+path k/1.5 M 4 4 m 0 2 a 2 2 0 0 1 2 -2 h 12 a 2 2 0 0 1 2 2 v 12 a 2 2 0 0 1 -2 2 h -12 a 2 2 0 0 1 -2 -2 z
+path k/1.5 M 4 15 l 16 0
+"),
+    ("update-bibliography", "\
+path k/1.5 M 20 11 a 8.1 8.1 0 0 0 -15.5 -2 m -.5 -4 v 4 h 4
+path k/1.5 M 4 13 a 8.1 8.1 0 0 0 15.5 2 m .5 4 v -4 h -4
+path k/1.5 M 12 12 m -1 0 a 1 1 0 1 0 2 0 a 1 1 0 1 0 -2 0
 "),
     ("clock", "\
 ring k/1.5 11.5 11.5 9 9

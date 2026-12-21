@@ -1581,73 +1581,9 @@ impl Dialog {
             }
             Kind::Check {
                 on, switch: true, ..
-            } => {
-                draw_switch(
-                    c,
-                    Rect::new(
-                        r.right() - SWITCH_W,
-                        r.y + (r.h - SWITCH_H) / 2.0,
-                        SWITCH_W,
-                        SWITCH_H,
-                    ),
-                    *on,
-                );
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, SIZE, false),
-                    r.x,
-                    r.y + r.h / 2.0 + 4.5,
-                    &it.label,
-                    fg,
-                );
-            }
-            Kind::Check { on, mixed, .. } => {
-                let b = Rect::new(r.x, r.y + 2.0, 13.0, 13.0);
-                if *on || *mixed {
-                    round_rect(c, b, 3.0, 0x0A84FF);
-                } else {
-                    modern_box(c, b, 3.0, 0xA8A8A8, 0xFFFFFF);
-                }
-                if *mixed {
-                    c.fill(Rect::new(b.x + 3.0, b.y + 6.0, 7.0, 1.5), color::WHITE);
-                } else {
-                    for (x, y) in [
-                        (3.0, 6.0),
-                        (4.0, 7.0),
-                        (5.0, 8.0),
-                        (6.0, 7.0),
-                        (7.0, 6.0),
-                        (8.0, 5.0),
-                        (9.0, 4.0),
-                    ] {
-                        c.fill(Rect::new(b.x + x, b.y + y - 0.5, 1.5, 2.0), color::WHITE);
-                    }
-                }
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, SIZE, false),
-                    r.x + 18.0,
-                    r.y + 13.0,
-                    &it.label,
-                    fg,
-                );
-            }
-            Kind::Radio { on, .. } => {
-                let (cx, cy) = (r.x + 6.5, r.y + 8.5);
-                c.circle(cx, cy, 6.5, if *on { 0x0A84FF } else { 0xA8A8A8 });
-                c.circle(cx, cy, 5.0, if *on { 0x0A84FF } else { color::WHITE });
-                if *on {
-                    c.circle(cx, cy, 2.0, color::WHITE);
-                }
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, SIZE, false),
-                    r.x + 18.0,
-                    r.y + 13.0,
-                    &it.label,
-                    fg,
-                );
-            }
+            } => draw_modern_switch(c, label, it, r, fg, *on),
+            Kind::Check { on, mixed, .. } => draw_modern_check(c, label, it, r, fg, (*on, *mixed)),
+            Kind::Radio { on, .. } => draw_modern_radio(c, label, it, r, fg, *on),
             Kind::Field { text, sel } if it.wrapped => {
                 draw_wrapped_field(c, label, it, r, focused, text, *sel);
             }
@@ -1669,67 +1605,9 @@ impl Dialog {
                     font_families.as_deref(),
                 );
             }
-            Kind::Text if it.heading.is_some() => {
-                let (size, base) = match it.heading {
-                    Some(Heading::Title) => (SIZE + 4.0, 17.0),
-                    _ => (SIZE, 12.5),
-                };
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, size, true),
-                    r.x,
-                    r.y + base,
-                    &it.label,
-                    fg,
-                );
-            }
-            Kind::Text if it.sample.is_some() => draw_sample(c, label, it, r),
-            Kind::Text => {
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, SIZE, false),
-                    r.x,
-                    r.y + 12.5,
-                    &it.label,
-                    fg,
-                );
-                if it.struck {
-                    let width = label.width(MODERN_FONT, SIZE, false, &it.label).min(r.w);
-                    c.hline(r.x, r.x + width, r.y + 8.0, fg);
-                }
-            }
-            Kind::Note => {
-                let clip = c.set_clip(r);
-                label.draw(
-                    c,
-                    LabelFont::new(MODERN_FONT, 10.0, false),
-                    r.x,
-                    r.y + 10.5,
-                    &it.label,
-                    fg,
-                );
-                if it.struck {
-                    let width = label.width(MODERN_FONT, 10.0, false, &it.label).min(r.w);
-                    c.hline(r.x, r.x + width, r.y + 7.0, fg);
-                }
-                c.restore_clip(clip);
-            }
-            Kind::Group if r.h <= 1.0 => c.hline(r.x, r.right(), r.y, 0xD8D8D8),
-            Kind::Group => {
-                c.hline(r.x, r.right(), r.y + 8.0, 0xC8C8C8);
-                if !it.label.is_empty() {
-                    let w = label.width(MODERN_FONT, SIZE, false, &it.label);
-                    c.fill(Rect::new(r.x + 7.0, r.y, w + 8.0, 16.0), 0xECECEC);
-                    label.draw(
-                        c,
-                        LabelFont::new(MODERN_FONT, SIZE, false),
-                        r.x + 11.0,
-                        r.y + 12.5,
-                        &it.label,
-                        fg,
-                    );
-                }
-            }
+            Kind::Text => draw_modern_text(c, label, it, r, fg),
+            Kind::Note => draw_modern_note(c, label, it, r, fg),
+            Kind::Group => draw_modern_group(c, label, it, r),
             Kind::Custom => {}
             Kind::List { rows, state, .. } => {
                 let rows: Vec<crate::listbox::Row> = rows
@@ -1781,49 +1659,10 @@ impl Dialog {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32, shift: bool, label: &mut Label) -> Outcome {
-        if let Some(panel) = self.popout_rect() {
-            if panel.contains(x, y) {
-                let (lx, ly) = (x - panel.x, y - panel.y);
-                let hit = self
-                    .popout
-                    .as_ref()
-                    .and_then(|p| p.items.iter().find(|it| it.rect.contains(lx, ly)))
-                    .filter(|it| it.enabled)
-                    .map(|it| (it.id, !it.label.is_empty(), it.rgb.is_some()));
-                return match hit {
-                    Some((id, true, _)) => Outcome::Button(id),
-                    Some((id, false, true)) => {
-                        let now = std::time::Instant::now();
-                        let double = self.pop_click.is_some_and(|(t, last)| {
-                            last == id && now - t < std::time::Duration::from_millis(450)
-                        });
-                        self.pop_click = (!double).then_some((now, id));
-                        Outcome::Swatch { id, double }
-                    }
-                    _ => Outcome::None,
-                };
-            }
-            // A press anywhere else puts the panel away; one on the item it
-            // came out of does no more than that.
-            let anchor = self
-                .popout
-                .as_ref()
-                .and_then(|p| self.items.iter().find(|i| i.id == p.anchor))
-                .map(|i| self.at(i.rect));
-            self.popout = None;
-            if anchor.is_some_and(|a| a.contains(x, y)) {
-                return Outcome::None;
-            }
+        if let Some(outcome) = self.popout_press(x, y) {
+            return outcome;
         }
-        if let Some(popup) = &mut self.popup {
-            let in_parent = popup.open.rect.contains(x, y);
-            let in_child = popup
-                .submenu
-                .as_ref()
-                .is_some_and(|(_, open)| open.rect.contains(x, y));
-            if !in_parent && !in_child {
-                self.popup = None;
-            }
+        if self.popup_press(x, y) {
             return Outcome::None;
         }
         let f = self.frame();
@@ -1837,135 +1676,224 @@ impl Dialog {
         let Some(i) = self.item_at(x, y) else {
             return Outcome::None;
         };
-        match &self.items[i].kind {
-            Kind::Custom => {
+        enum PressKind {
+            Custom,
+            Slider,
+            Stepper,
+            List,
+            Popup,
+            Field,
+            Other,
+        }
+        let kind = match &self.items[i].kind {
+            Kind::Custom => PressKind::Custom,
+            Kind::Slider { .. } => PressKind::Slider,
+            Kind::Stepper { .. } => PressKind::Stepper,
+            Kind::List { .. } => PressKind::List,
+            Kind::Popup { .. } => PressKind::Popup,
+            Kind::Field { .. } => PressKind::Field,
+            _ => PressKind::Other,
+        };
+        match kind {
+            PressKind::Custom => {
                 let r = self.at(self.items[i].rect);
                 return Outcome::Clicked(self.items[i].id, x - r.x, y - r.y, shift);
             }
-            Kind::Slider { .. } => {
+            PressKind::Slider => {
                 self.held_slider = Some(i);
                 return self.drag_slider(x);
             }
-            Kind::Stepper { .. } => {
+            PressKind::Stepper => {
                 let r = self.at(self.items[i].rect);
                 return self.step(self.items[i].id, y < r.y + r.h / 2.0);
             }
-            Kind::List { .. } => {
-                let r = self.at(self.items[i].rect);
-                let id = self.items[i].id;
-                let Kind::List { state, double, .. } = &mut self.items[i].kind else {
-                    unreachable!();
-                };
-                return match state.click(x - r.x, y - r.y, r) {
-                    crate::listbox::Click::Chose(row) => {
-                        let now = std::time::Instant::now();
-                        let again = self.list_click.is_some_and(|(t, last, k)| {
-                            last == id
-                                && k == row
-                                && now - t < std::time::Duration::from_millis(450)
-                        });
-                        self.list_click = (!again).then_some((now, id, row));
-                        match double {
-                            Some(button) if again => Outcome::Button(button),
-                            _ => Outcome::Changed(id),
-                        }
-                    }
-                    _ => Outcome::None,
-                };
-            }
-            Kind::Popup {
-                options,
-                selected,
-                font_families,
-            } => {
-                let mut choices = Vec::new();
-                let items = if let Some(families) = font_families {
-                    families
-                        .iter()
-                        .enumerate()
-                        .map(|(k, family)| {
-                            let normal = choices.len() as u32;
-                            choices.push(PopupChoice {
-                                option: k,
-                                face: Some(None),
-                            });
-                            let mut item = MenuItem::new(family.name.clone(), normal)
-                                .checked(k == *selected)
-                                .font(family.name.clone());
-                            // Each face by its own name, drawn in itself.
-                            if family.faces.len() > 1 {
-                                let children = family
-                                    .faces
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(f, face)| {
-                                        let id = choices.len() as u32;
-                                        choices.push(PopupChoice {
-                                            option: k,
-                                            face: Some(Some(f)),
-                                        });
-                                        face_item(&face.label, id, face, &family.name)
-                                    })
-                                    .collect();
-                                item = item.submenu(Menu {
-                                    title: family.name.clone(),
-                                    items: children,
-                                });
-                            }
-                            item
-                        })
-                        .collect()
-                } else {
-                    let offered = options
-                        .len()
-                        .saturating_sub(usize::from(self.items[i].mixed_last));
-                    options
-                        .iter()
-                        .take(offered)
-                        .enumerate()
-                        .map(|(k, o)| {
-                            choices.push(PopupChoice {
-                                option: k,
-                                face: None,
-                            });
-                            MenuItem::new(o.clone(), k as u32).checked(k == *selected)
-                        })
-                        .collect()
-                };
-                let m = Menu {
-                    title: String::new(),
-                    items,
-                };
-                let r = self.at(self.items[i].rect);
-                let open = menu::place(label, &m, r, self.bounds, true);
-                self.popup = Some(DialogPopup {
-                    item: i,
-                    menu: m,
-                    open,
-                    submenu: None,
-                    choices,
-                    just_opened: true,
-                });
-            }
-            Kind::Field { text, .. } => {
-                let r = self.at(self.items[i].rect);
-                let offset = if self.items[i].wrapped {
-                    let lines = wrap_ranges(label, text, r.w - 10.0);
-                    let k = (((y - r.y - 3.0) / WRAPPED_LINE).floor().max(0.0) as usize)
-                        .min(lines.len() - 1);
-                    let (from, to) = lines[k];
-                    from + hit_text(label, &text[from..to], x - r.x - 4.0)
-                } else {
-                    hit_text(label, text, x - r.x - 4.0)
-                };
-                self.focus = Some(i);
-                if let Kind::Field { sel, .. } = &mut self.items[i].kind {
-                    *sel = (offset, offset);
-                }
-            }
-            _ => self.pressed = Some(i),
+            PressKind::List => return self.click_list_item(i, x, y),
+            PressKind::Popup => self.open_popup_item(i, label),
+            PressKind::Field => self.click_field(i, x, y, label),
+            PressKind::Other => self.pressed = Some(i),
         }
         Outcome::None
+    }
+
+    /// A press with a popout panel open: an item, a swatch, or closing the
+    /// panel. Some when the press is answered (or swallowed by the panel's
+    /// opener); None when the panel closed and the press goes on.
+    fn popout_press(&mut self, x: f32, y: f32) -> Option<Outcome> {
+        let panel = self.popout_rect()?;
+        if panel.contains(x, y) {
+            let (lx, ly) = (x - panel.x, y - panel.y);
+            let hit = self
+                .popout
+                .as_ref()
+                .and_then(|p| p.items.iter().find(|it| it.rect.contains(lx, ly)))
+                .filter(|it| it.enabled)
+                .map(|it| (it.id, !it.label.is_empty(), it.rgb.is_some()));
+            return Some(match hit {
+                Some((id, true, _)) => Outcome::Button(id),
+                Some((id, false, true)) => {
+                    let now = std::time::Instant::now();
+                    let double = self.pop_click.is_some_and(|(t, last)| {
+                        last == id && now - t < std::time::Duration::from_millis(450)
+                    });
+                    self.pop_click = (!double).then_some((now, id));
+                    Outcome::Swatch { id, double }
+                }
+                _ => Outcome::None,
+            });
+        }
+        // A press anywhere else puts the panel away; one on the item it
+        // came out of does no more than that.
+        let anchor = self
+            .popout
+            .as_ref()
+            .and_then(|p| self.items.iter().find(|i| i.id == p.anchor))
+            .map(|i| self.at(i.rect));
+        self.popout = None;
+        anchor
+            .is_some_and(|a| a.contains(x, y))
+            .then_some(Outcome::None)
+    }
+
+    /// A press with a popup menu open: closes it unless the press is in
+    /// the popup or its submenu. Returns whether a popup was open.
+    fn popup_press(&mut self, x: f32, y: f32) -> bool {
+        let Some(popup) = &self.popup else {
+            return false;
+        };
+        let in_parent = popup.open.rect.contains(x, y);
+        let in_child = popup
+            .submenu
+            .as_ref()
+            .is_some_and(|(_, open)| open.rect.contains(x, y));
+        if !in_parent && !in_child {
+            self.popup = None;
+        }
+        true
+    }
+
+    /// A press on a list box row: choose it, or double-click its button.
+    fn click_list_item(&mut self, i: usize, x: f32, y: f32) -> Outcome {
+        let r = self.at(self.items[i].rect);
+        let id = self.items[i].id;
+        let Kind::List { state, double, .. } = &mut self.items[i].kind else {
+            unreachable!();
+        };
+        match state.click(x - r.x, y - r.y, r) {
+            crate::listbox::Click::Chose(row) => {
+                let now = std::time::Instant::now();
+                let again = self.list_click.is_some_and(|(t, last, k)| {
+                    last == id && k == row && now - t < std::time::Duration::from_millis(450)
+                });
+                self.list_click = (!again).then_some((now, id, row));
+                match double {
+                    Some(button) if again => Outcome::Button(button),
+                    _ => Outcome::Changed(id),
+                }
+            }
+            _ => Outcome::None,
+        }
+    }
+
+    /// Open the popup menu of the popup item `i`: the font families' menu
+    /// when it lists fonts, otherwise its options.
+    fn open_popup_item(&mut self, i: usize, label: &mut Label) {
+        let Kind::Popup {
+            options,
+            selected,
+            font_families,
+        } = &self.items[i].kind
+        else {
+            return;
+        };
+        let mut choices = Vec::new();
+        let items = if let Some(families) = font_families {
+            families
+                .iter()
+                .enumerate()
+                .map(|(k, family)| {
+                    let normal = choices.len() as u32;
+                    choices.push(PopupChoice {
+                        option: k,
+                        face: Some(None),
+                    });
+                    let mut item = MenuItem::new(family.name.clone(), normal)
+                        .checked(k == *selected)
+                        .font(family.name.clone());
+                    // Each face by its own name, drawn in itself.
+                    if family.faces.len() > 1 {
+                        let children = family
+                            .faces
+                            .iter()
+                            .enumerate()
+                            .map(|(f, face)| {
+                                let id = choices.len() as u32;
+                                choices.push(PopupChoice {
+                                    option: k,
+                                    face: Some(Some(f)),
+                                });
+                                face_item(&face.label, id, face, &family.name)
+                            })
+                            .collect();
+                        item = item.submenu(Menu {
+                            title: family.name.clone(),
+                            items: children,
+                        });
+                    }
+                    item
+                })
+                .collect()
+        } else {
+            let offered = options
+                .len()
+                .saturating_sub(usize::from(self.items[i].mixed_last));
+            options
+                .iter()
+                .take(offered)
+                .enumerate()
+                .map(|(k, o)| {
+                    choices.push(PopupChoice {
+                        option: k,
+                        face: None,
+                    });
+                    MenuItem::new(o.clone(), k as u32).checked(k == *selected)
+                })
+                .collect()
+        };
+        let m = Menu {
+            title: String::new(),
+            items,
+        };
+        let r = self.at(self.items[i].rect);
+        let open = menu::place(label, &m, r, self.bounds, true);
+        self.popup = Some(DialogPopup {
+            item: i,
+            menu: m,
+            open,
+            submenu: None,
+            choices,
+            just_opened: true,
+        });
+    }
+
+    /// A press in a text field: put the insertion point where it landed.
+    fn click_field(&mut self, i: usize, x: f32, y: f32, label: &mut Label) {
+        let r = self.at(self.items[i].rect);
+        let Kind::Field { text, .. } = &self.items[i].kind else {
+            return;
+        };
+        let offset = if self.items[i].wrapped {
+            let lines = wrap_ranges(label, text, r.w - 10.0);
+            let k =
+                (((y - r.y - 3.0) / WRAPPED_LINE).floor().max(0.0) as usize).min(lines.len() - 1);
+            let (from, to) = lines[k];
+            from + hit_text(label, &text[from..to], x - r.x - 4.0)
+        } else {
+            hit_text(label, text, x - r.x - 4.0)
+        };
+        self.focus = Some(i);
+        if let Kind::Field { sel, .. } = &mut self.items[i].kind {
+            *sel = (offset, offset);
+        }
     }
 
     /// Move the held slider to the pointer's x.
@@ -2303,6 +2231,163 @@ fn hit_text(label: &mut Label, text: &str, x: f32) -> usize {
         }
     }
     best
+}
+
+/// A switch-style checkbox: the pill at the right, the label at the left.
+fn draw_modern_switch(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect, fg: u32, on: bool) {
+    draw_switch(
+        c,
+        Rect::new(
+            r.right() - SWITCH_W,
+            r.y + (r.h - SWITCH_H) / 2.0,
+            SWITCH_W,
+            SWITCH_H,
+        ),
+        on,
+    );
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, SIZE, false),
+        r.x,
+        r.y + r.h / 2.0 + 4.5,
+        &it.label,
+        fg,
+    );
+}
+
+/// A checkbox: a blue box with a check or mixed dash, the label beside it.
+fn draw_modern_check(
+    c: &mut Canvas,
+    label: &mut Label,
+    it: &Item,
+    r: Rect,
+    fg: u32,
+    (on, mixed): (bool, bool),
+) {
+    let b = Rect::new(r.x, r.y + 2.0, 13.0, 13.0);
+    if on || mixed {
+        round_rect(c, b, 3.0, 0x0A84FF);
+    } else {
+        modern_box(c, b, 3.0, 0xA8A8A8, 0xFFFFFF);
+    }
+    if mixed {
+        c.fill(Rect::new(b.x + 3.0, b.y + 6.0, 7.0, 1.5), color::WHITE);
+    } else {
+        for (x, y) in [
+            (3.0, 6.0),
+            (4.0, 7.0),
+            (5.0, 8.0),
+            (6.0, 7.0),
+            (7.0, 6.0),
+            (8.0, 5.0),
+            (9.0, 4.0),
+        ] {
+            c.fill(Rect::new(b.x + x, b.y + y - 0.5, 1.5, 2.0), color::WHITE);
+        }
+    }
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, SIZE, false),
+        r.x + 18.0,
+        r.y + 13.0,
+        &it.label,
+        fg,
+    );
+}
+
+/// A radio button: a blue disc with a white centre when chosen, the label
+/// beside it.
+fn draw_modern_radio(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect, fg: u32, on: bool) {
+    let (cx, cy) = (r.x + 6.5, r.y + 8.5);
+    c.circle(cx, cy, 6.5, if on { 0x0A84FF } else { 0xA8A8A8 });
+    c.circle(cx, cy, 5.0, if on { 0x0A84FF } else { color::WHITE });
+    if on {
+        c.circle(cx, cy, 2.0, color::WHITE);
+    }
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, SIZE, false),
+        r.x + 18.0,
+        r.y + 13.0,
+        &it.label,
+        fg,
+    );
+}
+
+/// A text item: a heading, a sample line or plain text (struck through
+/// when `it.struck`).
+fn draw_modern_text(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect, fg: u32) {
+    if let Some(heading) = it.heading {
+        let (size, base) = match heading {
+            Heading::Title => (SIZE + 4.0, 17.0),
+            _ => (SIZE, 12.5),
+        };
+        label.draw(
+            c,
+            LabelFont::new(MODERN_FONT, size, true),
+            r.x,
+            r.y + base,
+            &it.label,
+            fg,
+        );
+        return;
+    }
+    if it.sample.is_some() {
+        draw_sample(c, label, it, r);
+        return;
+    }
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, SIZE, false),
+        r.x,
+        r.y + 12.5,
+        &it.label,
+        fg,
+    );
+    if it.struck {
+        let width = label.width(MODERN_FONT, SIZE, false, &it.label).min(r.w);
+        c.hline(r.x, r.x + width, r.y + 8.0, fg);
+    }
+}
+
+/// A small note under a control, clipped to its row.
+fn draw_modern_note(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect, fg: u32) {
+    let clip = c.set_clip(r);
+    label.draw(
+        c,
+        LabelFont::new(MODERN_FONT, 10.0, false),
+        r.x,
+        r.y + 10.5,
+        &it.label,
+        fg,
+    );
+    if it.struck {
+        let width = label.width(MODERN_FONT, 10.0, false, &it.label).min(r.w);
+        c.hline(r.x, r.x + width, r.y + 7.0, fg);
+    }
+    c.restore_clip(clip);
+}
+
+/// A group heading: a rule across the row, with the label on a tinted tag
+/// when there is one.
+fn draw_modern_group(c: &mut Canvas, label: &mut Label, it: &Item, r: Rect) {
+    if r.h <= 1.0 {
+        c.hline(r.x, r.right(), r.y, 0xD8D8D8);
+        return;
+    }
+    c.hline(r.x, r.right(), r.y + 8.0, 0xC8C8C8);
+    if !it.label.is_empty() {
+        let w = label.width(MODERN_FONT, SIZE, false, &it.label);
+        c.fill(Rect::new(r.x + 7.0, r.y, w + 8.0, 16.0), 0xECECEC);
+        label.draw(
+            c,
+            LabelFont::new(MODERN_FONT, SIZE, false),
+            r.x + 11.0,
+            r.y + 12.5,
+            &it.label,
+            item_ink(it),
+        );
+    }
 }
 
 fn item_ink(it: &Item) -> u32 {

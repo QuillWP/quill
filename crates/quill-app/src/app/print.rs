@@ -94,51 +94,21 @@ impl App {
             self.native_print_window = Some(window);
         }
         let proxy = self.proxy.clone();
+        let pdf_job = PdfJob {
+            window,
+            catalog,
+            doc,
+            title,
+            ligatures,
+            job,
+            target,
+            proxy,
+            #[cfg(target_os = "macos")]
+            native_props,
+        };
         let spawn = std::thread::Builder::new()
             .name("quill-pdf".to_string())
-            .spawn(move || {
-                let mut fonts = Fonts::new(catalog);
-                let mut cache = GlyphCache::new();
-                let mut view = DocView::new(doc, title).into_print();
-                view.print_ligatures = ligatures;
-                view.update_layout(&mut fonts);
-                let n = view.page_count();
-                let range = match job.pages {
-                    Some((from, to)) => (from - 1).min(n)..to.min(n),
-                    None => 0..n,
-                };
-                let progress = proxy.clone();
-                let bytes = crate::pdf::write_sheets_with_progress(
-                    &mut view,
-                    &mut fonts,
-                    &mut cache,
-                    range,
-                    move |done, total| {
-                        let _ = progress.send_event(UserEvent::PrintProgress {
-                            window,
-                            done,
-                            total,
-                        });
-                    },
-                );
-                #[cfg(target_os = "macos")]
-                if !job.pdf {
-                    let _ = proxy.send_event(UserEvent::NativePrintReady {
-                        window,
-                        bytes,
-                        title: view.title.clone(),
-                        props: native_props,
-                    });
-                    return;
-                }
-                let result = crate::print_job::finish(target, &bytes);
-                let _ = proxy.send_event(UserEvent::PrintFinished {
-                    window,
-                    result,
-                    #[cfg(target_os = "macos")]
-                    native: false,
-                });
-            });
+            .spawn(move || run_pdf_job(pdf_job));
         if let Err(e) = spawn {
             #[cfg(target_os = "macos")]
             if !job.pdf {
@@ -151,4 +121,76 @@ impl App {
             );
         }
     }
+}
+
+/// What the PDF or native-print job thread needs.
+struct PdfJob {
+    window: winit::window::WindowId,
+    catalog: quill_layout::Catalog,
+    doc: quill_core::Document,
+    title: String,
+    ligatures: bool,
+    job: crate::page_dialogs::PrintJob,
+    target: crate::print_job::Target,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    #[cfg(target_os = "macos")]
+    native_props: quill_core::DocumentProps,
+}
+
+/// Lay the document out and write its pages, then tell the app the job
+/// finished (or that the native print panel is ready on the Mac).
+fn run_pdf_job(job: PdfJob) {
+    let PdfJob {
+        window,
+        catalog,
+        doc,
+        title,
+        ligatures,
+        job,
+        target,
+        proxy,
+        #[cfg(target_os = "macos")]
+        native_props,
+    } = job;
+    let mut fonts = Fonts::new(catalog);
+    let mut cache = GlyphCache::new();
+    let mut view = DocView::new(doc, title).into_print();
+    view.print_ligatures = ligatures;
+    view.update_layout(&mut fonts);
+    let n = view.page_count();
+    let range = match job.pages {
+        Some((from, to)) => (from - 1).min(n)..to.min(n),
+        None => 0..n,
+    };
+    let progress = proxy.clone();
+    let bytes = crate::pdf::write_sheets_with_progress(
+        &mut view,
+        &mut fonts,
+        &mut cache,
+        range,
+        move |done, total| {
+            let _ = progress.send_event(UserEvent::PrintProgress {
+                window,
+                done,
+                total,
+            });
+        },
+    );
+    #[cfg(target_os = "macos")]
+    if !job.pdf {
+        let _ = proxy.send_event(UserEvent::NativePrintReady {
+            window,
+            bytes,
+            title: view.title.clone(),
+            props: native_props,
+        });
+        return;
+    }
+    let result = crate::print_job::finish(target, &bytes);
+    let _ = proxy.send_event(UserEvent::PrintFinished {
+        window,
+        result,
+        #[cfg(target_os = "macos")]
+        native: false,
+    });
 }

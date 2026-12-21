@@ -10,6 +10,7 @@ pub(crate) struct Draft {
     caption_look: drawing::CaptionLook,
     caption_lines: Vec<usize>,
     status_count: quill_core::text::WordCount,
+    status_paras: quill_core::text::StatusCounts,
     list_labels: Vec<Option<quill_core::numbering::ListLabel>>,
     collapsed: Vec<bool>,
     layout_cache: ParagraphCache,
@@ -31,6 +32,7 @@ impl DocView {
             caption_look: self.caption_look.clone(),
             caption_lines: self.caption_lines.clone(),
             status_count: self.status_count,
+            status_paras: self.status_paras.clone(),
             list_labels: self.list_labels.clone(),
             collapsed: self.outline_state.collapsed.clone(),
             layout_cache: self.layout_cache.clone(),
@@ -50,6 +52,7 @@ impl DocView {
         swap(&mut self.caption_look, &mut draft.caption_look);
         swap(&mut self.caption_lines, &mut draft.caption_lines);
         swap(&mut self.status_count, &mut draft.status_count);
+        swap(&mut self.status_paras, &mut draft.status_paras);
         swap(&mut self.list_labels, &mut draft.list_labels);
         swap(&mut self.outline_state.collapsed, &mut draft.collapsed);
         swap(&mut self.layout_cache, &mut draft.layout_cache);

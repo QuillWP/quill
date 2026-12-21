@@ -1,4 +1,4 @@
-//! Native Open with an Open as Copy checkbox at the bottom left. rfd's
+//! Native Open with an Open as Copy checkbox. rfd's
 //! macOS backend has no way to add a control to the panel.
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -42,16 +42,6 @@ pub fn pick_documents(
                 let _: () = msg_send![panel, setDirectoryURL: url];
             }
 
-            // The panel centers its accessory view, so the view spans the
-            // panel's width and stretches with it, and the checkbox keeps to
-            // its left edge.
-            let frame: NSRect = msg_send![panel, frame];
-            let width = frame.size.width.max(400.);
-            let raw: *mut AnyObject = msg_send![class!(NSView), alloc];
-            let raw: *mut AnyObject = msg_send![raw, initWithFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, 36.))];
-            let accessory = Retained::from_raw(raw)?;
-            // NSViewWidthSizable.
-            let _: () = msg_send![&*accessory, setAutoresizingMask: 2usize];
             let label = NSString::from_str("Open as Copy");
             let check: *mut AnyObject = msg_send![
                 class!(NSButton),
@@ -59,10 +49,16 @@ pub fn pick_documents(
                 target: std::ptr::null::<AnyObject>(),
                 action: None::<objc2::runtime::Sel>
             ];
-            let _: () = msg_send![check, setFrameOrigin: NSPoint::new(20., 8.)];
             let _: () = msg_send![check, sizeToFit];
-            // NSViewMaxXMargin: the space to its right grows instead.
-            let _: () = msg_send![check, setAutoresizingMask: 4usize];
+            let frame: NSRect = msg_send![check, frame];
+            // AppKit adds its own margins around the accessory. Sizing it
+            // from the panel's frame adds those margins on every opening.
+            let size = NSSize::new(frame.size.width + 32., frame.size.height + 16.);
+            let raw: *mut AnyObject = msg_send![class!(NSView), alloc];
+            let raw: *mut AnyObject =
+                msg_send![raw, initWithFrame: NSRect::new(NSPoint::new(0., 0.), size)];
+            let accessory = Retained::from_raw(raw)?;
+            let _: () = msg_send![check, setFrameOrigin: NSPoint::new(16., 8.)];
             let _: () = msg_send![check, setState: isize::from(as_copy)];
             let _: () = msg_send![&*accessory, addSubview: check];
             let _: () = msg_send![panel, setAccessoryView: &*accessory];
@@ -72,10 +68,11 @@ pub fn pick_documents(
             // panel is up only wait, instead of crashing, because of the
             // patched winit in vendor/winit (see vendor/README.md).
             let response: isize = msg_send![panel, runModal];
+            let copy: isize = msg_send![check, state];
+            let _: () = msg_send![panel, setAccessoryView: std::ptr::null::<AnyObject>()];
             if response != 1 {
                 return None;
             }
-            let copy: isize = msg_send![check, state];
             let urls: *mut AnyObject = msg_send![panel, URLs];
             let count: usize = msg_send![urls, count];
             let mut paths = Vec::with_capacity(count);

@@ -377,6 +377,8 @@ impl Writer<'_> {
     fn runs(&self, p: &Paragraph, out: &mut String, note: bool) {
         let style = self.doc.styles.get(p.pap.style);
         let mut start = 0;
+        // The link whose <a> is open, and the class that gives its color.
+        let mut open_link: Option<(u32, Option<usize>)> = None;
         for run in &p.runs {
             // A link whose address a browser would run as script or open as
             // data goes out as plain text, not as an <a>.
@@ -386,21 +388,29 @@ impl Writer<'_> {
                 // The link's class gives its color.
                 chp.color = style.chp.color;
             }
-            if let Some(l) = &link {
-                let class = if self.inline {
-                    String::new()
-                } else {
-                    format!(
-                        " class=\"lk l{}\"",
-                        self.link_class(run.chp.link, run.chp.color)
-                    )
-                };
-                let target = if l.new_window {
-                    " target=\"_blank\" rel=\"noopener\""
-                } else {
-                    ""
-                };
-                let _ = write!(out, "<a href=\"{}\"{target}{class}>", escape(&l.url));
+            // One <a> covers the runs of a link that look the same, not one
+            // per run: a link across many formatting runs would otherwise
+            // repeat its whole address for each.
+            let wanted = link.as_ref().map(|_| {
+                let class = (!self.inline).then(|| self.link_class(run.chp.link, run.chp.color));
+                (run.chp.link, class)
+            });
+            if wanted != open_link {
+                if open_link.is_some() {
+                    out.push_str("</a>");
+                }
+                if let (Some(l), Some((_, class))) = (&link, wanted) {
+                    let class = class
+                        .map(|c| format!(" class=\"lk l{c}\""))
+                        .unwrap_or_default();
+                    let target = if l.new_window {
+                        " target=\"_blank\" rel=\"noopener\""
+                    } else {
+                        ""
+                    };
+                    let _ = write!(out, "<a href=\"{}\"{target}{class}>", escape(&l.url));
+                }
+                open_link = wanted;
             }
             let css = character(self.doc, &chp, (!self.inline).then_some(&style.chp));
             let _ = write!(out, "<span class=\"run\" style=\"{}\">", escape(&css));
@@ -494,10 +504,10 @@ impl Writer<'_> {
                 }
             }
             out.push_str("</span>");
-            if link.is_some() {
-                out.push_str("</a>");
-            }
             start = end;
+        }
+        if open_link.is_some() {
+            out.push_str("</a>");
         }
         if p.text.is_empty() {
             let css = character(self.doc, &p.mark_chp, (!self.inline).then_some(&style.chp));
@@ -1117,6 +1127,128 @@ mod tests {
             String::from_utf8(write(&doc)).unwrap(),
             write_clipboard(&doc, true),
         )
+    }
+
+    /// A document of `n` one-letter runs, alternately bold, all inside one
+    /// link to `url`.
+    fn one_link_many_runs(n: usize, url: &str) -> Document {
+        use quill_core::{CharProps, Position, StoryId};
+        let link = quill_core::link::intern(quill_core::Link::new(url));
+        let mut doc = quill_core::text::from_plain_text("");
+        let mut at = Position::new(0, 0);
+        for i in 0..n {
+            let chp = CharProps {
+                link,
+                bold: i % 2 == 0,
+                ..CharProps::default()
+            };
+            at = doc.insert_text(StoryId::Main, at, "x", chp);
+        }
+        doc
+    }
+
+    /// The link of each character of the first paragraph, and whether it
+    /// is bold, as a reader sees them.
+    fn links_and_bold(doc: &Document) -> Vec<(String, bool)> {
+        let p = &doc.main.paras[0];
+        let mut out = Vec::new();
+        for (s, e, c) in p.run_bounds() {
+            let url = quill_core::link::get(c.link).map(|l| l.url.clone());
+            for _ in p.text[s..e].chars() {
+                out.push((url.clone().unwrap_or_default(), c.bold));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_link_over_many_formatting_runs_is_one_anchor() {
+        let url = format!("https://example.com/{}", "a".repeat(2000));
+        let doc = one_link_many_runs(50, &url);
+        let file = String::from_utf8(write(&doc)).unwrap();
+        let clip = write_clipboard(&doc, true);
+        for out in [&file, &clip] {
+            assert_eq!(out.matches("<a ").count(), 1);
+            assert_eq!(out.matches("</a>").count(), 1);
+            // The address once, not once per run.
+            assert_eq!(out.matches(&url).count(), 1);
+        }
+        // More runs add their own markup, but not the address again.
+        let one_run = write(&one_link_many_runs(1, &url)).len();
+        let extra = file.len() - one_run;
+        assert!(extra < 49 * 300, "{extra} bytes for 49 more runs");
+    }
+
+    #[test]
+    fn a_link_over_many_runs_reads_back_whole_and_keeps_its_formatting() {
+        let doc = one_link_many_runs(20, "https://example.com/page");
+        let back = read_file(&write(&doc)).unwrap().0;
+        let seen = links_and_bold(&back);
+        assert_eq!(seen.len(), 20);
+        for (i, (url, bold)) in seen.iter().enumerate() {
+            assert_eq!(url, "https://example.com/page", "char {i}");
+            assert_eq!(*bold, i % 2 == 0, "char {i}");
+        }
+    }
+
+    #[test]
+    fn an_anchor_closes_where_the_link_or_its_color_changes() {
+        use quill_core::{CharProps, Position, Rgb, StoryId};
+        let one = quill_core::link::intern(quill_core::Link::new("https://one.example/"));
+        let two = quill_core::link::intern(quill_core::Link::new("https://two.example/"));
+        let mut doc = quill_core::text::from_plain_text("");
+        let mut at = Position::new(0, 0);
+        let plain = CharProps::default();
+        let pieces = [
+            ("a", CharProps { link: one, ..plain }),
+            (
+                "b",
+                CharProps {
+                    link: one,
+                    bold: true,
+                    ..plain
+                },
+            ),
+            // Another color inside the same link gets its own class.
+            (
+                "c",
+                CharProps {
+                    link: one,
+                    color: Rgb(0xAA0000),
+                    ..plain
+                },
+            ),
+            ("d", plain),
+            ("e", CharProps { link: one, ..plain }),
+            ("f", CharProps { link: two, ..plain }),
+        ];
+        for (text, chp) in pieces {
+            at = doc.insert_text(StoryId::Main, at, text, chp);
+        }
+        let file = String::from_utf8(write(&doc)).unwrap();
+        // a+b, c, e and f each open one; c's color and d's absence close.
+        assert_eq!(file.matches("<a ").count(), 4, "{file}");
+        assert_eq!(file.matches("</a>").count(), 4, "{file}");
+        let back = links_and_bold(&read_file(file.as_bytes()).unwrap().0);
+        let urls: Vec<&str> = back.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://one.example/",
+                "https://one.example/",
+                "https://one.example/",
+                "",
+                "https://one.example/",
+                "https://two.example/"
+            ]
+        );
+    }
+
+    #[test]
+    fn many_runs_in_a_link_write_one_rtf_field() {
+        let doc = one_link_many_runs(50, "https://example.com/page");
+        let rtf = String::from_utf8_lossy(&crate::rtf::write(&doc)).into_owned();
+        assert_eq!(rtf.matches("HYPERLINK").count(), 1);
     }
 
     #[test]

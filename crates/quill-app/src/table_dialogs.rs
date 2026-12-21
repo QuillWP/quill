@@ -703,6 +703,143 @@ pub fn table_layout_button(d: &Dialog, view: &mut DocView, id: &str) {
     change_cells(view, id, what);
 }
 
+/// Delete cells under Track Changes: the text is marked deleted and the
+/// table stays as it is, so Reject All can bring it back.
+fn delete_cells_tracked(
+    view: &mut DocView,
+    ts: &TableSel,
+    what: &str,
+    n: usize,
+    all_rows: Vec<Row>,
+) {
+    let rows = if what == "column" {
+        all_rows
+    } else {
+        ts.rows.clone()
+    };
+    for row in &rows {
+        let (from, to) = if what == "row" {
+            (0, row.cells.len() - 1)
+        } else {
+            let from = ts.from.min(row.cells.len() - 1);
+            (from, (from + n - 1).min(row.cells.len() - 1))
+        };
+        for &(a, b) in &row.cells[from..=to] {
+            let end = view.doc.main.paras[b].len();
+            view.doc
+                .delete(MAIN, Position::new(a, 0), Position::new(b, end));
+        }
+    }
+    let sel = view.sel;
+    view.doc.commit(sel);
+}
+
+/// Split the selected cells. A cell merged down is split back into its
+/// rows' cells, not into two side by side. Returns false when the split
+/// does not fit the document's limits (nothing is changed then).
+fn split_cell_selection(view: &mut DocView, ts: &TableSel, label: &'static str, tw: i32) -> bool {
+    let paras = &view.doc.main.paras;
+    let all = table::table_rows(paras, ts.rows[0].first);
+    let start = all
+        .iter()
+        .position(|r| r.first == ts.rows[0].first)
+        .unwrap_or(0);
+    let merged: Vec<(usize, usize)> = (start..start + ts.rows.len())
+        .flat_map(|r| {
+            let n = all[r].cells.len();
+            (ts.from.min(n - 1)..=ts.to.min(n - 1)).map(move |k| (r, k))
+        })
+        .filter(|&(r, k)| table::merge_top(paras, &all, r, k, tw).is_some())
+        .collect();
+    if merged.is_empty() {
+        let cells = ts
+            .rows
+            .iter()
+            .map(|row| {
+                let p = table::row_props(paras, row, tw);
+                table::split_cell_count(&p, ts.from, ts.to)
+            })
+            .fold(0usize, usize::saturating_add);
+        let refusal = view.doc.table_growth_refusal(cells, cells);
+        if !table_edit_fits(view, refusal) {
+            return false;
+        }
+        view.doc.begin(label, view.sel);
+        for row in ts.rows.iter().rev() {
+            let paras = &view.doc.main.paras;
+            let p = table::row_props(paras, row, tw);
+            view.doc.split_cells(MAIN, row, &p, ts.from, ts.to);
+        }
+    } else {
+        view.doc.begin(label, view.sel);
+        for (r, k) in merged {
+            view.doc.unmerge_down(MAIN, &all, r, k, tw);
+        }
+    }
+    true
+}
+
+/// Merge the selected cells across and, for more than one row, down.
+fn merge_cells_selection(view: &mut DocView, ts: &TableSel, tw: i32) {
+    let paras = &view.doc.main.paras;
+    let all = table::table_rows(paras, ts.rows[0].first);
+    let start = all
+        .iter()
+        .position(|r| r.first == ts.rows[0].first)
+        .unwrap_or(0);
+    for row in ts.rows.iter().rev() {
+        let paras = &view.doc.main.paras;
+        let p = table::row_props(paras, row, tw);
+        view.doc.merge_cells(MAIN, row, &p, ts.from, ts.to);
+    }
+    // Cells selected down more than one row become one tall cell.
+    if ts.rows.len() > 1 {
+        let paras = &view.doc.main.paras;
+        let all = table::table_rows(paras, ts.rows[0].first);
+        let rows = &all[start..(start + ts.rows.len()).min(all.len())];
+        let cells: Vec<usize> = rows
+            .iter()
+            .map(|r| ts.from.min(r.cells.len() - 1))
+            .collect();
+        view.doc.merge_cells_down(MAIN, rows, &cells, tw);
+    }
+}
+
+/// Insert cells before or after the selection, or delete them; columns
+/// run through every row, cells just the selected ones.
+fn cells_insert_or_delete(
+    view: &mut DocView,
+    ts: &TableSel,
+    id: &str,
+    what: &str,
+    tw: i32,
+    n: usize,
+    all_rows: &[Row],
+) {
+    let rows = if what == "column" {
+        all_rows.to_vec()
+    } else {
+        ts.rows.clone()
+    };
+    for row in rows.iter().rev() {
+        let paras = &view.doc.main.paras;
+        let p = table::row_props(paras, row, tw);
+        let from = ts.from.min(row.cells.len() - 1);
+        let to = (from + n - 1).min(row.cells.len() - 1);
+        match id {
+            "insert" => {
+                let width = p.cells[from].width;
+                view.doc.insert_cells(MAIN, row, &p, from, n, width);
+            }
+            "after" => {
+                let width = p.cells[to].width;
+                view.doc.insert_cells(MAIN, row, &p, to + 1, n, width);
+            }
+            _ => view.doc.delete_cells(MAIN, row, &p, from, to),
+        }
+    }
+}
+
 /// Change the selected cells, from Table Layout or a command: `id` is
 /// insert (before them), after, delete, merge or split, and `what` is row,
 /// column or cells.
@@ -745,29 +882,7 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
         view.doc.begin(label, view.sel);
     }
     if id == "delete" && view.doc.props.track_changes {
-        // Track Changes keeps what is deleted, so Reject All can bring it
-        // back: the text of the rows, columns or cells is marked deleted
-        // and the table is left as it is.
-        let rows = if what == "column" {
-            all_rows
-        } else {
-            ts.rows.clone()
-        };
-        for row in &rows {
-            let (from, to) = if what == "row" {
-                (0, row.cells.len() - 1)
-            } else {
-                let from = ts.from.min(row.cells.len() - 1);
-                (from, (from + n - 1).min(row.cells.len() - 1))
-            };
-            for &(a, b) in &row.cells[from..=to] {
-                let end = view.doc.main.paras[b].len();
-                view.doc
-                    .delete(MAIN, Position::new(a, 0), Position::new(b, end));
-            }
-        }
-        let sel = view.sel;
-        view.doc.commit(sel);
+        delete_cells_tracked(view, &ts, what, n, all_rows);
         return;
     }
     let paras = &view.doc.main.paras;
@@ -783,94 +898,12 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
             view.doc.delete_rows(MAIN, &a, &b);
         }
         ("split", _) => {
-            // A cell merged down is split back into its rows' cells, not
-            // into two side by side.
-            let all = table::table_rows(paras, ts.rows[0].first);
-            let start = all
-                .iter()
-                .position(|r| r.first == ts.rows[0].first)
-                .unwrap_or(0);
-            let merged: Vec<(usize, usize)> = (start..start + ts.rows.len())
-                .flat_map(|r| {
-                    let n = all[r].cells.len();
-                    (ts.from.min(n - 1)..=ts.to.min(n - 1)).map(move |k| (r, k))
-                })
-                .filter(|&(r, k)| table::merge_top(paras, &all, r, k, tw).is_some())
-                .collect();
-            if merged.is_empty() {
-                let cells = ts
-                    .rows
-                    .iter()
-                    .map(|row| {
-                        let p = table::row_props(paras, row, tw);
-                        table::split_cell_count(&p, ts.from, ts.to)
-                    })
-                    .fold(0usize, usize::saturating_add);
-                let refusal = view.doc.table_growth_refusal(cells, cells);
-                if !table_edit_fits(view, refusal) {
-                    return;
-                }
-                view.doc.begin(label, view.sel);
-                for row in ts.rows.iter().rev() {
-                    let paras = &view.doc.main.paras;
-                    let p = table::row_props(paras, row, tw);
-                    view.doc.split_cells(MAIN, row, &p, ts.from, ts.to);
-                }
-            } else {
-                view.doc.begin(label, view.sel);
-                for (r, k) in merged {
-                    view.doc.unmerge_down(MAIN, &all, r, k, tw);
-                }
+            if !split_cell_selection(view, &ts, label, tw) {
+                return;
             }
         }
-        ("merge", _) => {
-            let all = table::table_rows(paras, ts.rows[0].first);
-            let start = all
-                .iter()
-                .position(|r| r.first == ts.rows[0].first)
-                .unwrap_or(0);
-            for row in ts.rows.iter().rev() {
-                let paras = &view.doc.main.paras;
-                let p = table::row_props(paras, row, tw);
-                view.doc.merge_cells(MAIN, row, &p, ts.from, ts.to);
-            }
-            // Cells selected down more than one row become one tall cell.
-            if ts.rows.len() > 1 {
-                let paras = &view.doc.main.paras;
-                let all = table::table_rows(paras, ts.rows[0].first);
-                let rows = &all[start..(start + ts.rows.len()).min(all.len())];
-                let cells: Vec<usize> = rows
-                    .iter()
-                    .map(|r| ts.from.min(r.cells.len() - 1))
-                    .collect();
-                view.doc.merge_cells_down(MAIN, rows, &cells, tw);
-            }
-        }
-        (_, w) => {
-            // Columns run through every row; cells just the selected ones.
-            let rows = if w == "column" {
-                all_rows
-            } else {
-                ts.rows.clone()
-            };
-            for row in rows.iter().rev() {
-                let paras = &view.doc.main.paras;
-                let p = table::row_props(paras, row, tw);
-                let from = ts.from.min(row.cells.len() - 1);
-                let to = (from + n - 1).min(row.cells.len() - 1);
-                match id {
-                    "insert" => {
-                        let width = p.cells[from].width;
-                        view.doc.insert_cells(MAIN, row, &p, from, n, width);
-                    }
-                    "after" => {
-                        let width = p.cells[to].width;
-                        view.doc.insert_cells(MAIN, row, &p, to + 1, n, width);
-                    }
-                    _ => view.doc.delete_cells(MAIN, row, &p, from, to),
-                }
-            }
-        }
+        ("merge", _) => merge_cells_selection(view, &ts, tw),
+        _ => cells_insert_or_delete(view, &ts, id, what, tw, n, &all_rows),
     }
     // Put the insertion point back in the table, where it was if possible.
     let paras = &view.doc.main.paras;

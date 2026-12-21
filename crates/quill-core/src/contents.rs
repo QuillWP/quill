@@ -137,7 +137,9 @@ fn hidden_entries(p: &Paragraph, kind: char) -> Vec<(String, String, usize)> {
 /// ends (after the closing ';', or at the paragraph's end), its flags and
 /// its text.
 pub struct EntrySpan {
-    /// 'i' for an index entry, 'c' for a table of contents entry.
+    /// 'i' for an index entry, 'c' for a table of contents entry, 'f' for
+    /// the start of a field made elsewhere that Quill keeps for the other
+    /// format (its text is the field's instruction) and 'e' for its end.
     pub kind: char,
     pub flags: String,
     pub text: String,
@@ -183,12 +185,100 @@ fn entry_spans(p: &Paragraph, kind: char) -> Vec<EntrySpan> {
     out
 }
 
-/// The index (`.i.text;`) and table of contents (`.c.text;`) entries in a
-/// paragraph, for writers that keep them as the other format's own fields.
+/// The index and contents entries in a paragraph.
 pub fn marked_entry_spans(p: &Paragraph) -> Vec<EntrySpan> {
     let mut out = entry_spans(p, 'i');
     out.extend(entry_spans(p, 'c'));
     out
+}
+
+// Keep field syntax separate from ordinary hidden text such as ".e.;".
+const FIELD_PREFIX: &str = ".quill-field.";
+pub const FIELD_END_MARKER: &str = ".quill-field.end;";
+
+pub fn field_start_marker(instruction: &str, locked: bool) -> String {
+    let mode = if locked { "locked" } else { "begin" };
+    format!("{FIELD_PREFIX}{mode}.{};", instruction.trim())
+}
+
+pub struct FieldPair {
+    pub first: usize,
+    pub start: EntrySpan,
+    pub last: usize,
+    pub end: EntrySpan,
+}
+
+/// Only fully hidden, complete pairs in the same story are structural.
+/// A partial copy or an edit can leave either boundary as literal text.
+pub fn field_pairs(paras: &[Paragraph]) -> Vec<FieldPair> {
+    let mut open = Vec::new();
+    let mut pairs = Vec::new();
+    for (i, p) in paras.iter().enumerate() {
+        // Only the last prefix before a terminator can open a marker.
+        // Both the text and formatting cursors move strictly forward.
+        let mut runs = p.run_bounds().peekable();
+        let mut end = 0;
+        for part in p.text.split_inclusive(';') {
+            let base = end;
+            end += part.len();
+            let Some(chunk) = part.strip_suffix(';') else {
+                break;
+            };
+            let Some(at) = chunk.rfind(FIELD_PREFIX) else {
+                continue;
+            };
+            let start = base + at;
+            let body = &chunk[at + FIELD_PREFIX.len()..];
+            while runs.peek().is_some_and(|(_, b, _)| *b <= start) {
+                runs.next();
+            }
+            let mut valid = true;
+            while let Some(&(_, b, c)) = runs.peek() {
+                valid &= c.hidden && c.field_marker;
+                if b >= end {
+                    break;
+                }
+                runs.next();
+            }
+            if !valid {
+                continue;
+            }
+            if body == "end" {
+                if let Some((first, begin)) = open.pop() {
+                    pairs.push(FieldPair {
+                        first,
+                        start: begin,
+                        last: i,
+                        end: EntrySpan {
+                            kind: 'e',
+                            flags: String::new(),
+                            text: String::new(),
+                            start,
+                            end,
+                        },
+                    });
+                }
+            } else if let Some((mode, text)) = body.split_once('.')
+                && matches!(mode, "begin" | "locked")
+                && matches!(
+                    text.split_whitespace().next(),
+                    Some("TOC" | "INDEX" | "SEQ")
+                )
+            {
+                open.push((
+                    i,
+                    EntrySpan {
+                        kind: 'f',
+                        flags: mode.to_owned(),
+                        text: text.to_owned(),
+                        start,
+                        end,
+                    },
+                ));
+            }
+        }
+    }
+    pairs
 }
 
 impl Document {
@@ -774,5 +864,28 @@ mod tests {
         hide(&mut d, n, ".i.");
         hide(&mut d, n, ";");
         assert_eq!(d.index_entries().len(), 2);
+    }
+
+    #[test]
+    fn repeated_prefixes_do_not_swallow_a_later_field() {
+        let prefix = FIELD_PREFIX.repeat(16000);
+        let plain = doc(&[&format!("{prefix};")]);
+        assert!(field_pairs(&plain.main.paras).is_empty());
+        let marker = field_start_marker("SEQ Figure", false);
+        let text = format!("{prefix}{marker}1{FIELD_END_MARKER}");
+        let mut d = doc(&[&text]);
+        for (a, b) in [
+            (prefix.len(), prefix.len() + marker.len()),
+            (text.len() - FIELD_END_MARKER.len(), text.len()),
+        ] {
+            d.format_chars(Main, Position::new(0, a), Position::new(0, b), |c| {
+                c.hidden = true;
+                c.field_marker = true;
+            });
+        }
+        let pairs = field_pairs(&d.main.paras);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].start.start, prefix.len());
+        assert_eq!(pairs[0].end.end, text.len());
     }
 }

@@ -1,5 +1,7 @@
 use quill_core::para::{Paragraph, chars};
-use quill_core::props::{Align, CharProps, ParaProps, Rgb, Underline};
+use quill_core::props::{
+    Align, CharProps, ParaProps, Rgb, TabAlign, TabLeader, TabStop, Underline,
+};
 use quill_core::{Document, Position, StoryId};
 use quill_formats::{Format, html, odt, xml, zip};
 
@@ -220,6 +222,35 @@ fn odt_export_reads_back_with_its_text_formats_tables_pictures_and_notes() {
             .any(|p| p.text.contains("Footnote with café"))
     );
     assert_eq!(back.summary.title, "Export <review> & café");
+}
+
+#[test]
+fn odt_keeps_contents_tab_leaders_and_direct_tab_overrides() {
+    let mut doc = quill_core::text::from_plain_text("Intro\t1\nBody\t2\nTotal\t3,50\nIndented\t4");
+    let toc = doc.styles.find("toc 1").unwrap();
+    let right = TabStop {
+        pos: 7500,
+        align: TabAlign::Right,
+        leader: TabLeader::Dots,
+        ..Default::default()
+    };
+    doc.styles.styles[toc as usize].pap.left = 360;
+    doc.styles.styles[toc as usize].pap.tabs = vec![right];
+    doc.apply_style(StoryId::Main, 0, 3, toc);
+    doc.main.paras[1].pap.tabs.clear();
+    let decimal = TabStop {
+        pos: 4000,
+        align: TabAlign::Decimal,
+        leader: TabLeader::Char('&'),
+        on: ',',
+    };
+    doc.main.paras[2].pap.tabs = vec![decimal];
+    doc.main.paras[3].pap.left = 720;
+    let reopened = quill_formats::odt_read::read(&odt::write(&doc, 0)).unwrap();
+    assert_eq!(reopened.main.paras[0].pap.tabs, [right]);
+    assert!(reopened.main.paras[1].pap.tabs.is_empty());
+    assert_eq!(reopened.main.paras[2].pap.tabs, [decimal]);
+    assert_eq!(reopened.main.paras[3].pap.tabs, [right]);
 }
 
 #[test]

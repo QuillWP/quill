@@ -114,6 +114,92 @@ fn same_file(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// Read the document at `path` for opening, asking about plain text and
+/// pictures where needed. None when it cannot be opened or the person
+/// declines.
+fn load_for_open(
+    path: &Path,
+) -> Option<(quill_core::Document, quill_formats::report::ImportReport)> {
+    let rtf = crate::settings::with(|s| s.interpret_rtf);
+    crate::ev!("reading {path:?}");
+    let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
+        Ok(d) => d,
+        // A file named as a document that holds plain text can
+        // still be read, as text.
+        Err(quill_formats::LoadError::PlainTextInstead(ref message))
+            if crate::app::ask(
+                &format!("Open \u{201c}{}\u{201d} as plain text?", file_name(path)),
+                message,
+                "Open as Text",
+            ) =>
+        {
+            match quill_formats::load_as_text(path) {
+                Ok(doc) => {
+                    let mut report = quill_formats::report::ImportReport::default();
+                    report.no_page = true;
+                    report.source = Some(Format::Text);
+                    (doc, report)
+                }
+                Err(e) => {
+                    alert(
+                        &format!(
+                            "{APP_NAME} could not open \u{201c}{}\u{201d}.",
+                            file_name(path)
+                        ),
+                        &e.to_string(),
+                    );
+                    return None;
+                }
+            }
+        }
+        Err(e) => {
+            alert(
+                &format!(
+                    "{APP_NAME} could not open \u{201c}{}\u{201d}.",
+                    file_name(path)
+                ),
+                &e.to_string(),
+            );
+            return None;
+        }
+    };
+    crate::ev!("read with notes: {:?}", report.notes());
+    // In the App Sandbox the pictures beside a Markdown file need the
+    // person's leave for their folder, asked for once.
+    let retry = |trust| {
+        retry_markdown(path, rtf, trust, |detail| {
+            alert("Could not reopen the document.", detail)
+        })
+    };
+    if report
+        .notes()
+        .contains(&quill_formats::report::MARKDOWN_PICTURES)
+        && Format::from_path(path) == Some(Format::Markdown)
+        && crate::folder_access::ask_for_folder_of(path, "show the pictures of")
+    {
+        (doc, report) = retry(false)?;
+    }
+    if !report.outside_pictures.is_empty()
+        && ask_to_load_outside_pictures(&file_name(path), &report.outside_pictures)
+    {
+        (doc, report) = retry(true)?;
+    }
+    Some((doc, report))
+}
+
+/// A grant can take long enough for the document to disappear or change.
+/// Never attach the new file's disk stamp to the earlier read.
+fn retry_markdown(
+    path: &Path,
+    rtf: bool,
+    trust: bool,
+    report_error: impl FnOnce(&str),
+) -> Option<(quill_core::Document, quill_formats::report::ImportReport)> {
+    quill_formats::load_reported_trusting(path, rtf, trust)
+        .map_err(|e| report_error(&e.to_string()))
+        .ok()
+}
+
 impl App {
     /// Open documents in new windows. An untouched Untitled window is reused,
     /// and a document already open comes to the front instead of opening
@@ -160,67 +246,9 @@ impl App {
                 crate::recent::note(&mut self.recent, path);
                 continue;
             }
-            let rtf = crate::settings::with(|s| s.interpret_rtf);
-            crate::ev!("reading {path:?}");
-            let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
-                Ok(d) => d,
-                // A file named as a document that holds plain text can
-                // still be read, as text.
-                Err(quill_formats::LoadError::PlainTextInstead(ref message))
-                    if crate::app::ask(
-                        &format!("Open \u{201c}{}\u{201d} as plain text?", file_name(path)),
-                        message,
-                        "Open as Text",
-                    ) =>
-                {
-                    match quill_formats::load_as_text(path) {
-                        Ok(doc) => {
-                            let mut report = quill_formats::report::ImportReport::default();
-                            report.no_page = true;
-                            report.source = Some(Format::Text);
-                            (doc, report)
-                        }
-                        Err(e) => {
-                            alert(
-                                &format!(
-                                    "{APP_NAME} could not open \u{201c}{}\u{201d}.",
-                                    file_name(path)
-                                ),
-                                &e.to_string(),
-                            );
-                            continue;
-                        }
-                    }
-                }
-                Err(e) => {
-                    alert(
-                        &format!(
-                            "{APP_NAME} could not open \u{201c}{}\u{201d}.",
-                            file_name(path)
-                        ),
-                        &e.to_string(),
-                    );
-                    continue;
-                }
+            let Some((mut doc, report)) = load_for_open(path) else {
+                continue;
             };
-            crate::ev!("read with notes: {:?}", report.notes());
-            // In the App Sandbox the pictures beside a Markdown file need the
-            // person's leave for their folder, asked for once.
-            if report
-                .notes()
-                .contains(&quill_formats::report::MARKDOWN_PICTURES)
-                && Format::from_path(path) == Some(Format::Markdown)
-                && crate::folder_access::ask_for_folder_of(path, "show the pictures of")
-                && let Ok(again) = quill_formats::load_reported(path, rtf)
-            {
-                (doc, report) = again;
-            }
-            if !report.outside_pictures.is_empty()
-                && ask_to_load_outside_pictures(&file_name(path), &report.outside_pictures)
-                && let Ok(trusted) = quill_formats::load_reported_trusting(path, rtf, true)
-            {
-                (doc, report) = trusted;
-            }
             // A copy belongs to no file, and is an ordinary document: saving
             // it asks for a new name, as for a new document.
             let copy = as_template
@@ -252,43 +280,8 @@ impl App {
                     let _ = writeln!(f, "{}", path.display());
                 }
             }
-            let reuse = self.windows.iter().position(|(_, w)| {
-                let v = w.st.main_view();
-                w.group == 0
-                    && v.path.is_none()
-                    && !v.doc.is_modified()
-                    && v.doc.main.paras.len() == 1
-                    && v.doc.main.paras[0].text.is_empty()
-            });
-            let place = self.saved_place(el, &doc, reuse);
-            let i = match reuse {
-                Some(i) => {
-                    let w = &mut self.windows[i].1;
-                    // A copy takes the Untitled window's own name.
-                    let title = if copy {
-                        w.st.main_view().title.clone()
-                    } else {
-                        file_name(path)
-                    };
-                    w.st.close_pane();
-                    w.st.view = DocView::new(doc, title.clone());
-                    w.st.view.open_in_its_view();
-                    w.st.open_at_saved_zoom();
-                    if let Some([x, y, width, height]) = place {
-                        let _ = w.window.request_inner_size(LogicalSize::new(width, height));
-                        w.window.set_outer_position(LogicalPosition::new(x, y));
-                    }
-                    w.window.set_title(&title);
-                    w.window.request_redraw();
-                    i
-                }
-                None => {
-                    let title = (!copy).then(|| file_name(path));
-                    let Some(i) = self.new_window(el, doc, title) else {
-                        continue;
-                    };
-                    i
-                }
+            let Some(i) = self.place_open_window(el, path, doc, copy) else {
+                continue;
             };
             // Laying the document out now finds tables too wide for their
             // columns; the window's first drawing reuses the layout.
@@ -339,6 +332,52 @@ impl App {
                     #[cfg(not(windows))]
                     self.show_open_warning(window, warning);
                 }
+            }
+        }
+    }
+
+    /// Put the opened document into an empty Untitled window, or a new
+    /// window, and return that window's index.
+    fn place_open_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        path: &Path,
+        doc: quill_core::Document,
+        copy: bool,
+    ) -> Option<usize> {
+        let reuse = self.windows.iter().position(|(_, w)| {
+            let v = w.st.main_view();
+            w.group == 0
+                && v.path.is_none()
+                && !v.doc.is_modified()
+                && v.doc.main.paras.len() == 1
+                && v.doc.main.paras[0].text.is_empty()
+        });
+        let place = self.saved_place(el, &doc, reuse);
+        match reuse {
+            Some(i) => {
+                let w = &mut self.windows[i].1;
+                // A copy takes the Untitled window's own name.
+                let title = if copy {
+                    w.st.main_view().title.clone()
+                } else {
+                    file_name(path)
+                };
+                w.st.close_pane();
+                w.st.view = DocView::new(doc, title.clone());
+                w.st.view.open_in_its_view();
+                w.st.open_at_saved_zoom();
+                if let Some([x, y, width, height]) = place {
+                    let _ = w.window.request_inner_size(LogicalSize::new(width, height));
+                    w.window.set_outer_position(LogicalPosition::new(x, y));
+                }
+                w.window.set_title(&title);
+                w.window.request_redraw();
+                Some(i)
+            }
+            None => {
+                let title = (!copy).then(|| file_name(path));
+                self.new_window(el, doc, title)
             }
         }
     }
@@ -656,9 +695,8 @@ impl App {
         let w = &mut self.windows[i].1;
         record_saved_file(w.st.main_view_mut(), &path, chosen);
         confirmed.remember(w.st.main_view_mut());
-        crate::recovery::remove(w.recovery.take());
-        crate::recovery::discard(w.recovery_opening.take());
         w.window.request_redraw();
+        self.clear_recovery(i);
         self.retitle();
         crate::recent::note(&mut self.recent, &path);
         true
@@ -956,15 +994,20 @@ struct Confirmed {
     md_warned: Option<Vec<&'static str>>,
     /// The person has been told that RTF keeps a citation as plain text.
     rtf_citations_warned: bool,
+    /// A changed set of headers and footers the ODT writer leaves out.
+    odt_warned_headers: Option<Vec<(usize, usize, quill_core::Story)>>,
 }
 
 impl Confirmed {
     /// The file was written: remember what the person was told.
-    fn remember(&self, view: &mut DocView) {
-        if let Some(lost) = &self.md_warned {
-            view.md_warned = lost.clone();
+    fn remember(self, view: &mut DocView) {
+        if let Some(lost) = self.md_warned {
+            view.md_warned = lost;
         }
         view.rtf_citations_warned |= self.rtf_citations_warned;
+        if let Some(headers) = self.odt_warned_headers {
+            view.odt_warned_headers = headers;
+        }
     }
 }
 
@@ -996,7 +1039,38 @@ fn confirm_save(
         }
         md_warned = Some(lost);
     }
-    if let Some(warning) = save_format_warning(&view.doc, format, chosen)
+    let odt_headers = if format == Format::Odt {
+        // Keep the section and slot even when empty stories are skipped.
+        std::iter::once((0, &view.doc.headers))
+            .chain(
+                view.doc
+                    .section_props_iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter_map(|(section, props)| {
+                        props.headers.as_deref().map(|set| (section, set))
+                    }),
+            )
+            .flat_map(|(section, set)| {
+                set.iter()
+                    .enumerate()
+                    .map(move |(slot, story)| (section, slot, story))
+            })
+            .filter(|(_, _, story)| {
+                story.paras.len() > 1 || story.paras.iter().any(|p| !p.is_empty())
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let odt_headers_changed = !odt_headers.iter().copied().eq(view
+        .odt_warned_headers
+        .iter()
+        .map(|(section, slot, story)| (*section, *slot, story)));
+    let warning = save_format_warning(&view.doc, format, chosen).or_else(|| {
+        (!odt_headers.is_empty() && odt_headers_changed).then(|| ODT_HEADERS.to_owned())
+    });
+    if let Some(warning) = warning
         && !prompts.format_warning(warning)
     {
         return Err(SaveStop::Cancelled);
@@ -1017,8 +1091,20 @@ fn confirm_save(
     Ok(Confirmed {
         md_warned,
         rtf_citations_warned: rtf_citations,
+        odt_warned_headers: odt_headers_changed.then(|| {
+            odt_headers
+                .into_iter()
+                .map(|(section, slot, story)| (section, slot, story.clone()))
+                .collect()
+        }),
     })
 }
+
+const ODT_HEADERS: &str = concat!(
+    "Saving in ODT leaves out headers and footers. They stay visible in this window, ",
+    "but will be gone when you reopen the file. Save a .qwp copy to keep them.\n\n",
+    "Save to ODT anyway?",
+);
 
 const RTF_CITATIONS: &str = "RTF keeps the text a citation shows, not the citation itself: it \
      reopens as plain text and can no longer be edited as a citation. Use .qwp, .docx or .odt \
@@ -1316,6 +1402,24 @@ mod tests {
     use crate::docview::DocView;
     use quill_core::{Document, Position, StoryId};
     use quill_formats::Format;
+
+    #[test]
+    fn markdown_retry_reports_a_failed_read_after_folder_access() {
+        let path = std::env::temp_dir().join(format!("quill-retry-{}.md", std::process::id()));
+        std::fs::write(&path, "![figure](missing.png)").unwrap();
+        let (_, report) = quill_formats::load_reported(&path, true).unwrap();
+        assert!(
+            report
+                .notes()
+                .contains(&quill_formats::report::MARKDOWN_PICTURES)
+        );
+        std::fs::remove_file(&path).unwrap();
+        for trust in [false, true] {
+            let mut error = String::new();
+            assert!(super::retry_markdown(&path, true, trust, |e| error = e.to_owned()).is_none());
+            assert!(error.contains("quill-retry-"));
+        }
+    }
 
     #[test]
     fn saving_over_a_file_opened_as_another_format_asks_first() {
@@ -1710,6 +1814,7 @@ mod tests {
         replace: std::collections::VecDeque<bool>,
         format: std::collections::VecDeque<bool>,
         format_asked: usize,
+        last_format_warning: Option<String>,
         markdown_asked: usize,
         replace_asked: usize,
     }
@@ -1724,8 +1829,9 @@ mod tests {
                 .pop_front()
                 .expect("an answer for the Markdown question")
         }
-        fn format_warning(&mut self, _: String) -> bool {
+        fn format_warning(&mut self, warning: String) -> bool {
             self.format_asked += 1;
+            self.last_format_warning = Some(warning);
             self.format
                 .pop_front()
                 .expect("an answer for the format question")
@@ -1736,6 +1842,105 @@ mod tests {
                 .pop_front()
                 .expect("an answer for Replace File")
         }
+    }
+
+    #[test]
+    fn moving_the_same_text_to_a_footer_warns_again() {
+        let dir = std::env::temp_dir().join(format!("quill-odt-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Move.odt");
+        let mut view = DocView::new(quill_core::text::from_plain_text("Body"), "Move".into());
+        let h = StoryId::Header.header_index();
+        let f = StoryId::Footer.header_index();
+        view.doc.headers[h] = quill_core::text::from_plain_text("Same").main;
+        for chosen in [true, false] {
+            if !chosen {
+                view.doc.headers.swap(h, f);
+            }
+            let mut ask = Script::default();
+            ask.format.push_back(true);
+            let confirmed = super::confirm_save(&view, &path, Format::Odt, chosen, &mut ask)
+                .ok()
+                .unwrap();
+            assert_eq!(ask.format_asked, 1);
+            quill_formats::save(&view.doc, &path, Format::Odt).unwrap();
+            record_saved_file(&mut view, &path, chosen);
+            confirmed.remember(&mut view);
+            let back = quill_formats::load(&path).unwrap();
+            assert!(back.story_is_empty(StoryId::Header) && back.story_is_empty(StoryId::Footer));
+            assert!(
+                super::confirm_save(&view, &path, Format::Odt, false, &mut Script::default())
+                    .is_ok()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plain_odt_save_warns_about_headers_added_after_save_as() {
+        use quill_core::{Selection, StoryId, text::from_plain_text};
+
+        let dir = std::env::temp_dir().join(format!("quill-odt-header-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Notes.odt");
+        let mut view = DocView::new(from_plain_text("Body"), "Notes".into());
+        let mut ask = Script::default();
+        ask.format.push_back(true);
+        let confirmed = super::confirm_save(&view, &path, Format::Odt, true, &mut ask)
+            .ok()
+            .unwrap();
+        quill_formats::save(&view.doc, &path, Format::Odt).unwrap();
+        record_saved_file(&mut view, &path, true);
+        confirmed.remember(&mut view);
+        let original = std::fs::read(&path).unwrap();
+        assert!(
+            super::confirm_save(&view, &path, Format::Odt, false, &mut Script::default()).is_ok()
+        );
+
+        let at = Position::default();
+        let header = StoryId::Header;
+        let chp = view.doc.story(header).paras[0].chp_at(0);
+        view.doc.begin("Type header", Selection::caret(at));
+        let end = view.doc.insert_text(header, at, "New header", chp);
+        view.doc.commit(Selection::caret(end));
+        let mut ask = Script::default();
+        ask.format.push_back(false);
+        assert!(super::confirm_save(&view, &path, Format::Odt, false, &mut ask).is_err());
+        assert_eq!(ask.format_asked, 1);
+        assert_eq!(ask.last_format_warning.as_deref(), Some(super::ODT_HEADERS));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(view.doc.is_modified());
+
+        // Accepting the warning does not count as a completed save.
+        let mut ask = Script::default();
+        ask.format.push_back(true);
+        assert!(super::confirm_save(&view, &path, Format::Odt, false, &mut ask).is_ok());
+        assert!(view.odt_warned_headers.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        let mut ask = Script::default();
+        ask.format.push_back(true);
+        let confirmed = super::confirm_save(&view, &path, Format::Odt, false, &mut ask)
+            .ok()
+            .unwrap();
+        assert_eq!(ask.format_asked, 1);
+        quill_formats::save(&view.doc, &path, Format::Odt).unwrap();
+        record_saved_file(&mut view, &path, false);
+        confirmed.remember(&mut view);
+        assert_eq!(view.doc.story(header).paras[0].text, "New header");
+        assert!(quill_formats::load(&path).unwrap().story_is_empty(header));
+        assert!(
+            super::confirm_save(&view, &path, Format::Odt, false, &mut Script::default()).is_ok()
+        );
+
+        view.doc.begin("Edit header", Selection::caret(end));
+        let end = view.doc.insert_text(header, end, " with a new detail", chp);
+        view.doc.commit(Selection::caret(end));
+        let mut ask = Script::default();
+        ask.format.push_back(false);
+        assert!(super::confirm_save(&view, &path, Format::Odt, false, &mut ask).is_err());
+        assert_eq!(ask.format_asked, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1859,6 +2064,24 @@ mod tests {
         set[0] = header;
         doc.section.headers = Some(std::sync::Arc::new(set));
         doc
+    }
+
+    #[test]
+    fn plain_odt_save_also_warns_about_a_later_sections_own_header() {
+        use std::path::Path;
+
+        let doc = second_section_owns_its_header(|_, header| {
+            *header = quill_core::text::from_plain_text("Second section").main;
+        });
+        assert!(doc.story_is_empty(quill_core::StoryId::Header));
+        let view = DocView::new(doc, "Notes.odt".into());
+        let mut ask = Script::default();
+        ask.format.push_back(false);
+        assert!(
+            super::confirm_save(&view, Path::new("Notes.odt"), Format::Odt, false, &mut ask)
+                .is_err()
+        );
+        assert_eq!(ask.last_format_warning.as_deref(), Some(super::ODT_HEADERS));
     }
 
     #[test]

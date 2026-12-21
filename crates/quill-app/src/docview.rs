@@ -97,6 +97,8 @@ pub enum Effect {
     CheckForUpdates,
     /// Help > Licenses…: every license Quill carries.
     Licenses,
+    /// Help > Quill Help: the user guide in the browser.
+    Help,
     /// Edit > Missing Fonts > Replace Missing Fonts…, which needs the installed fonts.
     ReplaceFonts,
     /// Replace Missing Fonts' Locate Font…: add a font source, then list
@@ -198,7 +200,6 @@ pub enum DialogId {
     Grep,
     RegexSearch,
     Sed,
-    WordCount,
     ChangeCase,
     Renumber,
     ShowClipboard,
@@ -322,6 +323,8 @@ pub struct DocView {
     /// Whole-document counts for the status bar, refreshed with main-text
     /// layout changes rather than recomputed on every repaint and scroll.
     pub(crate) status_count: quill_core::text::WordCount,
+    /// `status_count`, kept per paragraph so an edit recounts only what it touched.
+    pub(crate) status_paras: quill_core::text::StatusCounts,
     pub title: String,
     /// Where the document was opened from or last saved to.
     pub path: Option<std::path::PathBuf>,
@@ -383,6 +386,8 @@ pub struct DocView {
     pub md_warned: Vec<&'static str>,
     /// Told that RTF keeps a citation as plain text.
     pub rtf_citations_warned: bool,
+    /// Headers and footers the person accepted leaving out of the last ODT save.
+    pub odt_warned_headers: Vec<(usize, usize, quill_core::Story)>,
     /// Lay out headers and footers even outside Page Layout view (for
     /// Print Preview and printing).
     pub headers_wanted: bool,
@@ -580,10 +585,12 @@ pub(crate) fn next_generation() -> u64 {
 
 impl DocView {
     pub fn new(doc: Document, title: String) -> Self {
-        let status_count = quill_core::text::word_count(&doc);
+        let status_paras = quill_core::text::StatusCounts::new(&doc);
+        let status_count = status_paras.count(&doc);
         DocView {
             doc,
             status_count,
+            status_paras,
             title,
             path: None,
             chosen_merge_data: None,
@@ -612,6 +619,7 @@ impl DocView {
             page_view: false,
             md_warned: Vec::new(),
             rtf_citations_warned: false,
+            odt_warned_headers: Vec::new(),
             headers_wanted: false,
             printing: false,
             print_ligatures: true,
@@ -821,11 +829,7 @@ impl DocView {
     /// Keep the selection inside the text after it was replaced underneath.
     pub fn clamp_selection(&mut self) {
         let story = &self.doc.main;
-        let fix = |p: Position| {
-            let para = p.para.min(story.paras.len() - 1);
-            Position::new(para, p.offset.min(story.paras[para].len()))
-        };
-        self.sel = Selection::new(fix(self.sel.anchor), fix(self.sel.focus));
+        self.sel = Selection::new(story.clamp(self.sel.anchor), story.clamp(self.sel.focus));
     }
 
     /// Re-lay out everything, for example after Show ¶ changes hidden text.
@@ -1218,13 +1222,17 @@ impl DocView {
 
     // ----- scrolling -----
 
-    pub fn max_scroll_x(&self) -> f32 {
-        let width = if self.page_view {
+    /// How wide the page or text is to be shown, in view units.
+    pub fn content_width(&self) -> f32 {
+        if self.page_view {
             self.page_row_width() + 2.0 * PAGE_GAP
         } else {
             self.layout_cache.laid_out_width + TEXT_LEFT + 24.0
-        };
-        (width - self.area.w).max(0.0)
+        }
+    }
+
+    pub fn max_scroll_x(&self) -> f32 {
+        (self.content_width() - self.area.w).max(0.0)
     }
 
     pub fn scroll_sideways(&mut self, dx: f32) {

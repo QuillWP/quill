@@ -136,6 +136,24 @@ impl WinState {
         Some(self.review_bounds(area))
     }
 
+    /// The strip beside the text kept for change badges, given the width
+    /// `space` (interface units) the text and the strip share. When the
+    /// page or text is wider than the room without the strip, the strip
+    /// would only cut the page short and show blank, so the badges are
+    /// drawn over the page's right edge instead.
+    pub(super) fn badge_lane(&self, space: f32) -> f32 {
+        let view = self.main_view();
+        if !(view.show_changes && view.doc.has_changes()) {
+            return 0.0;
+        }
+        let room = (space - BADGE_LANE) * self.ui / self.view_zoom();
+        if room >= view.content_width() {
+            BADGE_LANE
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn review_bounds(&self, area: Rect) -> Rect {
         let default = pane::bounds(StoryId::Annotations, area);
         let min_width = 200.0_f32.min(area.w * 0.5).max(0.0);
@@ -434,59 +452,7 @@ impl WinState {
             self.review.rows.clear();
             return;
         };
-        let font = quill_layout::fonts::UI_FONT;
-        let pointer = self.pointer;
-        let hover = |b: Rect| b.contains(pointer.0, pointer.1);
-        let clip = c.set_clip(r);
-        c.fill(r, PANEL);
-        label.draw(
-            c,
-            LabelFont::new(font, 13.0, true),
-            r.x + 14.0,
-            r.y + 24.0,
-            "Review",
-            TEXT,
-        );
-        let close = close_box(r);
-        if hover(close) {
-            round_rect(c, close, 5.0, 0xE2E2E2);
-        }
-        centered(c, label, close, 15.0, false, "×", MUTED);
-        for (b, text) in nav_boxes(r).into_iter().zip(["‹", "›"]) {
-            if hover(b) {
-                round_rect(c, b, 5.0, 0xE2E2E2);
-            }
-            centered(c, label, b, 17.0, false, text, MUTED);
-        }
-
-        // A segmented switch, as in a Mac sidebar: one white segment for the
-        // current filter on a gray track.
-        let tabs = tab_bounds(r);
-        round_rect(c, tabs, 6.0, 0xE3E3E3);
-        let third = tabs.w / 3.0;
-        let size = if label.width(font, 12.0, false, "Comments") > third - 10.0 {
-            11.0
-        } else {
-            12.0
-        };
-        for (i, (text, filter)) in FILTERS.iter().enumerate() {
-            let segment = Rect::new(tabs.x + i as f32 * third, tabs.y, third, tabs.h);
-            let on = self.review.filter == *filter;
-            if on {
-                raised(c, segment.inset(2.0), 5.0, color::WHITE);
-            } else if i > 0 && self.review.filter != FILTERS[i - 1].1 {
-                c.vline(
-                    segment.x,
-                    segment.y + 6.0,
-                    segment.bottom() - 6.0,
-                    CONTROL_EDGE,
-                );
-            }
-            centered(c, label, segment, size, false, text, TEXT);
-        }
-        let list = Rect::new(r.x, r.y + HEADER, r.w, (r.h - HEADER).max(0.0));
-        c.hline(r.x, r.right(), list.y - c.hair(), EDGE);
-        c.restore_clip(clip);
+        let list = self.draw_review_header(c, label, r);
 
         // The open annotation's text is as tall as the comments view lays it.
         let (editor_x, editor_w) = Self::review_editor_span(r);
@@ -561,8 +527,86 @@ impl WinState {
             self.review.rows.push(row);
             y += h;
         }
-        if items.is_empty() {
-            let empty = match self.review.filter {
+        self.draw_review_scrollbar(c, label, r, list, total, items.is_empty());
+        c.restore_clip(clip);
+        self.place_comment_editor(editor, list, f);
+
+        self.draw_review_divider(c, r);
+    }
+
+    /// The Review sidebar's header: title, close and navigation buttons
+    /// and the filter switch. Returns the list's rectangle below it.
+    fn draw_review_header(&self, c: &mut Canvas, label: &mut Label, r: Rect) -> Rect {
+        let font = quill_layout::fonts::UI_FONT;
+        let pointer = self.pointer;
+        let hover = |b: Rect| b.contains(pointer.0, pointer.1);
+        let clip = c.set_clip(r);
+        c.fill(r, PANEL);
+        label.draw(
+            c,
+            LabelFont::new(font, 13.0, true),
+            r.x + 14.0,
+            r.y + 24.0,
+            "Review",
+            TEXT,
+        );
+        let close = close_box(r);
+        if hover(close) {
+            round_rect(c, close, 5.0, 0xE2E2E2);
+        }
+        centered(c, label, close, 15.0, false, "×", MUTED);
+        for (b, text) in nav_boxes(r).into_iter().zip(["‹", "›"]) {
+            if hover(b) {
+                round_rect(c, b, 5.0, 0xE2E2E2);
+            }
+            centered(c, label, b, 17.0, false, text, MUTED);
+        }
+
+        // A segmented switch, as in a Mac sidebar: one white segment for the
+        // current filter on a gray track.
+        let tabs = tab_bounds(r);
+        round_rect(c, tabs, 6.0, 0xE3E3E3);
+        let third = tabs.w / 3.0;
+        let size = if label.width(font, 12.0, false, "Comments") > third - 10.0 {
+            11.0
+        } else {
+            12.0
+        };
+        for (i, (text, filter)) in FILTERS.iter().enumerate() {
+            let segment = Rect::new(tabs.x + i as f32 * third, tabs.y, third, tabs.h);
+            let on = self.review.filter == *filter;
+            if on {
+                raised(c, segment.inset(2.0), 5.0, color::WHITE);
+            } else if i > 0 && self.review.filter != FILTERS[i - 1].1 {
+                c.vline(
+                    segment.x,
+                    segment.y + 6.0,
+                    segment.bottom() - 6.0,
+                    CONTROL_EDGE,
+                );
+            }
+            centered(c, label, segment, size, false, text, TEXT);
+        }
+        let list = Rect::new(r.x, r.y + HEADER, r.w, (r.h - HEADER).max(0.0));
+        c.hline(r.x, r.right(), list.y - c.hair(), EDGE);
+        c.restore_clip(clip);
+        list
+    }
+
+    /// The filter's empty message and the overlay scroller when the list is
+    /// longer than the sidebar.
+    fn draw_review_scrollbar(
+        &self,
+        c: &mut Canvas,
+        label: &mut Label,
+        r: Rect,
+        list: Rect,
+        total: f32,
+        empty: bool,
+    ) {
+        let font = quill_layout::fonts::UI_FONT;
+        if empty {
+            let text = match self.review.filter {
                 Filter::All => "No comments or changes",
                 Filter::Comments => "No comments",
                 Filter::Changes => "No tracked changes",
@@ -572,7 +616,7 @@ impl WinState {
                 LabelFont::new(font, 12.0, false),
                 r.x + 14.0,
                 list.y + 24.0,
-                empty,
+                text,
                 MUTED,
             );
         }
@@ -587,11 +631,13 @@ impl WinState {
                 0xBDBDBD,
             );
         }
-        c.restore_clip(clip);
-        self.place_comment_editor(editor, list, f);
+    }
 
+    /// The divider left of the sidebar, with its grip.
+    fn draw_review_divider(&self, c: &mut Canvas, r: Rect) {
         // The divider: part of the sidebar, with a grip in the middle that
         // darkens while it can be dragged.
+        let pointer = self.pointer;
         let strip = Rect::new(r.x - DIVIDER_WIDTH, r.y, DIVIDER_WIDTH, r.h);
         let active = self.review.resize.is_some() || self.review_divider_hit(pointer.0, pointer.1);
         c.fill(strip, if active { 0xE6E6E6 } else { PANEL });
@@ -674,62 +720,7 @@ impl WinState {
         let right = r.right() - MARGIN;
         let title_y = r.y + ROW_PAD + 13.0;
         let icon = Rect::new(r.x + MARGIN + 2.0, r.y + ROW_PAD + 1.0, 16.0, 16.0);
-        let main = self.main_view();
-        let (title, author, date) = match row.item {
-            Item::Change(_, _, id) => {
-                let rev = quill_core::revision::get(id);
-                let (kind, sign, color, stamp) = match rev.as_deref() {
-                    Some(quill_core::revision::Revision {
-                        deleted: Some(s), ..
-                    }) => ("Deletion", "\u{2212}", DELETED, Some(s)),
-                    Some(quill_core::revision::Revision {
-                        inserted: Some(s), ..
-                    }) => ("Insertion", "+", INSERTED, Some(s)),
-                    Some(quill_core::revision::Revision {
-                        formatted: Some((s, _)),
-                        ..
-                    }) => ("Formatting", "A", ACCENT, Some(s)),
-                    _ => ("Change", "?", MUTED, None),
-                };
-                round_rect(c, icon, 8.0, color);
-                centered(
-                    c,
-                    label,
-                    icon,
-                    if sign == "A" { 9.5 } else { 13.0 },
-                    true,
-                    sign,
-                    color::WHITE,
-                );
-                let author = stamp
-                    .map(|s| s.author.trim().to_string())
-                    .filter(|a| !a.is_empty())
-                    .unwrap_or_else(|| "Unknown author".into());
-                (
-                    kind,
-                    author,
-                    stamp.map(|s| short_date(&s.date)).unwrap_or_default(),
-                )
-            }
-            Item::Comment(id, _) => {
-                crate::docview::draw_comment_icon(c, icon.x, icon.y + 2.0, 1.5);
-                let info = main.doc.annotation_info.get(&id);
-                let kind = if info.is_some_and(|i| i.parent.is_some()) {
-                    "Reply"
-                } else {
-                    "Comment"
-                };
-                let author = info
-                    .map(|i| i.author.trim().to_string())
-                    .filter(|a| !a.is_empty())
-                    .unwrap_or_else(|| "Unknown author".into());
-                (
-                    kind,
-                    author,
-                    info.map(|i| short_date(&i.date)).unwrap_or_default(),
-                )
-            }
-        };
+        let (title, author, date) = self.row_title(c, label, row, icon);
         let title_w = label.draw(c, LabelFont::new(font, 11.0, true), x, title_y, title, TEXT);
         // Who and when, at the right, shortened to what fits beside the title.
         let room = right - (x + title_w + 10.0);
@@ -753,6 +744,7 @@ impl WinState {
             );
         }
         let mut y = r.y + ROW_PAD + TITLE_LINE + 12.0;
+        let main = self.main_view();
         match row.item {
             Item::Change(a, b, id) => {
                 let deleted = quill_core::revision::is_deleted(id);
@@ -806,6 +798,72 @@ impl WinState {
                     let line = fit(label, text.trim(), text_w, false);
                     label.draw(c, LabelFont::new(font, 12.0, false), x, y, &line, TEXT);
                 }
+            }
+        }
+    }
+
+    /// The kind, author and date a review row shows, drawing its icon.
+    fn row_title(
+        &self,
+        c: &mut Canvas,
+        label: &mut Label,
+        row: &Row,
+        icon: Rect,
+    ) -> (&'static str, String, String) {
+        let main = self.main_view();
+        match row.item {
+            Item::Change(_, _, id) => {
+                let rev = quill_core::revision::get(id);
+                let (kind, sign, color, stamp) = match rev.as_deref() {
+                    Some(quill_core::revision::Revision {
+                        deleted: Some(s), ..
+                    }) => ("Deletion", "\u{2212}", DELETED, Some(s)),
+                    Some(quill_core::revision::Revision {
+                        inserted: Some(s), ..
+                    }) => ("Insertion", "+", INSERTED, Some(s)),
+                    Some(quill_core::revision::Revision {
+                        formatted: Some((s, _)),
+                        ..
+                    }) => ("Formatting", "A", ACCENT, Some(s)),
+                    _ => ("Change", "?", MUTED, None),
+                };
+                round_rect(c, icon, 8.0, color);
+                centered(
+                    c,
+                    label,
+                    icon,
+                    if sign == "A" { 9.5 } else { 13.0 },
+                    true,
+                    sign,
+                    color::WHITE,
+                );
+                let author = stamp
+                    .map(|s| s.author.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .unwrap_or_else(|| "Unknown author".into());
+                (
+                    kind,
+                    author,
+                    stamp.map(|s| short_date(&s.date)).unwrap_or_default(),
+                )
+            }
+            Item::Comment(id, _) => {
+                crate::docview::draw_comment_icon(c, icon.x, icon.y + 2.0, 1.5);
+                let info = main.doc.annotation_info.get(&id);
+                let kind = if info.is_some_and(|i| i.parent.is_some()) {
+                    "Reply"
+                } else {
+                    "Comment"
+                };
+                let author = info
+                    .map(|i| i.author.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .unwrap_or_else(|| "Unknown author".into());
+                (
+                    kind,
+                    author,
+                    info.map(|i| short_date(&i.date)).unwrap_or_default(),
+                )
             }
         }
     }
@@ -924,7 +982,12 @@ impl WinState {
         self.review.badges.clear();
         let view = self.main_view();
         let ratio = self.zoom.scale / self.ui;
-        let x = view.area.right() * ratio + 3.0;
+        // Beside the text, or over its right edge when there is no strip.
+        let x = if self.review.lane > 0.0 {
+            view.area.right() * ratio + 3.0
+        } else {
+            view.area.right() * ratio - 41.0
+        };
         let top = view.area.y * ratio;
         let bottom = view.area.bottom() * ratio;
         let anchors = view.revision_anchors();

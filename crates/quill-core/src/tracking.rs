@@ -26,9 +26,12 @@ pub fn accepted(paras: &[Paragraph]) -> Vec<Paragraph> {
 
 /// Whether any paragraph holds a tracked change.
 pub fn any_changes(paras: &[Paragraph]) -> bool {
-    paras
-        .iter()
-        .any(|p| p.mark_chp.rev != 0 || p.runs.iter().any(|r| r.chp.rev != 0))
+    paras.iter().any(has_changes)
+}
+
+/// Whether the paragraph holds a tracked change.
+pub fn has_changes(p: &Paragraph) -> bool {
+    p.mark_chp.rev != 0 || p.runs.iter().any(|r| r.chp.rev != 0)
 }
 
 impl Document {
@@ -141,27 +144,29 @@ impl Document {
         end: Position,
         by: &Stamp,
     ) -> Position {
-        self.rework(story, start, end, |c| {
-            let Some(r) = revision::get(c.rev) else {
-                return Some(CharProps {
-                    rev: revision::intern(Revision {
-                        deleted: Some(by.clone()),
-                        ..Revision::default()
-                    }),
-                    ..*c
-                });
-            };
-            if r.deleted.is_some() {
-                Some(*c)
-            } else if r.inserted.as_ref().is_some_and(|i| i.author == by.author) {
-                None
-            } else {
-                Some(CharProps {
-                    rev: revision::update(c.rev, |r| r.deleted = Some(by.clone())),
-                    ..*c
-                })
-            }
-        })
+        self.rework(story, start, end, |c| Self::deleted_format(c, by))
+    }
+
+    pub(crate) fn deleted_format(c: &CharProps, by: &Stamp) -> Option<CharProps> {
+        let Some(r) = revision::get(c.rev) else {
+            return Some(CharProps {
+                rev: revision::intern(Revision {
+                    deleted: Some(by.clone()),
+                    ..Revision::default()
+                }),
+                ..*c
+            });
+        };
+        if r.deleted.is_some() {
+            Some(*c)
+        } else if r.inserted.as_ref().is_some_and(|i| i.author == by.author) {
+            None
+        } else {
+            Some(CharProps {
+                rev: revision::update(c.rev, |r| r.deleted = Some(by.clone())),
+                ..*c
+            })
+        }
     }
 
     /// Accept the tracked changes in `start..end`: insertions and format
@@ -226,19 +231,23 @@ impl Document {
         let mut join = false;
         for (k, p) in paras.iter().enumerate() {
             let mut p = p.clone();
-            let runs: Vec<(usize, usize, CharProps)> =
-                p.run_bounds().map(|(a, b, c)| (a, b, *c)).collect();
-            for &(a, b, c) in runs.iter().rev() {
-                if revision::is_deleted(c.rev) {
-                    p.remove(a, b);
-                } else if c.rev != rev || c.comment != 0 {
-                    // A comment's range stays with its comment.
-                    p.format_range(a, b, &mut |x| {
-                        x.rev = rev;
-                        x.comment = 0;
+            // Copy surviving runs once, even when tracking changes every run.
+            p.text.clear();
+            p.runs.clear();
+            for (a, b, c) in paras[k].run_bounds() {
+                if !revision::is_deleted(c.rev) {
+                    p.text.push_str(&paras[k].text[a..b]);
+                    p.runs.push(crate::para::Run {
+                        len: b - a,
+                        chp: CharProps {
+                            rev,
+                            comment: 0,
+                            ..*c
+                        },
                     });
                 }
             }
+            p.normalize();
             let mark_goes = revision::is_deleted(p.mark_chp.rev)
                 && k + 1 < paras.len()
                 && !matches!(p.mark, Mark::CellEnd | Mark::RowEnd);

@@ -427,11 +427,23 @@ pub fn draw(
     cur: Current,
     rows: &[Entry],
 ) {
-    let font = quill_layout::fonts::UI_FONT;
     let os = p.window.is_some();
     let l = layout(b, os);
     let clip = c.set_clip(b);
     c.fill(b, 0xF5F5F7);
+    draw_header(c, label, p, b, &l, os);
+    draw_tabs(c, label, p, &l);
+    draw_footer(c, label, p, &l, doc, cur);
+    draw_scope(c, label, p, &l);
+    draw_list(c, label, p, &l, doc, cur, rows);
+    draw_actions(c, label, p, b, doc, cur);
+    c.restore_clip(clip);
+}
+
+/// The title strip: the STYLESHEET label while docked, and the close or
+/// dock button at the right.
+fn draw_header(c: &mut Canvas, label: &mut Label, p: &Palette, b: Rect, l: &Layout, os: bool) {
+    let font = quill_layout::fonts::UI_FONT;
     if !os {
         c.vline(b.x, b.y, b.bottom(), 0xD5D5DA);
         label.draw(
@@ -460,7 +472,12 @@ pub fn draw(
             0x505058,
         );
     }
+}
 
+/// The All, Paragraph and Character tabs, with short labels when the full
+/// names do not fit.
+fn draw_tabs(c: &mut Canvas, label: &mut Label, p: &Palette, l: &Layout) {
+    let font = quill_layout::fonts::UI_FONT;
     round_rect(c, l.tabs, 5.0, 0xE6E6EB);
     let full_labels_fit = [Tab::Paragraph, Tab::Character].into_iter().all(|tab| {
         label.width(font, 11.0, true, tab.name()) + 8.0 <= tab_box(l.tabs, tab.index() as usize).w
@@ -494,8 +511,20 @@ pub fn draw(
             0x36363D,
         );
     }
+}
 
-    c.hline(b.x, b.right(), l.buttons.y, 0xD5D5DA);
+/// The New, Delete and More buttons along the bottom, dimmed where they
+/// would do nothing.
+fn draw_footer(
+    c: &mut Canvas,
+    label: &mut Label,
+    p: &Palette,
+    l: &Layout,
+    doc: &Document,
+    cur: Current,
+) {
+    let font = quill_layout::fonts::UI_FONT;
+    c.hline(l.buttons.x, l.buttons.right(), l.buttons.y, 0xD5D5DA);
     let target = p.chosen.or(Some(Entry::Paragraph(cur.paragraph)));
     for (hit, text, r) in l.footer() {
         let enabled = hit != Hit::Button(Button::Delete) || can_delete(doc, target);
@@ -512,8 +541,12 @@ pub fn draw(
             if enabled { 0x33333A } else { 0x88888E },
         );
     }
+}
 
-    c.hline(b.x, b.right(), l.scope.y, 0xD5D5DA);
+/// The Show All Styles row above the list.
+fn draw_scope(c: &mut Canvas, label: &mut Label, p: &Palette, l: &Layout) {
+    let font = quill_layout::fonts::UI_FONT;
+    c.hline(l.scope.x, l.scope.right(), l.scope.y, 0xD5D5DA);
     if p.hover == Some(Hit::ToggleScope) {
         round_rect(
             c,
@@ -546,15 +579,26 @@ pub fn draw(
         ),
         p.show_all,
     );
+}
 
-    // The list.
+/// The style rows, clipped to the list area and scrolled.
+fn draw_list(
+    c: &mut Canvas,
+    label: &mut Label,
+    p: &Palette,
+    l: &Layout,
+    doc: &Document,
+    cur: Current,
+    rows: &[Entry],
+) {
+    let font = quill_layout::fonts::UI_FONT;
     let list_clip = c.set_clip(l.list);
     for (i, e) in rows.iter().enumerate() {
         let y = l.list.y + i as f32 * ROW - p.scroll;
         if y + ROW < l.list.y || y > l.list.bottom() {
             continue;
         }
-        let r = Rect::new(b.x + 6.0, y + 1.0, b.w - 12.0, ROW - 2.0);
+        let r = Rect::new(l.list.x + 6.0, y + 1.0, l.list.w - 12.0, ROW - 2.0);
         let current = is_current(*e, cur);
         if current {
             round_rect(c, r, 5.0, 0x0066CC);
@@ -575,17 +619,17 @@ pub fn draw(
         label.draw(
             c,
             LabelFont::new(font, 11.5, false),
-            b.x + 12.0,
+            l.list.x + 12.0,
             y + 14.0,
             mark,
             if current { 0xCDE4FF } else { 0x777780 },
         );
-        let text = fit(label, 11.5, false, &name(doc, *e), b.w - 36.0);
+        let text = fit(label, 11.5, false, &name(doc, *e), l.list.w - 36.0);
         if none {
             label.draw(
                 c,
                 LabelFont::new(font, 11.5, false).italic(),
-                b.x + 26.0,
+                l.list.x + 26.0,
                 y + 14.0,
                 &text,
                 ink,
@@ -594,7 +638,7 @@ pub fn draw(
             label.draw(
                 c,
                 LabelFont::new(font, 11.5, false),
-                b.x + 26.0,
+                l.list.x + 26.0,
                 y + 14.0,
                 &text,
                 ink,
@@ -602,37 +646,49 @@ pub fn draw(
         }
     }
     c.restore_clip(list_clip);
+}
 
-    if let Some(anchor) = p.actions_at {
-        let menu = action_bounds(b, anchor);
-        round_rect(c, menu, 5.0, color::WHITE);
-        c.frame(menu, 0xC6C6CC);
-        for (i, (button, text)) in ACTIONS.into_iter().enumerate() {
-            let enabled = if button == Button::Delete {
-                can_delete(doc, target)
-            } else {
-                can_edit(target)
-            };
-            let y = menu.y + i as f32 * ROW;
-            if enabled && p.hover == Some(Hit::Button(button)) {
-                round_rect(
-                    c,
-                    Rect::new(menu.x + 3.0, y + 1.0, menu.w - 6.0, ROW - 2.0),
-                    4.0,
-                    0xE6E6EB,
-                );
-            }
-            label.draw(
+/// The Edit Style, Duplicate and Delete menu, when its More button opened it.
+fn draw_actions(
+    c: &mut Canvas,
+    label: &mut Label,
+    p: &Palette,
+    b: Rect,
+    doc: &Document,
+    cur: Current,
+) {
+    let Some(anchor) = p.actions_at else {
+        return;
+    };
+    let font = quill_layout::fonts::UI_FONT;
+    let target = p.chosen.or(Some(Entry::Paragraph(cur.paragraph)));
+    let menu = action_bounds(b, anchor);
+    round_rect(c, menu, 5.0, color::WHITE);
+    c.frame(menu, 0xC6C6CC);
+    for (i, (button, text)) in ACTIONS.into_iter().enumerate() {
+        let enabled = if button == Button::Delete {
+            can_delete(doc, target)
+        } else {
+            can_edit(target)
+        };
+        let y = menu.y + i as f32 * ROW;
+        if enabled && p.hover == Some(Hit::Button(button)) {
+            round_rect(
                 c,
-                LabelFont::new(font, 11.5, false),
-                menu.x + 9.0,
-                y + 14.0,
-                text,
-                if enabled { color::BLACK } else { 0x88888E },
+                Rect::new(menu.x + 3.0, y + 1.0, menu.w - 6.0, ROW - 2.0),
+                4.0,
+                0xE6E6EB,
             );
         }
+        label.draw(
+            c,
+            LabelFont::new(font, 11.5, false),
+            menu.x + 9.0,
+            y + 14.0,
+            text,
+            if enabled { color::BLACK } else { 0x88888E },
+        );
     }
-    c.restore_clip(clip);
 }
 
 #[cfg(test)]

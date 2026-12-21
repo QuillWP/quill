@@ -1,6 +1,6 @@
 //! Carrying out what a window asks the app to do.
 
-use super::{App, Env, WinState, about, licenses};
+use super::{App, Env, WinState, about, licenses, open_page};
 use crate::docview::{Clipboard, DialogId, Effect};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
@@ -45,6 +45,7 @@ impl App {
             Effect::About => about(),
             Effect::CheckForUpdates => self.check_for_updates(),
             Effect::Licenses => licenses(),
+            Effect::Help => open_page(crate::app_menus::HELP_PAGE),
             Effect::ReplaceFonts => self.replace_missing_fonts(id),
             Effect::LocateFont => self.locate_font(id),
             Effect::OpenRecent(index) => self.open_recent(el, index),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump every field of a Quill .qwp or .qwt file (format 1.16).
+"""Dump every field of a Quill .qwp or .qwt file (format 1.17).
 
 Standard library only. The tag tables below are the ones in
 docs/qwp-format-spec.md.
@@ -22,7 +22,7 @@ import zlib
 
 MAGIC = b"QUILLDOC"
 MIMETYPE = b"application/x-quillwp"
-MAJOR, MINOR = 1, 16
+MAJOR, MINOR = 1, 17
 MAX_ENTRY_BYTES = 512 * 1024 * 1024
 
 # ----- enums: value -> name -----
@@ -101,7 +101,7 @@ SCHEMA = {
         15: ("object_id", "uint"), 16: ("link", "Link"),
         17: ("revision", "Revision"), 18: ("comment_id", "uint"),
         19: ("character_style", "uint"), 20: ("direct_format", "uint"),
-        21: ("script", SCRIPT),
+        21: ("script", SCRIPT), 22: ("field_marker", "bool"),
     },
     "Link": {1: ("url", "text"), 2: ("new_window", "bool"),
              3: ("hover_color", "color"), 4: ("visited_color", "color")},

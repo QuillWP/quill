@@ -13,13 +13,11 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.39.0.** Beta testers wanted.
+**Status: beta · version 0.40.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
-**New: the first Windows build.** Quill now comes for 64-bit Windows as well
-as the Mac. The Windows build passes the same test suite and has worked in
-first hands-on testing, but it has had far less use than the Mac app and has a
-few known issues out of the gate (see
+**Windows.** Quill comes for 64-bit Windows as well as the Mac. The Windows
+build has had far less use than the Mac app and has a few known issues (see
 [Installing on Windows](#installing-on-windows)). Windows users, please
 [open an issue](https://github.com/QuillWP/quill/issues) for anything that goes
 wrong.
@@ -47,16 +45,20 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.39.0
+## New in 0.40.0
 
-- The first Windows build: a ZIP for 64-bit Windows, tested on Windows 10.
-  Windows now closes Quill when the last window closes, shows dialogs as
-  Windows dialogs that belong to the document window, and opens a window at
-  its final size.
-- Format > Default Font is gone; the default font is still set in
-  Settings > Fonts.
-- Quill writes its settings file only when a setting changes.
-- Files are still .qwp format 1.16, as in 0.38.0.
+- A table of contents, table of figures or index made in Word is kept as
+  Word's own field when saved to DOCX, so Word can update it. Locked fields
+  stay locked.
+- Spelling follows what is on screen, including hidden text while it is
+  shown. Tools > Word Count is gone; the status bar counts live.
+- Word's F keys: F7 Spelling, Shift+F7 Thesaurus, F1 Help.
+- ODT saves keep tab leaders and warn when headers or footers would be left
+  out. RTF page fields and inherited headers and footers survive. HTML links
+  are written as one anchor.
+- Files are now .qwp format 1.17. Quill 0.36.0 to 0.39.0 warn before
+  opening them, and Quill 0.35.0 opens them without a warning, so update
+  before opening them there.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -77,7 +79,7 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **Lists and citations.** Lists that number themselves, as Word's do, and
   sources, citations and a bibliography in four styles.
 - **Writing tools.** Live spelling, custom dictionaries, thesaurus, hyphenation,
-  Find and Replace, word count, sorting and mail merge.
+  Find and Replace, a live word count in the status bar, sorting and mail merge.
 - **Fonts without installing them.** Load fonts from files, folders and Mac apps
   you choose without adding them to the system Fonts folder.
 - **Your choice of format.** Open `.qwp`, DOCX, RTF, ODT, HTML, Markdown
@@ -85,9 +87,11 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
   and export PDF.
   Save a document as a template (`.qwt`) to start new ones from it. Quill
   warns when a format cannot keep everything.
-- **Indexes and contents that Word can update.** Index and table of contents
-  entries save in DOCX as Word's own fields, so a document keeps working in
-  Word and comes back with its entries.
+- **Indexes and contents that Word can update.** A table of contents or index
+  made in Quill saves in DOCX as Word's own field, and its entries as TC and
+  XE fields. One made in Word is kept as it is, with its field and
+  switches, and shows its last result in Quill. Quill does not update it, but
+  Word does when you update fields.
 
 ## See Quill at work
 

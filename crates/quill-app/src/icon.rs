@@ -291,6 +291,33 @@ pub fn render(spec: &str, w: u32, h: u32, n: f32, face: u32) -> Image<'_> {
     Image { w: ow, px, texts }
 }
 
+/// Draws a `text` operation: its color, font, size, weight and place, and
+/// the string after them. The string is everything after the sixth argument.
+fn collect_text<'a>(texts: &mut Vec<Text<'a>>, line: &'a str, args: &[&'a str], c: Option<u32>) {
+    if args.len() < 7 {
+        return;
+    }
+    if let (Some(color), Ok(size), Ok(x), Ok(base)) =
+        (c, args[2].parse(), args[4].parse(), args[5].parse())
+    {
+        // The string is everything after the sixth argument.
+        let mut rest = line;
+        for _ in 0..7 {
+            rest = rest.trim_start();
+            rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+        }
+        texts.push(Text {
+            color,
+            font: args[1],
+            size,
+            bold: args[3] == "1",
+            x,
+            base,
+            text: rest.trim(),
+        });
+    }
+}
+
 /// Draws one line of an icon spec onto `p`: an operation, its tone and
 /// its arguments. Text is not drawn here but collected in `texts`.
 fn draw_line<'a>(p: &mut Painter, texts: &mut Vec<Text<'a>>, line: &'a str, face: u32) {
@@ -403,27 +430,7 @@ fn draw_line<'a>(p: &mut Painter, texts: &mut Vec<Text<'a>>, line: &'a str, face
                 _ => (0, 0, p.w, p.h),
             };
         }
-        "text" if args.len() >= 7 => {
-            if let (Some(color), Ok(size), Ok(x), Ok(base)) =
-                (c, args[2].parse(), args[4].parse(), args[5].parse())
-            {
-                // The string is everything after the sixth argument.
-                let mut rest = line;
-                for _ in 0..7 {
-                    rest = rest.trim_start();
-                    rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
-                }
-                texts.push(Text {
-                    color,
-                    font: args[1],
-                    size,
-                    bold: args[3] == "1",
-                    x,
-                    base,
-                    text: rest.trim(),
-                });
-            }
-        }
+        "text" => collect_text(texts, line, args, c),
         _ => {}
     }
 }

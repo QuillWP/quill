@@ -46,7 +46,7 @@ const HOME: &[Group] = &[
             Col::Stack(&[small("cut", Cmd::Cut), small("copy", Cmd::Copy)]),
             Col::Stack(&[
                 small("paste", Cmd::PasteSpecial),
-                small("font", Cmd::PasteText),
+                small("paste-text", Cmd::PasteText),
             ]),
         ],
     ),
@@ -100,7 +100,7 @@ const HOME: &[Group] = &[
         "Styles",
         &[Col::Stack(&[
             Cell::Fields(&[(Hit::StylePopup, 120.0)]),
-            small("font", Cmd::StyleDialog),
+            small("style", Cmd::StyleDialog),
         ])],
     ),
     group(
@@ -117,7 +117,7 @@ const INSERT: &[Group] = &[
         "Pages",
         &[
             big("page-break", Cmd::PageBreak),
-            big("columns", Cmd::ColumnBreak),
+            big("column-break", Cmd::ColumnBreak),
             big("section-break", Cmd::SectionBreak),
         ],
     ),
@@ -152,8 +152,8 @@ const INSERT: &[Group] = &[
     group(
         "Header & Footer",
         &[Col::Stack(&[
-            small("margins", Cmd::Header),
-            small("margins", Cmd::Footer),
+            small("header", Cmd::Header),
+            small("footer", Cmd::Footer),
         ])],
     ),
 ];
@@ -189,10 +189,7 @@ const REVIEW: &[Group] = &[
         "Proofing",
         &[
             big("spelling", Cmd::Spelling),
-            Col::Stack(&[
-                small("thesaurus", Cmd::Thesaurus),
-                small("word-count", Cmd::WordCount),
-            ]),
+            big("thesaurus", Cmd::Thesaurus),
         ],
     ),
     group(
@@ -201,7 +198,7 @@ const REVIEW: &[Group] = &[
             big("track-changes", Cmd::TrackChanges),
             Col::Stack(&[
                 small("show-markup", Cmd::ShowChanges),
-                small("find", Cmd::ReviewChanges),
+                small("review", Cmd::ReviewChanges),
             ]),
         ],
     ),
@@ -213,7 +210,7 @@ const REVIEW: &[Group] = &[
                 small("reject", Cmd::RejectChange),
             ]),
             Col::Stack(&[
-                small("forward", Cmd::PreviousChange),
+                small("previous-change", Cmd::PreviousChange),
                 small("next-change", Cmd::NextChange),
             ]),
         ],
@@ -222,7 +219,7 @@ const REVIEW: &[Group] = &[
         "Comments",
         &[
             big("new-note", Cmd::InsertAnnotation),
-            big("undo", Cmd::ReplyToAnnotation),
+            big("reply", Cmd::ReplyToAnnotation),
             Col::Stack(&[
                 small("show-markup", Cmd::ViewAnnotations),
                 small("accept", Cmd::ResolveAnnotation),
@@ -248,7 +245,7 @@ const REFERENCES: &[Group] = &[
                 small("sources", Cmd::ManageSources),
                 small("bibliography", Cmd::InsertBibliography),
             ]),
-            big("update", Cmd::UpdateBibliography),
+            big("update-bibliography", Cmd::UpdateBibliography),
         ],
     ),
     group(

@@ -106,6 +106,50 @@ impl WinState {
         });
     }
 
+    /// Move the pointer over an open menu: slide along the bar, open a
+    /// submenu when its parent is hovered, and scroll a long menu.
+    fn menu_mouse_move(&mut self, cx: f32, cy: f32, label: &mut Label, env: &Env) {
+        if let Some(t) = &self.menu {
+            // Sliding along the bar switches menus.
+            if let MenuSource::Bar(cur) = t.source
+                && let Some(i) = self.title_at(label, env, cx, cy)
+                && i != cur
+            {
+                let held = t.held;
+                self.open_bar_menu(i, label, env);
+                if let Some(t) = &mut self.menu {
+                    t.held = held;
+                }
+            }
+            if let Some(t) = &mut self.menu {
+                let m = &t.menus[t.index()];
+                if let Some((parent, child_open)) = &mut t.submenu
+                    && let Some(child) = m.items[*parent].submenu.as_ref()
+                    && child_open.rect.contains(cx, cy)
+                {
+                    menu::autoscroll(child, child_open, cy);
+                    child_open.hot = menu::item_at(child, child_open, cx, cy);
+                    t.open.hot = Some(*parent);
+                    return;
+                }
+                menu::autoscroll(m, &mut t.open, cy);
+                let hot = menu::item_at(m, &t.open, cx, cy);
+                t.open.hot = hot;
+                if let Some(i) = hot
+                    && let Some(child) = m.items[i].submenu.as_ref()
+                    && let Some(parent) = menu::item_rect(m, &t.open, i)
+                {
+                    if t.submenu.as_ref().map(|s| s.0) != Some(i) {
+                        let bounds = Rect::new(0.0, 0.0, self.width, self.height);
+                        t.submenu = Some((i, menu::place_side(label, child, parent, bounds)));
+                    }
+                } else {
+                    t.submenu = None;
+                }
+            }
+        }
+    }
+
     /// The pointer moved. Returns true when the window needs redrawing.
     pub fn mouse_move(&mut self, x: f32, y: f32, label: &mut Label, env: &Env) -> bool {
         let (cx, cy) = (x / self.ui, y / self.ui);
@@ -138,44 +182,8 @@ impl WinState {
             self.slider_moved(o);
             return true;
         }
-        if let Some(t) = &self.menu {
-            // Sliding along the bar switches menus.
-            if let MenuSource::Bar(cur) = t.source
-                && let Some(i) = self.title_at(label, env, cx, cy)
-                && i != cur
-            {
-                let held = t.held;
-                self.open_bar_menu(i, label, env);
-                if let Some(t) = &mut self.menu {
-                    t.held = held;
-                }
-            }
-            if let Some(t) = &mut self.menu {
-                let m = &t.menus[t.index()];
-                if let Some((parent, child_open)) = &mut t.submenu
-                    && let Some(child) = m.items[*parent].submenu.as_ref()
-                    && child_open.rect.contains(cx, cy)
-                {
-                    menu::autoscroll(child, child_open, cy);
-                    child_open.hot = menu::item_at(child, child_open, cx, cy);
-                    t.open.hot = Some(*parent);
-                    return true;
-                }
-                menu::autoscroll(m, &mut t.open, cy);
-                let hot = menu::item_at(m, &t.open, cx, cy);
-                t.open.hot = hot;
-                if let Some(i) = hot
-                    && let Some(child) = m.items[i].submenu.as_ref()
-                    && let Some(parent) = menu::item_rect(m, &t.open, i)
-                {
-                    if t.submenu.as_ref().map(|s| s.0) != Some(i) {
-                        let bounds = Rect::new(0.0, 0.0, self.width, self.height);
-                        t.submenu = Some((i, menu::place_side(label, child, parent, bounds)));
-                    }
-                } else {
-                    t.submenu = None;
-                }
-            }
+        if self.menu.is_some() {
+            self.menu_mouse_move(cx, cy, label, env);
             return true;
         }
         if let Some((ScrollPart::Thumb, start, scroll)) = self.horizontal_press {

@@ -3,7 +3,8 @@
 //! hyphen would let a line take part of the next line's first word.
 
 use super::{DocView, MAIN};
-use quill_core::para::{Paragraph, chars};
+use quill_core::para::chars;
+use quill_core::spell::{WordScan, is_seen};
 use quill_core::{Position, Selection};
 
 /// The original's hot zone: a line ending further than this from the right
@@ -31,64 +32,88 @@ pub struct HyphenJob {
     pub capitals: bool,
 }
 
-/// The word at `s..e` as the reader sees it once tracked changes are
-/// accepted: without its deleted letters, or None when all of it is deleted.
-fn live_word(p: &Paragraph, s: usize, e: usize) -> Option<String> {
-    let word: String = p.text[s..e]
-        .char_indices()
-        .filter(|&(i, _)| !quill_core::revision::is_deleted(p.chp_of_char(s + i).rev))
-        .map(|(_, c)| c)
-        .collect();
-    (!word.is_empty()).then_some(word)
-}
-
 impl DocView {
-    /// The next word from `from` that is not in the dictionaries, skipping
-    /// hidden and deleted text and, as Preferences say, words in capitals or with
-    /// numbers.
-    pub fn next_misspelling(&self, from: Position) -> Option<(Position, Position)> {
+    /// The next word from `from` that is not in the dictionaries, in the text
+    /// a reader sees: not hidden text (unless it is shown) or deleted text.
+    /// As Preferences say, words in capitals or with numbers are skipped.
+    pub fn next_misspelling(
+        &self,
+        from: Position,
+        scan: &mut WordScan,
+    ) -> Option<(Position, Position, String)> {
+        self.next_misspelling_by(from, scan, crate::language::word_ok)
+    }
+
+    pub(super) fn next_misspelling_by(
+        &self,
+        from: Position,
+        scan: &mut WordScan,
+        word_ok: impl Fn(&str) -> bool,
+    ) -> Option<(Position, Position, String)> {
         let (upper, numbers) = crate::settings::with(|s| (s.ignore_uppercase, s.ignore_numbers));
-        let paras = &self.doc.main.paras;
-        for (i, p) in paras.iter().enumerate().skip(from.para) {
-            let start = if i == from.para {
-                from.offset.min(p.len())
-            } else {
-                0
-            };
-            // Start at a word boundary, not in the middle of one.
-            let start = (0..=start)
-                .rev()
-                .find(|&k| p.text.is_char_boundary(k))
-                .unwrap_or(0);
-            for (s, e) in quill_core::spell::words(&p.text, start) {
-                if s < start || p.chp_of_char(s).hidden {
+        let shown = self.hidden_text_shown();
+        let mut budget = usize::MAX;
+        for (i, p) in self.doc.main.paras.iter().enumerate().skip(from.para) {
+            while let Some(word) = scan.next_word(p, shown, &mut budget, usize::MAX) {
+                if i == from.para && word.start < from.offset {
                     continue;
                 }
-                let Some(w) = live_word(p, s, e) else {
-                    continue;
-                };
-                let w = w.as_str();
-                if numbers && w.chars().any(|c| c.is_numeric()) {
+                let w = word.text.as_str();
+                if numbers && w.chars().any(char::is_numeric) {
                     continue;
                 }
                 if upper && w.chars().count() > 1 && w.chars().all(|c| !c.is_lowercase()) {
                     continue;
                 }
-                if !crate::language::word_ok(w) {
-                    return Some((Position::new(i, s), Position::new(i, e)));
+                if !word_ok(w) {
+                    return Some((
+                        Position::new(i, word.start),
+                        Position::new(i, word.end),
+                        word.text,
+                    ));
                 }
             }
+            *scan = WordScan::default();
         }
         None
     }
 
-    /// Change the word at `s..e` to `with`, as one undoable step, and
-    /// leave the insertion point after it.
+    // Keep hidden runs and earlier tracked deletions in the document.
+    // Work backwards so the remaining byte offsets stay valid.
+    fn replace_visible(&mut self, s: Position, e: Position, with: &str, shown: bool) -> Position {
+        let p = &self.doc.main.paras[s.para];
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for (a, b, c) in p.run_bounds() {
+            if a >= e.offset {
+                break;
+            }
+            if b <= s.offset || !is_seen(c, shown) {
+                continue;
+            }
+            let (a, b) = (a.max(s.offset), b.min(e.offset));
+            if let Some(last) = spans.last_mut()
+                && last.1 == a
+            {
+                last.1 = b;
+            } else {
+                spans.push((a, b));
+            }
+        }
+        let Some(&(start, _)) = spans.first() else {
+            return e;
+        };
+        let at = Position::new(s.para, start);
+        let chp = p.chp_of_char(start);
+        for (a, b) in spans.into_iter().rev() {
+            self.doc
+                .delete(MAIN, Position::new(s.para, a), Position::new(s.para, b));
+        }
+        self.doc.insert_text(MAIN, at, with, chp)
+    }
+
     pub fn replace_word(&mut self, s: Position, e: Position, with: &str) {
-        let chp = self.doc.main.paras[s.para].chp_of_char(s.offset);
         self.doc.begin("Change", Selection::new(s, e));
-        self.doc.delete(MAIN, s, e);
-        let end = self.doc.insert_text(MAIN, s, with, chp);
+        let end = self.replace_visible(s, e, with, self.hidden_text_shown());
         self.finish_edit(Selection::caret(end));
     }
 
@@ -105,28 +130,23 @@ impl DocView {
         self.finish_edit(Selection::caret(end));
     }
 
-    /// Change All: every whole-word `word` from `from` on becomes `with`.
+    /// Change All: every visible whole word matching `word` becomes `with`.
     /// Returns how many changed.
-    pub fn change_all(&mut self, word: &str, with: &str) -> usize {
+    pub fn change_all(&mut self, word: &str, with: &str, wrap: &mut Position) -> usize {
         let sel = self.sel;
+        let shown = self.hidden_text_shown();
         self.doc.begin("Change All", sel);
-        let mut n = 0;
-        for i in 0..self.doc.main.paras.len() {
-            let spans: Vec<(usize, usize)> =
-                quill_core::spell::words(&self.doc.main.paras[i].text, 0)
-                    .into_iter()
-                    .filter(|&(s, e)| {
-                        live_word(&self.doc.main.paras[i], s, e).as_deref() == Some(word)
-                    })
-                    .collect();
-            for &(s, e) in spans.iter().rev() {
-                let chp = self.doc.main.paras[i].chp_of_char(s);
-                self.doc
-                    .delete(MAIN, Position::new(i, s), Position::new(i, e));
-                self.doc.insert_text(MAIN, Position::new(i, s), with, chp);
-                n += 1;
+        let mut positions = [sel.anchor, sel.focus, *wrap];
+        let n = match self.doc.change_spelling(word, with, shown, &mut positions) {
+            Ok(count) => count,
+            Err(reason) => {
+                self.doc.abandon();
+                self.status = Some(format!("Could not change all words ({reason})."));
+                return 0;
             }
-        }
+        };
+        *wrap = positions[2];
+        self.sel = Selection::new(positions[0], positions[1]);
         self.clamp_selection();
         let sel = self.sel;
         self.finish_edit(sel);
@@ -136,6 +156,7 @@ impl DocView {
     /// Check only the text between two document positions.
     #[cfg(target_os = "macos")]
     pub fn grammar_issues(&self, start: Position, end: Position) -> Vec<(Selection, String)> {
+        let shown = self.hidden_text_shown();
         let mut issues = Vec::new();
         for (i, p) in self
             .doc
@@ -155,7 +176,7 @@ impl DocView {
                 if run_start >= to {
                     break;
                 }
-                if run_end <= from || chp.hidden || quill_core::revision::is_deleted(chp.rev) {
+                if run_end <= from || !quill_core::spell::is_seen(chp, shown) {
                     continue;
                 }
                 let first = run_start.max(from);

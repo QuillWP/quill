@@ -1057,27 +1057,31 @@ pub fn describe(doc: &Document, base: Option<StyleId>, pap: &ParaProps, chp: &Ch
     describe_component(doc, base, pap, chp, true, true)
 }
 
-fn describe_component(
+/// Add `name` (or "Not name") to `parts` when a flag differs from its base.
+fn flag(parts: &mut Vec<String>, on: bool, was: bool, name: &str) {
+    if on != was {
+        parts.push(if on {
+            name.to_string()
+        } else {
+            format!("Not {name}")
+        });
+    }
+}
+
+/// The character parts of a description: font, size, weight, decoration,
+/// color, script, position and spacing. Returns the number of parts.
+fn character_parts(
     doc: &Document,
-    base: Option<StyleId>,
-    pap: &ParaProps,
+    bc: &CharProps,
     chp: &CharProps,
-    characters: bool,
-    paragraph: bool,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let (bp, bc) = match base {
-        Some(b) => {
-            let s = doc.styles.get(b);
-            (s.pap.clone(), s.chp)
-        }
-        None => (ParaProps::default(), CharProps::default()),
-    };
+    fresh: bool,
+    parts: &mut Vec<String>,
+) {
     let size = |hp: u16| {
         let s = format!("{:.1}", hp as f32 / 2.0);
         s.trim_end_matches(".0").to_string()
     };
-    if base.is_none() || (chp.font != bc.font && chp.size != bc.size) {
+    if fresh || (chp.font != bc.font && chp.size != bc.size) {
         parts.push(format!(
             "Font: {} {} Point",
             doc.font_name(chp.font),
@@ -1088,17 +1092,8 @@ fn describe_component(
     } else if chp.size != bc.size {
         parts.push(format!("{} Point", size(chp.size)));
     }
-    let flag = |parts: &mut Vec<String>, on: bool, was: bool, name: &str| {
-        if on != was {
-            parts.push(if on {
-                name.to_string()
-            } else {
-                format!("Not {name}")
-            });
-        }
-    };
-    flag(&mut parts, chp.bold, bc.bold, "Bold");
-    flag(&mut parts, chp.italic, bc.italic, "Italic");
+    flag(parts, chp.bold, bc.bold, "Bold");
+    flag(parts, chp.italic, bc.italic, "Italic");
     if chp.underline != bc.underline {
         parts.push(
             match chp.underline {
@@ -1111,10 +1106,10 @@ fn describe_component(
             .to_string(),
         );
     }
-    flag(&mut parts, chp.strike, bc.strike, "Strikethrough");
-    flag(&mut parts, chp.small_caps, bc.small_caps, "Small Caps");
-    flag(&mut parts, chp.all_caps, bc.all_caps, "All Caps");
-    flag(&mut parts, chp.hidden, bc.hidden, "Hidden");
+    flag(parts, chp.strike, bc.strike, "Strikethrough");
+    flag(parts, chp.small_caps, bc.small_caps, "Small Caps");
+    flag(parts, chp.all_caps, bc.all_caps, "All Caps");
+    flag(parts, chp.hidden, bc.hidden, "Hidden");
     if chp.color != bc.color
         && let Some((name, _)) = WORD_COLORS.iter().find(|(_, c)| *c == chp.color)
     {
@@ -1144,8 +1139,12 @@ fn describe_component(
             s => format!("Condensed {}", units::points(-s)),
         });
     }
-    let character_count = parts.len();
-    if base.is_none() || pap.align != bp.align {
+}
+
+/// The paragraph parts of a description: alignment, indents, spacing
+/// before and after, keeping, tabs, borders and shading.
+fn paragraph_parts(pap: &ParaProps, bp: &ParaProps, fresh: bool, parts: &mut Vec<String>) {
+    if fresh || pap.align != bp.align {
         parts.push(
             match pap.align {
                 Align::Left => "Flush Left",
@@ -1184,29 +1183,24 @@ fn describe_component(
         parts.push(format!("Space After {}", units::points(pap.after)));
     }
     flag(
-        &mut parts,
+        parts,
         pap.page_break_before,
         bp.page_break_before,
         "Page Break Before",
     );
     flag(
-        &mut parts,
+        parts,
         pap.keep_with_next,
         bp.keep_with_next,
         "Keep with Next",
     );
     flag(
-        &mut parts,
+        parts,
         pap.keep_together,
         bp.keep_together,
         "Keep Lines Together",
     );
-    flag(
-        &mut parts,
-        pap.widow_control,
-        bp.widow_control,
-        "Widow Control",
-    );
+    flag(parts, pap.widow_control, bp.widow_control, "Widow Control");
     if pap.tabs != bp.tabs && !pap.tabs.is_empty() {
         let tabs: Vec<String> = pap
             .tabs
@@ -1243,6 +1237,29 @@ fn describe_component(
             Some(color) => format!("Shading: #{:06X}", color.0),
             None => "Shading: None".into(),
         });
+    }
+}
+
+fn describe_component(
+    doc: &Document,
+    base: Option<StyleId>,
+    pap: &ParaProps,
+    chp: &CharProps,
+    characters: bool,
+    paragraph: bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let (bp, bc) = match base {
+        Some(b) => {
+            let s = doc.styles.get(b);
+            (s.pap.clone(), s.chp)
+        }
+        None => (ParaProps::default(), CharProps::default()),
+    };
+    character_parts(doc, &bc, chp, base.is_none(), &mut parts);
+    let character_count = parts.len();
+    if paragraph {
+        paragraph_parts(pap, &bp, base.is_none(), &mut parts);
     }
     if !paragraph {
         parts.truncate(character_count);
@@ -1628,13 +1645,8 @@ mod tests {
         let s = d.styles.get(h1);
         let text = describe(&d, s.based_on, &s.pap, &s.chp);
         assert!(text.starts_with("Normal + "), "{text}");
-        // Headings are set in Helvetica, so it is a difference only where the
-        // default document font is something else.
-        assert_eq!(
-            text.contains("Font: Helvetica"),
-            quill_core::default_font() != "Helvetica",
-            "{text}"
-        );
+        // Headings use the default document font, so it is no difference.
+        assert!(!text.contains("Font:"), "{text}");
         assert!(text.contains("Bold"), "{text}");
         let n = d.styles.get(0);
         assert_eq!(

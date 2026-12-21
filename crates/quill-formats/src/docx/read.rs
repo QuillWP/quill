@@ -181,14 +181,9 @@ struct Reader<'a, 'data> {
     /// to it, in order (the whole table, then banding, first and last rows
     /// and columns). Each may hold a pPr, an rPr and a tcPr.
     cell_layers: Vec<StyleLayer>,
-    /// The first TOC field met in the main text, as the settings Quill
-    /// would make it with.
-    toc_field: Option<quill_core::contents::TocOptions>,
-    /// An index, or a second table of contents, kept as plain text.
-    other_generated: bool,
-    /// An INDEX field in the main text, which stays an index Quill can make
-    /// again if it is laid out as Quill's own.
-    index_field: bool,
+    /// A table of contents, index or sequence number made elsewhere is open:
+    /// its start is marked and its end is not yet.
+    foreign_depth: usize,
     /// The file has sources Quill took (APA), so its CITATION fields are
     /// citations and its BIBLIOGRAPHY field is a bibliography.
     citing: bool,
@@ -284,9 +279,7 @@ impl<'a, 'data> Reader<'a, 'data> {
             default_table_style: None,
             defaults: (ParaProps::default(), CharProps::default()),
             cell_layers: Vec::new(),
-            toc_field: None,
-            other_generated: false,
-            index_field: false,
+            foreign_depth: 0,
             citing: false,
             saw_bibliography: false,
             budget: crate::ReadBudget::default(),
@@ -698,6 +691,204 @@ mod tests {
                 (BorderStyle::ThickThinSmallGap, 4.5),
             ]
         );
+    }
+
+    /// A document whose body is `body`, read.
+    fn read_body(body: &str) -> (Document, crate::report::ImportReport) {
+        let mut zip = crate::zip::Writer::new(0);
+        let xml = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        zip.add("word/document.xml", xml.as_bytes());
+        super::read_reported(&zip.finish()).unwrap()
+    }
+
+    /// The document.xml of a saved file.
+    fn part_xml(bytes: &[u8]) -> String {
+        let part = crate::zip::Archive::open(bytes)
+            .unwrap()
+            .read("word/document.xml")
+            .unwrap()
+            .unwrap();
+        String::from_utf8(part).unwrap()
+    }
+
+    fn twice_through_docx(mut doc: Document, check: impl Fn(&str, &Document)) {
+        for _ in 0..2 {
+            let bytes = crate::docx::write(&doc, 0);
+            doc = crate::docx::read(&bytes).unwrap();
+            check(&part_xml(&bytes), &doc);
+            // The second DOCX save goes through a native save and reopen.
+            doc = crate::native::read(&crate::native::write(&doc, 0)).unwrap();
+        }
+    }
+
+    #[test]
+    fn hidden_text_and_unpaired_boundaries_stay_literal() {
+        for t in [
+            ".e.;",
+            ".f.memo;",
+            ".e.note;",
+            ".f.SEQ Table;1.e.;",
+            ".quill-field.begin.SEQ Table;",
+            ".quill-field.end;",
+            ".quill-field.begin.SEQ Table;1.quill-field.end;",
+            ".quill-field.begin.memo;.quill-field.end;",
+        ] {
+            let doc = read_body(&format!(r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>{t}</w:t></w:r><w:r><w:t>Body</w:t></w:r></w:p>"#)).0;
+            twice_through_docx(doc, |xml, back| {
+                assert!(!xml.contains("<w:fldChar"));
+                let p = &back.main.paras[0];
+                assert_eq!(p.text, format!("{t}Body"));
+                assert_eq!(quill_core::contents::visible_text(p), "Body");
+            });
+        }
+    }
+
+    const FIELD_END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    const CAPTION: &str =
+        r#"<w:fldSimple w:instr="SEQ Table"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
+
+    #[test]
+    fn deleting_one_imported_boundary_leaves_the_other_literal() {
+        for remove_start in [true, false] {
+            let mut doc = read_body(&format!("<w:p>{CAPTION}</w:p>")).0;
+            let pair = quill_core::contents::field_pairs(&doc.main.paras)
+                .pop()
+                .unwrap();
+            let span = if remove_start { pair.start } else { pair.end };
+            let p = &mut doc.main.paras[0];
+            p.remove(span.start, span.end);
+            let expected = p.text.clone();
+            twice_through_docx(doc, |xml, back| {
+                assert!(!xml.contains("<w:fldChar"));
+                assert_eq!(back.main.paras[0].text, expected);
+            });
+        }
+    }
+
+    #[test]
+    fn locked_generated_fields_keep_the_lock_and_cached_result() {
+        for instr in ["SEQ Table", r"TOC \h", "INDEX"] {
+            for field in [
+                format!(
+                    r#"<w:fldSimple w:fldLock="true" w:instr="{instr}"><w:r><w:t>7</w:t></w:r></w:fldSimple>"#
+                ),
+                format!(
+                    r#"<w:r><w:fldChar w:fldCharType="begin" w:fldLock="1"/></w:r><w:r><w:instrText>{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r>{FIELD_END}"#
+                ),
+            ] {
+                let doc = read_body(&format!("<w:p>{field}</w:p>")).0;
+                twice_through_docx(doc, |xml, back| {
+                    assert_eq!(
+                        xml.matches(r#"fldCharType="begin" w:fldLock="1""#).count(),
+                        1
+                    );
+                    assert!(xml.contains(&format!(" {instr} ")));
+                    assert_eq!(quill_core::contents::visible_text(&back.main.paras[0]), "7");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn nested_caption_does_not_close_the_outer_contents_field() {
+        let body = format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>TOC \h</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>A</w:t></w:r></w:p><w:p>{CAPTION}</w:p><w:p>{FIELD_END}</w:p>"#
+        );
+        twice_through_docx(read_body(&body).0, |xml, back| {
+            for kind in ["begin", "separate", "end"] {
+                assert_eq!(xml.matches(&format!("fldCharType=\"{kind}\"")).count(), 2);
+            }
+            let pairs = quill_core::contents::field_pairs(&back.main.paras);
+            assert_eq!(
+                pairs.iter().map(|p| (p.first, p.last)).collect::<Vec<_>>(),
+                [(1, 1), (0, 2)]
+            );
+        });
+    }
+
+    #[test]
+    fn caption_before_a_native_index_keeps_both_fields() {
+        for spacer in ["", "<w:p/>"] {
+            let mut doc = read_body(&format!(r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>.i.cat;</w:t></w:r>{CAPTION}</w:p>{spacer}"#)).0;
+            let pages = doc
+                .index_entries()
+                .into_iter()
+                .map(|e| (e, 1, "1".to_string()))
+                .collect::<Vec<_>>();
+            let rows = doc.index_paragraphs(&pages, &Default::default());
+            doc.place_index(rows);
+            twice_through_docx(doc, |xml, back| {
+                assert_eq!(xml.matches(" INDEX ").count(), 1);
+                assert_eq!(xml.matches(" SEQ Table ").count(), 1);
+                assert!(back.existing_index().is_some());
+            });
+        }
+    }
+
+    #[test]
+    fn a_contents_index_and_sequence_number_from_word_stay_fields() {
+        let field = |instr: &str, result: &str| {
+            format!(
+                r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}"#
+            )
+        };
+        let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        // A contents list ending in a paragraph of its own, as Word's does,
+        // with no section break after it, and an index with a tab in its
+        // separator switch.
+        let body = format!(
+            r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Contents</w:t></w:r></w:p><w:p>{}<w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p>{end}</w:p></w:sdtContent></w:sdt><w:p><w:r><w:t xml:space="preserve">Table </w:t></w:r><w:fldSimple w:instr=" SEQ Table \* ARABIC "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p><w:p>{}<w:r><w:t>cat</w:t></w:r><w:r><w:tab/><w:t>4</w:t></w:r>{end}</w:p>"#,
+            field(r#" TOC \o "1-3" "#, ""),
+            field(
+                r#" INDEX \e "</w:instrText><w:tab/><w:instrText>" \c "1" "#,
+                ""
+            ),
+        );
+        let (doc, report) = read_body(&body);
+        assert_eq!(report.notes(), [crate::report::CONTENTS_FOR_WORD]);
+        assert!(doc.props.live_toc.is_none());
+        let visible: Vec<_> = doc
+            .main
+            .paras
+            .iter()
+            .map(quill_core::contents::visible_text)
+            .collect();
+        assert_eq!(visible, ["Contents", "One", "Two", "", "Table 1", "cat 4"]);
+        let bytes = crate::docx::write(&doc, 0);
+        let xml = part_xml(&bytes);
+        for instr in [r#" TOC \o &quot;1-3&quot; "#, " SEQ Table \\* ARABIC "] {
+            assert!(xml.contains(instr), "{instr} missing");
+        }
+        assert!(xml.contains(r#" INDEX \e &quot;</w:instrText><w:tab/><w:instrText xml:space="preserve">&quot; \c &quot;1&quot; </w:instrText>"#));
+        assert_eq!(xml.matches(r#"fldCharType="begin""#).count(), 3);
+        assert_eq!(xml.matches(r#"fldCharType="separate""#).count(), 3);
+        assert_eq!(xml.matches(r#"fldCharType="end""#).count(), 3);
+        // Saved and read again it is the same.
+        let again = crate::docx::read(&bytes).unwrap();
+        assert_eq!(part_xml(&crate::docx::write(&again, 0)), xml);
+    }
+
+    #[test]
+    fn a_toc_in_a_quill_shaped_section_keeps_word_specific_switches() {
+        let body = r#"
+            <w:p>
+                <w:pPr><w:pStyle w:val="TOC1"/><w:sectPr/></w:pPr>
+                <w:fldSimple w:instr=' TOC \o "1-3" \t "Custom,1" \h '>
+                    <w:r><w:t>Custom heading</w:t></w:r>
+                </w:fldSimple>
+            </w:p>
+            <w:p><w:r><w:t>Body</w:t></w:r></w:p>
+        "#;
+        let mut zip = crate::zip::Writer::new(0);
+        let xml = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        zip.add("word/document.xml", xml.as_bytes());
+        zip.add("word/styles.xml", br#"<w:styles xmlns:w="w"><w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style></w:styles>"#);
+        let (doc, report) = super::read_reported(&zip.finish()).unwrap();
+        assert_eq!(doc.existing_toc(), Some(0..1));
+        assert!(doc.props.live_toc.is_none());
+        assert_eq!(report.notes(), [crate::report::CONTENTS_FOR_WORD]);
+        let xml = part_xml(&crate::docx::write(&doc, 0));
+        assert!(xml.contains(r#" TOC \o &quot;1-3&quot; \t &quot;Custom,1&quot; \h "#));
     }
 
     #[test]

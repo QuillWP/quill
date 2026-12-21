@@ -88,147 +88,29 @@ impl StyleSheet {
             characters: Vec::new(),
             numbering: Default::default(),
         };
-        let add = |sheet: &mut StyleSheet,
-                   name: &str,
-                   based_on: Option<StyleId>,
-                   f: &mut dyn FnMut(&mut ParaProps, &mut CharProps)| {
-            let id = sheet.styles.len() as StyleId;
-            let (mut pap, mut chp) = match based_on {
-                Some(b) => (
-                    sheet.styles[b as usize].pap.clone(),
-                    sheet.styles[b as usize].chp,
-                ),
-                None => (ParaProps::default(), normal_chp),
-            };
-            pap.style = id;
-            f(&mut pap, &mut chp);
-            sheet.styles.push(Style {
-                name: name.to_string(),
-                based_on,
-                next: id,
-                pap,
-                chp,
-                builtin: true,
-                character: 0,
-                own_chp: chp,
-            });
-            id
-        };
-
-        add(&mut sheet, "Normal", None, &mut |_, _| {});
-        let helvetica = font_id("Helvetica");
-        // Heading defaults follow the original's: big headings in Helvetica, the
-        // rest Normal with bold, underline or italic and a growing indent.
-        for level in 1..=9u16 {
-            add(
-                &mut sheet,
-                &format!("heading {level}"),
-                Some(NORMAL),
-                &mut |p, c| {
-                    match level {
-                        1 => {
-                            c.font = helvetica;
-                            c.bold = true;
-                            c.underline = Underline::Single;
-                            p.before = 240;
-                        }
-                        2 => {
-                            c.font = helvetica;
-                            c.bold = true;
-                            p.before = 120;
-                        }
-                        3 => {
-                            c.bold = true;
-                            p.left = INCH / 4;
-                        }
-                        4 => {
-                            c.underline = Underline::Single;
-                            p.left = INCH / 4;
-                        }
-                        5 => {
-                            c.bold = true;
-                            p.left = INCH / 2;
-                        }
-                        6 => {
-                            c.underline = Underline::Single;
-                            p.left = INCH / 2;
-                        }
-                        _ => {
-                            c.italic = true;
-                            p.left = INCH / 2;
-                        }
-                    }
-                    p.keep_with_next = true;
-                },
-            );
-        }
-        let center_right = |p: &mut ParaProps| {
-            p.set_tab(TabStop {
-                pos: 3 * INCH,
-                align: TabAlign::Center,
-                leader: TabLeader::None,
-                ..Default::default()
-            });
-            p.set_tab(TabStop {
-                pos: 6 * INCH,
-                align: TabAlign::Right,
-                leader: TabLeader::None,
-                ..Default::default()
-            });
-        };
-        add(&mut sheet, "header", Some(NORMAL), &mut |p, _| {
-            center_right(p)
-        });
-        add(&mut sheet, "footer", Some(NORMAL), &mut |p, _| {
-            center_right(p)
-        });
-        add(&mut sheet, "footnote text", Some(NORMAL), &mut |_, c| {
-            c.size = 20
-        });
-        add(
+        add_builtin(&mut sheet, normal_chp, "Normal", None, &mut |_, _| {});
+        // Heading defaults follow the original's: big headings in the system's
+        // sans-serif (Helvetica on the Mac, Arial on Windows, so the face is
+        // one every copy has), the rest Normal with bold, underline or italic
+        // and a growing indent.
+        let heading_font = font_id(crate::default_font());
+        add_headings(&mut sheet, normal_chp, heading_font);
+        add_header_and_footer_styles(&mut sheet, normal_chp);
+        add_note_styles(&mut sheet, normal_chp);
+        add_index_styles(&mut sheet, normal_chp);
+        add_toc_styles(&mut sheet, normal_chp);
+        let monaco = font_id("Monaco");
+        add_builtin(
             &mut sheet,
-            "footnote reference",
+            normal_chp,
+            "PostScript",
             Some(NORMAL),
             &mut |_, c| {
-                c.size = 18;
-                c.position = 60;
+                c.font = monaco;
+                c.bold = true;
+                c.hidden = true;
             },
         );
-        add(&mut sheet, "page number", Some(NORMAL), &mut |_, _| {});
-        add(&mut sheet, "line number", Some(NORMAL), &mut |_, _| {});
-        for level in 1..=7 {
-            add(
-                &mut sheet,
-                &format!("index {level}"),
-                Some(NORMAL),
-                &mut |p, _| {
-                    p.left = (level - 1) * INCH / 4;
-                },
-            );
-        }
-        for level in 1..=9 {
-            add(
-                &mut sheet,
-                &format!("toc {level}"),
-                Some(NORMAL),
-                &mut |p, _| {
-                    p.left = (level - 1) * INCH / 4;
-                    p.right = INCH / 2;
-                    p.set_tab(TabStop {
-                        pos: 6 * INCH,
-                        align: TabAlign::Right,
-                        leader: TabLeader::Dots,
-                        ..Default::default()
-                    });
-                },
-            );
-        }
-        let monaco = font_id("Monaco");
-        add(&mut sheet, "PostScript", Some(NORMAL), &mut |_, c| {
-            c.font = monaco;
-            c.bold = true;
-            c.hidden = true;
-        });
         // Headings are followed by Normal text.
         for s in &mut sheet.styles {
             if s.name.starts_with("heading ") {
@@ -374,6 +256,177 @@ impl StyleSheet {
             own_chp: chp,
         });
         id
+    }
+}
+
+/// Add a built-in style to `sheet`, based on `based_on`, or on bare
+/// paragraph props and `normal_chp` when it is None (for Normal itself).
+fn add_builtin(
+    sheet: &mut StyleSheet,
+    normal_chp: CharProps,
+    name: &str,
+    based_on: Option<StyleId>,
+    f: &mut dyn FnMut(&mut ParaProps, &mut CharProps),
+) -> StyleId {
+    let id = sheet.styles.len() as StyleId;
+    let (mut pap, mut chp) = match based_on {
+        Some(b) => (
+            sheet.styles[b as usize].pap.clone(),
+            sheet.styles[b as usize].chp,
+        ),
+        None => (ParaProps::default(), normal_chp),
+    };
+    pap.style = id;
+    f(&mut pap, &mut chp);
+    sheet.styles.push(Style {
+        name: name.to_string(),
+        based_on,
+        next: id,
+        pap,
+        chp,
+        builtin: true,
+        character: 0,
+        own_chp: chp,
+    });
+    id
+}
+
+fn add_headings(sheet: &mut StyleSheet, normal_chp: CharProps, heading_font: u16) {
+    for level in 1..=9u16 {
+        add_builtin(
+            sheet,
+            normal_chp,
+            &format!("heading {level}"),
+            Some(NORMAL),
+            &mut |p, c| {
+                match level {
+                    1 => {
+                        c.font = heading_font;
+                        c.bold = true;
+                        c.underline = Underline::Single;
+                        p.before = 240;
+                    }
+                    2 => {
+                        c.font = heading_font;
+                        c.bold = true;
+                        p.before = 120;
+                    }
+                    3 => {
+                        c.bold = true;
+                        p.left = INCH / 4;
+                    }
+                    4 => {
+                        c.underline = Underline::Single;
+                        p.left = INCH / 4;
+                    }
+                    5 => {
+                        c.bold = true;
+                        p.left = INCH / 2;
+                    }
+                    6 => {
+                        c.underline = Underline::Single;
+                        p.left = INCH / 2;
+                    }
+                    _ => {
+                        c.italic = true;
+                        p.left = INCH / 2;
+                    }
+                }
+                p.keep_with_next = true;
+            },
+        );
+    }
+}
+
+fn add_header_and_footer_styles(sheet: &mut StyleSheet, normal_chp: CharProps) {
+    let center_right = |p: &mut ParaProps| {
+        p.set_tab(TabStop {
+            pos: 3 * INCH,
+            align: TabAlign::Center,
+            leader: TabLeader::None,
+            ..Default::default()
+        });
+        p.set_tab(TabStop {
+            pos: 6 * INCH,
+            align: TabAlign::Right,
+            leader: TabLeader::None,
+            ..Default::default()
+        });
+    };
+    add_builtin(sheet, normal_chp, "header", Some(NORMAL), &mut |p, _| {
+        center_right(p)
+    });
+    add_builtin(sheet, normal_chp, "footer", Some(NORMAL), &mut |p, _| {
+        center_right(p)
+    });
+}
+
+fn add_note_styles(sheet: &mut StyleSheet, normal_chp: CharProps) {
+    add_builtin(
+        sheet,
+        normal_chp,
+        "footnote text",
+        Some(NORMAL),
+        &mut |_, c| c.size = 20,
+    );
+    add_builtin(
+        sheet,
+        normal_chp,
+        "footnote reference",
+        Some(NORMAL),
+        &mut |_, c| {
+            c.size = 18;
+            c.position = 60;
+        },
+    );
+    add_builtin(
+        sheet,
+        normal_chp,
+        "page number",
+        Some(NORMAL),
+        &mut |_, _| {},
+    );
+    add_builtin(
+        sheet,
+        normal_chp,
+        "line number",
+        Some(NORMAL),
+        &mut |_, _| {},
+    );
+}
+
+fn add_index_styles(sheet: &mut StyleSheet, normal_chp: CharProps) {
+    for level in 1..=7 {
+        add_builtin(
+            sheet,
+            normal_chp,
+            &format!("index {level}"),
+            Some(NORMAL),
+            &mut |p, _| {
+                p.left = (level - 1) * INCH / 4;
+            },
+        );
+    }
+}
+
+fn add_toc_styles(sheet: &mut StyleSheet, normal_chp: CharProps) {
+    for level in 1..=9 {
+        add_builtin(
+            sheet,
+            normal_chp,
+            &format!("toc {level}"),
+            Some(NORMAL),
+            &mut |p, _| {
+                p.left = (level - 1) * INCH / 4;
+                p.right = INCH / 2;
+                p.set_tab(TabStop {
+                    pos: 6 * INCH,
+                    align: TabAlign::Right,
+                    leader: TabLeader::Dots,
+                    ..Default::default()
+                });
+            },
+        );
     }
 }
 

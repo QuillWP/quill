@@ -165,7 +165,7 @@ impl Document {
         self.format_sections(at, at, |s| s.headers = None);
         for id in StoryId::HEADERS {
             let n = self.header_story(k, id).paras.len();
-            self.changes.push(Change {
+            self.log_change(Change {
                 story: id,
                 first: 0,
                 removed: n,
@@ -232,7 +232,7 @@ impl Document {
         let removed = self.story(id).paras.len();
         let inserted = story.paras.len();
         *self.story_mut(id) = story;
-        self.changes.push(Change {
+        self.log_change(Change {
             story: id,
             first: 0,
             removed,

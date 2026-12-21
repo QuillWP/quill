@@ -100,7 +100,6 @@ impl Cmd {
             InsertFrame => "Frame",
             DropCap => "Drop Cap…",
             FrameDialog => "Frame…",
-            WordCount => "Word Count…",
             TrackChanges => "Track Changes",
             ReviewChanges => "Review Changes…",
             AcceptChange => "Accept Change",
@@ -234,7 +233,6 @@ impl Cmd {
             PrintMergeHelper => "Mail Merge Helper…",
             ViewAnnotations => "Comments",
             Spelling => "Spelling…",
-            #[cfg(target_os = "macos")]
             Grammar => "Check Grammar…",
             Hyphenation => "Hyphenation…",
             // On the Mac it opens the system's Look Up panel, not a dialog.
@@ -258,6 +256,7 @@ impl Cmd {
             NonbreakingSpace => "Nonbreaking Space",
             OptionalHyphen => "Optional Hyphen",
             NonbreakingHyphen => "Nonbreaking Hyphen",
+            Help => "Help",
         }
     }
 

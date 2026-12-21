@@ -111,6 +111,22 @@ impl App {
         let Some(outcome) = crate::recovery::finished() else {
             return;
         };
+        self.apply_autosaves(outcome);
+    }
+
+    pub(super) fn clear_recovery(&mut self, i: usize) {
+        let w = &mut self.windows[i].1;
+        w.st.autosaving = false;
+        w.st.autosaved = None;
+        crate::recovery::discard(w.recovery_opening.take());
+        if let Some(path) = w.recovery.take()
+            && let Some(outcome) = crate::recovery::remove(&path)
+        {
+            self.apply_autosaves(outcome);
+        }
+    }
+
+    fn apply_autosaves(&mut self, outcome: crate::recovery::Outcome) {
         for (path, done) in outcome {
             let Some((_, w)) = self
                 .windows

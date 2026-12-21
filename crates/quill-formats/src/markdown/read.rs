@@ -378,176 +378,219 @@ fn blocks(lines: &[String], depth: usize) -> Vec<Block> {
             out.push(Block::Para(text.join("\n")));
             break;
         }
-        if indent_of(line).0 >= 4 {
-            let mut code = Vec::new();
-            let mut j = i;
-            while j < n && (is_blank(&lines[j]) || indent_of(&lines[j]).0 >= 4) {
-                code.push(strip_indent(&lines[j], 4));
-                j += 1;
-            }
-            while code.last().is_some_and(|l| l.trim().is_empty()) {
-                code.pop();
-            }
-            out.push(Block::Code(code));
-            i = j;
-            continue;
-        }
-        if let Some((c, len, indent)) = fence_open(line) {
-            let mut code = Vec::new();
-            let mut j = i + 1;
-            while j < n && !fence_closes(&lines[j], c, len) {
-                code.push(strip_indent(&lines[j], indent));
-                j += 1;
-            }
-            out.push(Block::Code(code));
-            i = (j + 1).min(n);
-            continue;
-        }
-        if let Some((level, text)) = atx(line) {
-            out.push(Block::Heading(level, text));
-            i += 1;
-            continue;
-        }
-        if is_rule(line) {
-            out.push(Block::Rule);
-            i += 1;
-            continue;
-        }
-        if quote_strip(line).is_some() {
-            let mut inner: Vec<String> = Vec::new();
-            let mut j = i;
-            while j < n {
-                if let Some(s) = quote_strip(&lines[j]) {
-                    inner.push(s);
-                } else if !is_blank(&lines[j])
-                    && inner.last().is_some_and(|l| {
-                        !is_blank(l)
-                            && indent_of(l).0 < 4
-                            && atx(l).is_none()
-                            && !is_rule(l)
-                            && fence_open(l).is_none()
-                    })
-                    && !interrupts(&lines[j])
-                {
-                    inner.push(lines[j].trim_start().to_string());
-                } else {
-                    break;
-                }
-                j += 1;
-            }
-            out.push(Block::Quote(blocks(&inner, depth + 1)));
-            i = j;
-            continue;
-        }
-        if let Some(first) = list_marker(line) {
-            let (ordered, start, ch) = (first.ordered, first.start, first.ch);
-            let mut items = Vec::new();
-            let mut j = i;
-            while let Some(mk) = list_marker(&lines[j]) {
-                let mut item = vec![mk.first.clone()];
-                j += 1;
-                let mut blanks = 0;
-                while j < n {
-                    let l = &lines[j];
-                    if is_blank(l) {
-                        blanks += 1;
-                        j += 1;
-                        continue;
-                    }
-                    if indent_of(l).0 >= mk.content {
-                        item.extend(std::iter::repeat_n(String::new(), blanks));
-                        blanks = 0;
-                        item.push(strip_indent(l, mk.content));
-                    } else if blanks == 0
-                        && item.last().is_some_and(|p| {
-                            !is_blank(p) && fence_open(p).is_none() && indent_of(p).0 < 4
-                        })
-                        && !interrupts(l)
-                        && list_marker(l).is_none()
-                    {
-                        item.push(l.trim_start().to_string());
-                    } else {
-                        break;
-                    }
-                    j += 1;
-                }
-                items.push(blocks(&item, depth + 1));
-                let same = j < n
-                    && !is_rule(&lines[j])
-                    && list_marker(&lines[j]).is_some_and(|m| m.ordered == ordered && m.ch == ch);
-                if !same {
-                    break;
-                }
-            }
-            out.push(Block::List {
-                ordered,
-                start,
-                delim: ch,
-                items,
-            });
-            i = j;
-            continue;
-        }
-        if html_start(line) {
-            let comment = line.trim_start().starts_with("<!--");
-            let mut html = Vec::new();
-            let mut j = i;
-            while j < n && (comment || !is_blank(&lines[j])) {
-                html.push(lines[j].trim().to_string());
-                j += 1;
-                if comment && html.last().is_some_and(|l| l.contains("-->")) {
-                    break;
-                }
-            }
-            out.push(Block::Html(html));
-            i = j;
-            continue;
-        }
-        if i + 1 < n
-            && line.contains('|')
-            && let Some(align) = table_delimiter(&lines[i + 1])
-            && split_row(line).len() == align.len()
-        {
-            let mut head = split_row(line);
-            head.truncate(MAX_COLUMNS);
-            let columns = head.len();
-            let mut rows = Vec::new();
-            let mut j = i + 2;
-            while j < n && !is_blank(&lines[j]) && !interrupts(&lines[j]) {
-                let mut row = split_row(&lines[j]);
-                row.resize(columns, String::new());
-                rows.push(row);
-                j += 1;
-            }
-            let mut align = align;
-            align.truncate(columns);
-            out.push(Block::Table { align, head, rows });
-            i = j;
-            continue;
-        }
-        let mut text = vec![line.trim_start()];
-        let mut j = i + 1;
-        let mut heading = None;
-        while j < n && !is_blank(&lines[j]) {
-            if let Some(level) = setext(&lines[j]) {
-                heading = Some(level);
-                j += 1;
-                break;
-            }
-            if interrupts(&lines[j]) {
-                break;
-            }
-            text.push(lines[j].trim_start());
-            j += 1;
-        }
-        let text = text.join("\n");
-        out.push(match heading {
-            Some(level) => Block::Heading(level, text.trim().to_string()),
-            None => Block::Para(text),
-        });
-        i = j;
+        let (block, next) = block_at(lines, i, depth);
+        out.push(block);
+        i = next;
     }
     out
+}
+
+/// The block that starts at `lines[i]`, and the first line after it.
+fn block_at(lines: &[String], i: usize, depth: usize) -> (Block, usize) {
+    let line = &lines[i];
+    if indent_of(line).0 >= 4 {
+        return indented_code(lines, i);
+    }
+    if let Some((c, len, indent)) = fence_open(line) {
+        return fenced_code(lines, i, (c, len, indent));
+    }
+    if let Some((level, text)) = atx(line) {
+        return (Block::Heading(level, text), i + 1);
+    }
+    if is_rule(line) {
+        return (Block::Rule, i + 1);
+    }
+    if quote_strip(line).is_some() {
+        return quoted_block(lines, i, depth);
+    }
+    if let Some(marker) = list_marker(line) {
+        return list_block(lines, i, depth, marker);
+    }
+    if html_start(line) {
+        return html_block(lines, i);
+    }
+    if i + 1 < lines.len()
+        && line.contains('|')
+        && let Some(align) = table_delimiter(&lines[i + 1])
+        && split_row(line).len() == align.len()
+    {
+        return table_block(lines, i, align);
+    }
+    paragraph_block(lines, i)
+}
+
+/// Indented code lines, with trailing blank lines left off.
+fn indented_code(lines: &[String], i: usize) -> (Block, usize) {
+    let n = lines.len();
+    let mut code = Vec::new();
+    let mut j = i;
+    while j < n && (is_blank(&lines[j]) || indent_of(&lines[j]).0 >= 4) {
+        code.push(strip_indent(&lines[j], 4));
+        j += 1;
+    }
+    while code.last().is_some_and(|l| l.trim().is_empty()) {
+        code.pop();
+    }
+    (Block::Code(code), j)
+}
+
+/// A fenced code block from its opening line `(char, count, indent)`.
+fn fenced_code(lines: &[String], i: usize, open: (char, usize, usize)) -> (Block, usize) {
+    let (c, len, indent) = open;
+    let n = lines.len();
+    let mut code = Vec::new();
+    let mut j = i + 1;
+    while j < n && !fence_closes(&lines[j], c, len) {
+        code.push(strip_indent(&lines[j], indent));
+        j += 1;
+    }
+    (Block::Code(code), (j + 1).min(n))
+}
+
+/// A block quote: its `>` lines, with lazy continuation lines, read again
+/// one level deeper.
+fn quoted_block(lines: &[String], i: usize, depth: usize) -> (Block, usize) {
+    let n = lines.len();
+    let mut inner: Vec<String> = Vec::new();
+    let mut j = i;
+    while j < n {
+        if let Some(s) = quote_strip(&lines[j]) {
+            inner.push(s);
+        } else if !is_blank(&lines[j])
+            && inner.last().is_some_and(|l| {
+                !is_blank(l)
+                    && indent_of(l).0 < 4
+                    && atx(l).is_none()
+                    && !is_rule(l)
+                    && fence_open(l).is_none()
+            })
+            && !interrupts(&lines[j])
+        {
+            inner.push(lines[j].trim_start().to_string());
+        } else {
+            break;
+        }
+        j += 1;
+    }
+    (Block::Quote(blocks(&inner, depth + 1)), j)
+}
+
+/// A list from its first item's marker: each item is read again one level
+/// deeper.
+fn list_block(lines: &[String], i: usize, depth: usize, first: Marker) -> (Block, usize) {
+    let n = lines.len();
+    let (ordered, start, ch) = (first.ordered, first.start, first.ch);
+    let mut items = Vec::new();
+    let mut j = i;
+    while let Some(mk) = list_marker(&lines[j]) {
+        let mut item = vec![mk.first.clone()];
+        j += 1;
+        let mut blanks = 0;
+        while j < n {
+            let l = &lines[j];
+            if is_blank(l) {
+                blanks += 1;
+                j += 1;
+                continue;
+            }
+            if indent_of(l).0 >= mk.content {
+                item.extend(std::iter::repeat_n(String::new(), blanks));
+                blanks = 0;
+                item.push(strip_indent(l, mk.content));
+            } else if blanks == 0
+                && item
+                    .last()
+                    .is_some_and(|p| !is_blank(p) && fence_open(p).is_none() && indent_of(p).0 < 4)
+                && !interrupts(l)
+                && list_marker(l).is_none()
+            {
+                item.push(l.trim_start().to_string());
+            } else {
+                break;
+            }
+            j += 1;
+        }
+        items.push(blocks(&item, depth + 1));
+        let same = j < n
+            && !is_rule(&lines[j])
+            && list_marker(&lines[j]).is_some_and(|m| m.ordered == ordered && m.ch == ch);
+        if !same {
+            break;
+        }
+    }
+    (
+        Block::List {
+            ordered,
+            start,
+            delim: ch,
+            items,
+        },
+        j,
+    )
+}
+
+/// An HTML block: the lines to a blank line, or a comment to its `-->`.
+fn html_block(lines: &[String], i: usize) -> (Block, usize) {
+    let n = lines.len();
+    let comment = lines[i].trim_start().starts_with("<!--");
+    let mut html = Vec::new();
+    let mut j = i;
+    while j < n && (comment || !is_blank(&lines[j])) {
+        html.push(lines[j].trim().to_string());
+        j += 1;
+        if comment && html.last().is_some_and(|l| l.contains("-->")) {
+            break;
+        }
+    }
+    (Block::Html(html), j)
+}
+
+/// A GitHub-style table from its head line and the delimiter after it.
+fn table_block(lines: &[String], i: usize, align: Vec<Align>) -> (Block, usize) {
+    let n = lines.len();
+    let mut head = split_row(&lines[i]);
+    head.truncate(MAX_COLUMNS);
+    let columns = head.len();
+    let mut rows = Vec::new();
+    let mut j = i + 2;
+    while j < n && !is_blank(&lines[j]) && !interrupts(&lines[j]) {
+        let mut row = split_row(&lines[j]);
+        row.resize(columns, String::new());
+        rows.push(row);
+        j += 1;
+    }
+    let mut align = align;
+    align.truncate(columns);
+    (Block::Table { align, head, rows }, j)
+}
+
+/// A paragraph, or a setext heading when a line under it turns out to be
+/// its underline.
+fn paragraph_block(lines: &[String], i: usize) -> (Block, usize) {
+    let n = lines.len();
+    let mut text = vec![lines[i].trim_start()];
+    let mut j = i + 1;
+    let mut heading = None;
+    while j < n && !is_blank(&lines[j]) {
+        if let Some(level) = setext(&lines[j]) {
+            heading = Some(level);
+            j += 1;
+            break;
+        }
+        if interrupts(&lines[j]) {
+            break;
+        }
+        text.push(lines[j].trim_start());
+        j += 1;
+    }
+    let text = text.join("\n");
+    (
+        match heading {
+            Some(level) => Block::Heading(level, text.trim().to_string()),
+            None => Block::Para(text),
+        },
+        j,
+    )
 }
 
 /// A reference's label as links match it: lower case, one space between

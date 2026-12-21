@@ -22,6 +22,24 @@ pub(super) fn append(p: &mut Paragraph, text: &str, chp: CharProps) {
     }
 }
 
+/// Text of one inline text node, collapsing white space into single spaces
+/// unless one was just written.
+fn inline_text(t: &str, p: &mut Paragraph, chp: CharProps, ws: &mut Space) {
+    let mut text = String::with_capacity(t.len());
+    for c in t.chars() {
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
+            if !ws.0 {
+                text.push(' ');
+                ws.0 = true;
+            }
+        } else {
+            text.push(c);
+            ws.0 = false;
+        }
+    }
+    append(p, &text, chp);
+}
+
 impl<'a> Reader<'a> {
     /// Read block content (paragraphs, lists, tables, sections) into `out`.
     pub(super) fn read_block(&mut self, e: &'a Element, out: &mut Vec<Paragraph>, in_table: bool) {
@@ -285,197 +303,206 @@ impl<'a> Reader<'a> {
             } else {
                 chp
             };
-            let x = match n {
+            match n {
                 Node::Text(t) => {
-                    let mut text = String::with_capacity(t.len());
-                    for c in t.chars() {
-                        if matches!(c, ' ' | '\t' | '\n' | '\r') {
-                            if !ws.0 {
-                                text.push(' ');
-                                ws.0 = true;
-                            }
-                        } else {
-                            text.push(c);
-                            ws.0 = false;
-                        }
-                    }
-                    append(p, &text, chp);
+                    inline_text(t, p, chp, ws);
                     continue;
                 }
-                Node::Element(x) => x,
-            };
-            let formula = (x.name == "frame").then(|| self.frame_math(x)).flatten();
-            match x.name.as_str() {
-                "frame" if formula.is_some() => {
-                    self.report.note(notes::EQUATIONS);
-                    if let Some(m) = &formula {
-                        crate::math::mathml(m, p, chp);
-                    }
-                }
-                "s" => {
-                    let n = x.int("c").unwrap_or(1).clamp(1, 1000) as usize;
-                    // A few bytes in the file make a thousand spaces, so
-                    // stop adding them once they alone are past the limit.
-                    // The file is refused when its paragraphs are counted.
-                    if self.repeated_spaces <= quill_core::limits::MAX_CHARACTERS {
-                        self.repeated_spaces += n;
-                        append(p, &" ".repeat(n), chp);
-                    }
-                    ws.0 = false;
-                }
-                "tab" => {
-                    append(p, &chars::TAB.to_string(), chp);
-                    ws.0 = false;
-                }
-                "line-break" => {
-                    append(p, &chars::LINE_BREAK.to_string(), chp);
-                    ws.0 = false;
-                }
-                "span" | "a" => {
-                    let mut c = chp;
-                    match x.attr("href").filter(|_| x.name == "a") {
-                        // A link to a place in this document, which Quill
-                        // has no bookmarks for.
-                        Some(href) if href.starts_with('#') => self.report.note(notes::HYPERLINKS),
-                        Some(href) => {
-                            c.link = quill_core::link::intern(quill_core::Link {
-                                new_window: x.attr("target-frame-name") == Some("_blank"),
-                                ..quill_core::Link::new(href)
-                            });
-                        }
-                        None => {}
-                    }
-                    self.apply_text_style(x.attr("style-name"), &mut c);
-                    self.read_inline(x, p, c, ws);
-                }
-                "hidden-text" => {
-                    let c = CharProps {
-                        hidden: x.attr("is-hidden") != Some("false"),
-                        ..chp
-                    };
-                    self.read_inline(x, p, c, ws);
-                }
-                "page-number" => {
-                    append(p, &chars::FIELD_PAGE.to_string(), chp);
-                    ws.0 = false;
-                }
-                "page-count" => {
-                    append(p, &chars::FIELD_PAGES.to_string(), chp);
-                    ws.0 = false;
-                }
-                "date" | "time" if x.attr("fixed") != Some("true") => {
-                    let c = if x.name == "date" {
-                        chars::FIELD_DATE
-                    } else {
-                        chars::FIELD_TIME
-                    };
-                    append(p, &c.to_string(), chp);
-                    ws.0 = false;
-                }
-                "note" => {
-                    self.read_note(x, p, chp);
-                    ws.0 = false;
-                }
-                "annotation" => {
-                    self.read_annotation(x, p, chp);
-                }
-                "frame" if self.can_float(x) && self.float_frame(x, chp) => {}
-                "frame" | "g" | "custom-shape" | "rect" | "ellipse" | "circle" | "polygon"
-                | "polyline" | "path" | "line" | "connector" | "caption" | "measure"
-                | "regular-polygon" | "control" => {
-                    let picture = (x.name == "frame").then(|| self.frame_picture(x)).flatten();
-                    if x.name == "frame" {
-                        self.frame_notes(x, picture.is_some());
-                    } else if x.name == "control" {
-                        self.report.note(notes::CONTROLS);
-                    } else {
-                        self.report.note(notes::DRAWINGS);
-                    }
-                    if let Some(mut pic) = picture {
-                        // Its text, and a link around it, belong to the
-                        // picture, so copying it keeps them.
-                        pic.caption = x.child("title").map(|t| t.text()).unwrap_or_default();
-                        pic.description = x.child("desc").map(|t| t.text()).unwrap_or_default();
-                        pic.link = quill_core::link::url(chp.link);
-                        quill_core::limits::clip_picture_text(&mut pic.description);
-                        quill_core::limits::clip_picture_text(&mut pic.caption);
-                        if pic.link.len() > quill_core::link::MAX_URL_BYTES {
-                            pic.link.clear();
-                        }
-                        let id = self.doc.add_object(Object::Picture(pic));
-                        append(
-                            p,
-                            &chars::OBJECT.to_string(),
-                            CharProps {
-                                object: id,
-                                link: 0,
-                                ..chp
-                            },
-                        );
-                        ws.0 = false;
-                    }
-                    // Text in a frame or shape follows the paragraph.
-                    let mut held = std::mem::take(&mut self.pending);
-                    let before = held.len();
-                    let in_table = self.in_table;
-                    self.read_block(x, &mut held, in_table);
-                    self.in_table = in_table;
-                    if held[before..].iter().any(|p| !p.text.is_empty()) {
-                        self.report.note(notes::TEXT_BOXES);
-                    }
-                    self.pending = held;
-                }
-                // Word marks the last edit with a hidden _GoBack bookmark;
-                // only bookmarks someone made are worth a note.
-                "bookmark" | "bookmark-start"
-                    if !x.attr("name").unwrap_or_default().starts_with('_') =>
-                {
-                    self.report.note(notes::BOOKMARKS);
-                }
-                "toc-mark"
-                | "toc-mark-start"
-                | "alphabetical-index-mark"
-                | "alphabetical-index-mark-start"
-                | "user-index-mark"
-                | "user-index-mark-start" => {
-                    self.report.note(notes::INDEX_ENTRIES);
-                }
-                // Quill cannot set the guide above its characters, so it
-                // follows them in brackets.
-                "ruby-text" => {
-                    self.report.note(notes::RUBY);
-                    let guide = x.text();
-                    let guide = guide.trim();
-                    if !guide.is_empty() {
-                        let (open, close) = crate::docx::read::ruby_brackets(guide);
-                        append(p, &format!("{open}{guide}{close}"), chp);
-                    }
-                }
-                "bibliography-mark" => self.read_mark(x, p, chp),
-                name if FIELDS.contains(&name) => {
-                    self.report.note(notes::FIELDS);
-                    self.read_inline(x, p, chp, ws);
-                }
-                "annotation-end" => self.annotation_end(x, p, chp),
-                "bookmark"
-                | "bookmark-start"
-                | "bookmark-end"
-                | "reference-mark"
-                | "reference-mark-start"
-                | "reference-mark-end"
-                | "toc-mark-end"
-                | "alphabetical-index-mark-end"
-                | "user-index-mark-end"
-                | "soft-page-break"
-                | "change"
-                | "change-start"
-                | "change-end"
-                | "event-listeners" => {}
-                _ => self.read_inline(x, p, chp, ws),
+                Node::Element(x) => self.inline_element(x, p, chp, ws),
             }
             // As LibreOffice does, white space after any element starts a
             // new run, even after an empty one like a bookmark.
             ws.0 = false;
+        }
+    }
+
+    /// One element in the text of `p`: a field, a note, a drawing, a
+    /// bookmark and the like, or the start of an inline with its own
+    /// formatting.
+    fn inline_element(
+        &mut self,
+        x: &'a Element,
+        p: &mut Paragraph,
+        chp: CharProps,
+        ws: &mut Space,
+    ) {
+        let formula = (x.name == "frame").then(|| self.frame_math(x)).flatten();
+        match x.name.as_str() {
+            "frame" if formula.is_some() => {
+                self.report.note(notes::EQUATIONS);
+                if let Some(m) = &formula {
+                    crate::math::mathml(m, p, chp);
+                }
+            }
+            "s" => {
+                let n = x.int("c").unwrap_or(1).clamp(1, 1000) as usize;
+                // A few bytes in the file make a thousand spaces, so
+                // stop adding them once they alone are past the limit.
+                // The file is refused when its paragraphs are counted.
+                if self.repeated_spaces <= quill_core::limits::MAX_CHARACTERS {
+                    self.repeated_spaces += n;
+                    append(p, &" ".repeat(n), chp);
+                }
+                ws.0 = false;
+            }
+            "tab" => {
+                append(p, &chars::TAB.to_string(), chp);
+                ws.0 = false;
+            }
+            "line-break" => {
+                append(p, &chars::LINE_BREAK.to_string(), chp);
+                ws.0 = false;
+            }
+            "span" | "a" => self.inline_span(x, p, chp, ws),
+            "hidden-text" => {
+                let c = CharProps {
+                    hidden: x.attr("is-hidden") != Some("false"),
+                    ..chp
+                };
+                self.read_inline(x, p, c, ws);
+            }
+            "page-number" => {
+                append(p, &chars::FIELD_PAGE.to_string(), chp);
+                ws.0 = false;
+            }
+            "page-count" => {
+                append(p, &chars::FIELD_PAGES.to_string(), chp);
+                ws.0 = false;
+            }
+            "date" | "time" if x.attr("fixed") != Some("true") => {
+                let c = if x.name == "date" {
+                    chars::FIELD_DATE
+                } else {
+                    chars::FIELD_TIME
+                };
+                append(p, &c.to_string(), chp);
+                ws.0 = false;
+            }
+            "note" => {
+                self.read_note(x, p, chp);
+                ws.0 = false;
+            }
+            "annotation" => {
+                self.read_annotation(x, p, chp);
+            }
+            "frame" if self.can_float(x) && self.float_frame(x, chp) => {}
+            "frame" | "g" | "custom-shape" | "rect" | "ellipse" | "circle" | "polygon"
+            | "polyline" | "path" | "line" | "connector" | "caption" | "measure"
+            | "regular-polygon" | "control" => self.inline_drawing(x, p, chp),
+            // Word marks the last edit with a hidden _GoBack bookmark;
+            // only bookmarks someone made are worth a note.
+            "bookmark" | "bookmark-start"
+                if !x.attr("name").unwrap_or_default().starts_with('_') =>
+            {
+                self.report.note(notes::BOOKMARKS);
+            }
+            "toc-mark"
+            | "toc-mark-start"
+            | "alphabetical-index-mark"
+            | "alphabetical-index-mark-start"
+            | "user-index-mark"
+            | "user-index-mark-start" => {
+                self.report.note(notes::INDEX_ENTRIES);
+            }
+            "ruby-text" => self.inline_ruby(x, p, chp),
+            "bibliography-mark" => self.read_mark(x, p, chp),
+            name if FIELDS.contains(&name) => {
+                self.report.note(notes::FIELDS);
+                self.read_inline(x, p, chp, ws);
+            }
+            "annotation-end" => self.annotation_end(x, p, chp),
+            "bookmark"
+            | "bookmark-start"
+            | "bookmark-end"
+            | "reference-mark"
+            | "reference-mark-start"
+            | "reference-mark-end"
+            | "toc-mark-end"
+            | "alphabetical-index-mark-end"
+            | "user-index-mark-end"
+            | "soft-page-break"
+            | "change"
+            | "change-start"
+            | "change-end"
+            | "event-listeners" => {}
+            _ => self.read_inline(x, p, chp, ws),
+        }
+    }
+
+    /// A `span` or `a`: its link and character style, then its content.
+    fn inline_span(&mut self, x: &'a Element, p: &mut Paragraph, chp: CharProps, ws: &mut Space) {
+        let mut c = chp;
+        match x.attr("href").filter(|_| x.name == "a") {
+            // A link to a place in this document, which Quill
+            // has no bookmarks for.
+            Some(href) if href.starts_with('#') => self.report.note(notes::HYPERLINKS),
+            Some(href) => {
+                c.link = quill_core::link::intern(quill_core::Link {
+                    new_window: x.attr("target-frame-name") == Some("_blank"),
+                    ..quill_core::Link::new(href)
+                });
+            }
+            None => {}
+        }
+        self.apply_text_style(x.attr("style-name"), &mut c);
+        self.read_inline(x, p, c, ws);
+    }
+
+    /// A drawing, shape, control or frame in the text: the note it earns,
+    /// a picture if it has one, and any text it holds, which follows the
+    /// paragraph.
+    fn inline_drawing(&mut self, x: &'a Element, p: &mut Paragraph, chp: CharProps) {
+        let picture = (x.name == "frame").then(|| self.frame_picture(x)).flatten();
+        if x.name == "frame" {
+            self.frame_notes(x, picture.is_some());
+        } else if x.name == "control" {
+            self.report.note(notes::CONTROLS);
+        } else {
+            self.report.note(notes::DRAWINGS);
+        }
+        if let Some(mut pic) = picture {
+            // Its text, and a link around it, belong to the
+            // picture, so copying it keeps them.
+            pic.caption = x.child("title").map(|t| t.text()).unwrap_or_default();
+            pic.description = x.child("desc").map(|t| t.text()).unwrap_or_default();
+            pic.link = quill_core::link::url(chp.link);
+            quill_core::limits::clip_picture_text(&mut pic.description);
+            quill_core::limits::clip_picture_text(&mut pic.caption);
+            if pic.link.len() > quill_core::link::MAX_URL_BYTES {
+                pic.link.clear();
+            }
+            let id = self.doc.add_object(Object::Picture(pic));
+            append(
+                p,
+                &chars::OBJECT.to_string(),
+                CharProps {
+                    object: id,
+                    link: 0,
+                    ..chp
+                },
+            );
+        }
+        // Text in a frame or shape follows the paragraph.
+        let mut held = std::mem::take(&mut self.pending);
+        let before = held.len();
+        let in_table = self.in_table;
+        self.read_block(x, &mut held, in_table);
+        self.in_table = in_table;
+        if held[before..].iter().any(|p| !p.text.is_empty()) {
+            self.report.note(notes::TEXT_BOXES);
+        }
+        self.pending = held;
+    }
+
+    /// Quill cannot set the guide above its characters, so it follows them
+    /// in brackets.
+    fn inline_ruby(&mut self, x: &'a Element, p: &mut Paragraph, chp: CharProps) {
+        self.report.note(notes::RUBY);
+        let guide = x.text();
+        let guide = guide.trim();
+        if !guide.is_empty() {
+            let (open, close) = crate::docx::read::ruby_brackets(guide);
+            append(p, &format!("{open}{guide}{close}"), chp);
         }
     }
 

@@ -45,7 +45,7 @@ NAMES = [
     ("facing-pages", "book-2"), ("gutter", "arrows-horizontal"),
     ("mirror-margins", "layout-sidebar"), ("space-before", "arrow-bar-up"),
     ("space-after", "arrow-bar-down"), ("spelling", "abc"),
-    ("thesaurus", "book"), ("word-count", "chart-dots"),
+    ("thesaurus", "book"),
     ("track-changes", "git-pull-request"), ("show-markup", "eye"),
     ("hidden-text", "eye-off"), ("accept", "check"), ("reject", "x"),
     ("next-change", "arrow-down"), ("new-note", "message-plus"),
@@ -68,6 +68,11 @@ NAMES = [
     ("expand", "chevron-down"), ("outline-view", "list-tree"),
     ("frame", "frame"), ("zoom-out", "zoom-out"), ("zoom-reset", "zoom-scan"),
     ("borders", "border-all"), ("document", "file-settings"),
+    ("previous-change", "arrow-up"), ("reply", "message-reply"),
+    ("review", "list-check"), ("paste-text", "clipboard-text"),
+    ("style", "brush"), ("column-break", "columns-off"),
+    ("header", "layout-navbar"), ("footer", "layout-bottombar"),
+    ("update-bibliography", "refresh-dot"),
 ]
 
 TOKEN = re.compile(r"[MmLlHhVvCcAaZz]|-?(?:\d+\.?\d*|\.\d+)")

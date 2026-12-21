@@ -93,5 +93,23 @@ without asking. macOS is the primary target; Windows and Linux come second.
   one window (`Dialog::find_window`), titled "Find", or "Find and Replace"
   while its Replace part shows; Replace... opens it that way. Do not key
   behavior off a dialog's title: give the dialog a flag instead.
+- A feature that one platform has first (Check Grammar on the Mac) keeps its
+  `Cmd` and its name in `command_names.rs` on every platform. Do not put a
+  `cfg` on the `Cmd` variant or its name, and do not type its label into a
+  menu. A command appears everywhere by default: list the platforms it is
+  missing on in `Cmd::is_it_available_for_this_os()` (`commands.rs`). Its
+  exec arm does nothing where it is missing; a `cfg` there is fine only
+  around the platform's own dialog or API, which may not exist elsewhere.
+  Menus build it with `Builder::cmd_if_available`, so it is left out, not
+  greyed out, and any command list or search must skip a command that is not
+  `is_it_available_for_this_os()`. When another platform gets the feature,
+  remove it from that list. Where a command lives in the menus (Settings is
+  in the application menu on the Mac and in File elsewhere) is the menu
+  builder's choice, not availability.
 - Test with copies of documents, and run test copies of Quill with their own
   `HOME` so they do not touch anyone's settings or recovery files.
+- When committing to quill-review, an AI agent may use its own author name
+  (for example with `git -c user.name=... -c user.email=... commit`), rather
+  than Lucas's configured identity. Do not change the repository's configured
+  identity. quill-review commits may also carry a `Co-Authored-By` trailer.
+  Production (quill) commits are still Lucas's or the release process's.

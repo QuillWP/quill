@@ -116,9 +116,20 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
-/// A Windows bitmap: 1, 4, 8, 16, 24 or 32 bits a pixel, uncompressed,
-/// run-length encoded (RLE8, RLE4) or with bit field masks.
-fn bmp(b: &[u8]) -> Option<(u32, u32, Vec<u8>, f32)> {
+/// The fields of a bitmap file header the decoder needs.
+struct BmpHeader {
+    offset: usize,
+    header: usize,
+    w: i32,
+    h: i32,
+    bpp: u16,
+    compression: u32,
+    ppm: u32,
+    colors: u32,
+}
+
+/// Read the file header and the info header that follows it.
+fn bmp_header(b: &[u8]) -> Option<BmpHeader> {
     let offset = le32(b, 10)? as usize;
     let header = le32(b, 14)? as usize;
     let (w, h, bpp, compression, ppm, colors) = if header == 12 {
@@ -142,22 +153,36 @@ fn bmp(b: &[u8]) -> Option<(u32, u32, Vec<u8>, f32)> {
     } else {
         return None;
     };
-    let top_down = h < 0;
-    let (w, h) = (w.unsigned_abs(), h.unsigned_abs());
-    if w == 0 || !fits(w, h) || !matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32) {
-        return None;
-    }
+    Some(BmpHeader {
+        offset,
+        header,
+        w,
+        h,
+        bpp,
+        compression,
+        ppm,
+        colors,
+    })
+}
+
+/// The palette and optional bit field masks of a bitmap.
+struct BmpPalette {
+    entries: Vec<[u8; 4]>,
+    masks: Option<[u32; 4]>,
+}
+
+fn bmp_palette(b: &[u8], h: &BmpHeader) -> Option<BmpPalette> {
     // The palette follows the header: 3 bytes an entry in the oldest
     // bitmaps, 4 (blue, green, red, unused) in the rest.
-    let entry = if header == 12 { 3 } else { 4 };
-    let mut masks_end = 14 + header;
+    let entry = if h.header == 12 { 3 } else { 4 };
+    let mut masks_end = 14 + h.header;
     // Bit field masks come after a 40-byte header, inside a longer one.
-    let masks = if compression == 3 || compression == 6 {
-        let at = if header == 40 { 14 + header } else { 54 };
-        if header == 40 {
-            masks_end += if compression == 6 { 16 } else { 12 };
+    let masks = if h.compression == 3 || h.compression == 6 {
+        let at = if h.header == 40 { 14 + h.header } else { 54 };
+        if h.header == 40 {
+            masks_end += if h.compression == 6 { 16 } else { 12 };
         }
-        let a = if compression == 6 || header >= 56 {
+        let a = if h.compression == 6 || h.header >= 56 {
             le32(b, at + 12).unwrap_or(0)
         } else {
             0
@@ -166,11 +191,11 @@ fn bmp(b: &[u8]) -> Option<(u32, u32, Vec<u8>, f32)> {
     } else {
         None
     };
-    let palette: Vec<[u8; 4]> = if bpp <= 8 {
-        let n = if colors == 0 || colors > 256 {
-            1usize << bpp
+    let palette: Vec<[u8; 4]> = if h.bpp <= 8 {
+        let n = if h.colors == 0 || h.colors > 256 {
+            1usize << h.bpp
         } else {
-            colors as usize
+            h.colors as usize
         };
         (0..n)
             .map(|k| {
@@ -182,134 +207,189 @@ fn bmp(b: &[u8]) -> Option<(u32, u32, Vec<u8>, f32)> {
     } else {
         Vec::new()
     };
-    let pixels = b.get(offset..)?;
-    let (wu, hu) = (w as usize, h as usize);
-    let mut out = vec![0u8; wu * hu * 4];
-    // Rows run bottom to top unless the height is negative.
-    let row_at = |y: usize| if top_down { y } else { hu - 1 - y };
-    let put = |out: &mut Vec<u8>, x: usize, y: usize, c: [u8; 4]| {
-        if x < wu && y < hu {
-            let at = (row_at(y) * wu + x) * 4;
-            out[at..at + 4].copy_from_slice(&c);
+    Some(BmpPalette {
+        entries: palette,
+        masks,
+    })
+}
+
+/// The image being decoded: its pixel bytes, palette and RGBA output.
+struct Bitmap<'a> {
+    pixels: &'a [u8],
+    wu: usize,
+    hu: usize,
+    top_down: bool,
+    palette: Vec<[u8; 4]>,
+    out: Vec<u8>,
+}
+
+impl Bitmap<'_> {
+    fn row_at(&self, y: usize) -> usize {
+        if self.top_down { y } else { self.hu - 1 - y }
+    }
+
+    fn put(&mut self, x: usize, y: usize, c: [u8; 4]) {
+        if x < self.wu && y < self.hu {
+            let at = (self.row_at(y) * self.wu + x) * 4;
+            self.out[at..at + 4].copy_from_slice(&c);
         }
-    };
-    let color = |k: usize| palette.get(k).copied().unwrap_or([0, 0, 0, 255]);
-    match compression {
-        1 | 2 => {
-            // Run-length encoded, bottom-up, 8 or 4 bits a pixel.
-            let four = compression == 2;
-            let (mut x, mut y, mut i) = (0usize, 0usize, 0usize);
-            while i + 1 < pixels.len() && y < hu {
-                let (n, v) = (pixels[i] as usize, pixels[i + 1]);
-                i += 2;
-                if n > 0 {
+    }
+
+    fn color(&self, k: usize) -> [u8; 4] {
+        self.palette.get(k).copied().unwrap_or([0, 0, 0, 255])
+    }
+
+    /// Run-length encoded rows, bottom-up, 8 or 4 bits a pixel.
+    fn rle(&mut self, four: bool) -> Option<()> {
+        let pixels = self.pixels;
+        let (mut x, mut y, mut i) = (0usize, 0usize, 0usize);
+        while i + 1 < pixels.len() && y < self.hu {
+            let (n, v) = (pixels[i] as usize, pixels[i + 1]);
+            i += 2;
+            if n > 0 {
+                for k in 0..n {
+                    let idx = if four {
+                        if k % 2 == 0 { v >> 4 } else { v & 15 }
+                    } else {
+                        v
+                    };
+                    let color = self.color(idx as usize);
+                    self.put(x, y, color);
+                    x += 1;
+                }
+                continue;
+            }
+            match v {
+                0 => {
+                    x = 0;
+                    y += 1;
+                }
+                1 => break,
+                2 => {
+                    let (dx, dy) = (*pixels.get(i)? as usize, *pixels.get(i + 1)? as usize);
+                    i += 2;
+                    x += dx;
+                    y += dy;
+                }
+                n => {
+                    let n = n as usize;
+                    let bytes = if four { n.div_ceil(2) } else { n };
+                    let run = pixels.get(i..i + bytes)?;
                     for k in 0..n {
                         let idx = if four {
-                            if k % 2 == 0 { v >> 4 } else { v & 15 }
+                            let byte = run[k / 2];
+                            if k % 2 == 0 { byte >> 4 } else { byte & 15 }
                         } else {
-                            v
+                            run[k]
                         };
-                        put(&mut out, x, y, color(idx as usize));
+                        let color = self.color(idx as usize);
+                        self.put(x, y, color);
                         x += 1;
                     }
-                    continue;
-                }
-                match v {
-                    0 => {
-                        x = 0;
-                        y += 1;
-                    }
-                    1 => break,
-                    2 => {
-                        let (dx, dy) = (*pixels.get(i)? as usize, *pixels.get(i + 1)? as usize);
-                        i += 2;
-                        x += dx;
-                        y += dy;
-                    }
-                    n => {
-                        let n = n as usize;
-                        let bytes = if four { n.div_ceil(2) } else { n };
-                        let run = pixels.get(i..i + bytes)?;
-                        for k in 0..n {
-                            let idx = if four {
-                                let byte = run[k / 2];
-                                if k % 2 == 0 { byte >> 4 } else { byte & 15 }
-                            } else {
-                                run[k]
-                            };
-                            put(&mut out, x, y, color(idx as usize));
-                            x += 1;
-                        }
-                        // Absolute runs end on a 2-byte boundary.
-                        i += bytes + bytes % 2;
-                    }
+                    // Absolute runs end on a 2-byte boundary.
+                    i += bytes + bytes % 2;
                 }
             }
         }
-        0 | 3 | 6 => {
-            let stride = (wu * bpp as usize).div_ceil(32) * 4;
-            // Mask, shift and width of each channel for 16 and 32 bits.
-            let fields = masks.unwrap_or(match bpp {
-                16 => [0x7C00, 0x03E0, 0x001F, 0],
-                _ => [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
-            });
-            let channel = |v: u32, mask: u32| -> u8 {
-                if mask == 0 {
-                    return 255;
-                }
-                let shift = mask.trailing_zeros();
-                let bits = (mask >> shift).count_ones();
-                let c = (v & mask) >> shift;
-                let max = (1u64 << bits) - 1;
-                ((u64::from(c) * 255 + max / 2) / max) as u8
-            };
-            let mut alpha_seen = false;
-            for y in 0..hu {
-                let row = pixels.get(y * stride..y * stride + stride)?;
-                for x in 0..wu {
-                    let c = match bpp {
-                        1 | 4 | 8 => {
-                            let bit = x * bpp as usize;
-                            let byte = row[bit / 8];
-                            let shift = 8 - bpp as usize - bit % 8;
-                            color(((byte >> shift) & ((1u16 << bpp) - 1) as u8) as usize)
-                        }
-                        24 => [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
-                        16 | 32 => {
-                            let v = if bpp == 16 {
-                                u32::from(le16(row, x * 2)?)
-                            } else {
-                                le32(row, x * 4)?
-                            };
-                            let a = if fields[3] != 0 {
-                                channel(v, fields[3])
-                            } else {
-                                255
-                            };
-                            alpha_seen |= fields[3] != 0 && a != 0;
-                            [
-                                channel(v, fields[0]),
-                                channel(v, fields[1]),
-                                channel(v, fields[2]),
-                                a,
-                            ]
-                        }
-                        _ => return None,
-                    };
-                    put(&mut out, x, y, c);
-                }
+        Some(())
+    }
+
+    /// Uncompressed rows of 1, 4, 8, 16, 24 or 32 bits a pixel.
+    fn rows(&mut self, bpp: u16, masks: Option<[u32; 4]>) -> Option<()> {
+        let pixels = self.pixels;
+        let stride = (self.wu * bpp as usize).div_ceil(32) * 4;
+        // Mask, shift and width of each channel for 16 and 32 bits.
+        let fields = masks.unwrap_or(match bpp {
+            16 => [0x7C00, 0x03E0, 0x001F, 0],
+            _ => [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        });
+        let channel = |v: u32, mask: u32| -> u8 {
+            if mask == 0 {
+                return 255;
             }
-            // An alpha mask with every pixel clear means no alpha at all.
-            if fields[3] != 0 && !alpha_seen {
-                for px in out.as_chunks_mut::<4>().0 {
-                    px[3] = 255;
-                }
+            let shift = mask.trailing_zeros();
+            let bits = (mask >> shift).count_ones();
+            let c = (v & mask) >> shift;
+            let max = (1u64 << bits) - 1;
+            ((u64::from(c) * 255 + max / 2) / max) as u8
+        };
+        let mut alpha_seen = false;
+        for y in 0..self.hu {
+            let row = pixels.get(y * stride..y * stride + stride)?;
+            for x in 0..self.wu {
+                let c = match bpp {
+                    1 | 4 | 8 => {
+                        let bit = x * bpp as usize;
+                        let byte = row[bit / 8];
+                        let shift = 8 - bpp as usize - bit % 8;
+                        self.color(((byte >> shift) & ((1u16 << bpp) - 1) as u8) as usize)
+                    }
+                    24 => [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
+                    16 | 32 => {
+                        let v = if bpp == 16 {
+                            u32::from(le16(row, x * 2)?)
+                        } else {
+                            le32(row, x * 4)?
+                        };
+                        let a = if fields[3] != 0 {
+                            channel(v, fields[3])
+                        } else {
+                            255
+                        };
+                        alpha_seen |= fields[3] != 0 && a != 0;
+                        [
+                            channel(v, fields[0]),
+                            channel(v, fields[1]),
+                            channel(v, fields[2]),
+                            a,
+                        ]
+                    }
+                    _ => return None,
+                };
+                self.put(x, y, c);
             }
         }
+        // An alpha mask with every pixel clear means no alpha at all.
+        if fields[3] != 0 && !alpha_seen {
+            for px in self.out.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        Some(())
+    }
+}
+
+/// A Windows bitmap: 1, 4, 8, 16, 24 or 32 bits a pixel, uncompressed,
+/// run-length encoded (RLE8, RLE4) or with bit field masks.
+fn bmp(b: &[u8]) -> Option<(u32, u32, Vec<u8>, f32)> {
+    let h = bmp_header(b)?;
+    let top_down = h.h < 0;
+    let (w, hu32) = (h.w.unsigned_abs(), h.h.unsigned_abs());
+    if w == 0 || !fits(w, hu32) || !matches!(h.bpp, 1 | 4 | 8 | 16 | 24 | 32) {
+        return None;
+    }
+    let BmpPalette { entries, masks } = bmp_palette(b, &h)?;
+    let pixels = b.get(h.offset..)?;
+    let (wu, hu) = (w as usize, hu32 as usize);
+    let mut bm = Bitmap {
+        pixels,
+        wu,
+        hu,
+        top_down,
+        palette: entries,
+        out: vec![0u8; wu * hu * 4],
+    };
+    match h.compression {
+        1 | 2 => bm.rle(h.compression == 2)?,
+        0 | 3 | 6 => bm.rows(h.bpp, masks)?,
         _ => return None,
     }
-    let dpi = if ppm > 0 { ppm as f32 * 0.0254 } else { 96.0 };
-    Some((w, h, out, dpi))
+    let dpi = if h.ppm > 0 {
+        h.ppm as f32 * 0.0254
+    } else {
+        96.0
+    };
+    Some((w, hu32, bm.out, dpi))
 }
 
 /// A TIFF's first image: gray, palette, RGB, RGBA or CMYK, 1 to 16 bits a

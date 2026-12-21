@@ -27,6 +27,7 @@ pub mod props;
 pub mod revision;
 pub mod sources;
 pub mod spell;
+mod spell_replace;
 pub mod story;
 pub mod styles;
 pub mod table;

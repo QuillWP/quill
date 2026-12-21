@@ -280,7 +280,11 @@ impl Reader<'_, '_> {
         self.in_box += 1;
         for (b, positioned) in boxes {
             let start = paras.len();
+            let depth = std::mem::take(&mut self.foreign_depth);
+            let contents = std::mem::take(&mut self.in_contents);
             self.read_block(b, &mut paras, in_table);
+            self.foreign_depth = depth;
+            self.in_contents = contents;
             // A blank floating box in a header or footer does not take
             // up space in the story's text flow.
             if positioned

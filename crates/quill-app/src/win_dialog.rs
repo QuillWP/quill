@@ -271,6 +271,96 @@ fn signature(d: &Dialog) -> Vec<(String, std::mem::Discriminant<Kind>, Vec<Strin
         })
         .collect()
 }
+/// Put a popup's items in its window as buttons or color boxes.
+unsafe fn fill_popup(
+    hwnd: HWND,
+    instance: HINSTANCE,
+    font: HFONT,
+    scale: f32,
+    items: &[crate::dialog::PopItem],
+) {
+    unsafe {
+        for (index, item) in items.iter().enumerate() {
+            let boxed = item.label.is_empty();
+            let title = wide(item.label);
+            let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+            if boxed {
+                style |= WINDOW_STYLE(BS_OWNERDRAW as u32);
+            } else if !item.enabled {
+                style |= WS_DISABLED;
+            }
+            let Ok(child) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                PCWSTR(title.as_ptr()),
+                style,
+                (item.rect.x * scale) as i32,
+                (item.rect.y * scale) as i32,
+                (item.rect.w * scale) as i32,
+                (item.rect.h * scale) as i32,
+                Some(hwnd),
+                Some(HMENU((index + 100) as *mut _)),
+                Some(instance),
+                None,
+            ) else {
+                continue;
+            };
+            if boxed {
+                SetWindowLongPtrW(
+                    child,
+                    GWLP_USERDATA,
+                    box_bits(
+                        item.rgb.unwrap_or(0xF4F4F4),
+                        item.selected,
+                        item.rgb.is_none(),
+                    ),
+                );
+            } else {
+                SendMessageW(
+                    child,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+        }
+    }
+}
+
+/// The window class and style for a dialog item.
+fn control_class(item: &crate::dialog::Item) -> (PCWSTR, i32) {
+    match item.kind {
+        Kind::Button { default } => (
+            w!("BUTTON"),
+            if default {
+                BS_DEFPUSHBUTTON
+            } else {
+                BS_PUSHBUTTON
+            },
+        ),
+        Kind::Check { tri, .. } => (
+            w!("BUTTON"),
+            if tri { BS_AUTO3STATE } else { BS_AUTOCHECKBOX },
+        ),
+        Kind::Radio { .. } => (w!("BUTTON"), BS_RADIOBUTTON),
+        // A wrapped field is several lines. With no ES_WANTRETURN, Return
+        // still presses the dialog's default button.
+        Kind::Field { .. } if item.wrapped => (
+            w!("EDIT"),
+            ES_MULTILINE | ES_AUTOVSCROLL | WS_BORDER.0 as i32,
+        ),
+        Kind::Field { .. } => (w!("EDIT"), ES_AUTOHSCROLL | WS_BORDER.0 as i32),
+        Kind::Popup { .. } => (w!("COMBOBOX"), CBS_DROPDOWNLIST | WS_VSCROLL.0 as i32),
+        Kind::Group => (w!("BUTTON"), BS_GROUPBOX),
+        Kind::Swatch { button: true, .. } => (w!("BUTTON"), BS_OWNERDRAW),
+        // A color box that is only shown, drawn like the buttons.
+        Kind::Swatch { .. } => (w!("STATIC"), SS_OWNERDRAW),
+        Kind::Slider { .. } => (w!("msctls_trackbar32"), TBS_NOTICKS),
+        Kind::List { .. } => (w!("LISTBOX"), crate::win_list::STYLE),
+        _ => (w!("STATIC"), 0),
+    }
+}
+
 impl NativeDialog {
     /// Create the dialog's controls inside its window.
     unsafe fn build_controls(&mut self, d: &Dialog, instance: HINSTANCE, scale: f32) -> Option<()> {
@@ -284,36 +374,7 @@ impl NativeDialog {
                 },
             );
             for (index, item) in d.items.iter().enumerate() {
-                let (class, extra) = match item.kind {
-                    Kind::Button { default } => (
-                        w!("BUTTON"),
-                        if default {
-                            BS_DEFPUSHBUTTON
-                        } else {
-                            BS_PUSHBUTTON
-                        },
-                    ),
-                    Kind::Check { tri, .. } => (
-                        w!("BUTTON"),
-                        if tri { BS_AUTO3STATE } else { BS_AUTOCHECKBOX },
-                    ),
-                    Kind::Radio { .. } => (w!("BUTTON"), BS_RADIOBUTTON),
-                    // A wrapped field is several lines. With no ES_WANTRETURN, Return
-                    // still presses the dialog's default button.
-                    Kind::Field { .. } if item.wrapped => (
-                        w!("EDIT"),
-                        ES_MULTILINE | ES_AUTOVSCROLL | WS_BORDER.0 as i32,
-                    ),
-                    Kind::Field { .. } => (w!("EDIT"), ES_AUTOHSCROLL | WS_BORDER.0 as i32),
-                    Kind::Popup { .. } => (w!("COMBOBOX"), CBS_DROPDOWNLIST | WS_VSCROLL.0 as i32),
-                    Kind::Group => (w!("BUTTON"), BS_GROUPBOX),
-                    Kind::Swatch { button: true, .. } => (w!("BUTTON"), BS_OWNERDRAW),
-                    // A color box that is only shown, drawn like the buttons.
-                    Kind::Swatch { .. } => (w!("STATIC"), SS_OWNERDRAW),
-                    Kind::Slider { .. } => (w!("msctls_trackbar32"), TBS_NOTICKS),
-                    Kind::List { .. } => (w!("LISTBOX"), crate::win_list::STYLE),
-                    _ => (w!("STATIC"), 0),
-                };
+                let (class, extra) = control_class(item);
                 let interactive = matches!(
                     item.kind,
                     Kind::Button { .. }
@@ -799,50 +860,13 @@ impl NativeDialog {
                 let _ = DestroyWindow(old);
             }
             popup.state.ids = spec.items.iter().map(|i| i.id).collect();
-            for (index, item) in spec.items.iter().enumerate() {
-                let boxed = item.label.is_empty();
-                let title = wide(item.label);
-                let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-                if boxed {
-                    style |= WINDOW_STYLE(BS_OWNERDRAW as u32);
-                } else if !item.enabled {
-                    style |= WS_DISABLED;
-                }
-                let Ok(child) = CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("BUTTON"),
-                    PCWSTR(title.as_ptr()),
-                    style,
-                    (item.rect.x * self.scale) as i32,
-                    (item.rect.y * self.scale) as i32,
-                    (item.rect.w * self.scale) as i32,
-                    (item.rect.h * self.scale) as i32,
-                    Some(popup.hwnd),
-                    Some(HMENU((index + 100) as *mut _)),
-                    Some(self.instance),
-                    None,
-                ) else {
-                    continue;
-                };
-                if boxed {
-                    SetWindowLongPtrW(
-                        child,
-                        GWLP_USERDATA,
-                        box_bits(
-                            item.rgb.unwrap_or(0xF4F4F4),
-                            item.selected,
-                            item.rgb.is_none(),
-                        ),
-                    );
-                } else {
-                    SendMessageW(
-                        child,
-                        WM_SETFONT,
-                        Some(WPARAM(self.font.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
-            }
+            fill_popup(
+                popup.hwnd,
+                self.instance,
+                self.font,
+                self.scale,
+                &spec.items,
+            );
             popup.spec = spec.clone();
             let _ = SetWindowPos(
                 popup.hwnd,

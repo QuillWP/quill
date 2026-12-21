@@ -228,13 +228,21 @@ fn checksum(data: &[u8]) -> u32 {
     sum
 }
 
-/// Build the subset font for `face` holding `glyphs` (glyph 0, .notdef,
-/// is added in front and left empty).
-pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
+/// A face's subset glyphs: each glyph's record bytes, box and advance,
+/// and the largest point and contour counts.
+struct GlyphSet {
+    records: Vec<Vec<u8>>,
+    boxes: Vec<[i16; 4]>,
+    advances: Vec<u16>,
+    max_points: u16,
+    max_contours: u16,
+}
+
+/// Outline and measure every glyph of `glyphs`; glyph 0 (.notdef) is
+/// added in front and left empty.
+fn glyph_set(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> GlyphSet {
     let lf = fonts.face(face);
     let font = &lf.font;
-    let upem = lf.units_per_em.round().clamp(16.0, 16384.0);
-    let scale = 1000.0 / upem;
     let mut records = vec![Vec::new()];
     let mut boxes = vec![[0i16; 4]];
     let mut advances = vec![0u16];
@@ -254,16 +262,26 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
         boxes.push(bbox);
         advances.push(font.h_advance_unscaled(id).round().clamp(0.0, 65535.0) as u16);
     }
-    let n = records.len() as u16;
+    GlyphSet {
+        records,
+        boxes,
+        advances,
+        max_points,
+        max_contours,
+    }
+}
+
+/// The box round every glyph that has ink.
+fn ink_bbox(boxes: &[[i16; 4]], records: &[Vec<u8>]) -> [i16; 4] {
     let inked: Vec<&[i16; 4]> = boxes
         .iter()
-        .zip(&records)
+        .zip(records)
         .filter(|(_, r)| !r.is_empty())
         .map(|(b, _)| b)
         .collect();
     let fold =
         |k: usize, f: fn(i16, i16) -> i16, init: i16| inked.iter().map(|b| b[k]).fold(init, f);
-    let bbox = if inked.is_empty() {
+    if inked.is_empty() {
         [0, 0, 0, 0]
     } else {
         [
@@ -272,31 +290,40 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
             fold(2, i16::max, i16::MIN),
             fold(3, i16::max, i16::MIN),
         ]
-    };
-    let ascent = round16(lf.ascent);
-    let descent = -round16(lf.descent);
+    }
+}
 
-    // glyf and loca (long offsets).
+/// The glyf and loca (long offsets) tables.
+fn glyf_loca(records: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>) {
     let mut glyf = Vec::new();
-    let mut loca = Vec::with_capacity(4 * (n as usize + 1));
-    for r in &records {
+    let mut loca = Vec::with_capacity(4 * (records.len() + 1));
+    for r in records {
         loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
         glyf.extend_from_slice(r);
     }
     loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
-    // hmtx: each glyph's advance and left side bearing.
+    (glyf, loca)
+}
+
+/// The hmtx table: each glyph's advance and left side bearing.
+fn hmtx_table(advances: &[u16], boxes: &[[i16; 4]]) -> Vec<u8> {
     let mut hmtx = Vec::new();
-    for (a, b) in advances.iter().zip(&boxes) {
+    for (a, b) in advances.iter().zip(boxes) {
         hmtx.extend_from_slice(&a.to_be_bytes());
         hmtx.extend_from_slice(&b[0].to_be_bytes());
     }
+    hmtx
+}
+
+/// The head table, with the checksum adjustment left zero for assembly.
+fn head_table(upem: u16, bbox: [i16; 4]) -> Vec<u8> {
     let mut head = Vec::new();
     head.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // version
     head.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // font revision
     head.extend_from_slice(&0u32.to_be_bytes()); // checksum adjustment, below
     head.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes()); // magic
     head.extend_from_slice(&0x000Bu16.to_be_bytes()); // flags
-    head.extend_from_slice(&(upem as u16).to_be_bytes());
+    head.extend_from_slice(&upem.to_be_bytes());
     head.extend_from_slice(&[0; 16]); // created, modified
     for v in bbox {
         head.extend_from_slice(&v.to_be_bytes());
@@ -306,11 +333,23 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
     head.extend_from_slice(&2i16.to_be_bytes()); // direction hint
     head.extend_from_slice(&1i16.to_be_bytes()); // long loca
     head.extend_from_slice(&0i16.to_be_bytes()); // glyph data format
+    head
+}
+
+/// The hhea table: ascent, descent, line gap and horizontal metrics.
+fn hhea_table(
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    advances: &[u16],
+    bbox: [i16; 4],
+    n: u16,
+) -> Vec<u8> {
     let mut hhea = Vec::new();
     hhea.extend_from_slice(&0x0001_0000u32.to_be_bytes());
     hhea.extend_from_slice(&ascent.to_be_bytes());
     hhea.extend_from_slice(&descent.to_be_bytes());
-    hhea.extend_from_slice(&round16(lf.line_gap).to_be_bytes());
+    hhea.extend_from_slice(&line_gap.to_be_bytes());
     hhea.extend_from_slice(&advances.iter().max().copied().unwrap_or(0).to_be_bytes());
     hhea.extend_from_slice(&bbox[0].to_be_bytes()); // min left bearing
     hhea.extend_from_slice(&0i16.to_be_bytes()); // min right bearing
@@ -319,6 +358,11 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
     hhea.extend_from_slice(&[0; 12]); // run, offset, reserved
     hhea.extend_from_slice(&0i16.to_be_bytes()); // metric data format
     hhea.extend_from_slice(&n.to_be_bytes()); // number of h metrics
+    hhea
+}
+
+/// The maxp table, version 1.0 without hinting.
+fn maxp_table(n: u16, max_points: u16, max_contours: u16) -> Vec<u8> {
     let mut maxp = Vec::new();
     maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
     maxp.extend_from_slice(&n.to_be_bytes());
@@ -327,19 +371,12 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
     maxp.extend_from_slice(&[0, 0, 0, 0]); // composite points, contours
     maxp.extend_from_slice(&2u16.to_be_bytes()); // zones
     maxp.extend_from_slice(&[0; 18]); // the rest: no hinting
-    let mut post = Vec::new();
-    post.extend_from_slice(&0x0003_0000u32.to_be_bytes()); // no glyph names
-    post.extend_from_slice(&[0; 28]);
+    maxp
+}
 
-    let tables: [(&[u8; 4], &[u8]); 7] = [
-        (b"glyf", &glyf),
-        (b"head", &head),
-        (b"hhea", &hhea),
-        (b"hmtx", &hmtx),
-        (b"loca", &loca),
-        (b"maxp", &maxp),
-        (b"post", &post),
-    ];
+/// A whole TrueType file with the seven tables, their checksums and the
+/// head checksum adjustment.
+fn assemble_ttf(tables: [(&[u8; 4], &[u8]); 7]) -> Vec<u8> {
     let count = tables.len() as u16;
     let mut ttf = Vec::new();
     ttf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
@@ -368,6 +405,46 @@ pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
     ttf.extend_from_slice(&body);
     let adjust = 0xB1B0_AFBAu32.wrapping_sub(checksum(&ttf));
     ttf[head_at + 8..head_at + 12].copy_from_slice(&adjust.to_be_bytes());
+    ttf
+}
+
+/// Build the subset font for `face` holding `glyphs` (glyph 0, .notdef,
+/// is added in front and left empty).
+pub fn build(fonts: &Fonts, face: FaceId, glyphs: &[GlyphId]) -> Built {
+    let lf = fonts.face(face);
+    let upem = lf.units_per_em.round().clamp(16.0, 16384.0);
+    let scale = 1000.0 / upem;
+    let GlyphSet {
+        records,
+        boxes,
+        advances,
+        max_points,
+        max_contours,
+    } = glyph_set(fonts, face, glyphs);
+    let n = records.len() as u16;
+    let bbox = ink_bbox(&boxes, &records);
+    let ascent = round16(lf.ascent);
+    let descent = -round16(lf.descent);
+
+    // glyf and loca (long offsets).
+    let (glyf, loca) = glyf_loca(&records);
+    let hmtx = hmtx_table(&advances, &boxes);
+    let head = head_table(upem as u16, bbox);
+    let hhea = hhea_table(ascent, descent, round16(lf.line_gap), &advances, bbox, n);
+    let maxp = maxp_table(n, max_points, max_contours);
+    let mut post = Vec::new();
+    post.extend_from_slice(&0x0003_0000u32.to_be_bytes()); // no glyph names
+    post.extend_from_slice(&[0; 28]);
+
+    let ttf = assemble_ttf([
+        (b"glyf", &glyf),
+        (b"head", &head),
+        (b"hhea", &hhea),
+        (b"hmtx", &hmtx),
+        (b"loca", &loca),
+        (b"maxp", &maxp),
+        (b"post", &post),
+    ]);
 
     let s = |v: i16| v as f32 * scale;
     Built {

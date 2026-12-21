@@ -40,6 +40,55 @@ impl<'a> Reader<'a> {
             .join(", ");
     }
 
+    /// Apply a master page's layout properties: mirror margins, page size,
+    /// margins and columns. Returns the room from the header and footer
+    /// styles: their height plus the gap from the text.
+    fn read_page_layout(
+        &mut self,
+        layout: &Element,
+    ) -> (Option<quill_core::Twips>, Option<quill_core::Twips>) {
+        self.doc.props.mirror_margins = layout.attr("page-usage") == Some("mirrored");
+        if let Some(pp) = layout.child("page-layout-properties") {
+            let p = &mut self.doc.props;
+            let len = |n: &str| pp.attr(n).and_then(length);
+            if let Some(w) = len("page-width").filter(|w| *w > 0) {
+                p.page_width = w;
+            }
+            if let Some(h) = len("page-height").filter(|h| *h > 0) {
+                p.page_height = h;
+            }
+            p.margin_top = len("margin-top").unwrap_or(p.margin_top).max(0);
+            p.margin_bottom = len("margin-bottom").unwrap_or(p.margin_bottom).max(0);
+            p.margin_left = len("margin-left").unwrap_or(p.margin_left).max(0);
+            p.margin_right = len("margin-right").unwrap_or(p.margin_right).max(0);
+            if let Some(c) = pp.child("columns")
+                && let Some(n) = c.int("column-count").filter(|n| *n > 1)
+            {
+                self.doc.section.columns = n.clamp(1, 12) as u16;
+                if let Some(g) = c.attr("column-gap").and_then(length) {
+                    self.doc.section.column_spacing = g;
+                }
+            }
+        }
+        let space = |name: &str, gap: &str| {
+            layout
+                .child(name)
+                .and_then(|h| h.child("header-footer-properties"))
+                .map(|p| {
+                    let h = p
+                        .attr("min-height")
+                        .or(p.attr("height"))
+                        .and_then(length)
+                        .unwrap_or(0);
+                    h + p.attr(gap).and_then(length).unwrap_or(0)
+                })
+        };
+        (
+            space("header-style", "margin-bottom"),
+            space("footer-style", "margin-top"),
+        )
+    }
+
     /// The page size, margins, columns, headers and footers, from the
     /// master page the text starts on.
     pub(super) fn read_page(&mut self) {
@@ -71,48 +120,10 @@ impl<'a> Reader<'a> {
         let layout = main
             .attr("page-layout-name")
             .and_then(|n| self.st.page_layouts.get(n).copied());
-        let mut header_space = None;
-        let mut footer_space = None;
-        if let Some(layout) = layout {
-            self.doc.props.mirror_margins = layout.attr("page-usage") == Some("mirrored");
-            if let Some(pp) = layout.child("page-layout-properties") {
-                let p = &mut self.doc.props;
-                let len = |n: &str| pp.attr(n).and_then(length);
-                if let Some(w) = len("page-width").filter(|w| *w > 0) {
-                    p.page_width = w;
-                }
-                if let Some(h) = len("page-height").filter(|h| *h > 0) {
-                    p.page_height = h;
-                }
-                p.margin_top = len("margin-top").unwrap_or(p.margin_top).max(0);
-                p.margin_bottom = len("margin-bottom").unwrap_or(p.margin_bottom).max(0);
-                p.margin_left = len("margin-left").unwrap_or(p.margin_left).max(0);
-                p.margin_right = len("margin-right").unwrap_or(p.margin_right).max(0);
-                if let Some(c) = pp.child("columns")
-                    && let Some(n) = c.int("column-count").filter(|n| *n > 1)
-                {
-                    self.doc.section.columns = n.clamp(1, 12) as u16;
-                    if let Some(g) = c.attr("column-gap").and_then(length) {
-                        self.doc.section.column_spacing = g;
-                    }
-                }
-            }
-            let space = |name: &str, gap: &str| {
-                layout
-                    .child(name)
-                    .and_then(|h| h.child("header-footer-properties"))
-                    .map(|p| {
-                        let h = p
-                            .attr("min-height")
-                            .or(p.attr("height"))
-                            .and_then(length)
-                            .unwrap_or(0);
-                        h + p.attr(gap).and_then(length).unwrap_or(0)
-                    })
-            };
-            header_space = space("header-style", "margin-bottom");
-            footer_space = space("footer-style", "margin-top");
-        }
+        let (header_space, footer_space) = match layout {
+            Some(layout) => self.read_page_layout(layout),
+            None => (None, None),
+        };
         let shown = |e: Option<&'a Element>| e.filter(|e| e.attr("display") != Some("false"));
         self.in_master = true;
         self.resolved.clear();

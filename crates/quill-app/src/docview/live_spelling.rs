@@ -4,7 +4,6 @@
 use super::DocView;
 use crate::canvas::{Rect, Surface};
 use quill_core::para::Paragraph;
-use quill_core::props::CharProps;
 use quill_layout::ParaLayout;
 use quill_layout::layout::Kind;
 use std::collections::HashMap;
@@ -24,15 +23,18 @@ struct Config {
     enabled: bool,
     upper: bool,
     numbers: bool,
+    /// Hidden text is on screen, so it is checked like any other text.
+    hidden_shown: bool,
     revision: u64,
 }
 
 impl Config {
-    fn current() -> Self {
+    fn current(hidden_shown: bool) -> Self {
         crate::settings::with(|s| Self {
             enabled: s.spelling_as_you_type,
             upper: s.ignore_uppercase,
             numbers: s.ignore_numbers,
+            hidden_shown,
             revision: crate::language::spelling_revision(),
         })
     }
@@ -40,12 +42,7 @@ impl Config {
 
 #[derive(Default)]
 struct Scan {
-    cursor: usize,
-    start: Option<usize>,
-    run: usize,
-    run_end: usize,
-    word: String,
-    too_long: bool,
+    words: quill_core::spell::WordScan,
     bad: Vec<(usize, usize)>,
     complete: bool,
 }
@@ -66,63 +63,6 @@ impl Default for LiveSpelling {
             due: Instant::now() + DELAY,
         }
     }
-}
-
-fn visible(chp: CharProps) -> bool {
-    !chp.hidden && !quill_core::revision::is_deleted(chp.rev)
-}
-
-/// Resume a word scan without allocating a paragraph-sized word/character list.
-/// Deleted letters/separators are skipped, so the accepted spelling is checked.
-fn next_word(p: &Paragraph, scan: &mut Scan, budget: &mut usize) -> Option<(usize, usize, String)> {
-    while scan.cursor < p.len() && *budget > 0 {
-        let i = scan.cursor;
-        let ch = p.text[i..].chars().next()?;
-        scan.cursor += ch.len_utf8();
-        *budget -= 1;
-        // Advance through formatting runs once, rather than searching every
-        // run again for each character in a heavily formatted paragraph.
-        if scan.run_end == 0 {
-            scan.run_end = p.runs.first().map_or(p.len(), |r| r.len);
-        }
-        while i >= scan.run_end && scan.run + 1 < p.runs.len() {
-            scan.run += 1;
-            scan.run_end += p.runs[scan.run].len;
-        }
-        let chp = p.runs.get(scan.run).map_or(p.mark_chp, |r| r.chp);
-        if !visible(chp) {
-            continue;
-        }
-        let apostrophe = matches!(ch, '\'' | '\u{2019}')
-            && scan.start.is_some()
-            && p.text[scan.cursor..]
-                .chars()
-                .next()
-                .is_some_and(char::is_alphanumeric);
-        if ch.is_alphanumeric() || apostrophe {
-            scan.start.get_or_insert(i);
-            if !scan.too_long {
-                if scan.word.len() + ch.len_utf8() <= MAX_WORD_BYTES {
-                    scan.word.push(ch);
-                } else {
-                    scan.too_long = true;
-                    scan.word.clear();
-                }
-            }
-        } else if let Some(start) = scan.start.take() {
-            scan.too_long = false;
-            return Some((start, i, std::mem::take(&mut scan.word)));
-        }
-    }
-    if scan.cursor == p.len() {
-        scan.complete = true;
-        scan.too_long = false;
-        return scan
-            .start
-            .take()
-            .map(|s| (s, p.len(), std::mem::take(&mut scan.word)));
-    }
-    None
 }
 
 impl LiveSpelling {
@@ -165,7 +105,16 @@ impl LiveSpelling {
             let Some(p) = paras.get(i) else { continue };
             let scan = self.paragraphs.entry(i).or_default();
             while !scan.complete && chars > 0 && calls > 0 && started.elapsed() < SLICE {
-                let Some((s, e, word)) = next_word(p, scan, &mut chars) else {
+                let found =
+                    scan.words
+                        .next_word(p, config.hidden_shown, &mut chars, MAX_WORD_BYTES);
+                scan.complete = scan.words.finished(p);
+                let Some(quill_core::spell::SeenWord {
+                    start: s,
+                    end: e,
+                    text: word,
+                }) = found
+                else {
                     break;
                 };
                 if scan.bad.len() >= MAX_BAD {
@@ -228,7 +177,10 @@ impl DocView {
             return None;
         }
         self.spelling
-            .needs_work(Config::current(), &self.spelling_paragraphs())
+            .needs_work(
+                Config::current(self.hidden_text_shown()),
+                &self.spelling_paragraphs(),
+            )
             .then(|| self.spelling.due.max(Instant::now() + INTERVAL))
     }
 
@@ -240,7 +192,7 @@ impl DocView {
         self.spelling.tick(
             &self.doc.main.paras,
             &visible,
-            Config::current(),
+            Config::current(self.hidden_text_shown()),
             Instant::now(),
             crate::language::word_ok,
         )
@@ -257,7 +209,8 @@ impl DocView {
         if !c.screen() || self.printing || !crate::settings::with(|s| s.spelling_as_you_type) {
             return;
         }
-        if self.spelling.config != Some(Config::current()) {
+        let hidden_shown = self.hidden_text_shown();
+        if self.spelling.config != Some(Config::current(hidden_shown)) {
             return;
         }
         let Some(scan) = self.spelling.paragraphs.get(&para) else {
@@ -285,7 +238,7 @@ impl DocView {
                 if bad
                     && matches!(g.kind, Kind::Text)
                     && g.advance > 0.0
-                    && visible(l.styles[g.style as usize].chp)
+                    && quill_core::spell::is_seen(&l.styles[g.style as usize].chp, hidden_shown)
                 {
                     if let Some((prev, _, _)) = segment
                         && prev != k
@@ -336,6 +289,7 @@ mod tests {
             enabled: true,
             upper: true,
             numbers: true,
+            hidden_shown: false,
             revision: 0,
         }
     }
@@ -470,7 +424,7 @@ mod tests {
         finish(
             &mut view.spelling,
             &view.doc.main.paras,
-            Config::current(),
+            Config::current(false),
             |_| false,
         );
         assert!(!view.spelling.paragraphs[&0].bad.is_empty());
@@ -481,7 +435,7 @@ mod tests {
         finish(
             &mut view.spelling,
             &view.doc.main.paras,
-            Config::current(),
+            Config::current(false),
             |_| true,
         );
         assert!(view.spelling.paragraphs[&0].bad.is_empty());
@@ -547,7 +501,7 @@ mod tests {
         view.sel = Selection::caret(Position::new(0, view.doc.main.paras[0].len()));
         view.area = Rect::new(0.0, 0.0, 400.0, 300.0);
         view.update_layout(&mut fonts);
-        let cfg = Config::current();
+        let cfg = Config::current(false);
         finish(&mut view.spelling, &view.doc.main.paras, cfg, |_| false);
         assert!(view.layout(0).lines.len() > 1);
         let original = view.doc.main.paras.clone();
@@ -599,7 +553,7 @@ mod tests {
         finish(
             &mut view.spelling,
             &view.doc.main.paras,
-            Config::current(),
+            Config::current(false),
             |_| false,
         );
         let mut pixels = vec![0u32; 300 * 100];
@@ -621,5 +575,209 @@ mod tests {
             10.0,
         );
         assert!(pixels.contains(&RED));
+    }
+
+    /// A document of `text` with the byte ranges in `hidden` hidden and
+    /// those in `deleted` deleted by a tracked change.
+    fn marked(
+        text: &str,
+        hidden: &[(usize, usize)],
+        deleted: &[(usize, usize)],
+    ) -> quill_core::Document {
+        let mut doc = from_plain_text(text);
+        for &(a, b) in hidden {
+            doc.format_chars(MAIN, Position::new(0, a), Position::new(0, b), |c| {
+                c.hidden = true
+            });
+        }
+        let rev = quill_core::revision::intern(quill_core::revision::Revision {
+            deleted: Some(quill_core::revision::Stamp::new(
+                "Editor",
+                "2026-10-26T12:00:00Z",
+            )),
+            ..Default::default()
+        });
+        for &(a, b) in deleted {
+            doc.format_chars(MAIN, Position::new(0, a), Position::new(0, b), |c| {
+                c.rev = rev
+            });
+        }
+        doc
+    }
+
+    /// Live spelling and Tools > Spelling read the same words, with hidden
+    /// text shown and not, including words with hidden letters inside and
+    /// hidden text that joins two words.
+    #[test]
+    fn live_spelling_and_tools_spelling_find_the_same_words() {
+        type Ranges<'a> = &'a [(usize, usize)];
+        let cases: [(&str, Ranges, Ranges); 7] = [
+            ("alpha bravo charlie delta", &[(6, 11)], &[]),
+            ("alphabravo charlie delta", &[(5, 11)], &[]),
+            ("alpha bravo charlie", &[(5, 6)], &[]),
+            ("alpha bravo", &[(8, 11)], &[]),
+            ("one two three four", &[(4, 7)], &[(8, 13)]),
+            ("café naïve résumé", &[(6, 12)], &[]),
+            ("alpha bravo charlie", &[], &[]),
+        ];
+        for (text, hidden, deleted) in cases {
+            let doc = marked(text, hidden, deleted);
+            for shown in [false, true] {
+                let mut cfg = config();
+                cfg.upper = false;
+                cfg.numbers = false;
+                cfg.hidden_shown = shown;
+                let mut live = Vec::new();
+                finish(&mut LiveSpelling::default(), &doc.main.paras, cfg, |w| {
+                    live.push(w.to_string());
+                    true
+                });
+                let tools: Vec<String> = quill_core::spell::seen_words(&doc.main.paras[0], shown)
+                    .map(|w| w.text)
+                    .collect();
+                assert_eq!(live, tools, "{text:?}, hidden text shown: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn showing_hidden_text_makes_live_spelling_check_it() {
+        let doc = marked("good qzxwvk here", &[(5, 11)], &[]);
+        let mut state = LiveSpelling::default();
+        let mut cfg = config();
+        finish(&mut state, &doc.main.paras, cfg, |w| w != "qzxwvk");
+        assert!(state.paragraphs[&0].bad.is_empty(), "hidden: not checked");
+        cfg.hidden_shown = true;
+        finish(&mut state, &doc.main.paras, cfg, |w| w != "qzxwvk");
+        assert_eq!(state.paragraphs[&0].bad, [(5, 11)], "shown: checked");
+        cfg.hidden_shown = false;
+        finish(&mut state, &doc.main.paras, cfg, |w| w != "qzxwvk");
+        assert!(state.paragraphs[&0].bad.is_empty(), "hidden again");
+    }
+
+    #[test]
+    fn tools_spelling_skips_hidden_text_until_it_is_shown() {
+        let doc = marked("good qzxwvk here", &[(5, 11)], &[]);
+        let mut view = DocView::new(doc, "Hidden".into());
+        let from = Position::new(0, 0);
+        let wrong = |w: &str| w != "qzxwvk";
+        assert_eq!(
+            view.next_misspelling_by(from, &mut Default::default(), wrong),
+            None
+        );
+        view.show_marks = true;
+        assert_eq!(
+            view.next_misspelling_by(from, &mut Default::default(), wrong),
+            Some((Position::new(0, 5), Position::new(0, 11), "qzxwvk".into()))
+        );
+    }
+
+    #[test]
+    fn change_all_splices_a_long_paragraph_once() {
+        let text = "qzxwv ".repeat(100_000);
+        let mut v = DocView::new(from_plain_text(&text), "Test".into());
+        v.doc.take_changes();
+        assert_eq!(
+            v.change_all("qzxwv", "hello", &mut Position::default()),
+            100_000
+        );
+        assert_eq!(v.doc.take_changes().len(), 1);
+        assert_eq!(v.doc.main.paras[0].text, "hello ".repeat(100_000));
+        v.doc.undo().unwrap();
+        assert_eq!(v.doc.main.paras[0].text, text);
+    }
+
+    #[test]
+    fn change_all_keeps_tracked_deletions_and_moves_the_caret() {
+        let mut v = DocView::new(from_plain_text("bad bad!"), "Test".into());
+        v.doc.props.track_changes = true;
+        v.set_selection(Selection::caret(Position::new(0, 8)));
+        assert_eq!(v.change_all("bad", "é", &mut Position::default()), 2);
+        assert_eq!(v.doc.main.paras[0].text, "ébad ébad!");
+        assert_eq!(v.sel.focus.offset, 12);
+        assert!(quill_core::revision::is_deleted(
+            v.doc.main.paras[0].chp_of_char(2).rev
+        ));
+        v.doc.undo().unwrap();
+        assert_eq!(v.doc.main.paras[0].text, "bad bad!");
+    }
+
+    #[test]
+    fn change_all_remaps_selection_and_redo_in_bytes() {
+        let mut view = DocView::new(from_plain_text("qzxwv"), "Test".into());
+        let original = Selection::new(Position::default(), Position::new(0, 5));
+        view.set_selection(original);
+        assert_eq!(view.change_all("qzxwv", "ééé", &mut Position::default()), 1);
+        let expected = Selection::new(Position::default(), Position::new(0, 6));
+        assert_eq!(view.sel, expected);
+        assert_eq!(view.doc.undo(), Some(original));
+        let redo = view.doc.redo().unwrap();
+        assert_eq!(redo, expected);
+        assert_eq!(quill_core::text::selected_words(&view.doc, redo), 1);
+        view.set_selection(original);
+        assert_eq!(view.sel.focus.offset, 4);
+    }
+
+    #[test]
+    fn change_all_shifts_the_current_match_past_earlier_edits() {
+        let mut v = DocView::new(from_plain_text("qzxwv qzxwv zzzz"), "Test".into());
+        v.set_selection(Selection::new(Position::new(0, 6), Position::new(0, 11)));
+        assert_eq!(v.change_all("qzxwv", "a", &mut Position::default()), 2);
+        assert_eq!(v.sel.range(), (Position::new(0, 2), Position::new(0, 3)));
+        let next = v
+            .next_misspelling_by(v.sel.focus, &mut Default::default(), |_| false)
+            .unwrap();
+        assert_eq!(next.2, "zzzz");
+    }
+
+    #[test]
+    fn change_keeps_invisible_runs_and_their_properties() {
+        let mut v = DocView::new(marked("qzXxYwv", &[(2, 3)], &[(4, 5)]), "Test".into());
+        let (s, e, w) = v
+            .next_misspelling_by(Position::default(), &mut Default::default(), |_| false)
+            .unwrap();
+        assert_eq!(w, "qzxwv");
+        v.replace_word(s, e, "cat");
+        let p = &v.doc.main.paras[0];
+        assert_eq!(p.text, "catXY");
+        assert!(p.chp_of_char(3).hidden);
+        assert!(quill_core::revision::is_deleted(p.chp_of_char(4).rev));
+        v.doc.undo().unwrap();
+        assert_eq!(v.doc.main.paras[0].text, "qzXxYwv");
+    }
+
+    #[test]
+    fn change_all_matches_the_visible_spelling_only() {
+        let mut v = DocView::new(marked("qzXxwv qzXxwv", &[(2, 3)], &[]), "Test".into());
+        let (s, e, w) = v
+            .next_misspelling_by(Position::default(), &mut Default::default(), |_| false)
+            .unwrap();
+        v.set_selection(Selection::new(s, e));
+        assert_eq!(v.change_all(&w, "cat", &mut Position::default()), 1);
+        assert_eq!(v.doc.main.paras[0].text, "catX qzXxwv");
+        assert!(v.doc.main.paras[0].chp_of_char(3).hidden);
+    }
+
+    #[test]
+    fn change_includes_the_last_combining_accent() {
+        let mut v = DocView::new(from_plain_text("qzxwv\u{301}"), "Test".into());
+        let (s, e, _) = v
+            .next_misspelling_by(Position::default(), &mut Default::default(), |_| false)
+            .unwrap();
+        v.replace_word(s, e, "cat");
+        assert_eq!(v.doc.main.paras[0].text, "cat");
+    }
+
+    #[test]
+    fn ignore_resumes_through_one_long_paragraph() {
+        let v = DocView::new(from_plain_text(&"qzxwv ".repeat(2000)), "Test".into());
+        let mut scan = Default::default();
+        let mut pos = Position::default();
+        for i in 0..2000 {
+            let (s, e, _) = v.next_misspelling_by(pos, &mut scan, |_| false).unwrap();
+            assert_eq!(s.offset, i * 6);
+            pos = e;
+        }
+        assert!(scan.finished(&v.doc.main.paras[0]));
     }
 }

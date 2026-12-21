@@ -262,15 +262,30 @@ fn keep_attributes(from: &Path, tmp: &Path) {
 /// With `private` the file is readable by its owner only until the caller
 /// gives it its final permissions, so nobody else can read the contents of
 /// a document that was private while it is being written.
-pub(crate) fn create_temp(
-    path: &Path,
-    name: &std::ffi::OsStr,
-    private: bool,
-) -> Result<TempCleanup, String> {
+fn create_temp(path: &Path, name: &std::ffi::OsStr, private: bool) -> Result<TempCleanup, String> {
     let folder = SAVE_FOLDER
         .get()
         .and_then(|folder| folder(path))
         .filter(|folder| same_volume(folder, path));
+    create_temp_in(path, name, private, folder)
+        .map_err(|e| file_error("create temporary file for", path, e))
+}
+
+/// Picture access is granted for the folder itself. Stage beside the
+/// picture so publishing cannot cross volumes, and preserve permission errors.
+pub(crate) fn picture_temp(path: &Path) -> std::io::Result<TempCleanup> {
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing picture name")
+    })?;
+    create_temp_in(path, name, false, None)
+}
+
+fn create_temp_in(
+    path: &Path,
+    name: &std::ffi::OsStr,
+    private: bool,
+    folder: Option<PathBuf>,
+) -> std::io::Result<TempCleanup> {
     let mut cleanup = TempCleanup {
         path: None,
         file: None,
@@ -301,12 +316,12 @@ pub(crate) fn create_temp(
                 return Ok(cleanup);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(file_error("create", &tmp, e)),
+            Err(e) => return Err(e),
         }
     }
-    Err(format!(
-        "Could not create a unique temporary file beside \u{201c}{}\u{201d}",
-        path.display()
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Could not create a unique temporary file",
     ))
 }
 

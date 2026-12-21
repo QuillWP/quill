@@ -585,6 +585,13 @@ fn accelerator_spec(label: &str) -> Option<String> {
             c => key = Some(c),
         }
     }
+    // A function key ("F4", "⇧F3", "F7"): the loop above keeps only the
+    // last character, so without this the bare digit ("4") would be bound
+    // instead of the F key. GTK parses "F4" and "<Shift>F3" as written.
+    let rest = label.trim_start_matches(['⌘', '⇧', '⌥', '⌃']);
+    if let Some(n) = rest.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()) {
+        return (1..=12).contains(&n).then(|| format!("{modifiers}F{n}"));
+    }
     let key = match key? {
         '[' => "bracketleft".into(),
         ']' => "bracketright".into(),
@@ -648,6 +655,12 @@ mod tests {
         assert_eq!(accelerator_spec("⇧⌅").as_deref(), Some("<Shift>KP_Enter"));
         assert_eq!(accelerator_spec(""), None);
         assert_eq!(accelerator_spec("⌃⌘F"), None);
+        // F keys bind as F keys, not as their last digit.
+        assert_eq!(accelerator_spec("F4").as_deref(), Some("F4"));
+        assert_eq!(accelerator_spec("⇧F3").as_deref(), Some("<Shift>F3"));
+        assert_eq!(accelerator_spec("F7").as_deref(), Some("F7"));
+        assert_eq!(accelerator_spec("⇧F7").as_deref(), Some("<Shift>F7"));
+        assert_eq!(accelerator_spec("F1").as_deref(), Some("F1"));
     }
 
     #[test]

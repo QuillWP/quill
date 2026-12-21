@@ -89,6 +89,10 @@ pub const BOOKMARKS: &str = "Bookmarks were left out.";
 pub const INDEX_ENTRIES: &str = "Index and table of contents entries were left out.";
 pub const GENERATED_INDEXES: &str =
     "Tables of contents and indexes were kept as text and will not update.";
+pub const CONTENTS_FOR_WORD: &str = concat!(
+    "Tables of contents, lists of figures or tables, and indexes from Word keep ",
+    "their saved entries here. To update these fields, save as DOCX and update them in Word."
+);
 pub const CONTROLS: &str = "Content controls and form fields were kept as plain text.";
 pub const PAGE_SIZES: &str =
     "Sections use different paper sizes; one paper size is used throughout.";

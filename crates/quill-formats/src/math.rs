@@ -145,12 +145,6 @@ impl Out {
     }
 
     fn omml(&mut self, e: &Element, chp: CharProps, upright: bool) {
-        // A property of the element's own *Pr child, such as m:chr.
-        let prop = |pr: &str, name: &str| -> Option<String> {
-            e.child(pr)
-                .and_then(|p| p.child(name))
-                .map(|x| x.attr("val").unwrap_or_default().to_string())
-        };
         match e.name.as_str() {
             "oMathPara" => {
                 for (k, m) in e.children_named("oMath").enumerate() {
@@ -160,37 +154,9 @@ impl Out {
                     self.omml(m, chp, upright);
                 }
             }
-            "r" => {
-                let style = e
-                    .child("rPr")
-                    .and_then(|r| r.child("sty"))
-                    .and_then(|s| s.attr("val"));
-                let plain = upright
-                    || style == Some("p")
-                    || style == Some("b")
-                    || e.child("rPr").and_then(|r| r.child("nor")).is_some();
-                let bold = matches!(style, Some("b" | "bi"));
-                let text: String = e.children_named("t").map(Element::text).collect();
-                // Letters are italic in an equation, digits and signs
-                // upright, as Word sets them.
-                let mut rest = text.as_str();
-                while let Some(first) = rest.chars().next() {
-                    let letters = first.is_alphabetic();
-                    let end = rest
-                        .char_indices()
-                        .find(|&(_, c)| c.is_alphabetic() != letters)
-                        .map_or(rest.len(), |(at, _)| at);
-                    let c = CharProps {
-                        italic: chp.italic || (letters && !plain),
-                        bold: chp.bold || bold,
-                        ..chp
-                    };
-                    self.text(&rest[..end], c);
-                    rest = &rest[end..];
-                }
-            }
+            "r" => self.omml_run(e, chp, upright),
             "f" => {
-                let kind = prop("fPr", "type");
+                let kind = omml_prop(e, "fPr", "type");
                 let num = self.omml_part(e, "num", chp, upright);
                 let den = self.omml_part(e, "den", chp, upright);
                 self.grouped(num, chp);
@@ -203,71 +169,27 @@ impl Out {
                 self.push(sign, chp);
                 self.grouped(den, chp);
             }
-            "sSup" | "sSub" | "sSubSup" | "sPre" => {
-                let pre = e.name == "sPre";
-                if !pre {
-                    self.omml_row_of(e, "e", chp, upright);
-                }
-                if e.name != "sSup" {
-                    self.omml_row_of(e, "sub", lower(chp), upright);
-                }
-                if e.name != "sSub" {
-                    self.omml_row_of(e, "sup", raise(chp), upright);
-                }
-                if pre {
-                    self.omml_row_of(e, "e", chp, upright);
-                }
-            }
+            "sSup" | "sSub" | "sSubSup" | "sPre" => self.omml_scripts(e, chp, upright),
             "rad" => {
-                let hidden = e
-                    .child("radPr")
-                    .and_then(|p| p.child("degHide"))
-                    .is_some_and(Element::on);
+                let hidden = omml_on(e, "radPr", "degHide");
                 let deg = self.omml_part(e, "deg", chp, upright);
                 let body = self.omml_part(e, "e", chp, upright);
                 self.root(deg, hidden, body, chp);
             }
-            "d" => {
-                let open = prop("dPr", "begChr").unwrap_or_else(|| "(".into());
-                let close = prop("dPr", "endChr").unwrap_or_else(|| ")".into());
-                let sep = prop("dPr", "sepChr").unwrap_or_else(|| "|".into());
-                self.push(&open, chp);
-                for (k, part) in e.children_named("e").enumerate() {
-                    if k > 0 {
-                        self.push(&sep, chp);
-                    }
-                    self.omml_row(part, chp, upright);
-                }
-                self.push(&close, chp);
-            }
-            "nary" => {
-                let sign = prop("naryPr", "chr").unwrap_or_else(|| "\u{222B}".into());
-                let hide = |name: &str| {
-                    e.child("naryPr")
-                        .and_then(|p| p.child(name))
-                        .is_some_and(Element::on)
-                };
-                self.push(&sign, chp);
-                if !hide("subHide") {
-                    self.omml_row_of(e, "sub", lower(chp), upright);
-                }
-                if !hide("supHide") {
-                    self.omml_row_of(e, "sup", raise(chp), upright);
-                }
-                self.omml_row_of(e, "e", chp, upright);
-            }
+            "d" => self.omml_delimiter(e, chp, upright),
+            "nary" => self.omml_nary(e, chp, upright),
             "func" => {
                 self.omml_row_of(e, "fName", chp, true);
                 let body = self.omml_part(e, "e", chp, upright);
                 self.applied(body, chp);
             }
             "acc" => {
-                let mark = prop("accPr", "chr").unwrap_or_else(|| "\u{0302}".into());
+                let mark = omml_prop(e, "accPr", "chr").unwrap_or_else(|| "\u{0302}".into());
                 let body = self.omml_part(e, "e", chp, upright);
                 self.accent(body, &mark, chp);
             }
             "bar" => {
-                let top = prop("barPr", "pos").as_deref() == Some("top");
+                let top = omml_prop(e, "barPr", "pos").as_deref() == Some("top");
                 let body = self.omml_part(e, "e", chp, upright);
                 if top {
                     self.accent(body, "\u{0305}", chp);
@@ -290,27 +212,7 @@ impl Out {
                 };
                 self.omml_row_of(e, "lim", c, upright);
             }
-            "m" => {
-                for (k, row) in e.children_named("mr").enumerate() {
-                    if k > 0 {
-                        self.push("; ", chp);
-                    }
-                    for (j, cell) in row.children_named("e").enumerate() {
-                        if j > 0 {
-                            self.push(", ", chp);
-                        }
-                        self.omml_row(cell, chp, upright);
-                    }
-                }
-            }
-            "eqArr" => {
-                for (k, row) in e.children_named("e").enumerate() {
-                    if k > 0 {
-                        self.push(&chars::LINE_BREAK.to_string(), chp);
-                    }
-                    self.omml_row(row, chp, upright);
-                }
-            }
+            "m" | "eqArr" => self.omml_array(e, chp, upright),
             "phant" => {
                 let shown = e
                     .child("phantPr")
@@ -326,6 +228,109 @@ impl Out {
             // Everything else (oMath, e, box, borderBox, groupChr, ins and
             // so on) is its children in order.
             _ => self.omml_row(e, chp, upright),
+        }
+    }
+
+    /// An `m:r` run: letters italic, digits and signs upright, as Word
+    /// sets them.
+    fn omml_run(&mut self, e: &Element, chp: CharProps, upright: bool) {
+        let style = e
+            .child("rPr")
+            .and_then(|r| r.child("sty"))
+            .and_then(|s| s.attr("val"));
+        let plain = upright
+            || style == Some("p")
+            || style == Some("b")
+            || e.child("rPr").and_then(|r| r.child("nor")).is_some();
+        let bold = matches!(style, Some("b" | "bi"));
+        let text: String = e.children_named("t").map(Element::text).collect();
+        let mut rest = text.as_str();
+        while let Some(first) = rest.chars().next() {
+            let letters = first.is_alphabetic();
+            let end = rest
+                .char_indices()
+                .find(|&(_, c)| c.is_alphabetic() != letters)
+                .map_or(rest.len(), |(at, _)| at);
+            let c = CharProps {
+                italic: chp.italic || (letters && !plain),
+                bold: chp.bold || bold,
+                ..chp
+            };
+            self.text(&rest[..end], c);
+            rest = &rest[end..];
+        }
+    }
+
+    /// Subscripts and superscripts: `sSup`, `sSub`, `sSubSup` and `sPre`
+    /// (the scripts before the base).
+    fn omml_scripts(&mut self, e: &Element, chp: CharProps, upright: bool) {
+        let pre = e.name == "sPre";
+        if !pre {
+            self.omml_row_of(e, "e", chp, upright);
+        }
+        if e.name != "sSup" {
+            self.omml_row_of(e, "sub", lower(chp), upright);
+        }
+        if e.name != "sSub" {
+            self.omml_row_of(e, "sup", raise(chp), upright);
+        }
+        if pre {
+            self.omml_row_of(e, "e", chp, upright);
+        }
+    }
+
+    /// A delimiter group: its opening, closing and separator characters
+    /// around the parts.
+    fn omml_delimiter(&mut self, e: &Element, chp: CharProps, upright: bool) {
+        let open = omml_prop(e, "dPr", "begChr").unwrap_or_else(|| "(".into());
+        let close = omml_prop(e, "dPr", "endChr").unwrap_or_else(|| ")".into());
+        let sep = omml_prop(e, "dPr", "sepChr").unwrap_or_else(|| "|".into());
+        self.push(&open, chp);
+        for (k, part) in e.children_named("e").enumerate() {
+            if k > 0 {
+                self.push(&sep, chp);
+            }
+            self.omml_row(part, chp, upright);
+        }
+        self.push(&close, chp);
+    }
+
+    /// A large operator (integral, sum) with its optional limits.
+    fn omml_nary(&mut self, e: &Element, chp: CharProps, upright: bool) {
+        let sign = omml_prop(e, "naryPr", "chr").unwrap_or_else(|| "\u{222B}".into());
+        let hide = |name: &str| omml_on(e, "naryPr", name);
+        self.push(&sign, chp);
+        if !hide("subHide") {
+            self.omml_row_of(e, "sub", lower(chp), upright);
+        }
+        if !hide("supHide") {
+            self.omml_row_of(e, "sup", raise(chp), upright);
+        }
+        self.omml_row_of(e, "e", chp, upright);
+    }
+
+    /// An `m` matrix (cells of a row separated by ", " and rows by "; ")
+    /// or an `eqArr` stack of equations (rows separated by line breaks).
+    fn omml_array(&mut self, e: &Element, chp: CharProps, upright: bool) {
+        if e.name == "m" {
+            for (k, row) in e.children_named("mr").enumerate() {
+                if k > 0 {
+                    self.push("; ", chp);
+                }
+                for (j, cell) in row.children_named("e").enumerate() {
+                    if j > 0 {
+                        self.push(", ", chp);
+                    }
+                    self.omml_row(cell, chp, upright);
+                }
+            }
+        } else {
+            for (k, row) in e.children_named("e").enumerate() {
+                if k > 0 {
+                    self.push(&chars::LINE_BREAK.to_string(), chp);
+                }
+                self.omml_row(row, chp, upright);
+            }
         }
     }
 
@@ -523,6 +528,20 @@ impl Out {
             _ => self.mathml_row(kids.iter().copied(), chp),
         }
     }
+}
+
+/// A property of `e`'s own `*Pr` child, such as m:chr.
+fn omml_prop(e: &Element, pr: &str, name: &str) -> Option<String> {
+    e.child(pr)
+        .and_then(|p| p.child(name))
+        .map(|x| x.attr("val").unwrap_or_default().to_string())
+}
+
+/// Whether a flag child `name` of `pr` is on.
+fn omml_on(e: &Element, pr: &str, name: &str) -> bool {
+    e.child(pr)
+        .and_then(|p| p.child(name))
+        .is_some_and(Element::on)
 }
 
 /// Raised for a superscript: marked as one, drawn by the document's

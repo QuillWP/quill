@@ -24,6 +24,56 @@ fn add_to(objects: &mut Vec<Object>, o: Object) -> u32 {
 }
 
 impl Document {
+    /// Assign ids in paste order, reusing equal pictures and vacant slots
+    /// as add_object does, without searching the document for every picture.
+    pub(super) fn paste_objects(
+        &mut self,
+        objects: &[(u32, Object)],
+    ) -> std::collections::HashMap<u32, u32> {
+        use std::collections::HashMap;
+        let mut ids = HashMap::new();
+        if objects.len() <= 1 {
+            for (old, obj) in objects {
+                ids.insert(*old, self.add_object(obj.clone()));
+            }
+            return ids;
+        }
+        let mut known = HashMap::new();
+        let mut vacant = Vec::new();
+        for (i, obj) in self.objects.iter().enumerate() {
+            match obj {
+                Object::Picture(pic) => {
+                    known.entry(pic).or_insert(i);
+                }
+                Object::Vacant => vacant.push(i),
+            }
+        }
+        let mut slots = vacant.into_iter().chain(self.objects.len()..);
+        let mut additions = Vec::new();
+        for (old, obj) in objects {
+            let id = match obj {
+                Object::Vacant => 0,
+                Object::Picture(pic) => {
+                    let i = known.entry(pic).or_insert_with(|| {
+                        let i = slots.next().unwrap();
+                        additions.push((i, obj));
+                        i
+                    });
+                    *i as u32 + 1
+                }
+            };
+            ids.insert(*old, id);
+        }
+        for (i, obj) in additions {
+            if i == self.objects.len() {
+                self.objects.push(obj.clone());
+            } else {
+                self.objects[i] = obj.clone();
+            }
+        }
+        ids
+    }
+
     /// A picture that sits inside linked text keeps the link on the picture
     /// itself, so copying the picture takes the link with it. A picture
     /// that already has a link of its own keeps that one. Readers call this
@@ -153,6 +203,7 @@ impl Document {
             palette_hidden: self.palette_hidden.clone(),
             history: History::default(),
             changes: Vec::new(),
+            main_story_revision: super::history::next_main_story_revision(),
             saved_state: 0,
             pruning: false,
         }

@@ -827,7 +827,10 @@ fn shared_review_filters_preserve_comment_edits_and_badges_reopen_the_pane() {
     paint_editor(&mut state, 480, 700, &mut fonts);
     assert!(state.pane.is_none());
     let badge = state.review.badges[0].rect;
-    assert!(badge.x >= state.main_view().area.right() * state.zoom.scale / state.ui);
+    // The page is wider than this window, so no strip is kept for the
+    // badge: it is drawn over the page's right edge.
+    assert_eq!(state.review.lane, 0.0);
+    assert!(badge.right() <= state.main_view().area.right() * state.zoom.scale / state.ui);
     state.revision_click(badge.x + 5.0, badge.y + 5.0);
     paint_editor(&mut state, 480, 700, &mut fonts);
     assert!(state.pane.is_some());
@@ -1416,6 +1419,20 @@ fn application_menu_actions_escape_the_portable_window() {
         Effect::RemoveRecent(1)
     );
     assert_eq!(state.act(Action::ClearRecent, clip), Effect::ClearRecent);
+}
+
+#[test]
+fn help_opens_the_guide_where_the_help_menu_has_it() {
+    let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
+    let clip = &mut Clipboard::new();
+    // F1 and the Help menu item run the same command; Linux's Help menu
+    // has no page items yet, so there it does nothing.
+    let expected = if Cmd::Help.is_it_available_for_this_os() {
+        Effect::Help
+    } else {
+        Effect::None
+    };
+    assert_eq!(state.act(Action::Cmd(Cmd::Help), clip), expected);
 }
 
 #[test]
@@ -3505,6 +3522,23 @@ fn typing_in_an_annotation_is_not_tracked_and_tracking_stays_on() {
 }
 
 #[test]
+fn the_badge_strip_is_left_out_when_it_would_cut_the_page_short() {
+    let mut doc = quill_core::text::from_plain_text("Body text");
+    doc.props.track_changes = true;
+    let mut state = WinState::new(DocView::new(doc, "Test".into()));
+    state.view.type_text("x");
+    assert!(state.main_view().doc.has_changes());
+    state.view.page_view = true;
+    let page = state.main_view().content_width() * state.view_zoom() / state.ui;
+    // Room for the page and the strip: the strip is kept beside it.
+    let wide = page + revisions::BADGE_LANE + 1.0;
+    assert_eq!(state.badge_lane(wide), revisions::BADGE_LANE);
+    // Room for the page only: the page keeps it, and badges go over its edge.
+    assert_eq!(state.badge_lane(page + 1.0), 0.0);
+    assert_eq!(state.badge_lane(page / 2.0), 0.0);
+}
+
+#[test]
 fn pane_sync_keeps_edits_to_an_inherited_final_section_header() {
     let mut doc = quill_core::text::from_plain_text("First");
     doc.insert_section_break(Position::new(0, 5));
@@ -3876,112 +3910,67 @@ fn insert_page_number_goes_in_at_the_insertion_point() {
 #[cfg(target_os = "macos")]
 #[test]
 fn every_dialog_a_command_opens_is_native_on_the_mac() {
-    fn listed(id: DialogId) -> DialogId {
-        use DialogId as D;
-        match id {
-            D::InsertTable
-            | D::PasteSpecial
-            | D::PrintMerge
-            | D::MergeHelper
-            | D::Spelling
-            | D::Hyphenation
-            | D::Grammar
-            | D::Footnote
-            | D::Toc
-            | D::Index
-            | D::Citation
-            | D::CitationSource
-            | D::Sources
-            | D::Bibliography
-            | D::TableProperties
-            | D::TableLayout
-            | D::PageSetup
-            | D::Print
-            | D::Character
-            | D::Paragraph
-            | D::SummaryInfo
-            | D::Section
-            | D::Columns
-            | D::PageBorders
-            | D::Document
-            | D::Border
-            | D::BorderCells
-            | D::BorderTable
-            | D::Style
-            | D::CharacterStyles
-            | D::Preferences
-            | D::Find
-            | D::Replace
-            | D::GoTo
-            | D::Grep
-            | D::RegexSearch
-            | D::Sed
-            | D::WordCount
-            | D::ChangeCase
-            | D::Renumber
-            | D::ShowClipboard
-            | D::Frame
-            | D::DropCap
-            | D::Hyperlink
-            | D::Picture
-            | D::PictureMetadata
-            | D::ReviewChanges
-            | D::SetNumberingValue
-            | D::BulletsAndNumbering => id,
-        }
+    macro_rules! dialog_ids {
+        ($($id:ident),* $(,)?) => {
+            fn listed(id: DialogId) -> DialogId {
+                use DialogId as D;
+                match id {
+                    $(D::$id => id,)*
+                }
+            }
+            const IDS: &[DialogId] = &[$(DialogId::$id),*];
+        };
     }
-    use DialogId as D;
-    let ids = [
-        D::InsertTable,
-        D::PasteSpecial,
-        D::PrintMerge,
-        D::MergeHelper,
-        D::Spelling,
-        D::Hyphenation,
-        D::Grammar,
-        D::Footnote,
-        D::Toc,
-        D::Index,
-        D::Citation,
-        D::CitationSource,
-        D::Sources,
-        D::Bibliography,
-        D::TableProperties,
-        D::TableLayout,
-        D::PageSetup,
-        D::Print,
-        D::Character,
-        D::Paragraph,
-        D::SummaryInfo,
-        D::Section,
-        D::Columns,
-        D::PageBorders,
-        D::Document,
-        D::Border,
-        D::BorderCells,
-        D::BorderTable,
-        D::Style,
-        D::CharacterStyles,
-        D::Preferences,
-        D::Find,
-        D::Replace,
-        D::GoTo,
-        D::Grep,
-        D::RegexSearch,
-        D::Sed,
-        D::WordCount,
-        D::ChangeCase,
-        D::Renumber,
-        D::ShowClipboard,
-        D::Frame,
-        D::DropCap,
-        D::Hyperlink,
-        D::Picture,
-        D::PictureMetadata,
-        D::ReviewChanges,
-        D::SetNumberingValue,
-        D::BulletsAndNumbering,
-    ];
+    dialog_ids!(
+        InsertTable,
+        PasteSpecial,
+        PrintMerge,
+        MergeHelper,
+        Spelling,
+        Hyphenation,
+        Grammar,
+        Footnote,
+        Toc,
+        Index,
+        Citation,
+        CitationSource,
+        Sources,
+        Bibliography,
+        TableProperties,
+        TableLayout,
+        PageSetup,
+        Print,
+        Character,
+        Paragraph,
+        SummaryInfo,
+        Section,
+        Columns,
+        PageBorders,
+        Document,
+        Border,
+        BorderCells,
+        BorderTable,
+        Style,
+        CharacterStyles,
+        Preferences,
+        Find,
+        Replace,
+        GoTo,
+        Grep,
+        RegexSearch,
+        Sed,
+        ChangeCase,
+        Renumber,
+        ShowClipboard,
+        Frame,
+        DropCap,
+        Hyperlink,
+        Picture,
+        PictureMetadata,
+        ReviewChanges,
+        SetNumberingValue,
+        BulletsAndNumbering,
+    );
     let env = Env {
         font_names: &[],
         font_families: &[],
@@ -4024,7 +4013,7 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
         state
     };
     let mut opened = 0;
-    for id in ids.map(listed) {
+    for id in IDS.iter().map(|&id| listed(id)) {
         for mut state in [text(), table(), picture()] {
             state.open_dialog_with_clipboard(id, &env, &mut Clipboard::new());
             for (_, d) in &state.dialogs {

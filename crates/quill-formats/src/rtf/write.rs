@@ -850,19 +850,9 @@ fn border_style(style: BorderStyle) -> u8 {
     }
 }
 
-/// Standard RTF row geometry, plus an ignorable exact Quill record for the
-/// cell border/shading details that older RTF readers vary in interpreting.
-fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
-    let (height_kind, height, trrh) = match row.height {
-        RowHeight::Auto => (0, 0, 0),
-        RowHeight::AtLeast(h) => (1, h, h),
-        RowHeight::Exactly(h) => (2, h, -h),
-    };
-    let alignment = match row.align {
-        Align::Left | Align::Justify => 0,
-        Align::Center => 1,
-        Align::Right => 2,
-    };
+/// The row's standard RTF start: `\trowd`, cell spacing, header and keep
+/// words, float position, cell spacing and the outline around spaced cells.
+fn write_row_setup(out: &mut String, row: &RowProps, tables: &Tables, trrh: i32) {
     let _ = write!(
         out,
         "\\trowd\\trgaph{}\\trleft{}\\trrh{}{}",
@@ -911,6 +901,11 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
     if row.spacing.pad_bottom > 0 {
         let _ = write!(out, "\\trpaddb{}\\trpaddfb3", row.spacing.pad_bottom);
     }
+}
+
+/// The standard `\clcbpat`, merge, alignment, border and padding words for
+/// every cell, each ending in its `\cellx` edge.
+fn write_row_cells(out: &mut String, row: &RowProps, tables: &Tables) {
     let mut edge = row.indent.saturating_sub(row.gap / 2);
     for cell in &row.cells {
         edge = edge.saturating_add(cell.width);
@@ -944,6 +939,17 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
         cell_padding_words(out, &cell.pad);
         let _ = write!(out, "\\cellx{edge}");
     }
+}
+
+/// The ignorable `\quillrow` record: exact row geometry and every cell's
+/// border, shading, vertical alignment, merge and width details.
+fn write_quill_row(
+    out: &mut String,
+    row: &RowProps,
+    height_kind: i32,
+    height: i32,
+    alignment: i32,
+) {
     let _ = write!(
         out,
         "{{\\*\\quillrow {},{},{height_kind},{height},{alignment}",
@@ -995,7 +1001,11 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
         }
     }
     out.push_str("}\n");
-    // Padding and the room round the table, when there is any.
+}
+
+/// The ignorable `\quillpad` record, when a cell has its own padding or
+/// the table keeps room above and below.
+fn write_row_padding(out: &mut String, row: &RowProps) {
     let spacing = row.spacing;
     let any_pad = row
         .cells
@@ -1021,7 +1031,10 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
         }
         out.push_str("}\n");
     }
-    // The table's alternative text, which RTF has no words of its own for.
+}
+
+/// The table's alternative text, which RTF has no words of its own for.
+fn write_row_alt(out: &mut String, row: &RowProps) {
     if let Some(alt) = &row.alt {
         for (word, value) in [
             ("quilltbltitle", &alt.title),
@@ -1034,6 +1047,26 @@ fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
             }
         }
     }
+}
+
+/// Standard RTF row geometry, plus an ignorable exact Quill record for the
+/// cell border/shading details that older RTF readers vary in interpreting.
+fn row_definition(out: &mut String, row: &RowProps, tables: &Tables) {
+    let (height_kind, height, trrh) = match row.height {
+        RowHeight::Auto => (0, 0, 0),
+        RowHeight::AtLeast(h) => (1, h, h),
+        RowHeight::Exactly(h) => (2, h, -h),
+    };
+    let alignment = match row.align {
+        Align::Left | Align::Justify => 0,
+        Align::Center => 1,
+        Align::Right => 2,
+    };
+    write_row_setup(out, row, tables, trrh);
+    write_row_cells(out, row, tables);
+    write_quill_row(out, row, height_kind, height, alignment);
+    write_row_padding(out, row);
+    write_row_alt(out, row);
 }
 
 /// Before the first paragraph of a table row, the row's definition. A

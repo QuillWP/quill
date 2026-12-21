@@ -244,6 +244,38 @@ struct Reader<'a> {
     report: ImportReport,
 }
 
+/// Move the notes and comments read beside the body into their stories, in
+/// document order, and reconcile their ids.
+fn finish_notes_and_annotations(r: &mut Reader<'_>) {
+    if !r.notes.is_empty() {
+        if r.endnotes && !r.footnotes {
+            r.doc.props.footnote_position = FootnotePosition::EndOfDocument;
+        } else if r.endnotes {
+            r.report.note(notes::ENDNOTES);
+        }
+        let mut story = Vec::new();
+        for id in quill_core::notes::note_ids(&r.doc.main.paras) {
+            story.extend(r.notes.remove(&id).unwrap_or_default());
+        }
+        if !story.is_empty() {
+            r.doc.set_notes(Story { paras: story });
+        }
+        r.doc.reconcile_notes();
+    }
+    if !r.annotations.is_empty() {
+        r.finish_comments();
+        let mut story = Vec::new();
+        for id in quill_core::notes::annotation_ids(&r.doc.main.paras) {
+            story.extend(r.annotations.remove(&id).unwrap_or_default());
+        }
+        if !story.is_empty() {
+            crate::comments::finish_annotations(&mut story, &mut r.report);
+            r.doc.set_annotations(Story { paras: story });
+        }
+        r.doc.reconcile(NoteKind::Annotation);
+    }
+}
+
 fn build<'a>(
     content: &'a Element,
     styles: Option<&'a Element>,
@@ -354,33 +386,7 @@ fn build<'a>(
     if let Some(options) = r.bibliography.take() {
         r.doc.props.bibliography = Some(options);
     }
-    if !r.notes.is_empty() {
-        if r.endnotes && !r.footnotes {
-            r.doc.props.footnote_position = FootnotePosition::EndOfDocument;
-        } else if r.endnotes {
-            r.report.note(notes::ENDNOTES);
-        }
-        let mut story = Vec::new();
-        for id in quill_core::notes::note_ids(&r.doc.main.paras) {
-            story.extend(r.notes.remove(&id).unwrap_or_default());
-        }
-        if !story.is_empty() {
-            r.doc.set_notes(Story { paras: story });
-        }
-        r.doc.reconcile_notes();
-    }
-    if !r.annotations.is_empty() {
-        r.finish_comments();
-        let mut story = Vec::new();
-        for id in quill_core::notes::annotation_ids(&r.doc.main.paras) {
-            story.extend(r.annotations.remove(&id).unwrap_or_default());
-        }
-        if !story.is_empty() {
-            crate::comments::finish_annotations(&mut story, &mut r.report);
-            r.doc.set_annotations(Story { paras: story });
-        }
-        r.doc.reconcile(NoteKind::Annotation);
-    }
+    finish_notes_and_annotations(&mut r);
     r.doc.styles.ensure_normal_character();
     r.doc.forget_history();
     // Headers, footers and notes are read after the body.

@@ -50,6 +50,16 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
         numbered: Vec::new(),
         item_quote: 0,
     };
+    let chunks = collect_chunks(&mut w, paras);
+    let chunks = keep_used_items(chunks);
+    let mut out = assemble(&chunks);
+    let files = write_pictures(doc, &w.images, folder, &mut out);
+    out.push('\n');
+    (out, files)
+}
+
+/// Write every block into a chunk, in order.
+fn collect_chunks(w: &mut Writer<'_>, paras: &[Paragraph]) -> Vec<Chunk> {
     let mut chunks: Vec<Chunk> = Vec::new();
     // The depth of the list item last written, for indenting the next.
     let mut item_depth: Option<usize> = None;
@@ -91,11 +101,13 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
         }
         i += 1;
     }
-    // An item with only its mark says nothing unless what comes next is
-    // in it, to be written beside the mark: a paragraph that goes on in it
-    // (a quote that starts the item) or a list inside it.
-    // Decided from the end, since what comes next may be an empty item
-    // that is left out itself ("1. 2." is an item holding an empty one).
+    chunks
+}
+
+/// Drop items that hold only their mark and have nothing set in them after
+/// them. Decided from the end, since what comes next may be an empty item
+/// that is left out itself ("1. 2." is an item holding an empty one).
+fn keep_used_items(chunks: Vec<Chunk>) -> Vec<Chunk> {
     let mut keep = vec![true; chunks.len()];
     for k in (0..chunks.len()).rev() {
         if let Kind::Item {
@@ -107,82 +119,120 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
                 .is_some_and(|next| keep[k + 1] && starts_in(&next.kind, depth).is_some());
         }
     }
-    let chunks: Vec<Chunk> = chunks
+    chunks
         .into_iter()
         .zip(keep)
         .filter_map(|(chunk, keep)| keep.then_some(chunk))
-        .collect();
+        .collect()
+}
+
+/// The text of the kept chunks, with their quotes, list columns and the
+/// blank lines between them.
+fn assemble(chunks: &[Chunk]) -> String {
     let mut out = String::new();
     for (k, chunk) in chunks.iter().enumerate() {
         let prefix = quote_prefix(chunk.quote);
-        // What an empty item's mark stands for goes on its line.
-        if let Some(prev) = k.checked_sub(1)
-            && let Kind::Item {
-                empty: true, depth, ..
-            } = chunks[prev].kind
-            && let Some(set_in) = starts_in(&chunk.kind, depth)
-        {
-            let mut lines = chunk.text.split('\n');
-            let first = lines.next().unwrap_or("");
-            // A list inside starts at its usual column ("-   - a"), so the
-            // items under it, written at their usual columns, stay in it.
-            let pad = match chunk.kind {
-                Kind::Item { .. } => set_in.saturating_sub(chunks[prev].text.len()).max(1),
-                _ => 1,
-            };
-            out.push_str(&" ".repeat(pad));
-            out.push_str(first.get(set_in..).unwrap_or(first.trim_start()));
-            for line in lines {
-                out.push('\n');
-                out.push_str(if line.is_empty() {
-                    prefix.trim_end()
-                } else {
-                    &prefix
-                });
-                out.push_str(line);
-            }
+        if append_after_item(&mut out, chunks, k, &prefix) {
             continue;
         }
         if k > 0 {
-            let prev = &chunks[k - 1];
-            let tight = match (&prev.kind, &chunk.kind) {
-                (
-                    Kind::Item {
-                        depth: before,
-                        ordered: a,
-                        ..
-                    },
-                    Kind::Item {
-                        depth,
-                        ordered: b,
-                        needs_gap,
-                        ..
-                    },
-                ) => a == b && !(depth > before && *needs_gap),
-                _ => false,
-            } && prev.quote == chunk.quote;
-            let shared = prev.quote.min(chunk.quote);
-            out.push('\n');
-            if !tight {
-                out.push_str(quote_prefix(shared).trim_end());
-                out.push('\n');
-            }
+            append_separator(&mut out, &chunks[k - 1], chunk);
         }
-        for (n, line) in chunk.text.split('\n').enumerate() {
-            if n > 0 {
-                out.push('\n');
-            }
-            if line.is_empty() {
-                out.push_str(prefix.trim_end());
+        append_lines(&mut out, &chunk.text, &prefix);
+    }
+    out
+}
+
+/// An item with only its mark says nothing unless what comes next is in
+/// it, to be written beside the mark: a paragraph that goes on in it (a
+/// quote that starts the item) or a list inside it. If that is the case
+/// here, write this chunk's text on the empty item's line and return true.
+fn append_after_item(out: &mut String, chunks: &[Chunk], k: usize, prefix: &str) -> bool {
+    let Some(prev) = k.checked_sub(1) else {
+        return false;
+    };
+    if let Kind::Item {
+        empty: true, depth, ..
+    } = chunks[prev].kind
+        && let Some(set_in) = starts_in(&chunks[k].kind, depth)
+    {
+        let mut lines = chunks[k].text.split('\n');
+        let first = lines.next().unwrap_or("");
+        // A list inside starts at its usual column ("-   - a"), so the
+        // items under it, written at their usual columns, stay in it.
+        let pad = match chunks[k].kind {
+            Kind::Item { .. } => set_in.saturating_sub(chunks[prev].text.len()).max(1),
+            _ => 1,
+        };
+        out.push_str(&" ".repeat(pad));
+        out.push_str(first.get(set_in..).unwrap_or(first.trim_start()));
+        for line in lines {
+            out.push('\n');
+            out.push_str(if line.is_empty() {
+                prefix.trim_end()
             } else {
-                out.push_str(&prefix);
-                out.push_str(line);
-            }
+                prefix
+            });
+            out.push_str(line);
+        }
+        return true;
+    }
+    false
+}
+
+/// The blank line and quote marks between two chunks, or none between two
+/// items of the same list.
+fn append_separator(out: &mut String, prev: &Chunk, chunk: &Chunk) {
+    let tight = match (&prev.kind, &chunk.kind) {
+        (
+            Kind::Item {
+                depth: before,
+                ordered: a,
+                ..
+            },
+            Kind::Item {
+                depth,
+                ordered: b,
+                needs_gap,
+                ..
+            },
+        ) => a == b && !(depth > before && *needs_gap),
+        _ => false,
+    } && prev.quote == chunk.quote;
+    let shared = prev.quote.min(chunk.quote);
+    out.push('\n');
+    if !tight {
+        out.push_str(quote_prefix(shared).trim_end());
+        out.push('\n');
+    }
+}
+
+/// Write a chunk's lines, each after the quote prefix.
+fn append_lines(out: &mut String, text: &str, prefix: &str) {
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        if line.is_empty() {
+            out.push_str(prefix.trim_end());
+        } else {
+            out.push_str(prefix);
+            out.push_str(line);
         }
     }
+}
+
+/// The picture files to save beside the Markdown, or with no folder the
+/// picture definitions appended to `out`; returns the files.
+fn write_pictures(
+    doc: &Document,
+    images: &[u32],
+    folder: Option<&str>,
+    out: &mut String,
+) -> Vec<PictureFile> {
     let mut files = Vec::new();
     if folder.is_some() {
-        for (n, id) in w.images.iter().enumerate() {
+        for (n, id) in images.iter().enumerate() {
             if let Some(pic) = doc.picture(*id) {
                 files.push(PictureFile {
                     name: picture_name(n, pic),
@@ -190,11 +240,11 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
                 });
             }
         }
-    } else if !w.images.is_empty() {
+    } else if !images.is_empty() {
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        for (n, id) in w.images.iter().enumerate() {
+        for (n, id) in images.iter().enumerate() {
             if let Some(pic) = doc.picture(*id) {
                 if n > 0 {
                     out.push('\n');
@@ -208,8 +258,7 @@ fn write_to(doc: &Document, folder: Option<&str>) -> (String, Vec<PictureFile>) 
             }
         }
     }
-    out.push('\n');
-    (out, files)
+    files
 }
 
 /// The file name of the `n`th picture (from 0) written.

@@ -165,6 +165,9 @@ struct ReviewPane {
     resize_text_width: Option<f32>,
     badge_hover: Option<usize>,
     badges: Vec<revisions::Badge>,
+    /// The width of the strip beside the text that holds the badges, as of
+    /// the last paint.
+    lane: f32,
     /// The Review list's selected row, and the item the insertion point
     /// was last in: moving it into another item selects that one.
     selected: Option<revisions::Item>,
@@ -300,6 +303,7 @@ impl WinState {
                 width: None,
                 resize: None,
                 resize_text_width: None,
+                lane: 0.0,
                 badge_hover: None,
                 badges: Vec::new(),
                 selected: None,

@@ -166,6 +166,46 @@ impl App {
         self.menu_action(el, action);
     }
 
+    /// Run a menu action for window `id`, after taking its document and
+    /// updating its layout.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn menu_action_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        id: winit::window::WindowId,
+        action: Action,
+    ) {
+        let Some(i) = self.index(id) else {
+            return;
+        };
+        self.take_doc(i);
+        self.redraw_group(i);
+        let clip = self.clipboard.get_or_insert_with(Clipboard::new);
+        let w = &mut self.windows[i].1;
+        let action = match action {
+            Action::Cmd(Cmd::Sort) if Mods::from_winit(w.mods).shift => {
+                Action::Cmd(Cmd::SortDescending)
+            }
+            a => a,
+        };
+        let fits_visible_page = matches!(
+            action,
+            Action::Cmd(Cmd::ZoomFillHorizontal | Cmd::ZoomFillVertical)
+                | Action::Zoom(
+                    crate::app_menus::ZOOM_FILL_HORIZONTAL | crate::app_menus::ZOOM_FILL_VERTICAL
+                )
+        );
+        let effect = w.st.act(action, clip);
+        if let Some(fonts) = self.fonts.as_mut() {
+            w.st.view.update_layout(fonts);
+        }
+        if !fits_visible_page && !opens_preferences(&effect) {
+            w.st.view.scroll_to_caret();
+        }
+        w.window.request_redraw();
+        self.handle_effect(el, id, effect);
+    }
+
     /// Do what a menu item chose, for the window in front.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) fn menu_action(&mut self, el: &ActiveEventLoop, action: Action) {
@@ -264,38 +304,7 @@ impl App {
                 self.leave(el)
             }
             (_, None) => {}
-            (action, Some(id)) => {
-                let Some(i) = self.index(id) else {
-                    return;
-                };
-                self.take_doc(i);
-                self.redraw_group(i);
-                let clip = self.clipboard.get_or_insert_with(Clipboard::new);
-                let w = &mut self.windows[i].1;
-                let action = match action {
-                    Action::Cmd(Cmd::Sort) if Mods::from_winit(w.mods).shift => {
-                        Action::Cmd(Cmd::SortDescending)
-                    }
-                    a => a,
-                };
-                let fits_visible_page = matches!(
-                    action,
-                    Action::Cmd(Cmd::ZoomFillHorizontal | Cmd::ZoomFillVertical)
-                        | Action::Zoom(
-                            crate::app_menus::ZOOM_FILL_HORIZONTAL
-                                | crate::app_menus::ZOOM_FILL_VERTICAL
-                        )
-                );
-                let effect = w.st.act(action, clip);
-                if let Some(fonts) = self.fonts.as_mut() {
-                    w.st.view.update_layout(fonts);
-                }
-                if !fits_visible_page && !opens_preferences(&effect) {
-                    w.st.view.scroll_to_caret();
-                }
-                w.window.request_redraw();
-                self.handle_effect(el, id, effect);
-            }
+            (action, Some(id)) => self.menu_action_window(el, id, action),
         }
     }
 }

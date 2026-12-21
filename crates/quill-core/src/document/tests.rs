@@ -477,7 +477,7 @@ fn apply_style_keeps_hand_formatting() {
     assert!(para.chp_of_char(0).bold, "style's bold applied");
     assert!(para.chp_of_char(0).italic, "hand italic kept");
     assert!(!para.chp_of_char(5).italic);
-    assert_eq!(d.font_name(para.chp_of_char(5).font), "Helvetica");
+    assert_eq!(d.font_name(para.chp_of_char(5).font), super::default_font());
     d.revert_to_style(MAIN, 0, 0);
     assert!(!d.main.paras[0].chp_of_char(0).italic);
 }
@@ -656,7 +656,7 @@ fn redefining_follows_paragraphs_and_based_on_styles() {
     let h = d.styles.get(h1);
     assert_eq!(h.pap.left, 720);
     assert_eq!(h.chp.size, 20);
-    assert_eq!(d.font_name(h.chp.font), "Helvetica");
+    assert_eq!(d.font_name(h.chp.font), super::default_font());
     assert_eq!(d.main.paras[1].pap.left, 720);
     d.undo();
     assert_eq!(d.main.paras[0].pap.left, 0);
@@ -1322,4 +1322,62 @@ fn a_picture_in_a_pasted_footnote_keeps_its_own_picture() {
         [1],
         "the footnote shows the picture it was copied with"
     );
+}
+
+#[test]
+fn continuing_after_save_preserves_the_saved_step() {
+    let mut doc = Document::new();
+    let sel = Selection::default();
+    doc.begin("Edit", sel);
+    doc.insert_text(MAIN, p(0, 0), "a", CharProps::default());
+    doc.commit(sel);
+    doc.mark_saved();
+    doc.continue_last("Table of Contents", sel);
+    doc.insert_text(MAIN, p(0, 1), "b", CharProps::default());
+    doc.commit(sel);
+    assert!(doc.is_modified());
+    assert_eq!(doc.undo(), Some(sel));
+    assert_eq!(doc.main.paras[0].text, "a");
+    assert!(!doc.is_modified());
+    assert_eq!(doc.redo(), Some(sel));
+    assert!(doc.is_modified());
+    assert_eq!(doc.main.paras[0].text, "ab");
+}
+
+#[test]
+fn paste_many_picture_runs_reuses_slots_and_equal_pictures() {
+    let mut doc = crate::text::from_plain_text("éx");
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+    let pic = Picture::from_bytes(png).unwrap();
+    doc.objects = vec![Object::Vacant, Object::Picture(pic.clone())];
+    let mut frag = Fragment::default();
+    let mut para = Paragraph::default();
+    for id in 1..=2000 {
+        let mut copy = pic.clone();
+        if id != 2 {
+            copy.caption = id.to_string();
+        }
+        frag.objects.push((id, Object::Picture(copy)));
+        para.text.push(chars::OBJECT);
+        para.runs.push(crate::para::Run {
+            len: chars::OBJECT.len_utf8(),
+            chp: CharProps {
+                object: id,
+                ..Default::default()
+            },
+        });
+    }
+    frag.paras.push(para);
+    doc.props.track_changes = true;
+    let end = doc.insert_fragment(MAIN, p(0, 2), &frag);
+    assert_eq!(end.offset, 6002);
+    assert_eq!(doc.objects.len(), 2000);
+    let runs = &doc.main.paras[0].runs;
+    assert_eq!(runs.len(), 2002);
+    for (i, r) in runs[1..=2000].iter().enumerate() {
+        assert_eq!(r.chp.object, i as u32 + 1);
+        assert_ne!(r.chp.rev, 0);
+    }
+    doc.undo().unwrap();
+    assert_eq!(doc.main.paras[0].text, "éx");
 }

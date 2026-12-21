@@ -31,8 +31,8 @@ pub mod xml;
 pub mod zip;
 
 mod atomic;
-use atomic::{TempCleanup, file_error, sync_parent};
 pub use atomic::{copy_atomic, set_save_folder, write_atomic};
+use atomic::{file_error, sync_parent};
 pub use document_path::local_document_reference;
 /// Base64 as pictures use it in HTML and ODT, for the app's own small files.
 pub use export::base64;
@@ -516,7 +516,11 @@ fn utf16_form(bytes: &[u8]) -> Option<Utf16Form> {
     Some(Utf16Form { start: 0, big })
 }
 
-fn decode_utf16(bytes: &[u8], form: Utf16Form) -> String {
+fn decode_utf16(bytes: &[u8], form: Utf16Form) -> Result<String, LoadError> {
+    let invalid = || LoadError::InvalidDocument("Incomplete or invalid UTF-16 text.".into());
+    if !bytes.len().is_multiple_of(2) {
+        return Err(invalid());
+    }
     let units: Vec<u16> = bytes[form.start..]
         .as_chunks::<2>()
         .0
@@ -529,7 +533,7 @@ fn decode_utf16(bytes: &[u8], form: Utf16Form) -> String {
             }
         })
         .collect();
-    String::from_utf16_lossy(&units)
+    String::from_utf16(&units).map_err(|_| invalid())
 }
 
 fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadError> {
@@ -544,18 +548,23 @@ fn too_large(path: &Path, size: quill_core::limits::Size) -> Result<(), LoadErro
 
 /// A file's text: UTF-16 or UTF-8 as it says, Simplified Chinese (GBK) when
 /// it is clearly that (see gbk.rs), otherwise Windows' Western encoding.
-fn decode_text(bytes: Vec<u8>) -> String {
+fn decode_text(bytes: Vec<u8>) -> Result<String, LoadError> {
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return String::from_utf8(bytes).map_err(|_| {
+            LoadError::InvalidDocument("Invalid UTF-8 after the byte order mark.".into())
+        });
+    }
     // UTF-16 first: its zero bytes can pass for UTF-8.
     let text = match utf16_form(&bytes) {
-        Some(form) => Ok(decode_utf16(&bytes, form)),
+        Some(form) => return decode_utf16(&bytes, form),
         None => String::from_utf8(bytes),
     };
-    match text {
+    Ok(match text {
         Ok(s) => s,
         Err(e) => {
             let bytes = e.into_bytes();
             if let Some(chinese) = gbk::decode(&bytes) {
-                return chinese;
+                return Ok(chinese);
             }
             // Otherwise Windows' Western encoding (Windows-1252), which is
             // Latin-1 with curly quotes, dashes and the euro sign in 0x80-0x9F.
@@ -567,13 +576,13 @@ fn decode_text(bytes: Vec<u8>) -> String {
                 })
                 .collect()
         }
-    }
+    })
 }
 
 /// A file read as plain text, checked for size before any paragraphs are
 /// made, since a huge file of short lines would otherwise fill memory.
 fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, LoadError> {
-    let text = decode_text(bytes);
+    let text = decode_text(bytes)?;
     too_large(path, quill_core::limits::Size::of_text(&text))?;
     Ok(quill_core::text::from_plain_text(&text))
 }
@@ -657,7 +666,7 @@ fn read_any(
     }
     // Markdown is plain text, so only its name says what it is.
     if Format::from_path(path) == Some(Format::Markdown) && looks_like_text(&bytes) {
-        let text = decode_text(bytes);
+        let text = decode_text(bytes)?;
         too_large(path, quill_core::limits::Size::of_text(&text))?;
         let (doc, mut report) =
             markdown::read_trusting(&text, path.parent(), trust_outside_pictures);
@@ -873,6 +882,135 @@ pub fn save_anyway(doc: &Document, path: &Path) -> Result<Document, String> {
         .map_err(|error| error.to_string())
 }
 
+/// The document as `format` saves it: a template marked or unmarked, the
+/// formats other than .qwp compacted, exports with changes accepted, and
+/// formats without citations as their text.
+fn prepared_for_save(doc: &Document, format: Format) -> std::borrow::Cow<'_, Document> {
+    use std::borrow::Cow;
+    let mut owned: Option<Document> = None;
+    // A .qwt is a .qwp marked as a template, and only a .qwt is marked:
+    // saving the copy a template opened as as .qwp makes a document.
+    if doc.props.template != (format == Format::Template) {
+        let mut d = doc.clone();
+        d.props.template = format == Format::Template;
+        owned = Some(d);
+    }
+    let format = if format == Format::Template {
+        Format::Quill
+    } else {
+        format
+    };
+    // Every format saves what a .qwp keeps (whose writer compacts for
+    // itself): no unused pictures or lists. Thousands of lists left over
+    // from editing would otherwise make a .docx too large to open again.
+    if format != Format::Quill {
+        let d = owned.take().unwrap_or_else(|| doc.clone());
+        owned = Some(d.compact_for_save());
+    }
+    // Text and Markdown show only the cached result of an imported field.
+    // Remove paired markers backwards so earlier byte offsets stay valid.
+    if matches!(format, Format::Text | Format::Markdown)
+        && let Some(d) = owned.as_mut()
+    {
+        let mut bounds = Vec::new();
+        for pair in quill_core::contents::field_pairs(&d.main.paras) {
+            bounds.push((pair.first, pair.start.start, pair.start.end));
+            bounds.push((pair.last, pair.end.start, pair.end.end));
+        }
+        bounds.sort_unstable();
+        for (i, start, end) in bounds.into_iter().rev() {
+            d.main.paras[i].remove(start, end);
+        }
+    }
+    // The exports and plain text carry no tracked changes: they get the
+    // text with every change accepted.
+    if matches!(
+        format,
+        Format::Odt | Format::Html | Format::Markdown | Format::Text
+    ) && owned.as_ref().unwrap_or(doc).has_changes()
+    {
+        let mut d = owned.take().unwrap_or_else(|| doc.clone());
+        d.resolve_all_changes(true);
+        owned = Some(d);
+    }
+    // Only .qwp keeps citations as such; the others get the text they show.
+    if !matches!(format, Format::Quill | Format::Docx | Format::Odt)
+        && owned.as_ref().unwrap_or(doc).has_citations()
+    {
+        let d = owned.take().unwrap_or_else(|| doc.clone());
+        owned = Some(d.with_citations_as_text());
+    }
+    match owned {
+        Some(d) => Cow::Owned(d),
+        None => Cow::Borrowed(doc),
+    }
+}
+
+/// Read the written bytes back and check what they give: the saved
+/// document for .qwp, or that another format's result is still within
+/// what Quill opens. Returns the document read back for .qwp.
+fn read_back_check(
+    doc: &Document,
+    format: Format,
+    bytes: &[u8],
+    accept_loss: bool,
+) -> Result<Option<Document>, String> {
+    match format {
+        // Quill's own format keeps everything, so what comes back must be
+        // what was saved. A difference means a bug in the writer or the
+        // reader, and the file on disk is better left as it was, unless
+        // the person chose to save anyway.
+        Format::Quill | Format::Template => {
+            let back = native::read(bytes)?;
+            match native_loss(doc, &back) {
+                Some(loss) if !accept_loss => return Err(loss.to_string()),
+                _ => {}
+            }
+            // What Open will show is the file's contents kept in bounds, so
+            // that must be what was saved too: a value Open would change
+            // is a loss now, not a surprise later.
+            let mut opened = back.clone();
+            opened.keep_in_bounds();
+            match native_loss(doc, &opened) {
+                Some(loss) if !accept_loss => return Err(loss.to_string()),
+                _ => {}
+            }
+            Ok(Some(back))
+        }
+        // These readers put the text of a row's cells past the 255th into
+        // its last cell, so a wider row would come back with different cells.
+        Format::Docx => docx::read::read_reported(bytes)
+            .and_then(no_wide_rows)
+            .map(|_| None),
+        Format::Rtf => rtf::read(bytes).map(|_| None),
+        Format::Odt => odt_read::read_reported(bytes)
+            .and_then(no_wide_rows)
+            .map(|_| None),
+        Format::Html => html_read::read_file(bytes)
+            .and_then(no_wide_rows)
+            .map(|_| None),
+        // Markdown is read back from a file, so the result must still be
+        // within what Quill opens.
+        Format::Markdown => match markdown::read(&String::from_utf8_lossy(bytes), None)
+            .0
+            .size()
+            .too_large()
+        {
+            Some(why) => Err(format!("the result is too large: {why}")),
+            None => Ok(None),
+        },
+        // Text is read back as it is opened: a soft line break in a
+        // paragraph becomes a new one, so the lines can outnumber what Open
+        // allows.
+        Format::Text => {
+            match quill_core::limits::Size::of_text(&String::from_utf8_lossy(bytes)).too_large() {
+                Some(why) => Err(format!("the result is too large: {why}")),
+                None => Ok(None),
+            }
+        }
+    }
+}
+
 /// `save`, and for .qwp the document as it reads back. With `accept_loss`
 /// a .qwp is saved even when that differs from `doc`.
 fn save_reading_back(
@@ -893,60 +1031,13 @@ fn save_reading_back(
             "{APP_NAME} didn't save \u{201c}{file}\u{201d}: {why}."
         )));
     }
-    // A .qwt is a .qwp marked as a template, and only a .qwt is marked:
-    // saving the copy a template opened as as .qwp makes a document.
-    let marked;
-    let doc = if doc.props.template != (format == Format::Template) {
-        marked = {
-            let mut d = doc.clone();
-            d.props.template = format == Format::Template;
-            d
-        };
-        &marked
-    } else {
-        doc
-    };
+    let prepared = prepared_for_save(doc, format);
+    let doc = prepared.as_ref();
     let format = if format == Format::Template {
         Format::Quill
     } else {
         format
     };
-    // Every format saves what a .qwp keeps (whose writer compacts for
-    // itself): no unused pictures or lists. Thousands of lists left over
-    // from editing would otherwise make a .docx too large to open again.
-    let compacted;
-    let doc = if format == Format::Quill {
-        doc
-    } else {
-        compacted = doc.compact_for_save();
-        &compacted
-    };
-    // The exports and plain text carry no tracked changes: they get the
-    // text with every change accepted.
-    let accepted;
-    let doc = if matches!(
-        format,
-        Format::Odt | Format::Html | Format::Markdown | Format::Text
-    ) && doc.has_changes()
-    {
-        accepted = {
-            let mut d = doc.clone();
-            d.resolve_all_changes(true);
-            d
-        };
-        &accepted
-    } else {
-        doc
-    };
-    // Only .qwp keeps citations as such; the others get the text they show.
-    let cited;
-    let doc =
-        if !matches!(format, Format::Quill | Format::Docx | Format::Odt) && doc.has_citations() {
-            cited = doc.with_citations_as_text();
-            &cited
-        } else {
-            doc
-        };
     // Markdown keeps its pictures as files in a folder beside it.
     let mut pictures: Vec<markdown::PictureFile> = Vec::new();
     let bytes = match format {
@@ -968,66 +1059,20 @@ fn save_reading_back(
     };
     // Read the result back before it replaces anything, so a save that
     // couldn't be opened again never reaches the disk.
-    let mut read_back = None;
-    let back = match format {
-        // Quill's own format keeps everything, so what comes back must be
-        // what was saved. A difference means a bug in the writer or the
-        // reader, and the file on disk is better left as it was, unless
-        // the person chose to save anyway.
-        Format::Quill | Format::Template => native::read(&bytes).and_then(|back| {
-            match native_loss(doc, &back) {
-                Some(loss) if !accept_loss => return Err(loss.to_string()),
-                _ => {}
-            }
-            // What Open will show is the file's contents kept in bounds, so
-            // that must be what was saved too: a value Open would change
-            // is a loss now, not a surprise later.
-            let mut opened = back.clone();
-            opened.keep_in_bounds();
-            match native_loss(doc, &opened) {
-                Some(loss) if !accept_loss => return Err(loss.to_string()),
-                _ => {}
-            }
-            read_back = Some(back);
-            Ok(())
-        }),
-        // These readers put the text of a row's cells past the 255th into
-        // its last cell, so a wider row would come back with different cells.
-        Format::Docx => docx::read::read_reported(&bytes).and_then(no_wide_rows),
-        Format::Rtf => rtf::read(&bytes).map(drop),
-        Format::Odt => odt_read::read_reported(&bytes).and_then(no_wide_rows),
-        Format::Html => html_read::read_file(&bytes).and_then(no_wide_rows),
-        // Markdown is read back from a file, so the result must still be
-        // within what Quill opens.
-        Format::Markdown => match markdown::read(&String::from_utf8_lossy(&bytes), None)
-            .0
-            .size()
-            .too_large()
-        {
-            Some(why) => Err(format!("the result is too large: {why}")),
-            None => Ok(()),
-        },
-        // Text is read back as it is opened: a soft line break in a
-        // paragraph becomes a new one, so the lines can outnumber what Open
-        // allows.
-        Format::Text => {
-            match quill_core::limits::Size::of_text(&String::from_utf8_lossy(&bytes)).too_large() {
-                Some(why) => Err(format!("the result is too large: {why}")),
-                None => Ok(()),
-            }
+    let read_back = match read_back_check(doc, format, &bytes, accept_loss) {
+        Ok(back) => back,
+        Err(e) => {
+            return Err(SaveFailure::ReadBack(format!(
+                "{APP_NAME} didn't save \u{201c}{file}\u{201d}, because it couldn't read the result back \
+                 correctly ({e}). The file on disk is unchanged.{}",
+                if format == Format::Quill {
+                    " Saving a copy in another format may work."
+                } else {
+                    " Saving in Quill's own format may work."
+                }
+            )));
         }
     };
-    if let Err(e) = back {
-        return Err(SaveFailure::ReadBack(format!(
-            "{APP_NAME} didn't save \u{201c}{file}\u{201d}, because it couldn't read the result back \
-             correctly ({e}). The file on disk is unchanged.{}",
-            if format == Format::Quill {
-                " Saving a copy in another format may work."
-            } else {
-                " Saving in Quill's own format may work."
-            }
-        )));
-    }
     if !pictures.is_empty() {
         // The pictures go in first, so the Markdown never names a file that
         // is not there.
@@ -1195,44 +1240,64 @@ fn story_loss(a: &[quill_core::Paragraph], b: &[quill_core::Paragraph]) -> Optio
 // Assets are immutable once published: even an unlikely checksum collision
 // or a user-owned file must not overwrite pictures used by an older save.
 fn write_picture_file(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> {
-    let file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(file) => file,
+    // Already published pictures need no new disk space.
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => return check_picture_file(path, bytes, metadata),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(picture_folder_error("inspect", path, e)),
+    }
+    let tmp = stage_picture(path, |file| file.write_all(bytes))?;
+    let source = tmp
+        .path
+        .as_deref()
+        .ok_or_else(|| "Missing picture path".to_owned())?;
+    // Publish without replacing an existing asset, even in a concurrent save.
+    match std::fs::hard_link(source, path) {
+        Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let metadata =
                 std::fs::symlink_metadata(path).map_err(|e| file_error("inspect", path, e))?;
-            if metadata.file_type().is_file() && metadata.len() == bytes.len() as u64 {
-                let mut existing = Vec::new();
-                std::fs::File::open(path)
-                    .and_then(|file| file.take(bytes.len() as u64 + 1).read_to_end(&mut existing))
-                    .map_err(|e| file_error("read", path, e))?;
-                if existing == bytes {
-                    return Ok(());
-                }
-            }
-            return Err(format!(
-                "{APP_NAME} did not replace the existing picture file: {}",
-                path.display()
-            )
-            .into());
+            return check_picture_file(path, bytes, metadata);
         }
         Err(e) => return Err(picture_folder_error("create", path, e)),
     };
-    let mut cleanup = TempCleanup {
-        path: Some(path.to_path_buf()),
-        file: Some(file),
-        folder: None,
-    };
-    let file = cleanup.file.as_mut().unwrap();
-    file.write_all(bytes)
-        .map_err(|e| file_error("write", path, e))?;
-    file.sync_all().map_err(|e| file_error("sync", path, e))?;
-    drop(cleanup.file.take());
-    cleanup.path = None;
     Ok(sync_parent(path)?)
+}
+
+fn check_picture_file(
+    path: &Path,
+    bytes: &[u8],
+    metadata: std::fs::Metadata,
+) -> Result<(), SaveFailure> {
+    if metadata.file_type().is_file() && metadata.len() == bytes.len() as u64 {
+        let mut existing = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(bytes.len() as u64 + 1).read_to_end(&mut existing))
+            .map_err(|e| picture_folder_error("read", path, e))?;
+        if existing == bytes {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{APP_NAME} did not replace the existing picture file: {}",
+        path.display()
+    )
+    .into())
+}
+
+fn stage_picture(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<atomic::TempCleanup, SaveFailure> {
+    let mut tmp =
+        atomic::picture_temp(path).map_err(|e| picture_folder_error("create", path, e))?;
+    let mut file = tmp
+        .file
+        .take()
+        .ok_or_else(|| "Missing picture file".to_owned())?;
+    write(&mut file).map_err(|e| file_error("write", path, e))?;
+    file.sync_all().map_err(|e| file_error("sync", path, e))?;
+    Ok(tmp)
 }
 
 fn picture_folder_error(operation: &str, path: &Path, error: std::io::Error) -> SaveFailure {

@@ -10,8 +10,9 @@ use quill_core::props::{
     Align, BorderLine, BorderStyle, Borders, CellProps, CharProps, ParaProps, Rgb, RowHeight,
     RowProps, StyleId, TabAlign, TabLeader, TableFloat,
 };
-use quill_core::{Document, SectionProps};
+use quill_core::{Document, SectionProps, Story};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 mod words;
 
@@ -254,6 +255,8 @@ struct Reader {
     /// A header/footer destination being read, and the body text it
     /// interrupted.
     header: Option<HeaderRead>,
+    /// The last set of headers and footers, used for variants a section omits.
+    previous_headers: Option<Arc<Vec<Story>>>,
     /// Work and allocations derived from the input are bounded even when
     /// `read` is called directly rather than through the file-size gate.
     stored_text: usize,
@@ -261,6 +264,8 @@ struct Reader {
     pictures: usize,
     error: Option<&'static str>,
     report: ImportReport,
+    /// Group holding the field instruction until its result or closing brace.
+    field_depth: Option<usize>,
     /// The instruction of the field being read.
     field_instr: String,
     /// The field being read is locked (\\fldlock): Word doesn't update it.
@@ -382,11 +387,13 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         pending_rows: vec![None; MAX_TABLE_LEVEL as usize],
         std_rows: (0..MAX_TABLE_LEVEL).map(|_| StdRow::default()).collect(),
         header: None,
+        previous_headers: None,
         stored_text: 0,
         paragraphs: 0,
         pictures: 0,
         error: None,
         report: ImportReport::default(),
+        field_depth: None,
         field_instr: String::new(),
         field_locked: false,
         high_surrogate: None,
@@ -498,155 +505,204 @@ fn parameter(word: &str, digits: &[u8]) -> Option<i32> {
     Some(value.clamp(-limit, limit) as i32)
 }
 
+/// The RTF parser's position in the data and its pending group state.
+struct Run<'r, 'd> {
+    r: &'r mut Reader,
+    d: &'d [u8],
+    i: usize,
+    /// Whether the next group is a `{\*...}` destination we may skip.
+    starred: bool,
+    group_start: bool,
+    root_closed: bool,
+    /// Stop reading: a backslash cut off at the end of the data.
+    stop: bool,
+}
+
+impl Run<'_, '_> {
+    /// Read one byte's worth of the file.
+    fn step(&mut self) {
+        let c = self.d[self.i];
+        match c {
+            b'{' => self.open_group(),
+            b'}' => self.close_byte(),
+            b'\\' => self.backslash(),
+            b'\r' | b'\n' => self.i += 1,
+            _ => self.plain_text(),
+        }
+    }
+
+    /// Open a group: save the state, and begin a style if in the sheet.
+    fn open_group(&mut self) {
+        if self.r.stack.len() >= MAX_GROUP_DEPTH {
+            self.r.error = Some("The RTF file is nested too deeply.");
+            return;
+        }
+        self.r.stack.push(self.r.st.clone());
+        self.r.math_group = self.r.st.dest == Dest::Math;
+        self.group_start = true;
+        self.starred = false;
+        if self.r.st.dest == Dest::StyleSheet {
+            self.r.begin_style();
+        }
+        self.i += 1;
+    }
+
+    /// Close a group; an unmatched brace is an error.
+    fn close_byte(&mut self) {
+        if self.r.stack.is_empty() {
+            self.r.error = Some("The RTF file has an unmatched closing brace.");
+            return;
+        }
+        self.r.close_group();
+        self.i += 1;
+        self.root_closed = self.r.stack.is_empty();
+    }
+
+    /// A backslash: a control word with its parameter, or a control symbol.
+    fn backslash(&mut self) {
+        self.i += 1;
+        // A file cut off after a backslash keeps what came before.
+        let Some(&n) = self.d.get(self.i) else {
+            self.stop = true;
+            return;
+        };
+        if n.is_ascii_alphabetic() {
+            self.control_word();
+        } else {
+            self.control_symbol(n);
+        }
+    }
+
+    /// A control word with its optional numeric parameter (`\word123`).
+    fn control_word(&mut self) {
+        let d = self.d;
+        let start = self.i;
+        while self.i < d.len() && d[self.i].is_ascii_alphabetic() {
+            self.i += 1;
+        }
+        if self.i - start > MAX_CONTROL_WORD {
+            self.r.error = Some("The RTF file has an overlong control word.");
+            return;
+        }
+        let word = std::str::from_utf8(&d[start..self.i]).unwrap_or("");
+        let mut param: Option<i32> = None;
+        let ns = self.i;
+        if self.i < d.len() && (d[self.i] == b'-' || d[self.i].is_ascii_digit()) {
+            self.i += 1;
+            while self.i < d.len() && d[self.i].is_ascii_digit() {
+                self.i += 1;
+            }
+            param = parameter(word, &d[ns..self.i]);
+            if word == "bin" && param.is_none_or(|v| v.unsigned_abs() > MAX_PICTURE_BYTES as u32) {
+                self.r.error = Some("The RTF file has an invalid numeric parameter.");
+                return;
+            }
+        }
+        if self.i < d.len() && d[self.i] == b' ' {
+            self.i += 1;
+        }
+        if self.starred
+            && self.group_start
+            && !known_destination(word)
+            && self.r.st.dest != Dest::Math
+        {
+            self.r.st.dest = Dest::Skip;
+        }
+        self.group_start = false;
+        if word == "bin" {
+            let Some(n) = param.and_then(|n| usize::try_from(n).ok()) else {
+                self.r.error = Some("The RTF file has an invalid binary length.");
+                return;
+            };
+            let Some(end) = self.i.checked_add(n).filter(|&end| end <= d.len()) else {
+                self.r.error = Some("The RTF file has truncated binary data.");
+                return;
+            };
+            if self.r.st.dest == Dest::Pict {
+                if self.r.pict.bytes.len().saturating_add(n) > MAX_PICTURE_BYTES {
+                    self.r.error = Some("An RTF picture is too large.");
+                    return;
+                }
+                self.r.pict.bytes.extend_from_slice(&d[self.i..end]);
+            }
+            self.i = end;
+            return;
+        }
+        self.r.word(word, param);
+    }
+
+    /// A control symbol after the backslash: a hex escape, a nonbreaking
+    /// space, hyphen or tab, a paragraph, or an escaped brace.
+    fn control_symbol(&mut self, n: u8) {
+        let d = self.d;
+        self.i += 1;
+        match n {
+            b'*' => {
+                self.starred = true;
+                return;
+            }
+            b'\'' => {
+                let Some(hex) = d
+                    .get(self.i..self.i.saturating_add(2))
+                    .and_then(|h| std::str::from_utf8(h).ok())
+                else {
+                    self.r.error = Some("The RTF file has a truncated hex escape.");
+                    return;
+                };
+                self.i += 2;
+                let Some(b) = u8::from_str_radix(hex, 16).ok() else {
+                    self.r.error = Some("The RTF file has an invalid hex escape.");
+                    return;
+                };
+                let ch = self.r.decode(b);
+                self.r.ch(ch);
+            }
+            b'~' => self.r.ch(chars::NONBREAKING_SPACE),
+            b'-' => self.r.ch(chars::OPTIONAL_HYPHEN),
+            b'_' => self.r.ch(chars::NONBREAKING_HYPHEN),
+            b'\n' | b'\r' => self.r.word("par", None),
+            b'\\' | b'{' | b'}' => self.r.ch(n as char),
+            b'\t' => self.r.ch(chars::TAB),
+            _ => {}
+        }
+        self.group_start = false;
+    }
+
+    /// Plain text up to the next special byte.
+    fn plain_text(&mut self) {
+        let d = self.d;
+        let start = self.i;
+        while self.i < d.len() && !matches!(d[self.i], b'{' | b'}' | b'\\' | b'\r' | b'\n') {
+            self.i += 1;
+        }
+        self.group_start = false;
+        let bytes = &d[start..self.i];
+        for &b in bytes {
+            let ch = if b < 0x80 {
+                b as char
+            } else {
+                self.r.decode(b)
+            };
+            self.r.ch(ch);
+        }
+    }
+}
+
 impl Reader {
     fn run(&mut self, d: &[u8]) {
-        let mut i = 0;
-        // Whether the next group is a `{\*...}` destination we may skip.
-        let mut starred = false;
-        let mut group_start = false;
-        let mut root_closed = false;
-        while i < d.len() && self.error.is_none() {
-            let c = d[i];
-            // Word ignores whatever follows the outer group (often padding
-            // or a stray second document).
-            if root_closed {
-                break;
-            }
-            match c {
-                b'{' => {
-                    if self.stack.len() >= MAX_GROUP_DEPTH {
-                        self.error = Some("The RTF file is nested too deeply.");
-                        break;
-                    }
-                    self.stack.push(self.st.clone());
-                    self.math_group = self.st.dest == Dest::Math;
-                    group_start = true;
-                    starred = false;
-                    if self.st.dest == Dest::StyleSheet {
-                        self.begin_style();
-                    }
-                    i += 1;
-                }
-                b'}' => {
-                    if self.stack.is_empty() {
-                        self.error = Some("The RTF file has an unmatched closing brace.");
-                        break;
-                    }
-                    self.close_group();
-                    i += 1;
-                    root_closed = self.stack.is_empty();
-                }
-                b'\\' => {
-                    i += 1;
-                    // A file cut off after a backslash keeps what came before.
-                    let Some(&n) = d.get(i) else {
-                        break;
-                    };
-                    if n.is_ascii_alphabetic() {
-                        let start = i;
-                        while i < d.len() && d[i].is_ascii_alphabetic() {
-                            i += 1;
-                        }
-                        if i - start > MAX_CONTROL_WORD {
-                            self.error = Some("The RTF file has an overlong control word.");
-                            break;
-                        }
-                        let word = std::str::from_utf8(&d[start..i]).unwrap_or("");
-                        let mut param: Option<i32> = None;
-                        let ns = i;
-                        if i < d.len() && (d[i] == b'-' || d[i].is_ascii_digit()) {
-                            i += 1;
-                            while i < d.len() && d[i].is_ascii_digit() {
-                                i += 1;
-                            }
-                            param = parameter(word, &d[ns..i]);
-                            if word == "bin"
-                                && param.is_none_or(|v| v.unsigned_abs() > MAX_PICTURE_BYTES as u32)
-                            {
-                                self.error = Some("The RTF file has an invalid numeric parameter.");
-                                break;
-                            }
-                        }
-                        if i < d.len() && d[i] == b' ' {
-                            i += 1;
-                        }
-                        if starred
-                            && group_start
-                            && !known_destination(word)
-                            && self.st.dest != Dest::Math
-                        {
-                            self.st.dest = Dest::Skip;
-                        }
-                        group_start = false;
-                        if word == "bin" {
-                            let Some(n) = param.and_then(|n| usize::try_from(n).ok()) else {
-                                self.error = Some("The RTF file has an invalid binary length.");
-                                break;
-                            };
-                            let Some(end) = i.checked_add(n).filter(|&end| end <= d.len()) else {
-                                self.error = Some("The RTF file has truncated binary data.");
-                                break;
-                            };
-                            if self.st.dest == Dest::Pict {
-                                if self.pict.bytes.len().saturating_add(n) > MAX_PICTURE_BYTES {
-                                    self.error = Some("An RTF picture is too large.");
-                                    break;
-                                }
-                                self.pict.bytes.extend_from_slice(&d[i..end]);
-                            }
-                            i = end;
-                            continue;
-                        }
-                        self.word(word, param);
-                    } else {
-                        i += 1;
-                        match n {
-                            b'*' => {
-                                starred = true;
-                                continue;
-                            }
-                            b'\'' => {
-                                let Some(hex) = d
-                                    .get(i..i.saturating_add(2))
-                                    .and_then(|h| std::str::from_utf8(h).ok())
-                                else {
-                                    self.error = Some("The RTF file has a truncated hex escape.");
-                                    break;
-                                };
-                                i += 2;
-                                let Some(b) = u8::from_str_radix(hex, 16).ok() else {
-                                    self.error = Some("The RTF file has an invalid hex escape.");
-                                    break;
-                                };
-                                let ch = self.decode(b);
-                                self.ch(ch);
-                            }
-                            b'~' => self.ch(chars::NONBREAKING_SPACE),
-                            b'-' => self.ch(chars::OPTIONAL_HYPHEN),
-                            b'_' => self.ch(chars::NONBREAKING_HYPHEN),
-                            b'\n' | b'\r' => self.word("par", None),
-                            b'\\' | b'{' | b'}' => self.ch(n as char),
-                            b'\t' => self.ch(chars::TAB),
-                            _ => {}
-                        }
-                        group_start = false;
-                    }
-                }
-                b'\r' | b'\n' => i += 1,
-                _ => {
-                    // Plain text up to the next special byte.
-                    let start = i;
-                    while i < d.len() && !matches!(d[i], b'{' | b'}' | b'\\' | b'\r' | b'\n') {
-                        i += 1;
-                    }
-                    group_start = false;
-                    let bytes = &d[start..i];
-                    for &b in bytes {
-                        let ch = if b < 0x80 { b as char } else { self.decode(b) };
-                        self.ch(ch);
-                    }
-                }
-            }
+        let mut run = Run {
+            r: self,
+            d,
+            i: 0,
+            starred: false,
+            group_start: false,
+            root_closed: false,
+            stop: false,
+        };
+        // Word ignores whatever follows the outer group (often padding
+        // or a stray second document).
+        while run.i < d.len() && run.r.error.is_none() && !run.stop && !run.root_closed {
+            run.step();
         }
         // A file that ends before its groups close keeps what it has, as
         // in Word.
@@ -657,6 +713,17 @@ impl Reader {
 
     /// End the innermost group, finishing a note or header it closes.
     fn close_group(&mut self) {
+        // A PAGE or NUMPAGES field can omit its cached result altogether.
+        if self.field_depth == Some(self.stack.len()) {
+            self.field_depth = None;
+            let instr = std::mem::take(&mut self.field_instr);
+            if let Some(c @ (chars::FIELD_PAGE | chars::FIELD_PAGES)) =
+                crate::docx::read::known_field(&instr).filter(|_| !self.field_locked)
+            {
+                let at = self.para.len();
+                self.para.insert(at, &c.to_string(), self.text_chp());
+            }
+        }
         self.end_group();
         self.end_math_group();
         // An annotation's text ends without a \\par, as Word writes it: its
@@ -901,47 +968,12 @@ impl Reader {
                     self.tag.push(c);
                 }
             }
-            Dest::RevTbl if c == ';' => {
-                if self.rev_authors.len() >= MAX_TABLE_ENTRIES {
-                    self.error = Some("The RTF revision table has too many entries.");
-                    return;
-                }
-                // Names are kept exactly, spaces and all, as Word keeps them.
-                let name = std::mem::take(&mut self.rev_author);
-                self.rev_authors.push(name);
-            }
-            Dest::RevTbl => self.rev_author.push(c),
+            Dest::RevTbl => self.ch_revtbl(c),
             Dest::RowData => self.row_data.push(c),
             Dest::PadData => self.pad_data.push(c),
             Dest::TableTitle | Dest::TableDesc => self.alt_data.push(c),
-            Dest::Info(f) => {
-                let s = &mut self.doc.summary;
-                let target = match f {
-                    InfoField::Title => &mut s.title,
-                    InfoField::Subject => &mut s.subject,
-                    InfoField::Author => &mut s.author,
-                    InfoField::Keywords => &mut s.keywords,
-                    InfoField::Version => &mut s.version,
-                    InfoField::None => return,
-                };
-                target.push(c);
-            }
-            Dest::Pict => {
-                if let Some(d) = c.to_digit(16) {
-                    match self.pict.half.take() {
-                        Some(h) => {
-                            if self.pict.bytes.len() >= MAX_PICTURE_BYTES {
-                                self.error = Some("An RTF picture is too large.");
-                                return;
-                            }
-                            self.pict.bytes.push(h << 4 | d as u8);
-                        }
-                        None => self.pict.half = Some(d as u8),
-                    }
-                } else if !c.is_ascii_whitespace() {
-                    self.error = Some("An RTF picture contains invalid hexadecimal data.");
-                }
-            }
+            Dest::Info(f) => self.ch_info(f, c),
+            Dest::Pict => self.ch_pict(c),
             Dest::Skip
             | Dest::Ignore
             | Dest::OldProps
@@ -951,6 +983,53 @@ impl Reader {
             | Dest::ListOverrideTable
             | Dest::ListOverride
             | Dest::LfoLevel => {}
+        }
+    }
+
+    /// A character in the revision table: a `;` ends the author's name.
+    fn ch_revtbl(&mut self, c: char) {
+        if c != ';' {
+            self.rev_author.push(c);
+            return;
+        }
+        if self.rev_authors.len() >= MAX_TABLE_ENTRIES {
+            self.error = Some("The RTF revision table has too many entries.");
+            return;
+        }
+        // Names are kept exactly, spaces and all, as Word keeps them.
+        let name = std::mem::take(&mut self.rev_author);
+        self.rev_authors.push(name);
+    }
+
+    /// A character of one of the document's information fields.
+    fn ch_info(&mut self, field: InfoField, c: char) {
+        let s = &mut self.doc.summary;
+        let target = match field {
+            InfoField::Title => &mut s.title,
+            InfoField::Subject => &mut s.subject,
+            InfoField::Author => &mut s.author,
+            InfoField::Keywords => &mut s.keywords,
+            InfoField::Version => &mut s.version,
+            InfoField::None => return,
+        };
+        target.push(c);
+    }
+
+    /// A hex digit (or ignored white space) of a `\pict` group.
+    fn ch_pict(&mut self, c: char) {
+        if let Some(d) = c.to_digit(16) {
+            match self.pict.half.take() {
+                Some(h) => {
+                    if self.pict.bytes.len() >= MAX_PICTURE_BYTES {
+                        self.error = Some("An RTF picture is too large.");
+                        return;
+                    }
+                    self.pict.bytes.push(h << 4 | d as u8);
+                }
+                None => self.pict.half = Some(d as u8),
+            }
+        } else if !c.is_ascii_whitespace() {
+            self.error = Some("An RTF picture contains invalid hexadecimal data.");
         }
     }
 
@@ -1109,11 +1188,12 @@ impl Reader {
         self.para = h.para;
         self.pap = h.pap;
         self.lists.text_end = h.list_text;
-        let headers = self
-            .sec
-            .headers
-            .get_or_insert_with(|| std::sync::Arc::new(self.doc.headers.clone()));
-        if let Some(slot) = std::sync::Arc::make_mut(headers).get_mut(h.index) {
+        let headers = self.sec.headers.get_or_insert_with(|| {
+            self.previous_headers
+                .clone()
+                .unwrap_or_else(|| Arc::new(self.doc.headers.clone()))
+        });
+        if let Some(slot) = Arc::make_mut(headers).get_mut(h.index) {
             *slot = story;
         }
     }
@@ -1446,10 +1526,61 @@ impl Reader {
         self.paras.push(p);
     }
 
+    /// A control word inside a list level: its numbering, indent or tab,
+    /// or a character word that goes on to set the number's format. Returns
+    /// false for the character words.
+    fn list_level_word(&mut self, w: &str, v: i32, on: bool, depth: usize) -> bool {
+        use quill_core::numbering::{LevelAlign, LevelSuffix};
+        let l = &mut self.lists;
+        let Some(level) = l.level.as_mut() else {
+            return true;
+        };
+        match w {
+            "leveltext" => {
+                l.level_text.clear();
+                l.text_depth = depth;
+                self.st.dest = Dest::LevelText;
+            }
+            "levelnumbers" => self.st.dest = Dest::Skip,
+            "levelnfc" | "levelnfcn" => level.format = number_format(v).into(),
+            "leveljc" | "leveljcn" => {
+                level.align = match v {
+                    1 => LevelAlign::Center,
+                    2 => LevelAlign::End,
+                    _ => LevelAlign::Start,
+                }
+            }
+            "levelfollow" => {
+                level.suffix = match v {
+                    1 => LevelSuffix::Space,
+                    2 => LevelSuffix::Nothing,
+                    _ => LevelSuffix::Tab,
+                }
+            }
+            "levelstartat" => level.start = v.max(0),
+            "levelnorestart" => level.restart = on.then_some(0),
+            "levellegal" => level.legal = on,
+            "fi" => level.hanging = -v,
+            "li" | "lin" => level.left = v,
+            "jclisttab" => l.list_tab = true,
+            "tx" if l.list_tab => {
+                level.tab = Some(v);
+                l.list_tab = false;
+            }
+            // The number's own format.
+            _ if rtf_character_mask(w) != 0 => {
+                l.level_mask |= rtf_character_mask(w);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// A control word inside the list tables. Returns whether it was
     /// taken; a level's character words go on to set its number's format.
     fn list_word(&mut self, w: &str, p: Option<i32>) -> bool {
-        use quill_core::numbering::{LevelAlign, LevelOverride, LevelSuffix, ListKind};
+        use quill_core::numbering::{LevelOverride, ListKind};
         let v = p.unwrap_or(0);
         let on = p.is_none_or(|v| v != 0);
         let depth = self.stack.len();
@@ -1496,50 +1627,7 @@ impl Reader {
                 }
                 _ => {}
             },
-            Dest::ListLevel => {
-                let Some(level) = l.level.as_mut() else {
-                    return true;
-                };
-                match w {
-                    "leveltext" => {
-                        l.level_text.clear();
-                        l.text_depth = depth;
-                        self.st.dest = Dest::LevelText;
-                    }
-                    "levelnumbers" => self.st.dest = Dest::Skip,
-                    "levelnfc" | "levelnfcn" => level.format = number_format(v).into(),
-                    "leveljc" | "leveljcn" => {
-                        level.align = match v {
-                            1 => LevelAlign::Center,
-                            2 => LevelAlign::End,
-                            _ => LevelAlign::Start,
-                        }
-                    }
-                    "levelfollow" => {
-                        level.suffix = match v {
-                            1 => LevelSuffix::Space,
-                            2 => LevelSuffix::Nothing,
-                            _ => LevelSuffix::Tab,
-                        }
-                    }
-                    "levelstartat" => level.start = v.max(0),
-                    "levelnorestart" => level.restart = on.then_some(0),
-                    "levellegal" => level.legal = on,
-                    "fi" => level.hanging = -v,
-                    "li" | "lin" => level.left = v,
-                    "jclisttab" => l.list_tab = true,
-                    "tx" if l.list_tab => {
-                        level.tab = Some(v);
-                        l.list_tab = false;
-                    }
-                    // The number's own format.
-                    _ if rtf_character_mask(w) != 0 => {
-                        l.level_mask |= rtf_character_mask(w);
-                        return false;
-                    }
-                    _ => {}
-                }
-            }
+            Dest::ListLevel => return self.list_level_word(w, v, on, depth),
             // Its characters come through `ch`, \\u ones included.
             Dest::LevelText => return matches!(w, "leveltemplateid"),
             Dest::ListOverrideTable => {
@@ -2468,6 +2556,63 @@ mod tests {
         .unwrap();
         assert_eq!(doc.main.paras[0].text, "\u{E000} Ada \u{E001}[Name]");
         assert_eq!(report.notes(), [notes::FIELDS]);
+    }
+
+    #[test]
+    fn page_fields_without_cached_results_stay_live_through_rtf() {
+        let doc = read(
+            br"{\rtf1{\footer Footer {\field{\*\fldinst PAGE}} of {\field{\*\fldinst NUMPAGES}}\par}Body {\field{\*\fldinst { PAGE \\* MERGEFORMAT }}}{\field\fldlock{\*\fldinst PAGE}} {\field{\*\fldinst PAGE}{\fldrslt 27}}\par}",
+        )
+        .unwrap();
+        let page = chars::FIELD_PAGE;
+        let pages = chars::FIELD_PAGES;
+        assert_eq!(doc.main.paras[0].text, format!("Body {page} {page}"));
+        let footer = |doc: &Document| {
+            doc.headers[quill_core::StoryId::Footer.header_index()].paras[0]
+                .text
+                .clone()
+        };
+        assert_eq!(footer(&doc), format!("Footer {page} of {pages}"));
+        let reopened = read(&crate::rtf::write(&doc)).unwrap();
+        assert_eq!(reopened.main.paras[0].text, doc.main.paras[0].text);
+        assert_eq!(footer(&reopened), footer(&doc));
+    }
+
+    #[test]
+    fn page_fields_in_header_variants_inherit_from_the_previous_section() {
+        use quill_core::StoryId::{EvenFooter, EvenHeader, FirstFooter, Footer, Header};
+
+        let doc = read(
+            br"{\rtf1\facingp\sectd\titlepg
+{\headerr Odd header \chpgn\par}{\footerl Even footer \chpgn\par}
+{\footerf First footer \chpgn\par}{\footerr Odd footer \chpgn\par}
+Section one\sect\sectd\titlepg
+{\headerl New even header \chpgn\par}{\footerf New first footer \chpgn\par}
+Section two\sect\sectd\titlepg
+Section three\sect
+{\headerr New odd header \chpgn\par}{\footerr \par}
+Section four\par}",
+        )
+        .unwrap();
+        let rtf = read(&crate::rtf::write(&doc)).unwrap();
+        let docx = crate::docx::read(&crate::docx::write(&doc, 1_760_000_000)).unwrap();
+        for saved in [&doc, &rtf, &docx] {
+            assert!(saved.props.even_odd_headers);
+            assert!(!saved.has_own_headers(2));
+            let page = chars::FIELD_PAGE;
+            for (section, id, text) in [
+                (0, FirstFooter, format!("First footer {page}")),
+                (1, FirstFooter, format!("New first footer {page}")),
+                (2, FirstFooter, format!("New first footer {page}")),
+                (3, FirstFooter, format!("New first footer {page}")),
+                (3, Header, format!("New odd header {page}")),
+                (3, EvenHeader, format!("New even header {page}")),
+                (3, EvenFooter, format!("Even footer {page}")),
+                (3, Footer, String::new()),
+            ] {
+                assert_eq!(saved.header_story(section, id).paras[0].text, text);
+            }
+        }
     }
 
     #[test]

@@ -89,6 +89,81 @@ fn check_save(doc: &Document, exchange: bool) {
     }
 }
 
+/// One list fuzz action's inputs.
+struct ListAction {
+    action: u8,
+    index: u8,
+    value: u8,
+    para: usize,
+    caret: Position,
+}
+
+/// Apply one list or style edit action to `doc`.
+fn apply_list_action(
+    doc: &mut Document,
+    a: &ListAction,
+    styles: [u16; 3],
+    (numbers, bullets): (ListRef, ListRef),
+    before: &Snapshot,
+) {
+    let (para, caret, value, index) = (a.para, a.caret, a.value, a.index);
+    let selected_style = styles[usize::from(value) % styles.len()];
+    let (parent, child) = (styles[1], styles[2]);
+    match a.action {
+        0 => doc.apply_style(MAIN, para, para, selected_style),
+        1 => doc.toggle_list(MAIN, para, para, value % 2 == 0),
+        2 => {
+            doc.change_list_level(MAIN, para, para, value % 2 == 0);
+        }
+        3 => {
+            doc.restart_numbering(MAIN, para, Some(i32::from(value)));
+            if let Some(label) = &labels(&doc.styles.numbering, &doc.main.paras)[para]
+                && let Some(reference) = doc.main.paras[para].pap.list
+                && !doc.is_bulleted(reference)
+            {
+                assert_eq!(
+                    label.number,
+                    i32::from(value),
+                    "restart sets the item's number"
+                );
+            }
+        }
+        4 => {
+            doc.continue_numbering(MAIN, para);
+        }
+        5 => {
+            let style = if index % 2 == 0 { parent } else { child };
+            let old = doc.styles.get(style).pap.list;
+            let reference = match value % 4 {
+                0 => None,
+                1 => Some(bullets),
+                2 => Some(numbers),
+                _ => Some(ListRef {
+                    level: 1,
+                    ..numbers
+                }),
+            };
+            assign(doc, style, reference);
+            for (prev, now) in before.0.paras.iter().zip(&doc.main.paras) {
+                if prev.pap.style == style {
+                    let expected = if prev.pap.list == old {
+                        reference
+                    } else {
+                        prev.pap.list
+                    };
+                    assert_eq!(now.pap.list, expected, "only inherited lists change");
+                }
+            }
+        }
+        6 => {
+            let end = doc.split_paragraph(MAIN, caret);
+            assert_eq!(end.para, para + 1);
+        }
+        7 => doc.remove_list_number(MAIN, para),
+        _ => doc.revert_to_style(MAIN, para, para),
+    }
+}
+
 /// Bounded programs of list and paragraph-style edits with saved-state
 /// checks for direct overrides, history, and list labels after reopening.
 pub fn exercise(data: &[u8]) {
@@ -148,62 +223,16 @@ pub fn exercise(data: &[u8]) {
             11 => check_save(&doc, value % 2 == 0),
             action => {
                 let before = snapshot(&doc);
-                let selected_style = styles[usize::from(value) % styles.len()];
                 doc.mark_saved();
                 doc.begin("Fuzz list edit", selection);
-                match action {
-                    0 => doc.apply_style(MAIN, para, para, selected_style),
-                    1 => doc.toggle_list(MAIN, para, para, value % 2 == 0),
-                    2 => {
-                        doc.change_list_level(MAIN, para, para, value % 2 == 0);
-                    }
-                    3 => {
-                        doc.restart_numbering(MAIN, para, Some(i32::from(value)));
-                        if let Some(label) = &labels(&doc.styles.numbering, &doc.main.paras)[para]
-                            && let Some(reference) = doc.main.paras[para].pap.list
-                            && !doc.is_bulleted(reference)
-                        {
-                            assert_eq!(
-                                label.number,
-                                i32::from(value),
-                                "restart sets the item's number"
-                            );
-                        }
-                    }
-                    4 => {
-                        doc.continue_numbering(MAIN, para);
-                    }
-                    5 => {
-                        let style = if index % 2 == 0 { parent } else { child };
-                        let old = doc.styles.get(style).pap.list;
-                        let reference = match value % 4 {
-                            0 => None,
-                            1 => Some(bullets),
-                            2 => Some(numbers),
-                            _ => Some(ListRef {
-                                level: 1,
-                                ..numbers
-                            }),
-                        };
-                        assign(&mut doc, style, reference);
-                        for (prev, now) in before.0.paras.iter().zip(&doc.main.paras) {
-                            if prev.pap.style == style {
-                                let expected = if prev.pap.list == old {
-                                    reference
-                                } else {
-                                    prev.pap.list
-                                };
-                                assert_eq!(now.pap.list, expected, "only inherited lists change");
-                            }
-                        }
-                    }
-                    6 => {
-                        let end = doc.split_paragraph(MAIN, caret);
-                        assert_eq!(end.para, para + 1);
-                    }
-                    7 => doc.remove_list_number(MAIN, para),
-                    _ => doc.revert_to_style(MAIN, para, para),
-                }
+                let a = ListAction {
+                    action,
+                    index,
+                    value,
+                    para,
+                    caret,
+                };
+                apply_list_action(&mut doc, &a, styles, (numbers, bullets), &before);
                 doc.commit(selection);
                 assert_eq!(
                     before

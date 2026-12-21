@@ -82,6 +82,8 @@ pub struct CharProps {
     pub small_caps: bool,
     pub all_caps: bool,
     pub hidden: bool,
+    /// A boundary imported from a DOCX field, never ordinary hidden text.
+    pub field_marker: bool,
     pub color: Rgb,
     /// Raise (positive) or lower (negative) the baseline, in twips.
     pub position: Twips,
@@ -121,6 +123,7 @@ impl Default for CharProps {
             small_caps: false,
             all_caps: false,
             hidden: false,
+            field_marker: false,
             color: Rgb::BLACK,
             position: 0,
             script: Script::None,

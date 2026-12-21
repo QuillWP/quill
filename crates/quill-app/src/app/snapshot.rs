@@ -131,6 +131,72 @@ struct Scene<'a> {
     env: &'a Env<'a>,
 }
 
+/// Carries out a script step that only changes the window's state, not the
+/// text or the mouse: `relayout`, `setting`, `zoom`, `caret`, `tip`,
+/// `scroll`, `goto` and `pane`. Returns whether it took the step.
+fn state_step(
+    st: &mut WinState,
+    sc: &mut Scene,
+    kind: &str,
+    arg: &str,
+    (x, y): (f32, f32),
+) -> bool {
+    match kind {
+        // Lay out again now and say how long it took: for measuring.
+        "relayout" => {
+            let t = std::time::Instant::now();
+            st.view.update_layout(sc.fonts);
+            eprintln!(
+                "layout {:.2} ms, {} paragraphs, {} pages",
+                t.elapsed().as_secs_f64() * 1000.0,
+                st.view.doc.main.paras.len(),
+                st.view.page_count()
+            );
+        }
+        // A settings line, as the settings file has it: setting:key = value.
+        "setting" => {
+            let text = format!("{}{arg}\n", crate::settings::get().to_text());
+            crate::settings::update(|s| *s = crate::settings::Settings::from_text(&text));
+            st.dark = crate::settings::with(|s| s.appearance).is_dark(st.dark);
+        }
+        // Set only the screen magnification, leaving document measurements alone.
+        "zoom" => {
+            if let Ok(percent) = arg.parse::<f32>() {
+                st.zoom.scale = (percent / 100.0).clamp(0.25, 5.0);
+            }
+        }
+        // Put the insertion point in paragraph x, y bytes in:
+        // caret:120,0.
+        "caret" => caret(st, x as usize, y as usize),
+        "tip" => {
+            if let Some(tip) = &mut st.toolbar.tip {
+                tip.shown = true;
+            }
+        }
+        // Scroll the window's text to a distance down: scroll:2000.
+        "scroll" => st.view.scroll_y = arg.parse().unwrap_or(0.0),
+        // Put the insertion point at a paragraph and offset and show it:
+        // goto:92,771.
+        "goto" => {
+            st.view
+                .set_selection(quill_core::Selection::caret(quill_core::Position::new(
+                    x as usize, y as usize,
+                )));
+            st.view.scroll_to_caret();
+        }
+        // Open a header or footer pane: pane:header, pane:footer, or
+        // pane:main to put the focus back on the main text.
+        "pane" => match arg {
+            "header" => st.open_pane(quill_core::StoryId::Header),
+            "footer" => st.open_pane(quill_core::StoryId::Footer),
+            "close" => st.close_pane(),
+            _ => st.focus_main(),
+        },
+        _ => return false,
+    }
+    true
+}
+
 /// Carries out one script step, `kind:argument`.
 fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
     let (kind, arg) = step.split_once(':').unwrap_or((step, ""));
@@ -138,6 +204,9 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
         .split_once(',')
         .map(|(x, y)| (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0)))
         .unwrap_or((0.0, 0.0));
+    if state_step(st, sc, kind, arg, (x, y)) {
+        return;
+    }
     let mut label = Label {
         fonts: &mut *sc.fonts,
         cache: &mut *sc.cache,
@@ -167,33 +236,7 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
             },
             None,
         ),
-        // Lay out again now and say how long it took: for measuring.
-        "relayout" => {
-            let t = std::time::Instant::now();
-            st.view.update_layout(label.fonts);
-            eprintln!(
-                "layout {:.2} ms, {} paragraphs, {} pages",
-                t.elapsed().as_secs_f64() * 1000.0,
-                st.view.doc.main.paras.len(),
-                st.view.page_count()
-            );
-        }
-        // A settings line, as the settings file has it: setting:key = value.
-        "setting" => {
-            let text = format!("{}{arg}\n", crate::settings::get().to_text());
-            crate::settings::update(|s| *s = crate::settings::Settings::from_text(&text));
-            st.dark = crate::settings::with(|s| s.appearance).is_dark(st.dark);
-        }
-        // Set only the screen magnification, leaving document measurements alone.
-        "zoom" => {
-            if let Ok(percent) = arg.parse::<f32>() {
-                st.zoom.scale = (percent / 100.0).clamp(0.25, 5.0);
-            }
-        }
         "cmd" | "shift" => command(st, sc, kind == "shift", arg),
-        // Put the insertion point in paragraph x, y bytes in:
-        // caret:120,0.
-        "caret" => caret(st, x as usize, y as usize),
         "click" => {
             st.mouse_down(x, y, Mods::default(), &mut label, sc.env, sc.clip);
             st.mouse_up(x, y, sc.clip);
@@ -206,11 +249,6 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
         }
         "move" => {
             st.mouse_move(x, y, &mut label, sc.env);
-        }
-        "tip" => {
-            if let Some(tip) = &mut st.toolbar.tip {
-                tip.shown = true;
-            }
         }
         // Click a control in the front dialog by its id.
         "item" => {
@@ -245,25 +283,6 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
                 None => eprintln!("quill: cannot read picture {arg}"),
             }
         }
-        // Scroll the window's text to a distance down: scroll:2000.
-        "scroll" => st.view.scroll_y = arg.parse().unwrap_or(0.0),
-        // Put the insertion point at a paragraph and offset and show it:
-        // goto:92,771.
-        "goto" => {
-            st.view
-                .set_selection(quill_core::Selection::caret(quill_core::Position::new(
-                    x as usize, y as usize,
-                )));
-            st.view.scroll_to_caret();
-        }
-        // Open a header or footer pane: pane:header, pane:footer, or
-        // pane:main to put the focus back on the main text.
-        "pane" => match arg {
-            "header" => st.open_pane(quill_core::StoryId::Header),
-            "footer" => st.open_pane(quill_core::StoryId::Footer),
-            "close" => st.close_pane(),
-            _ => st.focus_main(),
-        },
         "pick" => pick(st, sc.clip, arg),
         "key" => {
             let k = match arg {

@@ -2659,3 +2659,33 @@ fn page_numbers_in_one_paragraph_across_a_page_break_differ() {
     };
     assert_ne!(ids(1), ids(second));
 }
+
+#[test]
+fn showing_marks_rewraps_hidden_footnote_text() {
+    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        return;
+    };
+    let mut v = DocView::new(quill_core::text::from_plain_text("One"), "Test".into());
+    v.doc
+        .insert_note(Position::new(0, 3), Default::default(), None);
+    let p = &mut v.doc.notes.paras[0];
+    let mut chp = p.mark_chp;
+    chp.hidden = true;
+    p.insert(p.len(), &"long word ".repeat(100), chp);
+    v.show_marks = false;
+    v.update_layout(&mut fonts);
+    let lines = |v: &DocView| v.story_layout.note_layouts[0].lines.len();
+    let hidden = lines(&v);
+    v.show_marks = true;
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    let shown = lines(&v);
+    assert!(shown > hidden);
+    v.story_layout.notes_dirty = true;
+    v.update_layout(&mut fonts);
+    assert_eq!(lines(&v), shown);
+    v.show_marks = false;
+    v.invalidate_layout();
+    v.update_layout(&mut fonts);
+    assert_eq!(lines(&v), hidden);
+}

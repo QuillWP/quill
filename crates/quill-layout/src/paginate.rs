@@ -363,6 +363,268 @@ pub fn paginate_with_headers(
     })
 }
 
+/// Where a new band starts.
+struct BandSlot {
+    page: usize,
+    section: usize,
+    x: f32,
+    top: f32,
+    w: f32,
+    header: Option<RepeatedHeader>,
+}
+
+/// The moving position of pagination: the page, column and top, the
+/// section whose height the page uses, and how the last column ended.
+struct Place {
+    page: usize,
+    col: usize,
+    top: f32,
+    page_section: usize,
+    last: End,
+}
+
+/// One section's layout while its bands are placed.
+struct SectionRun {
+    s: usize,
+    end: usize,
+    cols: usize,
+    stride: f32,
+    next_on_new_page: bool,
+}
+
+/// The inputs of one pagination, with the helpers that ask about them.
+struct Pager<'a> {
+    units: &'a [Unit],
+    keeps: &'a [Keeps],
+    sections: &'a [SectionLayout],
+    note_sep: f32,
+    headers: &'a [Option<RepeatedHeader>],
+}
+
+impl Pager<'_> {
+    /// Space before the first paragraph of a page is not drawn, as in
+    /// Word, so it takes no room. The document's first page and the first
+    /// page of a section keep it.
+    fn drops_before(&self, i: usize) -> bool {
+        i > 0
+            && self.units[i].first
+            && !self
+                .sections
+                .iter()
+                .any(|s| s.first_para == self.units[i].para)
+    }
+
+    /// The band from unit `i` to unit `end`, in `slot`.
+    fn band(&self, i: usize, end: usize, slot: BandSlot) -> Band {
+        let units = self.units;
+        Band {
+            y: units[i].top
+                + if slot.top == 0.0 && self.drops_before(i) {
+                    units[i].before
+                } else {
+                    0.0
+                },
+            end: if end < units.len() {
+                units[end].top
+            } else {
+                units[end - 1].bottom
+            },
+            page: slot.page,
+            section: slot.section,
+            x: slot.x,
+            top: slot.top,
+            w: slot.w,
+            header: slot.header,
+            para: units[i].para,
+            line: units[i].line,
+            manual: i > 0 && units[i - 1].hard_break,
+            unit: i,
+        }
+    }
+
+    /// Move the cursor to the start of section `s`, balancing the previous
+    /// section's columns on a continuous break and choosing the page and
+    /// column the new section starts on.
+    fn start_section(
+        &self,
+        bands: &mut Vec<Band>,
+        s: usize,
+        i: usize,
+        pos: &mut Place,
+        body_height: &impl Fn(usize, usize) -> f32,
+    ) {
+        let sec = &self.sections[s];
+        let cols = sec.columns.max(1);
+        let start = if pos.last == End::Page {
+            SectionStart::NewPage
+        } else {
+            sec.start
+        };
+        match start {
+            SectionStart::NoBreak => {
+                let prev = &self.sections[s - 1];
+                if prev.columns > 1 {
+                    balance(
+                        bands,
+                        self.units,
+                        self.keeps,
+                        prev,
+                        i,
+                        pos.page,
+                        body_height(pos.page, pos.page_section),
+                        self.note_sep,
+                        self.headers,
+                    );
+                }
+                pos.top = bands
+                    .iter()
+                    .filter(|b| b.page == pos.page)
+                    .map(|b| b.top + b.end - b.y)
+                    .fold(pos.top, f32::max);
+                pos.col = 0;
+                if pos.top > 0.0
+                    && !self.units[i].break_only
+                    && self.units[i].bottom - self.units[i].top
+                        > body_height(pos.page, pos.page_section) - pos.top
+                {
+                    (pos.page, pos.top) = (pos.page + 1, 0.0);
+                }
+            }
+            SectionStart::NewColumn if pos.col + 1 < cols => pos.col += 1,
+            SectionStart::NewColumn | SectionStart::NewPage => {
+                (pos.page, pos.col, pos.top) = (pos.page + 1, 0, 0.0)
+            }
+            SectionStart::EvenPage | SectionStart::OddPage => {
+                // Page index 0 is page 1, an odd page.
+                let want = usize::from(sec.start == SectionStart::EvenPage);
+                pos.page += 1;
+                if pos.page % 2 != want {
+                    pos.page += 1;
+                }
+                (pos.col, pos.top) = (0, 0.0);
+            }
+        }
+    }
+
+    /// Place the bands of one section from unit `i` to `run.end`, returning
+    /// the first unit after them.
+    fn fill_section(
+        &self,
+        bands: &mut Vec<Band>,
+        run: &SectionRun,
+        mut i: usize,
+        pos: &mut Place,
+        body_height: &impl Fn(usize, usize) -> f32,
+    ) -> usize {
+        let units = self.units;
+        loop {
+            let room = body_height(pos.page, pos.page_section) - pos.top;
+            let header = header_for(&units[i], self.headers, room, self.note_sep);
+            let header_height = header.map_or(0.0, RepeatedHeader::height);
+            let (next, why) = column_end(
+                units,
+                self.keeps,
+                i,
+                run.end,
+                room - header_height,
+                self.note_sep,
+                ColumnFlags {
+                    next_section_on_new_page: run.next_on_new_page,
+                    drop_before: pos.top == 0.0 && self.drops_before(i),
+                },
+            );
+            let slot = BandSlot {
+                page: pos.page,
+                section: run.s,
+                x: pos.col as f32 * run.stride,
+                top: pos.top + header_height,
+                w: self.sections[run.s].column_width,
+                header,
+            };
+            let mut placed = self.band(i, next, slot);
+            if why == End::SectionMarkOverflow {
+                placed.end = units[next - 2].bottom;
+            }
+            bands.push(placed);
+            i = next;
+            pos.last = why;
+            if i >= run.end {
+                break;
+            }
+            if matches!(why, End::Full | End::Column) && pos.col + 1 < run.cols {
+                pos.col += 1;
+            } else {
+                (pos.page, pos.col, pos.top) = (pos.page + 1, 0, 0.0);
+                pos.page_section = run.s;
+            }
+        }
+        i
+    }
+
+    fn paginate(&self, page_height: impl Fn(usize, usize) -> f32) -> Vec<Band> {
+        let body_height = |p, s| page_height(p, s).max(36.0);
+        let units = self.units;
+        let mut bands: Vec<Band> = Vec::new();
+        if units.is_empty() {
+            return vec![Band {
+                y: 0.0,
+                end: 0.0,
+                page: 0,
+                section: 0,
+                x: 0.0,
+                top: 0.0,
+                w: 0.0,
+                header: None,
+                para: 0,
+                line: 0,
+                manual: false,
+                unit: 0,
+            }];
+        }
+        let mut pos = Place {
+            page: 0,
+            col: 0,
+            top: 0.0,
+            page_section: 0,
+            last: End::Done,
+        };
+        let mut i = 0;
+        for (s, sec) in self.sections.iter().enumerate() {
+            let next_section = self.sections.get(s + 1);
+            let next_on_new_page = next_section.is_some_and(|n| {
+                matches!(
+                    n.start,
+                    SectionStart::NewPage | SectionStart::OddPage | SectionStart::EvenPage
+                )
+            });
+            let end = next_section.map_or(units.len(), |n| {
+                units.partition_point(|u| u.para < n.first_para)
+            });
+            if i >= end {
+                continue;
+            }
+            let cols = sec.columns.max(1);
+            let stride = sec.column_width + sec.spacing;
+            let previous_page = pos.page;
+            if !bands.is_empty() {
+                self.start_section(&mut bands, s, i, &mut pos, &body_height);
+            }
+            if bands.is_empty() || pos.page != previous_page {
+                pos.page_section = s;
+            }
+            let run = SectionRun {
+                s,
+                end,
+                cols,
+                stride,
+                next_on_new_page,
+            };
+            i = self.fill_section(&mut bands, &run, i, &mut pos, &body_height);
+        }
+        bands
+    }
+}
+
 /// The supplied height uses the section that starts the page. A
 /// continuous section takes over the page geometry on its next page.
 pub fn paginate_with_section_heights(
@@ -373,171 +635,14 @@ pub fn paginate_with_section_heights(
     headers: &[Option<RepeatedHeader>],
     page_height: impl Fn(usize, usize) -> f32,
 ) -> Vec<Band> {
-    let body_height = |p, s| page_height(p, s).max(36.0);
-    let mut bands: Vec<Band> = Vec::new();
-    // Space before the first paragraph of a page is not drawn, as in Word,
-    // so it takes no room. The document's first page and the first page of
-    // a section keep it.
-    let drops_before = |i: usize| {
-        i > 0 && units[i].first && !sections.iter().any(|s| s.first_para == units[i].para)
-    };
-    let band = |i: usize, end: usize, page, section, x, top, w, header| Band {
-        y: units[i].top
-            + if top == 0.0 && drops_before(i) {
-                units[i].before
-            } else {
-                0.0
-            },
-        end: if end < units.len() {
-            units[end].top
-        } else {
-            units[end - 1].bottom
-        },
-        page,
-        section,
-        x,
-        top,
-        w,
-        header,
-        para: units[i].para,
-        line: units[i].line,
-        manual: i > 0 && units[i - 1].hard_break,
-        unit: i,
-    };
-    if units.is_empty() {
-        return vec![Band {
-            y: 0.0,
-            end: 0.0,
-            page: 0,
-            section: 0,
-            x: 0.0,
-            top: 0.0,
-            w: 0.0,
-            header: None,
-            para: 0,
-            line: 0,
-            manual: false,
-            unit: 0,
-        }];
+    Pager {
+        units,
+        keeps,
+        sections,
+        note_sep,
+        headers,
     }
-    let (mut page, mut col, mut top) = (0usize, 0usize, 0.0f32);
-    let mut last = End::Done;
-    let mut page_section = 0;
-    let mut i = 0;
-    for (s, sec) in sections.iter().enumerate() {
-        let next_section = sections.get(s + 1);
-        let next_section_on_new_page = next_section.is_some_and(|n| {
-            matches!(
-                n.start,
-                SectionStart::NewPage | SectionStart::OddPage | SectionStart::EvenPage
-            )
-        });
-        let end = next_section.map_or(units.len(), |n| {
-            units.partition_point(|u| u.para < n.first_para)
-        });
-        if i >= end {
-            continue;
-        }
-        let cols = sec.columns.max(1);
-        let stride = sec.column_width + sec.spacing;
-        let previous_page = page;
-        if !bands.is_empty() {
-            let start = if last == End::Page {
-                SectionStart::NewPage
-            } else {
-                sec.start
-            };
-            match start {
-                SectionStart::NoBreak => {
-                    let prev = &sections[s - 1];
-                    if prev.columns > 1 {
-                        balance(
-                            &mut bands,
-                            units,
-                            keeps,
-                            prev,
-                            i,
-                            page,
-                            body_height(page, page_section),
-                            note_sep,
-                            headers,
-                        );
-                    }
-                    top = bands
-                        .iter()
-                        .filter(|b| b.page == page)
-                        .map(|b| b.top + b.end - b.y)
-                        .fold(top, f32::max);
-                    col = 0;
-                    if top > 0.0
-                        && !units[i].break_only
-                        && units[i].bottom - units[i].top > body_height(page, page_section) - top
-                    {
-                        (page, top) = (page + 1, 0.0);
-                    }
-                }
-                SectionStart::NewColumn if col + 1 < cols => col += 1,
-                SectionStart::NewColumn | SectionStart::NewPage => {
-                    (page, col, top) = (page + 1, 0, 0.0)
-                }
-                SectionStart::EvenPage | SectionStart::OddPage => {
-                    // Page index 0 is page 1, an odd page.
-                    let want = usize::from(sec.start == SectionStart::EvenPage);
-                    page += 1;
-                    if page % 2 != want {
-                        page += 1;
-                    }
-                    (col, top) = (0, 0.0);
-                }
-            }
-        }
-        if bands.is_empty() || page != previous_page {
-            page_section = s;
-        }
-        loop {
-            let room = body_height(page, page_section) - top;
-            let header = header_for(&units[i], headers, room, note_sep);
-            let header_height = header.map_or(0.0, RepeatedHeader::height);
-            let (next, why) = column_end(
-                units,
-                keeps,
-                i,
-                end,
-                room - header_height,
-                note_sep,
-                ColumnFlags {
-                    next_section_on_new_page,
-                    drop_before: top == 0.0 && drops_before(i),
-                },
-            );
-            let mut placed = band(
-                i,
-                next,
-                page,
-                s,
-                col as f32 * stride,
-                top + header_height,
-                sec.column_width,
-                header,
-            );
-            if why == End::SectionMarkOverflow {
-                placed.end = units[next - 2].bottom;
-            }
-            bands.push(placed);
-            i = next;
-            last = why;
-            if i >= end {
-                break;
-            }
-            if matches!(why, End::Full | End::Column) && col + 1 < cols {
-                col += 1;
-            } else {
-                (page, col, top) = (page + 1, 0, 0.0);
-                page_section = s;
-            }
-        }
-    }
-    bands
+    .paginate(page_height)
 }
 
 /// Even out the columns of `sec` on `page`, the last bands in `bands`, by

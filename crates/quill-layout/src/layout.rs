@@ -404,19 +404,9 @@ pub fn layout_paragraph(
     layout_paragraph_joined(para, font_name, fonts, opts, Joins::default())
 }
 
-/// Lay out `para`, knowing which neighbors share its border box.
-pub fn layout_paragraph_joined(
-    para: &Paragraph,
-    font_name: &dyn Fn(u16) -> String,
-    fonts: &mut Fonts,
-    opts: &LayoutOptions,
-    joins: Joins,
-) -> ParaLayout {
-    let pap = &para.pap;
-    let pt = |t: i32| t as f32 / 20.0;
-    let b = &pap.borders;
-    let boxed = !b.is_none() || pap.shading_color.is_some();
-    let (above, below) = border_room(pap, joins, boxed);
+/// The paragraph's space before and after, with automatic spacing joined
+/// or dropped between paragraphs of a list.
+fn paragraph_spacing(pap: &ParaProps, joins: Joins) -> (i32, i32) {
     // Automatic spacing leaves none between paragraphs of one list, and
     // joins the automatic spacing after the paragraph above into one.
     let before = if (pap.contextual_spacing && joins.same_style_above)
@@ -433,6 +423,157 @@ pub fn layout_paragraph_joined(
     } else {
         pap.after
     };
+    (before, after)
+}
+
+/// One paragraph's line breaking and placing, with what every line needs.
+struct LineLayout<'a, 'o> {
+    para: &'a Paragraph,
+    pap: &'a ParaProps,
+    items: &'a [Item],
+    opts: &'a LayoutOptions,
+    stops: TabStops<'a>,
+    mark_vm: VMetrics,
+    out: &'o mut ParaLayout,
+}
+
+impl LineLayout<'_, '_> {
+    fn item_offset(&self, k: usize) -> usize {
+        self.items
+            .get(k)
+            .map_or(self.para.len(), |it| it.offset as usize)
+    }
+
+    /// The room a line multiple adds, which may hang past the foot of a
+    /// page.
+    fn spare(&self, line_start: usize, end: usize, height: f32) -> f32 {
+        match self.pap.line {
+            LineSpacing::Multiple(m) if m > 240 => {
+                let single = line_height(
+                    &self.items[line_start..end],
+                    &self.out.styles,
+                    self.mark_vm,
+                    LineSpacing::Auto,
+                );
+                height - single.0
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Place the lines from the paragraph's top; returns the top below the
+    /// last line.
+    fn place_lines(
+        &mut self,
+        glyphs: &mut Vec<Glyph>,
+        left: f32,
+        right_edge: f32,
+        first_start: Option<f32>,
+    ) -> f32 {
+        let mut i = 0;
+        let mut y = self.out.before;
+        let mut first_line = true;
+        let mut last_height = self.mark_vm.ascent + self.mark_vm.descent + self.mark_vm.line_gap;
+        loop {
+            let indent = if first_line {
+                first_start.unwrap_or(left + self.pap.first as f32 / 20.0)
+            } else {
+                left
+            };
+            let (indent, right_edge) =
+                beside_frames(&self.opts.wrap, indent, right_edge, &mut y, last_height);
+            let line_start = i;
+            let (end, hyphenated) = break_line(
+                self.items,
+                i,
+                indent,
+                (right_edge, self.opts.width),
+                self.stops,
+                self.pap.align == Align::Justify,
+            );
+            let first_glyph = glyphs.len();
+            let x = place_glyphs(
+                self.items,
+                line_start..end,
+                hyphenated,
+                indent,
+                (right_edge, self.opts.width),
+                self.stops,
+                glyphs,
+            );
+            let line_glyphs = &mut glyphs[first_glyph..];
+            let last_line = end >= self.items.len();
+            let goes_on = line_glyphs.last().is_some_and(|g| {
+                matches!(
+                    g.kind,
+                    Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
+                )
+            });
+            let shift = align_line(line_glyphs, x, right_edge, self.pap.align, last_line);
+            let (height, baseline) = line_height(
+                &self.items[line_start..end],
+                &self.out.styles,
+                self.mark_vm,
+                self.pap.line,
+            );
+            let spare = self.spare(line_start, end, height);
+            // Where the line's text starts and ends in the paragraph.
+            let start_off = self.item_offset(line_start);
+            let end_off = self.item_offset(end);
+            let (line_left, end_x, hard_break, column_break) =
+                line_extent(&glyphs[first_glyph..], indent + shift);
+            self.out.lines.push(Line {
+                first: first_glyph,
+                last: glyphs.len(),
+                start: start_off,
+                end: end_off,
+                top: y,
+                height,
+                spare,
+                baseline,
+                end_x,
+                left: line_left,
+                hard_break,
+                column_break,
+                changed: false,
+            });
+            y += height;
+            last_height = height;
+            // A first line of only a break leaves the list label (and the
+            // indent that goes with it) for the line after the break.
+            let break_only = self.out.lines.len() == 1 && hard_break && end_off - start_off == 1;
+            if break_only && self.out.label.is_some() {
+                self.out.label_line = 1;
+            } else {
+                first_line = false;
+            }
+            i = end;
+            // A paragraph that ends with a line or page break has one more,
+            // empty line after it, where the text goes on and the caret sits.
+            // After a page break that line starts the next page, so a break at
+            // the very end of a document still shows a page after it.
+            if i >= self.items.len() && !goes_on {
+                break;
+            }
+        }
+        y
+    }
+}
+
+/// Lay out `para`, knowing which neighbors share its border box.
+pub fn layout_paragraph_joined(
+    para: &Paragraph,
+    font_name: &dyn Fn(u16) -> String,
+    fonts: &mut Fonts,
+    opts: &LayoutOptions,
+    joins: Joins,
+) -> ParaLayout {
+    let pap = &para.pap;
+    let pt = |t: i32| t as f32 / 20.0;
+    let b = &pap.borders;
+    let boxed = !b.is_none() || pap.shading_color.is_some();
+    let (above, below) = border_room(pap, joins, boxed);
+    let (before, after) = paragraph_spacing(pap, joins);
     let mut out = ParaLayout {
         before: pt(before) + above,
         space_before: pt(before),
@@ -482,102 +623,16 @@ pub fn layout_paragraph_joined(
     });
 
     let mut glyphs: Vec<Glyph> = Vec::with_capacity(items.len());
-    let mut i = 0;
-    let mut y = out.before;
-    let mut first_line = true;
-    let mut last_height = mark_vm.ascent + mark_vm.descent + mark_vm.line_gap;
-    loop {
-        let indent = if first_line {
-            first_start.unwrap_or(left + pt(pap.first))
-        } else {
-            left
-        };
-        let (indent, right_edge) =
-            beside_frames(&opts.wrap, indent, right_edge, &mut y, last_height);
-        let line_start = i;
-        let (end, hyphenated) = break_line(
-            &items,
-            i,
-            indent,
-            (right_edge, opts.width),
-            stops,
-            pap.align == Align::Justify,
-        );
-        let first_glyph = glyphs.len();
-        let x = place_glyphs(
-            &items,
-            line_start..end,
-            hyphenated,
-            indent,
-            (right_edge, opts.width),
-            stops,
-            &mut glyphs,
-        );
-        let line_glyphs = &mut glyphs[first_glyph..];
-        let last_line = end >= items.len();
-        let goes_on = line_glyphs.last().is_some_and(|g| {
-            matches!(
-                g.kind,
-                Kind::LineBreak | Kind::PageBreak | Kind::ColumnBreak
-            )
-        });
-        let shift = align_line(line_glyphs, x, right_edge, pap.align, last_line);
-
-        let (height, baseline) =
-            line_height(&items[line_start..end], &out.styles, mark_vm, pap.line);
-        // The room a line multiple adds, which may hang past the foot of
-        // a page.
-        let spare = match pap.line {
-            LineSpacing::Multiple(m) if m > 240 => {
-                let single = line_height(
-                    &items[line_start..end],
-                    &out.styles,
-                    mark_vm,
-                    LineSpacing::Auto,
-                );
-                height - single.0
-            }
-            _ => 0.0,
-        };
-        // Where the line's text starts and ends in the paragraph.
-        let offset = |k: usize| items.get(k).map_or(para.len(), |it| it.offset as usize);
-        let (line_left, end_x, hard_break, column_break) =
-            line_extent(&glyphs[first_glyph..], indent + shift);
-        out.lines.push(Line {
-            first: first_glyph,
-            last: glyphs.len(),
-            start: offset(line_start),
-            end: offset(end),
-            top: y,
-            height,
-            spare,
-            baseline,
-            end_x,
-            left: line_left,
-            hard_break,
-            column_break,
-            changed: false,
-        });
-        y += height;
-        last_height = height;
-        // A first line of only a break leaves the list label (and the
-        // indent that goes with it) for the line after the break.
-        let break_only =
-            out.lines.len() == 1 && hard_break && offset(end) - offset(line_start) == 1;
-        if break_only && out.label.is_some() {
-            out.label_line = 1;
-        } else {
-            first_line = false;
-        }
-        i = end;
-        // A paragraph that ends with a line or page break has one more,
-        // empty line after it, where the text goes on and the caret sits.
-        // After a page break that line starts the next page, so a break at
-        // the very end of a document still shows a page after it.
-        if i >= items.len() && !goes_on {
-            break;
-        }
+    let y = LineLayout {
+        para,
+        pap,
+        items: &items,
+        opts,
+        stops,
+        mark_vm,
+        out: &mut out,
     }
+    .place_lines(&mut glyphs, left, right_edge, first_start);
     out.glyphs = glyphs;
     out.height = y + pt(after) + below;
     if boxed {

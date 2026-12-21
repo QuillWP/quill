@@ -6,6 +6,120 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.40.0 - 2026-12-21
+
+This beta is mostly about Word documents and fields: a table of contents,
+table of figures or index made in Word now survives a DOCX save as Word's
+own field, and locked fields stay locked. It also changes how Spelling and
+the status bar follow the document, adds Word's F keys, and fixes a run of
+slowdowns and edge cases in long documents. Files saved by this version are
+.qwp format 1.17: Quill 0.36.0 to 0.39.0 open them with a "newer version of
+Quill" warning, and Quill 0.35.0 opens them without any warning and drops
+the new mark when it saves, so update before opening them there. Intel Mac
+builds are made but have not been run on an Intel Mac, and the Windows build
+has had far less use than the Mac app.
+
+### Word documents and fields
+
+- A table of contents, table of figures or index made in Word stays a Word
+  field when saved to .docx, so Word can still update it. Before, only a
+  contents list laid out as Quill's own survived, and the rest became plain
+  text. An index keeps its switches, so its tab leader and right-aligned
+  page numbers survive a Word update. Caption numbers (SEQ fields) are kept
+  too. Quill does not update these itself.
+- DOCX saves keep locked fields locked and keep nested captions in contents
+  lists. A caption beside an index no longer disables the index. Hidden text
+  that only looks like a field boundary stays intact.
+- The DOCX import notice explains that Word can update the fields after a
+  DOCX save. A TOC with Word-specific switches keeps its original field even
+  if its section looks like a contents list made in Quill.
+- Native format 1.17 remembers which hidden runs mark DOCX fields
+  (CharProps tag 22). Text and Markdown exports leave those marks out.
+- Quill refuses invalid UTF-8 in native paragraphs, malformed UTF-16 and
+  invalid UTF-8 after a byte order mark in text and Markdown files, instead
+  of opening damaged text.
+
+### Other formats
+
+- RTF page number and page count fields stay live when the file leaves out
+  their cached values.
+- After opening an RTF with several sections, saving as RTF or DOCX keeps
+  inherited first-page, odd-page and even-page headers and footers with
+  their page fields. Quill takes each omitted variant from the preceding
+  section.
+- ODT saves keep tab alignment and leaders, including the dotted leaders and
+  right-aligned page numbers in contents entries.
+- Saving an ODT document warns when its headers or footers would be left
+  out, and asks again if they change after a save you accepted. Moving the
+  same text between headers, footers or sections triggers a fresh warning.
+- ODT bibliography source types are read as BibTeX reads them, so a
+  periodical, report, thesis, web page and the other types no longer become
+  a miscellany.
+- HTML saves write one link anchor for a link across many formatting runs,
+  not one per run. A link with 1,000 one-letter runs wrote 2.1 MB before and
+  writes 67 KB now.
+- Markdown saves finish writing each picture before giving it its name. If
+  reopening a file after granting picture access fails, Quill reports the
+  error and stops opening the document.
+
+### Spelling and counting
+
+- Spelling follows what is on screen. Hidden text is checked, in Tools >
+  Spelling and in the live underlines, while View > Hidden Text shows it,
+  and skipped while it is hidden. Words with hidden letters inside are read
+  as the letters that show.
+- If you edit the document or undo an edit while Spelling is open, Quill
+  asks you to run Spelling again before using the old result.
+- Spelling keeps a Unicode prefix and the letter it belongs to together,
+  Change All edits each matching paragraph in one pass, and checking
+  continues up to the original starting point after a replacement changes
+  the length of an earlier word.
+- Tools > Word Count is gone. The status bar already shows the words,
+  paragraphs and characters of the whole document live, and the words of a
+  selection. The dialog's lines count and footnote column are not replaced.
+  The status bar keeps a count per paragraph and recounts only what an
+  edit touches, so typing in a very large document no longer recounts all
+  of it.
+
+### Interface
+
+- Word's F keys: F7 opens Tools > Spelling, Shift+F7 the Thesaurus (the
+  Mac's Look Up panel) and F1 Help. The menus show these keys. The former
+  keys still work, unlisted: Option-Command-L for Spelling, and
+  Control-Command-D on the Mac for Look Up. On Linux the menu bar also
+  binds F4 (Repeat) and Shift+F3 (Cycle Case) to the right keys at last.
+- Ribbon buttons that borrowed another command's icon (Previous Change,
+  Reply, Review, Paste as Text, Stylesheet, Column Break, Header, Footer and
+  the Table of Contents and Bibliography updates) have icons of their own.
+- Heading styles in new documents use the same default font as Normal
+  (Helvetica on the Mac, Arial on Windows), so a new document on Windows no
+  longer reports a missing Helvetica on every save. Existing documents keep
+  their fonts.
+- Check Grammar is left out of the Tools menu on Windows and Linux, where
+  it does not exist, instead of showing greyed out.
+- With tracked changes in the document, the strip kept for change badges no
+  longer cuts a page short and leaves a blank gap beside the Review sidebar
+  when the page is wider than the window. The badges are drawn over the
+  page's edge then.
+- On macOS, reopening the Open dialog no longer adds to its width.
+
+### Speed and safety
+
+- Pasting paragraphs with many pictures no longer processes every run for
+  each picture, and spelling replacements stream through each paragraph once.
+- Undo keeps the saved version when a live table of contents updates after
+  saving.
+- Saving or closing a document no longer hides autosave failures in other
+  windows, and Quill warns if it cannot remove an old recovery copy.
+- Footnotes rewrap when hidden text or tracked change visibility changes.
+
+### Under the hood
+
+- Long functions across the program were split into smaller ones, and the
+  length cap is now 125 lines. Behavior is meant to be unchanged.
+- One-command fuzz runners for macOS and Windows, and new fuzz corpora for
+  contents and index documents, RTF page fields and ODT tab stops.
+
 ## 0.39.0 - 2026-12-18
 
 This beta adds the first Windows build, a ZIP for 64-bit Windows tested on

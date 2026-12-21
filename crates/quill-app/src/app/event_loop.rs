@@ -279,14 +279,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             #[cfg(target_os = "macos")]
             UserEvent::NativeDialog { panel, id, choice } => {
-                // A button may leave work for the app (open or save a
-                // settings file, list commands, run one), so carry it out
-                // as a click on a drawn dialog would.
-                let window = self.dialog_window(panel);
-                self.native_dialog(panel, id, choice);
-                if let Some(window) = window {
-                    self.handle_effect(el, window, Effect::None);
-                }
+                self.native_dialog_click(el, panel, id, choice);
             }
         }
         self.sync_menus();
@@ -581,6 +574,25 @@ impl ApplicationHandler<UserEvent> for App {
 /// What `window_event` does for the longer kinds of event. `i` is the
 /// index of the window the event is for.
 impl App {
+    /// Carry out a native dialog button and then its effect, as a click on
+    /// a drawn dialog would.
+    #[cfg(target_os = "macos")]
+    fn native_dialog_click(
+        &mut self,
+        el: &ActiveEventLoop,
+        panel: usize,
+        id: &'static str,
+        choice: Option<(usize, bool, bool)>,
+    ) {
+        // A button may leave work for the app (open or save a settings file,
+        // list commands, run one).
+        let window = self.dialog_window(panel);
+        self.native_dialog(panel, id, choice);
+        if let Some(window) = window {
+            self.handle_effect(el, window, Effect::None);
+        }
+    }
+
     /// On the Mac, a modal dialog or the Preferences window owns the
     /// keyboard and pointer: input meant for a document window raises it
     /// instead. True when the event is used up.

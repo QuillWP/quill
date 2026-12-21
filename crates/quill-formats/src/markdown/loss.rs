@@ -57,15 +57,40 @@ const FIELD_CHARS: [char; 4] = [
 /// the person's default paper, so keeping that is no loss.
 pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static str> {
     let mut found = Vec::new();
+    document_losses(doc, paper, &mut found);
+
+    // Whether the paragraph before was a list item (or set in under one),
+    // whose indent the next may share.
+    let mut in_list = false;
+    for p in &doc.main.paras {
+        if p.mark == Mark::RowEnd {
+            row_losses(p, &mut found);
+            continue;
+        }
+        let style = doc.styles.get(p.pap.style);
+        paragraph_losses(doc, p, style, &mut found);
+        border_losses(doc, p, &mut found);
+        in_list = indent_losses(p, style, in_list, &mut found);
+        run_losses(doc, p, style, &mut found);
+    }
+    found
+}
+
+/// What the document as a whole loses, before its paragraphs are looked at.
+fn document_losses(
+    doc: &Document,
+    paper: &quill_core::DocumentProps,
+    found: &mut Vec<&'static str>,
+) {
     if doc.styles.characters.iter().any(|style| !style.is_normal()) {
-        note(&mut found, CHARACTER_STYLES);
+        note(found, CHARACTER_STYLES);
     }
     if doc.has_changes() {
-        note(&mut found, CHANGES);
+        note(found, CHANGES);
     }
     let paras = &doc.main.paras;
     if !quill_core::notes::note_ids(paras).is_empty() {
-        note(&mut found, FOOTNOTES);
+        note(found, FOOTNOTES);
     }
     let own_headers = paras.iter().any(|p| {
         p.section
@@ -74,7 +99,7 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             .is_some_and(|h| h.iter().any(|s| !blank(s)))
     });
     if own_headers || doc.headers.iter().any(|h| !blank(h)) {
-        note(&mut found, HEADERS);
+        note(found, HEADERS);
     }
     let page = doc.props.clone();
     let normal = paper;
@@ -105,156 +130,182 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
             .iter()
             .any(|p| p.section.as_ref().is_some_and(|s| section_differs(s)))
     {
-        note(&mut found, PAGE);
+        note(found, PAGE);
     }
     let s = &doc.summary;
     if [&s.title, &s.subject, &s.author, &s.keywords]
         .iter()
         .any(|v| !v.trim().is_empty())
     {
-        note(&mut found, SUMMARY);
+        note(found, SUMMARY);
     }
+}
 
-    // Whether the paragraph before was a list item (or set in under one),
-    // whose indent the next may share.
-    let mut in_list = false;
-    for p in paras {
-        if p.mark == Mark::RowEnd {
-            if let Some(row) = &p.row {
-                let widths = row.cells.iter().map(|c| c.width);
-                let spread = widths.clone().max().unwrap_or(0) - widths.min().unwrap_or(0);
-                if spread > 20
-                    || row.height != RowHeight::Auto
-                    || row.indent != 0
-                    || row.align != Align::Left
-                    || row
-                        .cells
-                        .iter()
-                        .any(|c| c.shading_color.is_some() || c.valign != VAlign::Top)
-                {
-                    note(&mut found, TABLE_LAYOUT);
-                }
-            }
+/// A table row's end mark: column widths, row height, indent, alignment and
+/// cell shading or vertical alignment.
+fn row_losses(p: &quill_core::Paragraph, found: &mut Vec<&'static str>) {
+    let Some(row) = &p.row else {
+        return;
+    };
+    let widths = row.cells.iter().map(|c| c.width);
+    let spread = widths.clone().max().unwrap_or(0) - widths.min().unwrap_or(0);
+    if spread > 20
+        || row.height != RowHeight::Auto
+        || row.indent != 0
+        || row.align != Align::Left
+        || row
+            .cells
+            .iter()
+            .any(|c| c.shading_color.is_some() || c.valign != VAlign::Top)
+    {
+        note(found, TABLE_LAYOUT);
+    }
+}
+
+/// The losses of one paragraph that come from its mark and paragraph
+/// properties: breaks, custom styles, list numbers, keeping, frames,
+/// alignment and tab stops.
+fn paragraph_losses(
+    doc: &Document,
+    p: &quill_core::Paragraph,
+    style: &quill_core::Style,
+    found: &mut Vec<&'static str>,
+) {
+    if p.pap.level() > 1 {
+        note(found, NESTED);
+    }
+    if p.mark == Mark::SectionBreak
+        || p.pap.page_break_before
+        || p.text.contains(chars::PAGE_BREAK)
+        || p.text.contains(chars::COLUMN_BREAK)
+    {
+        note(found, BREAKS);
+    }
+    let heading = doc
+        .styles
+        .heading_level(p.pap.style)
+        .is_some_and(|l| l <= 6);
+    // A list item's List Paragraph is what Markdown's lists come in as.
+    let list_style = p.pap.list.is_some() && style.name == "List Paragraph";
+    if p.pap.style != 0 && !heading && !list_style {
+        note(found, STYLES);
+    }
+    if let Some(level) = p.pap.list.and_then(|r| doc.list_level(r))
+        && !(level.is_bullet()
+            || (level.format == "decimal"
+                && level.text == format!("%{}.", p.pap.list.map_or(0, |r| r.level) + 1)))
+    {
+        note(found, LIST_NUMBERS);
+    }
+    if p.pap.keep_with_next != style.pap.keep_with_next
+        || p.pap.keep_together != style.pap.keep_together
+        || p.pap.widow_control != style.pap.widow_control
+    {
+        note(found, BREAKS);
+    }
+    if p.pap.frame.is_some() {
+        note(found, FRAMES);
+    }
+    if p.pap.align != Align::Left && p.pap.align != style.pap.align && !p.pap.in_table {
+        note(found, ALIGNMENT);
+    }
+    if p.pap.tabs != style.pap.tabs {
+        note(found, TABS);
+    }
+}
+
+/// Borders, shading and quote rules that Markdown cannot write.
+fn border_losses(doc: &Document, p: &quill_core::Paragraph, found: &mut Vec<&'static str>) {
+    let rule = p.text.trim().is_empty() && p.pap.borders.bottom.style != BorderStyle::None;
+    let code = p.pap.shading_color == Some(CODE_FILL) && is_mono(doc.font_name(p.chp_at(0).font));
+    let b = &p.pap.borders;
+    let edges = [b.top, b.right, b.bottom, b.between];
+    if b.shadow
+        || edges
+            .iter()
+            .enumerate()
+            .any(|(k, e)| e.style != BorderStyle::None && !(rule && k == 2))
+        || (p.pap.shading_color.is_some() && !code)
+    {
+        note(found, BORDERS);
+    }
+}
+
+/// Indents that are not part of a list or quote. Returns whether this
+/// paragraph leaves the next one "in a list" for its own indent check.
+fn indent_losses(
+    p: &quill_core::Paragraph,
+    style: &quill_core::Style,
+    in_list: bool,
+    found: &mut Vec<&'static str>,
+) -> bool {
+    let q = if p.pap.borders.left.style == BorderStyle::None {
+        0
+    } else {
+        (p.pap.borders.left.space / QUOTE_GAP).clamp(1, 8)
+    };
+    let item = p.pap.list.is_some() || list_label_of(&p.text).is_some();
+    let indent = p.pap.left - q * QUOTE_INDENT;
+    let steps = indent >= 0 && indent % LIST_INDENT == 0;
+    let fits = if item {
+        let start = p.pap.left + p.pap.first - q * QUOTE_INDENT;
+        start >= 0 && start % LIST_INDENT == 0
+    } else if in_list {
+        steps && p.pap.first == 0
+    } else {
+        indent == style.pap.left && p.pap.first == style.pap.first
+    };
+    if !fits || p.pap.right != style.pap.right {
+        note(found, INDENTS);
+    }
+    item || (in_list && !p.text.trim().is_empty() && steps && indent > 0)
+}
+
+/// Comments, fields, pictures and character formatting in the paragraph's
+/// runs.
+fn run_losses(
+    doc: &Document,
+    p: &quill_core::Paragraph,
+    style: &quill_core::Style,
+    found: &mut Vec<&'static str>,
+) {
+    let base = style.chp;
+    let mut start = 0;
+    for run in &p.runs {
+        let c = run.chp;
+        let text = &p.text[start..start + run.len];
+        start += run.len;
+        if c.comment != 0 {
+            note(found, COMMENTS);
+        }
+        if text.contains(chars::ANNOTATION) {
+            note(found, COMMENTS);
+        }
+        if text.contains(FIELD_CHARS) {
+            note(found, FIELDS);
+        }
+        if text.contains(chars::OBJECT)
+            && let Some(pic) = doc.picture(c.object)
+            && (pic.size != pic.natural || pic.crop != Default::default())
+        {
+            note(found, PICTURES);
+        }
+        if text.trim().is_empty() {
             continue;
         }
-        if p.pap.level() > 1 {
-            note(&mut found, NESTED);
+        let mono = is_mono(doc.font_name(c.font));
+        if (c.font != base.font && !mono) || (c.size != base.size && c.object == 0) {
+            note(found, FONTS);
         }
-        if p.mark == Mark::SectionBreak
-            || p.pap.page_break_before
-            || p.text.contains(chars::PAGE_BREAK)
-            || p.text.contains(chars::COLUMN_BREAK)
+        if c.color != base.color && c.link == 0 {
+            note(found, COLORS);
+        }
+        if c.small_caps != base.small_caps
+            || c.all_caps != base.all_caps
+            || c.hidden != base.hidden
+            || c.spacing != base.spacing
         {
-            note(&mut found, BREAKS);
-        }
-        let style = doc.styles.get(p.pap.style);
-        let heading = doc
-            .styles
-            .heading_level(p.pap.style)
-            .is_some_and(|l| l <= 6);
-        // A list item's List Paragraph is what Markdown's lists come in as.
-        let list_style = p.pap.list.is_some() && style.name == "List Paragraph";
-        if p.pap.style != 0 && !heading && !list_style {
-            note(&mut found, STYLES);
-        }
-        if let Some(level) = p.pap.list.and_then(|r| doc.list_level(r))
-            && !(level.is_bullet()
-                || (level.format == "decimal"
-                    && level.text == format!("%{}.", p.pap.list.map_or(0, |r| r.level) + 1)))
-        {
-            note(&mut found, LIST_NUMBERS);
-        }
-        if p.pap.keep_with_next != style.pap.keep_with_next
-            || p.pap.keep_together != style.pap.keep_together
-            || p.pap.widow_control != style.pap.widow_control
-        {
-            note(&mut found, BREAKS);
-        }
-        if p.pap.frame.is_some() {
-            note(&mut found, FRAMES);
-        }
-        if p.pap.align != Align::Left && p.pap.align != style.pap.align && !p.pap.in_table {
-            note(&mut found, ALIGNMENT);
-        }
-        if p.pap.tabs != style.pap.tabs {
-            note(&mut found, TABS);
-        }
-
-        let q = if p.pap.borders.left.style == BorderStyle::None {
-            0
-        } else {
-            (p.pap.borders.left.space / QUOTE_GAP).clamp(1, 8)
-        };
-        let rule = p.text.trim().is_empty() && p.pap.borders.bottom.style != BorderStyle::None;
-        let code =
-            p.pap.shading_color == Some(CODE_FILL) && is_mono(doc.font_name(p.chp_at(0).font));
-        let b = &p.pap.borders;
-        let edges = [b.top, b.right, b.bottom, b.between];
-        if b.shadow
-            || edges
-                .iter()
-                .enumerate()
-                .any(|(k, e)| e.style != BorderStyle::None && !(rule && k == 2))
-            || (p.pap.shading_color.is_some() && !code)
-        {
-            note(&mut found, BORDERS);
-        }
-
-        let item = p.pap.list.is_some() || list_label_of(&p.text).is_some();
-        let indent = p.pap.left - q * QUOTE_INDENT;
-        let steps = indent >= 0 && indent % LIST_INDENT == 0;
-        let fits = if item {
-            let start = p.pap.left + p.pap.first - q * QUOTE_INDENT;
-            start >= 0 && start % LIST_INDENT == 0
-        } else if in_list {
-            steps && p.pap.first == 0
-        } else {
-            indent == style.pap.left && p.pap.first == style.pap.first
-        };
-        if !fits || p.pap.right != style.pap.right {
-            note(&mut found, INDENTS);
-        }
-        in_list = item || (in_list && !p.text.trim().is_empty() && steps && indent > 0);
-
-        let base = style.chp;
-        let mut start = 0;
-        for run in &p.runs {
-            let c = run.chp;
-            let text = &p.text[start..start + run.len];
-            start += run.len;
-            if c.comment != 0 {
-                note(&mut found, COMMENTS);
-            }
-            if text.contains(chars::ANNOTATION) {
-                note(&mut found, COMMENTS);
-            }
-            if text.contains(FIELD_CHARS) {
-                note(&mut found, FIELDS);
-            }
-            if text.contains(chars::OBJECT)
-                && let Some(pic) = doc.picture(c.object)
-                && (pic.size != pic.natural || pic.crop != Default::default())
-            {
-                note(&mut found, PICTURES);
-            }
-            if text.trim().is_empty() {
-                continue;
-            }
-            let mono = is_mono(doc.font_name(c.font));
-            if (c.font != base.font && !mono) || (c.size != base.size && c.object == 0) {
-                note(&mut found, FONTS);
-            }
-            if c.color != base.color && c.link == 0 {
-                note(&mut found, COLORS);
-            }
-            if c.small_caps != base.small_caps
-                || c.all_caps != base.all_caps
-                || c.hidden != base.hidden
-                || c.spacing != base.spacing
-            {
-                note(&mut found, EFFECTS);
-            }
+            note(found, EFFECTS);
         }
     }
-    found
 }

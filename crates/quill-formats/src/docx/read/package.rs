@@ -36,6 +36,12 @@ fn target_of_type(rels: Option<&Arc<Element>>, kind: &str) -> Option<String> {
 }
 
 impl Reader<'_, '_> {
+    fn read_story(&mut self, root: &Element, paras: &mut Vec<Paragraph>) {
+        self.foreign_depth = 0;
+        self.in_contents = false;
+        self.read_block(root, paras, false);
+    }
+
     /// The parts the text depends on, before any of it is read.
     pub(super) fn read_side_parts(
         &mut self,
@@ -141,7 +147,7 @@ impl Reader<'_, '_> {
             self.report.note(notes::FORMAT_CHANGES);
         }
         let mut paras = Vec::new();
-        self.read_block(body, &mut paras, false);
+        self.read_story(body, &mut paras);
         if let Some(why) = self.budget.too_large() {
             return Err(format!("the document is too large for {APP_NAME}: {why}"));
         }
@@ -233,7 +239,7 @@ impl Reader<'_, '_> {
                 if let Some(root) = parts.get(&path)? {
                     self.use_relationships_of(parts, &path)?;
                     let mut hparas = Vec::new();
-                    self.read_block(&root, &mut hparas, false);
+                    self.read_story(&root, &mut hparas);
                     if !hparas.is_empty() {
                         let header = Arc::new(quill_core::Story { paras: hparas });
                         if self.doc.story(*story) != header.as_ref() {
@@ -279,7 +285,7 @@ impl Reader<'_, '_> {
                 }
                 self.reading_note = id;
                 let mut paras = Vec::new();
-                self.read_block(note, &mut paras, false);
+                self.read_story(note, &mut paras);
                 self.custom_mark = None;
                 if let Some(first) = paras.first_mut()
                     && quill_core::notes::note_start(first) != Some(id)
@@ -408,7 +414,7 @@ impl Reader<'_, '_> {
                 );
                 self.reading_note = id;
                 let mut paras = Vec::new();
-                self.read_block(c, &mut paras, false);
+                self.read_story(c, &mut paras);
                 if let Some(first) = paras.first_mut()
                     && !first.text.starts_with(chars::ANNOTATION)
                 {
@@ -461,21 +467,7 @@ impl Reader<'_, '_> {
             .filter_map(|(key, &prov)| Some((prov, *self.comment_ids.get(key)?)))
             .collect();
         crate::comments::settle(&mut self.doc, &real);
-        // A TOC field Quill can keep up to date, made as Quill makes its own
-        // (at the start, before a section break), stays live.
-        let toc_kept = self.toc_field.is_some() && self.doc.existing_toc().is_some();
-        let index_kept = self.index_field && self.doc.existing_index().is_some();
-        if toc_kept {
-            self.doc.props.live_toc = self.toc_field;
-        }
-        // Every generated field is one Quill can make again.
-        if (toc_kept || index_kept)
-            && !self.other_generated
-            && self.toc_field.is_some() == toc_kept
-            && self.index_field == index_kept
-        {
-            self.report.forget(notes::GENERATED_INDEXES);
-        }
+        self.settle_generated_fields();
         self.doc.styles.ensure_normal_character();
         self.doc.move_picture_links();
         self.doc.forget_history();

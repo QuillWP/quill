@@ -183,6 +183,18 @@ impl Builder {
         self.cmd_as(cmd.name(), cmd)
     }
 
+    /// A command's item, or None where the command does nothing.
+    fn cmd_if_available(&mut self, cmd: Cmd) -> Option<Item> {
+        cmd.is_it_available_for_this_os().then(|| self.cmd(cmd))
+    }
+
+    /// A command's item under a label of its own (as `cmd_as`), or None
+    /// where the command does nothing on this system.
+    fn cmd_as_if_available(&mut self, label: impl Into<String>, cmd: Cmd) -> Option<Item> {
+        cmd.is_it_available_for_this_os()
+            .then(|| self.cmd_as(label, cmd))
+    }
+
     /// A command's item in its editing form (Edit Hyperlink…).
     fn edit_cmd(&mut self, cmd: Cmd) -> Item {
         self.cmd_as(cmd.edit_name().unwrap_or(cmd.name()), cmd)
@@ -357,9 +369,11 @@ fn app_menu(b: &mut Builder, mac: bool) -> Menu {
 /// system adds a Search field that finds any menu command.
 fn help_menu(b: &mut Builder, rest: Vec<Item>) -> Menu {
     let mut items = Vec::new();
-    // Linux has no way to open a browser page yet.
-    if cfg!(any(target_os = "macos", windows)) {
-        items.push(b.item(app_text!("", " Help"), Action::OpenPage(HELP_PAGE)));
+    // The page items go together: Report a Problem rides on Help's
+    // availability, since Linux's Help menu has no page items yet (see
+    // `is_it_available_for_this_os`).
+    if let Some(help) = b.cmd_as_if_available(app_text!("", " Help"), Cmd::Help) {
+        items.push(help);
         items.push(b.item("Report a Problem…", Action::OpenPage(REPORT_PAGE)));
     }
     if !items.is_empty() && !rest.is_empty() {
@@ -684,34 +698,29 @@ fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
 /// Tools: proofing, tracked changes, and Renumber, Sort and Calculate.
 fn tools_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
+    let mut items = vec![b.cmd(Cmd::Spelling)];
+    // Left out where there is no grammar checker (see `is_it_available_for_this_os`).
+    items.extend(b.cmd_if_available(Cmd::Grammar));
+    items.extend([
+        b.cmd(Cmd::Thesaurus),
+        b.cmd(Cmd::Hyphenation),
+        #[cfg(target_os = "macos")]
+        b.item("Read Aloud", Action::ReadAloud),
+        #[cfg(target_os = "macos")]
+        b.item("Stop Reading", Action::StopReading),
+        sep(),
+        b.cmd(Cmd::TrackChanges).checked(v.doc.props.track_changes),
+        b.cmd(Cmd::ReviewChanges),
+        b.cmd(Cmd::AcceptAllChanges),
+        b.cmd(Cmd::RejectAllChanges),
+        sep(),
+        b.cmd(Cmd::Renumber),
+        b.cmd(Cmd::Sort),
+        b.cmd(Cmd::Calculate),
+    ]);
     Menu {
         title: "Tools".into(),
-        items: vec![
-            b.cmd(Cmd::Spelling),
-            #[cfg(target_os = "macos")]
-            b.cmd(Cmd::Grammar),
-            #[cfg(not(target_os = "macos"))]
-            b.item("Grammar…", Action::None).enabled(false),
-            #[cfg(not(target_os = "macos"))]
-            b.cmd(Cmd::Thesaurus),
-            #[cfg(target_os = "macos")]
-            b.cmd(Cmd::Thesaurus),
-            b.cmd(Cmd::Hyphenation),
-            b.cmd(Cmd::WordCount),
-            #[cfg(target_os = "macos")]
-            b.item("Read Aloud", Action::ReadAloud),
-            #[cfg(target_os = "macos")]
-            b.item("Stop Reading", Action::StopReading),
-            sep(),
-            b.cmd(Cmd::TrackChanges).checked(v.doc.props.track_changes),
-            b.cmd(Cmd::ReviewChanges),
-            b.cmd(Cmd::AcceptAllChanges),
-            b.cmd(Cmd::RejectAllChanges),
-            sep(),
-            b.cmd(Cmd::Renumber),
-            b.cmd(Cmd::Sort),
-            b.cmd(Cmd::Calculate),
-        ],
+        items,
     }
 }
 
@@ -793,130 +802,16 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
             b.cmd(Cmd::SectionBreakEvenPage),
         ],
     };
-    // In a table of contents: update it, or turn it into ordinary text.
-    let toc = view
-        .doc
-        .existing_toc()
-        .filter(|range| range.contains(&view.sel.start().para))
-        .map(|_| view.doc.props.live_toc.is_some());
     let mut toc_items = Vec::new();
-    if let Some(live) = toc {
-        toc_items.push(b.cmd(Cmd::UpdateToc));
-        if live {
-            toc_items.push(b.cmd(Cmd::MakeTocEditable));
-        }
-        toc_items.push(Item::separator());
-    }
-    // On a citation: change it or its source, or make it plain text.
-    if let Some((id, _)) = view.citation_here() {
-        toc_items.push(b.edit_cmd(Cmd::InsertCitation));
-        toc_items.push(edit_source_item(&mut b, view, id));
-        toc_items.push(b.cmd(Cmd::ConvertCitationToText));
-        toc_items.push(Item::separator());
-    }
-    // By an annotation or in the text it is about.
-    if view.annotation_here().is_some() {
-        toc_items.push(b.cmd(Cmd::ReplyToAnnotation));
-        toc_items.push(b.cmd_as(view.resolve_comment_label(), Cmd::ResolveAnnotation));
-        toc_items.push(b.cmd(Cmd::DeleteAnnotation));
-        toc_items.push(Item::separator());
-    }
-    // On a picture: its size and crop.
-    if picture {
-        let cropping = view.cropping_in_place();
-        toc_items.push(b.cmd(Cmd::CropInPlace).checked(cropping));
-        toc_items.push(b.cmd(Cmd::ResizeInPlace).checked(!cropping));
-        toc_items.push(Item::separator());
-    }
-    // On a link: change it or take it off. On other selected text: make one.
-    // A selection that runs past a link is new text for the dialog, but
-    // Remove Link still takes off what it holds.
-    if view.link_target().link != 0 {
-        toc_items.push(b.edit_cmd(Cmd::Hyperlink));
-        toc_items.push(b.cmd(Cmd::RemoveHyperlink));
-        toc_items.push(Item::separator());
-    } else if selected && view.selected_cells().is_none() {
-        toc_items.push(b.cmd(Cmd::Hyperlink));
-        if view.has_link() {
-            toc_items.push(b.cmd(Cmd::RemoveHyperlink));
-        }
-        toc_items.push(Item::separator());
-    }
+    context_toc_and_note_items(&mut b, view, &mut toc_items);
+    context_picture_and_link_items(&mut b, view, &mut toc_items, selected, picture);
     // The system's Look Up for the word here, first, as Mac apps put it.
     #[cfg(target_os = "macos")]
-    if let Some((s, e)) = view.word_at_caret() {
-        let word = &view.doc.main.paras[s.para].text[s.offset..e.offset];
-        let short: String = word.chars().take(30).collect();
-        toc_items.insert(
-            0,
-            b.cmd_as(format!("Look Up \u{201c}{short}\u{201d}"), Cmd::LookUp),
-        );
-        toc_items.insert(1, Item::separator());
-    }
-    // In a table: add a row or a column next to the selected cells.
+    context_look_up_item(&mut b, view, &mut toc_items);
     if in_table {
-        toc_items.push(table_insert_menu(&mut b));
-        toc_items.push(table_delete_menu(&mut b));
-        if view.can(Cmd::MergeCells) {
-            toc_items.push(b.cmd(Cmd::MergeCells));
-        }
-        toc_items.push(b.cmd(Cmd::SplitCell));
-        toc_items.push(b.cmd(Cmd::BorderCells));
-        toc_items.push(b.cmd(Cmd::TableProperties));
-        toc_items.push(Item::separator());
-        let now = view.cell_alignment();
-        let items = crate::docview::CELL_ALIGNMENTS
-            .iter()
-            .enumerate()
-            .map(|(i, &(name, v, h))| {
-                b.item(name, Action::CellAlign(i))
-                    .checked(now == Some((v, h)))
-            })
-            .collect();
-        let align = Menu {
-            title: "Cell Alignment".into(),
-            items,
-        };
-        toc_items.push(b.item("Cell Alignment", Action::None).submenu(align));
-        toc_items.push(Item::separator());
+        context_table_items(&mut b, view, &mut toc_items);
     }
-    // Selected tab or comma separated lines can become a table.
-    if crate::table_dialogs::convert_plan(view).is_some() {
-        toc_items.push(b.cmd(Cmd::ConvertToTable));
-        toc_items.push(Item::separator());
-    }
-    // On a section break mark: the kinds it can be, the current one checked.
-    if view.break_menu {
-        let now = view.doc.section_props_at(view.sel.focus.para).start;
-        use quill_core::SectionStart::*;
-        let kinds = [
-            (Cmd::ChangeBreakNextPage, NewPage),
-            (Cmd::ChangeBreakContinuous, NoBreak),
-            (Cmd::ChangeBreakOddPage, OddPage),
-            (Cmd::ChangeBreakEvenPage, EvenPage),
-        ];
-        let mut items: Vec<Item> = kinds
-            .iter()
-            .map(|&(cmd, start)| b.cmd(cmd).checked(now == start))
-            .collect();
-        items.push(Item::separator());
-        toc_items.splice(0..0, items);
-    }
-    if view.in_list() {
-        let mut list = vec![b.cmd(Cmd::BulletsAndNumbering), Item::separator()];
-        if view.in_numbered_list() {
-            list.push(b.cmd(Cmd::RestartNumbering));
-            list.push(b.cmd(Cmd::ContinueNumbering));
-            list.push(b.cmd(Cmd::SetNumberingValue));
-        }
-        list.push(b.cmd(if view.list_is_numbered() {
-            Cmd::ListToBulleted
-        } else {
-            Cmd::ListToNumbered
-        }));
-        list.push(Item::separator());
-        toc_items.splice(0..0, list);
-    }
+    context_other_items(&mut b, view, &mut toc_items);
     let mut menu = Menu {
         title: String::new(),
         items: toc_items
@@ -950,6 +845,150 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
     let available = view.availability();
     grey_unavailable(&mut menu.items, &b.actions, &available);
     (menu, b.actions)
+}
+
+/// In a table of contents: update it, or turn it into ordinary text. On a
+/// citation: change it or its source. By an annotation: reply, resolve or
+/// delete it.
+fn context_toc_and_note_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
+    let toc = view
+        .doc
+        .existing_toc()
+        .filter(|range| range.contains(&view.sel.start().para))
+        .map(|_| view.doc.props.live_toc.is_some());
+    if let Some(live) = toc {
+        items.push(b.cmd(Cmd::UpdateToc));
+        if live {
+            items.push(b.cmd(Cmd::MakeTocEditable));
+        }
+        items.push(Item::separator());
+    }
+    if let Some((id, _)) = view.citation_here() {
+        items.push(b.edit_cmd(Cmd::InsertCitation));
+        items.push(edit_source_item(b, view, id));
+        items.push(b.cmd(Cmd::ConvertCitationToText));
+        items.push(Item::separator());
+    }
+    if view.annotation_here().is_some() {
+        items.push(b.cmd(Cmd::ReplyToAnnotation));
+        items.push(b.cmd_as(view.resolve_comment_label(), Cmd::ResolveAnnotation));
+        items.push(b.cmd(Cmd::DeleteAnnotation));
+        items.push(Item::separator());
+    }
+}
+
+/// On a picture: its size and crop. On a link: change it or take it off.
+/// On other selected text: make one. A selection that runs past a link is
+/// new text for the dialog, but Remove Link still takes off what it holds.
+fn context_picture_and_link_items(
+    b: &mut Builder,
+    view: &DocView,
+    items: &mut Vec<Item>,
+    selected: bool,
+    picture: bool,
+) {
+    if picture {
+        let cropping = view.cropping_in_place();
+        items.push(b.cmd(Cmd::CropInPlace).checked(cropping));
+        items.push(b.cmd(Cmd::ResizeInPlace).checked(!cropping));
+        items.push(Item::separator());
+    }
+    if view.link_target().link != 0 {
+        items.push(b.edit_cmd(Cmd::Hyperlink));
+        items.push(b.cmd(Cmd::RemoveHyperlink));
+        items.push(Item::separator());
+    } else if selected && view.selected_cells().is_none() {
+        items.push(b.cmd(Cmd::Hyperlink));
+        if view.has_link() {
+            items.push(b.cmd(Cmd::RemoveHyperlink));
+        }
+        items.push(Item::separator());
+    }
+}
+
+/// The system's Look Up for the word here, first, as Mac apps put it.
+#[cfg(target_os = "macos")]
+fn context_look_up_item(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
+    if let Some((s, e)) = view.word_at_caret() {
+        let word = &view.doc.main.paras[s.para].text[s.offset..e.offset];
+        let short: String = word.chars().take(30).collect();
+        items.insert(
+            0,
+            b.cmd_as(format!("Look Up \u{201c}{short}\u{201d}"), Cmd::LookUp),
+        );
+        items.insert(1, Item::separator());
+    }
+}
+
+/// In a table: add a row or a column next to the selected cells, merge or
+/// split, borders, properties and cell alignment.
+fn context_table_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
+    items.push(table_insert_menu(b));
+    items.push(table_delete_menu(b));
+    if view.can(Cmd::MergeCells) {
+        items.push(b.cmd(Cmd::MergeCells));
+    }
+    items.push(b.cmd(Cmd::SplitCell));
+    items.push(b.cmd(Cmd::BorderCells));
+    items.push(b.cmd(Cmd::TableProperties));
+    items.push(Item::separator());
+    let now = view.cell_alignment();
+    let align_items = crate::docview::CELL_ALIGNMENTS
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, v, h))| {
+            b.item(name, Action::CellAlign(i))
+                .checked(now == Some((v, h)))
+        })
+        .collect();
+    let align = Menu {
+        title: "Cell Alignment".into(),
+        items: align_items,
+    };
+    items.push(b.item("Cell Alignment", Action::None).submenu(align));
+    items.push(Item::separator());
+}
+
+/// Table conversion, section break kinds and the list submenu, each put in
+/// front of the items when the insertion point is there.
+fn context_other_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
+    // Selected tab or comma separated lines can become a table.
+    if crate::table_dialogs::convert_plan(view).is_some() {
+        items.push(b.cmd(Cmd::ConvertToTable));
+        items.push(Item::separator());
+    }
+    // On a section break mark: the kinds it can be, the current one checked.
+    if view.break_menu {
+        let now = view.doc.section_props_at(view.sel.focus.para).start;
+        use quill_core::SectionStart::*;
+        let kinds = [
+            (Cmd::ChangeBreakNextPage, NewPage),
+            (Cmd::ChangeBreakContinuous, NoBreak),
+            (Cmd::ChangeBreakOddPage, OddPage),
+            (Cmd::ChangeBreakEvenPage, EvenPage),
+        ];
+        let mut break_items: Vec<Item> = kinds
+            .iter()
+            .map(|&(cmd, start)| b.cmd(cmd).checked(now == start))
+            .collect();
+        break_items.push(Item::separator());
+        items.splice(0..0, break_items);
+    }
+    if view.in_list() {
+        let mut list = vec![b.cmd(Cmd::BulletsAndNumbering), Item::separator()];
+        if view.in_numbered_list() {
+            list.push(b.cmd(Cmd::RestartNumbering));
+            list.push(b.cmd(Cmd::ContinueNumbering));
+            list.push(b.cmd(Cmd::SetNumberingValue));
+        }
+        list.push(b.cmd(if view.list_is_numbered() {
+            Cmd::ListToBulleted
+        } else {
+            Cmd::ListToNumbered
+        }));
+        list.push(Item::separator());
+        items.splice(0..0, list);
+    }
 }
 
 /// The formatting toolbar's font popup: every font, current one checked.
@@ -1561,6 +1600,32 @@ mod tests {
     }
 
     #[test]
+    fn tools_menu_names_come_from_the_name_table_and_grammar_follows_the_platform() {
+        let view = DocView::new(quill_core::Document::new(), String::new());
+        let (menus, actions) = build_menus(&MenuContext {
+            view: &view,
+            main: &view,
+            font_families: &[],
+            show_ruler: true,
+            full_screen: false,
+            recent: &[],
+            windows: &[],
+        });
+        let tools = menus.iter().find(|menu| menu.title == "Tools").unwrap();
+        for item in tools.items.iter().filter(|item| !item.separator) {
+            if let Action::Cmd(cmd) = actions[item.id as usize] {
+                assert_eq!(item.label, cmd.name(), "{cmd:?}");
+            }
+        }
+        let grammar = tools
+            .items
+            .iter()
+            .any(|item| item.label == "Check Grammar…");
+        assert_eq!(grammar, cfg!(target_os = "macos"));
+        assert_eq!(grammar, Cmd::Grammar.is_it_available_for_this_os());
+    }
+
+    #[test]
     fn view_menu_uses_the_page_fit_zoom_actions() {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let (menus, actions) = build_menus(&MenuContext {
@@ -1725,11 +1790,14 @@ mod tests {
                 .find(|i| i.label == label)
                 .map(|i| actions[i.id as usize].clone())
         };
-        if cfg!(any(target_os = "macos", windows)) {
-            assert_eq!(
-                action(app_text!("", " Help")),
-                Some(Action::OpenPage(HELP_PAGE))
-            );
+        if Cmd::Help.is_it_available_for_this_os() {
+            assert_eq!(action(app_text!("", " Help")), Some(Action::Cmd(Cmd::Help)));
+            let item = help
+                .items
+                .iter()
+                .find(|i| i.label == app_text!("", " Help"))
+                .unwrap();
+            assert_eq!(item.key, "F1");
             assert_eq!(
                 action("Report a Problem…"),
                 Some(Action::OpenPage(REPORT_PAGE))

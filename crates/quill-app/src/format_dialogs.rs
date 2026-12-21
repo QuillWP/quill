@@ -81,8 +81,6 @@ pub enum Which {
     /// Regex Search; true while the Replace part is showing.
     RegexSearch(bool),
     Sed,
-    /// The counts and which of them are shown.
-    WordCount(crate::tool_dialogs::Counts, [bool; 4]),
     ChangeCase,
     ReviewChanges,
     Footnote,
@@ -912,6 +910,54 @@ pub fn summary_info(view: &DocView) -> (Dialog, Which) {
     (d, Which::SummaryInfo)
 }
 
+/// Apply a Character dialog: only the fields that changed from `base`.
+fn apply_character(d: &Dialog, base: &mut CharProps, view: &mut DocView) -> bool {
+    let Some(target) = read_character(d, base, view) else {
+        return false;
+    };
+    let base = *base;
+    crate::palette::drop_edits();
+    view.format_chars("Formatting", move |c| {
+        macro_rules! changed {
+            ($($f:ident),*) => { $( if target.$f != base.$f { c.$f = target.$f; } )* };
+        }
+        changed!(
+            font, size, bold, italic, underline, strike, small_caps, all_caps, hidden, color,
+            position, spacing, script
+        );
+    });
+    true
+}
+
+/// Apply a Paragraph dialog: only the fields that changed from `base`.
+fn apply_paragraph(d: &Dialog, base: &mut ParaProps, view: &mut DocView) -> bool {
+    let Some(target) = read_paragraph(d, base) else {
+        return false;
+    };
+    let base = base.clone();
+    view.format_paras("Paragraph Formatting", move |p| {
+        macro_rules! changed {
+            ($($f:ident),*) => { $( if target.$f != base.$f { p.$f = target.$f.clone(); } )* };
+        }
+        changed!(
+            align,
+            before,
+            after,
+            before_is_auto,
+            after_is_auto,
+            line,
+            left,
+            right,
+            first,
+            page_break_before,
+            keep_with_next,
+            keep_together,
+            widow_control
+        );
+    });
+    true
+}
+
 /// Apply a dialog's settings to the document. Returns false (and changes
 /// nothing) when a field holds something that is not a valid measurement,
 /// so the dialog can stay open, as the original's does.
@@ -929,36 +975,8 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         }
         Which::Reapply(id) => crate::style_dialog::reapply_ok(*id, d, view),
         Which::ReplaceFonts(st) => crate::replace_fonts::apply(st, d, view),
-        Which::Character(base) => {
-            let Some(target) = read_character(d, base, view) else {
-                return false;
-            };
-            let base = *base;
-            crate::palette::drop_edits();
-            view.format_chars("Formatting", move |c| {
-                macro_rules! changed {
-                    ($($f:ident),*) => { $( if target.$f != base.$f { c.$f = target.$f; } )* };
-                }
-                changed!(
-                    font, size, bold, italic, underline, strike, small_caps, all_caps, hidden,
-                    color, position, spacing, script
-                );
-            });
-            true
-        }
-        Which::Paragraph(base) => {
-            let Some(target) = read_paragraph(d, base) else {
-                return false;
-            };
-            let base = base.clone();
-            view.format_paras("Paragraph Formatting", move |p| {
-                macro_rules! changed {
-                    ($($f:ident),*) => { $( if target.$f != base.$f { p.$f = target.$f.clone(); } )* };
-                }
-                changed!(align, before, after, before_is_auto, after_is_auto, line, left, right, first, page_break_before, keep_with_next, keep_together, widow_control);
-            });
-            true
-        }
+        Which::Character(base) => apply_character(d, base, view),
+        Which::Paragraph(base) => apply_paragraph(d, base, view),
         Which::Tabs {
             base,
             tabs,
@@ -996,7 +1014,6 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::Grep(_)
         | Which::RegexSearch(_)
         | Which::Sed
-        | Which::WordCount(..)
         | Which::ChangeCase
         | Which::ReviewChanges
         | Which::Footnote

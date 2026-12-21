@@ -18,6 +18,43 @@ pub struct Painter<'a> {
     pub cache: &'a mut GlyphCache,
 }
 
+/// Where one draw_blocks call is drawing: origin, visible span, page flag.
+#[derive(Clone, Copy)]
+struct BlockSpan {
+    origin: (f32, f32),
+    top: f32,
+    bottom: f32,
+    on_page: bool,
+}
+
+impl BlockSpan {
+    /// Where a row is drawn: a row carried over pages is closed off
+    /// where each page cuts it.
+    fn row_span(&self, b: &Block, page_view: bool) -> (f32, f32) {
+        if page_view {
+            // The closing line goes just inside the page's share,
+            // where its clip still shows it.
+            let cut = b.top + b.height > self.bottom + 0.01;
+            let end = if cut {
+                self.bottom - 1.0
+            } else {
+                b.top + b.height
+            };
+            (b.top.max(self.top), end)
+        } else {
+            (b.top, b.top + b.height)
+        }
+    }
+}
+
+/// The marks and selection that drawing a block's paragraphs uses.
+struct BlockText<'a> {
+    missing: &'a [u16],
+    sel: (Position, Position),
+    cells: bool,
+    focused: bool,
+}
+
 /// The annotation mark: a flat speech balloon 21 x 20 points, its tail
 /// at the bottom left on the baseline `base`. The writer's initials are
 /// drawn over it.
@@ -379,6 +416,66 @@ fn paint_label(paint: &mut Painter, l: &ParaLayout, ox: f32, base: f32) {
     }
 }
 
+/// Draw a field glyph: an annotation balloon or a cross-reference.
+fn paint_field(
+    paint: &mut Painter,
+    p: &Paragraph,
+    l: &ParaLayout,
+    g: &quill_layout::layout::Glyph,
+    x: f32,
+    y: f32,
+    col: u32,
+) {
+    // An annotation mark: the balloon, the initials in it.
+    let balloon = p.text[g.offset as usize..].starts_with(chars::ANNOTATION);
+    // In the comments pane the mark is only the line saying who wrote the
+    // comment: its icon is drawn with the comment's box, not as text.
+    let card = balloon && l.card_text > 0.0;
+    let (size, fy) = if card {
+        (l.card_text, y)
+    } else if balloon {
+        draw_balloon(paint.c, x, y, g.advance);
+        (quill_layout::layout::ANNOTATION_TEXT, y - 10.0)
+    } else {
+        (l.styles[g.style as usize].size, y)
+    };
+    for fg in l.field_glyphs(g.offset) {
+        // The pane's line saying who wrote a comment is gray;
+        // the initials and number in a balloon are not.
+        let caption = card;
+        draw_placed(
+            paint,
+            PlacedGlyph {
+                face: fg.face,
+                id: fg.id,
+                size,
+                x: x + fg.x,
+                baseline: fy,
+            },
+            if caption { color::GRAY_DARK } else { col },
+        );
+    }
+}
+
+/// The ligature that starts at `glyphs[i]`, when the paragraph's ligatures
+/// are on and its character allows one: how many glyphs it covers and the
+/// ligature glyph.
+fn ligature_at(
+    fonts: &Fonts,
+    p: &Paragraph,
+    glyphs: &[quill_layout::layout::Glyph],
+    i: usize,
+    size: f32,
+    chp: &CharProps,
+    ligatures: bool,
+) -> Option<(usize, quill_layout::GlyphId)> {
+    let g = &glyphs[i];
+    if !ligatures || g.kind != Kind::Text || chp.spacing != 0 || chp.all_caps || chp.small_caps {
+        return None;
+    }
+    standard_ligature(fonts, &p.text, &glyphs[i..], size)
+}
+
 /// Draws the glyphs, objects and formatting marks of one line.
 fn paint_glyphs(
     paint: &mut Painter,
@@ -407,13 +504,8 @@ fn paint_glyphs(
                 if i < ligature_end {
                     continue;
                 }
-                if ligatures
-                    && g.kind == Kind::Text
-                    && chp.spacing == 0
-                    && !chp.all_caps
-                    && !chp.small_caps
-                    && let Some((count, ligature)) =
-                        standard_ligature(paint.fonts, &p.text, &glyphs[i..], size)
+                if let Some((count, ligature)) =
+                    ligature_at(paint.fonts, p, glyphs, i, size, chp, ligatures)
                 {
                     ligature_end = i + count;
                     let start = g.offset as usize;
@@ -444,38 +536,7 @@ fn paint_glyphs(
                     );
                 }
             }
-            Kind::Field => {
-                // An annotation mark: the balloon, the initials in it.
-                let balloon = p.text[g.offset as usize..].starts_with(chars::ANNOTATION);
-                // In the comments pane the mark is only the line saying
-                // who wrote the comment: its icon is drawn with the
-                // comment's box, not as text.
-                let card = balloon && l.card_text > 0.0;
-                let (size, fy) = if card {
-                    (l.card_text, y)
-                } else if balloon {
-                    draw_balloon(paint.c, ox + g.x, y, g.advance);
-                    (quill_layout::layout::ANNOTATION_TEXT, y - 10.0)
-                } else {
-                    (st.size, y)
-                };
-                for fg in l.field_glyphs(g.offset) {
-                    // The pane's line saying who wrote a comment is gray;
-                    // the initials and number in a balloon are not.
-                    let caption = card;
-                    draw_placed(
-                        paint,
-                        PlacedGlyph {
-                            face: fg.face,
-                            id: fg.id,
-                            size,
-                            x: ox + g.x + fg.x,
-                            baseline: fy,
-                        },
-                        if caption { color::GRAY_DARK } else { col },
-                    );
-                }
-            }
+            Kind::Field => paint_field(paint, p, l, g, ox + g.x, y, col),
             Kind::Object => match (chp.object as usize)
                 .checked_sub(1)
                 .and_then(|i| objects.get(i))
@@ -1575,7 +1636,7 @@ impl DocView {
         &self,
         paint: &mut Painter,
         focused: bool,
-        (ox, oy): (f32, f32),
+        origin: (f32, f32),
         blocks: &[Block],
         (top, bottom): (f32, f32),
         on_page: bool,
@@ -1593,27 +1654,46 @@ impl DocView {
         } else {
             color::GRAY
         };
-        // Where a row is drawn: a row carried over pages is closed off
-        // where each page cuts it.
-        let row_span = |b: &Block| {
-            if self.page_view {
-                // The closing line goes just inside the page's share,
-                // where its clip still shows it.
-                let cut = b.top + b.height > bottom + 0.01;
-                let end = if cut { bottom - 1.0 } else { b.top + b.height };
-                (b.top.max(top), end)
-            } else {
-                (b.top, b.top + b.height)
-            }
+        let span = BlockSpan {
+            origin,
+            top,
+            bottom,
+            on_page,
         };
         // Every row's shading and lines go down before any text: the text
         // of a cell merged downwards runs over the rows below its own,
         // whose shading would paint it out.
+        self.draw_block_rows(paint, blocks, span, gridlines, cells.as_ref(), hl);
+        let text = BlockText {
+            missing: &missing,
+            sel: (s, e),
+            cells: cells.is_some(),
+            focused,
+        };
+        self.draw_block_paragraphs(paint, blocks, span, &text);
+        // Each selected cell is outlined just outside its borders, after
+        // every row so neighboring rows don't paint over the outlines.
+        if let Some(block) = &cells {
+            self.draw_cell_outlines(paint, blocks, span, focused, block);
+        }
+    }
+
+    /// The shading and lines of every table row in `blocks` and its nested
+    /// tables. Selected cells are filled whole, in place of any shading.
+    fn draw_block_rows(
+        &self,
+        paint: &mut Painter,
+        blocks: &[Block],
+        span: BlockSpan,
+        gridlines: Option<Gridlines>,
+        cells: Option<&super::cells::CellBlock>,
+        hl: u32,
+    ) {
+        let (ox, oy) = span.origin;
         for b in blocks {
             if let Some(row) = &b.row {
-                let (y0, y1) = row_span(b);
-                // Selected cells are filled whole, in place of any shading.
-                let selected = cells.as_ref().and_then(|block| {
+                let (y0, y1) = span.row_span(b, self.page_view);
+                let selected = cells.and_then(|block| {
                     let r = block.rows.iter().find(|r| r.first == b.first)?;
                     Some(block.columns(r))
                 });
@@ -1625,8 +1705,8 @@ impl DocView {
                         visible: (y0, y1.max(y0)),
                         full: (b.top, b.top + b.height),
                         page_edges: (
-                            on_page && b.top <= top + 0.01,
-                            on_page && b.top + b.height >= bottom - 0.01,
+                            span.on_page && b.top <= span.top + 0.01,
+                            span.on_page && b.top + b.height >= span.bottom - 0.01,
                         ),
                     },
                     gridlines,
@@ -1653,6 +1733,20 @@ impl DocView {
                 }
             }
         }
+    }
+
+    /// The paragraphs and symbols of `blocks`: borders, missing-font marks,
+    /// grammar marks, selection, text and outline-view symbols.
+    fn draw_block_paragraphs(
+        &self,
+        paint: &mut Painter,
+        blocks: &[Block],
+        span: BlockSpan,
+        text: &BlockText,
+    ) {
+        let (ox, oy) = span.origin;
+        let (s, e) = text.sel;
+        let picture = self.selected_picture().is_some();
         for b in blocks {
             // Outline view may show only a block's first line.
             let clipped =
@@ -1669,27 +1763,26 @@ impl DocView {
                     oy + self.layout_cache.tops[para],
                 );
                 if let Some(bx) = &l.border {
-                    let bx = if on_page {
-                        self.cut_box(para, bx, top, bottom)
+                    let bx = if span.on_page {
+                        self.cut_box(para, bx, span.top, span.bottom)
                     } else {
                         *bx
                     };
                     draw_border_box(paint.c, &bx, px, py);
                 }
-                let picture = self.selected_picture().is_some();
-                if !missing.is_empty() {
-                    self.mark_missing_fonts(paint.c, para, l, px, py, &missing);
+                if !text.missing.is_empty() {
+                    self.mark_missing_fonts(paint.c, para, l, px, py, text.missing);
                 }
                 #[cfg(target_os = "macos")]
                 self.draw_grammar_mark(paint.c, para, l, px, py);
                 if paint.c.screen()
                     && !self.sel.is_empty()
-                    && cells.is_none()
+                    && !text.cells
                     && !picture
                     && para >= s.para
                     && para <= e.para
                 {
-                    self.draw_selection(paint.c, para, l, (px, py), (s, e), focused);
+                    self.draw_selection(paint.c, para, l, (px, py), (s, e), text.focused);
                 }
                 self.draw_paragraph(paint, para, l, px, py);
                 if self.outline
@@ -1710,54 +1803,63 @@ impl DocView {
                 paint.c.pop_clip();
             }
         }
-        // Each selected cell is outlined just outside its borders, after
-        // every row so neighboring rows don't paint over the outlines.
-        if let Some(block) = &cells {
-            let edge = if focused {
-                color::CELL_OUTLINE
-            } else {
-                color::GRAY_DARK
+    }
+
+    /// Outline each selected cell just outside its borders; a whole
+    /// selected table gets one outline round the outside.
+    fn draw_cell_outlines(
+        &self,
+        paint: &mut Painter,
+        blocks: &[Block],
+        span: BlockSpan,
+        focused: bool,
+        block: &super::cells::CellBlock,
+    ) {
+        let (ox, oy) = span.origin;
+        let edge = if focused {
+            color::CELL_OUTLINE
+        } else {
+            color::GRAY_DARK
+        };
+        let t = paint.c.hair();
+        let whole = block.whole_table(&self.doc.main.paras);
+        for b in blocks {
+            let Some(row) = &b.row else {
+                continue;
             };
-            let t = paint.c.hair();
-            let whole = block.whole_table(&self.doc.main.paras);
-            for b in blocks {
-                let Some(row) = &b.row else {
-                    continue;
-                };
-                let Some(r) = block.rows.iter().find(|r| r.first == b.first) else {
-                    continue;
-                };
-                let (y0, y1) = row_span(b);
-                // A whole table has one outline, round the outside.
-                if whole {
-                    let (left, right) = (
-                        row.cells.first().map_or(0.0, |c| c.2),
-                        row.cells.last().map_or(0.0, |c| c.3),
-                    );
-                    let (x, w) = (ox + left - t, right - left + 3.0 * t);
-                    let (y, h) = (oy + y0 - t, (y1 - y0).max(0.0) + 3.0 * t);
-                    paint.c.fill(Rect::new(x, y, t, h), edge);
-                    paint.c.fill(Rect::new(x + w - t, y, t, h), edge);
-                    if r.first == block.rows[0].first {
-                        paint.c.fill(Rect::new(x, y, w, t), edge);
-                    }
-                    if block.rows.last().is_some_and(|l| l.first == r.first) {
-                        paint.c.fill(Rect::new(x, y + h - t, w, t), edge);
-                    }
-                    continue;
+            let Some(r) = block.rows.iter().find(|r| r.first == b.first) else {
+                continue;
+            };
+            let (y0, y1) = span.row_span(b, self.page_view);
+            // A whole table has one outline, round the outside.
+            if whole {
+                let (left, right) = (
+                    row.cells.first().map_or(0.0, |c| c.2),
+                    row.cells.last().map_or(0.0, |c| c.3),
+                );
+                let (x, w) = (ox + left - t, right - left + 3.0 * t);
+                let (y, h) = (oy + y0 - t, (y1 - y0).max(0.0) + 3.0 * t);
+                paint.c.fill(Rect::new(x, y, t, h), edge);
+                paint.c.fill(Rect::new(x + w - t, y, t, h), edge);
+                if r.first == block.rows[0].first {
+                    paint.c.fill(Rect::new(x, y, w, t), edge);
                 }
-                for k in block.columns(r) {
-                    let (_, _, x0, x1) = row.cells[k];
-                    // Border lines start on the cell's edges and run right
-                    // and down by a hairline.
-                    let outside = Rect::new(
-                        ox + x0 - t,
-                        oy + y0 - t,
-                        x1 - x0 + 3.0 * t,
-                        (y1 - y0).max(0.0) + 3.0 * t,
-                    );
-                    paint.c.frame(outside, edge);
+                if block.rows.last().is_some_and(|l| l.first == r.first) {
+                    paint.c.fill(Rect::new(x, y + h - t, w, t), edge);
                 }
+                continue;
+            }
+            for k in block.columns(r) {
+                let (_, _, x0, x1) = row.cells[k];
+                // Border lines start on the cell's edges and run right
+                // and down by a hairline.
+                let outside = Rect::new(
+                    ox + x0 - t,
+                    oy + y0 - t,
+                    x1 - x0 + 3.0 * t,
+                    (y1 - y0).max(0.0) + 3.0 * t,
+                );
+                paint.c.frame(outside, edge);
             }
         }
     }

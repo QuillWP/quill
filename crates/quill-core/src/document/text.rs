@@ -53,7 +53,7 @@ impl Document {
         let s = self.story_mut(story);
         let old: Vec<Paragraph> = s.paras.splice(first..first + remove, new).collect();
         let removed_annotations = crate::notes::annotation_ids(&old);
-        self.changes.push(Change {
+        self.log_change(Change {
             story,
             first,
             removed: remove,
@@ -324,6 +324,46 @@ impl Document {
         })
     }
 
+    /// Pictures join this document's objects, under new ids if need be,
+    /// and pasted footnotes become new notes. Returns the changed fragment,
+    /// or None when it has none of those.
+    fn remap_fragment(&mut self, story: StoryId, frag: &Fragment) -> Option<Fragment> {
+        if frag.objects.is_empty()
+            && frag.notes.is_empty()
+            && !frag.paras.iter().any(|p| p.text.contains(chars::CITATION))
+        {
+            return None;
+        }
+        let map = self.paste_objects(&frag.objects);
+        let mut f = frag.clone();
+        let note_paras = f.notes.iter_mut().flat_map(|n| &mut n.paras);
+        for p in f.paras.iter_mut().chain(note_paras) {
+            let mut start = 0;
+            for run in &mut p.runs {
+                let end = start + run.len;
+                if p.text[start..end].contains(chars::OBJECT)
+                    && let Some(id) = map.get(&run.chp.object)
+                {
+                    run.chp.object = *id;
+                }
+                start = end;
+            }
+            p.normalize();
+        }
+        // Citations first: their marks are in the notes' text too.
+        let (citations, sources) = (
+            std::mem::take(&mut f.citations),
+            std::mem::take(&mut f.sources),
+        );
+        self.adopt_citations(story, &mut f.paras, &mut f.notes, &citations, &sources);
+        if story == StoryId::Main {
+            let notes = std::mem::take(&mut f.notes);
+            self.adopt_notes(&mut f.paras, &notes);
+        }
+        f.objects.clear();
+        Some(f)
+    }
+
     /// Paste a fragment at `at`. Returns the position after it.
     pub fn insert_fragment(&mut self, story: StoryId, at: Position, frag: &Fragment) -> Position {
         if frag.paras.is_empty() {
@@ -347,50 +387,8 @@ impl Document {
             }
             None => frag,
         };
-        // Pictures join this document's objects, under new ids if need be,
-        // and pasted footnotes become new notes.
-        let remapped;
-        let frag = if frag.objects.is_empty()
-            && frag.notes.is_empty()
-            && !frag.paras.iter().any(|p| p.text.contains(chars::CITATION))
-        {
-            frag
-        } else {
-            let map: Vec<(u32, u32)> = frag
-                .objects
-                .iter()
-                .map(|(id, o)| (*id, self.add_object(o.clone())))
-                .collect();
-            let mut f = frag.clone();
-            let note_paras = f.notes.iter_mut().flat_map(|n| &mut n.paras);
-            for p in f.paras.iter_mut().chain(note_paras) {
-                let spans: Vec<(usize, usize)> = p
-                    .run_bounds()
-                    .filter(|(s, e, _)| p.text[*s..*e].contains(chars::OBJECT))
-                    .map(|(s, e, _)| (s, e))
-                    .collect();
-                for (s, e) in spans {
-                    p.format_range(s, e, &mut |c| {
-                        if let Some((_, new)) = map.iter().find(|(old, _)| *old == c.object) {
-                            c.object = *new;
-                        }
-                    });
-                }
-            }
-            // Citations first: their marks are in the notes' text too.
-            let (citations, sources) = (
-                std::mem::take(&mut f.citations),
-                std::mem::take(&mut f.sources),
-            );
-            self.adopt_citations(story, &mut f.paras, &mut f.notes, &citations, &sources);
-            if story == StoryId::Main {
-                let notes = std::mem::take(&mut f.notes);
-                self.adopt_notes(&mut f.paras, &notes);
-            }
-            f.objects.clear();
-            remapped = f;
-            &remapped
-        };
+        let remapped = self.remap_fragment(story, frag);
+        let frag = remapped.as_ref().unwrap_or(frag);
         let mut target = self.story(story).paras[at.para].clone();
         // Tables arrive whole or as text, never as broken rows. Inside a
         // cell, a whole table arrives as a table in that cell.
@@ -435,11 +433,11 @@ impl Document {
             if target.is_empty() {
                 keep_last_format(&mut target, frag);
             }
-            let mut offset = at.offset;
-            for (s, e, chp) in piece.run_bounds() {
-                target.insert(offset, &piece.text[s..e], *chp);
-                offset += e - s;
-            }
+            let tail = target.slice(at.offset, target.len());
+            target.remove(at.offset, target.len());
+            target.append(piece);
+            let offset = target.len();
+            target.append(&tail);
             self.splice(story, at.para, 1, vec![target]);
             return Position::new(at.para, offset);
         }

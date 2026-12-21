@@ -158,11 +158,9 @@ pub fn finished() -> Option<Outcome> {
 
 /// Wait for any batch in flight, so a late write cannot bring back a
 /// recovery file that was just removed.
-pub fn wait() {
-    let handle = writer().take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
+fn wait() -> Option<Outcome> {
+    let handle = writer().take()?;
+    handle.join().ok()
 }
 
 /// A document left by an earlier process.
@@ -194,8 +192,8 @@ pub fn finish(opening: &Opening) -> Result<PathBuf, String> {
 /// Discard a recovered window before its first draw completed.
 pub fn discard(opening: Option<Opening>) {
     if let Some(opening) = opening {
-        let _ = std::fs::remove_file(opening.marker);
-        let _ = std::fs::remove_file(opening.path.clone());
+        delete_copy(&opening.marker);
+        delete_copy(&opening.path);
     }
 }
 
@@ -274,11 +272,30 @@ pub fn load_all() -> Vec<Recovered> {
     paths.into_iter().filter_map(load_one).collect()
 }
 
-pub fn remove(path: Option<PathBuf>) {
-    if let Some(path) = path {
-        wait();
-        let _ = std::fs::remove_file(path);
+fn delete_copy(path: &Path) {
+    if let Err(detail) = try_delete_copy(path) {
+        crate::app::alert("Could not remove the recovery copy.", &detail);
     }
+}
+
+fn try_delete_copy(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "An older draft may reopen next time. {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+/// A save or close waits for its snapshot. The batch can include other
+/// windows whose failures the event loop still needs to report.
+#[must_use]
+pub fn remove(path: &Path) -> Option<Outcome> {
+    let outcome = wait();
+    delete_copy(path);
+    outcome
 }
 
 #[cfg(test)]
@@ -305,12 +322,12 @@ mod tests {
             doc.commit(sel);
         };
         change(&mut doc, " saved");
-        let job = |path: &Path| Job {
+        let job = |doc: &Document, path: &Path| Job {
             path: path.to_path_buf(),
             doc: doc.snapshot_for_save(),
         };
-        let first = job(&good);
-        let bad_job = job(&bad);
+        let first = job(&doc, &good);
+        let bad_job = job(&doc, &bad);
         assert_eq!(doc.undo_label(), Some("Edit"));
         assert_eq!(first.doc.undo_label(), None);
         change(&mut doc, " later");
@@ -332,14 +349,27 @@ mod tests {
         let recovered = quill_formats::load(&good).unwrap();
         assert_eq!(recovered.main.paras[0].text, "Draft saved");
         assert_eq!(doc.main.paras[0].text, "Draft saved later");
-        // Removing waits for a batch that is still running.
-        assert!(start(vec![Job {
-            path: good.clone(),
-            doc: doc.snapshot_for_save(),
-        }]));
-        remove(Some(good.clone()));
+        // Saving one window before the event loop polls the batch must
+        // still deliver the other window's failure.
+        assert!(start(vec![job(&doc, &good), job(&doc, &bad)]));
+        let outcome = remove(&good).unwrap();
+        assert_eq!(outcome.len(), 2);
+        assert_eq!(outcome[1].0, bad);
+        assert!(outcome[1].1.is_err());
+        assert!(is_idle());
         assert!(!good.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_reports_a_stale_copy_but_accepts_a_missing_one() {
+        let path = std::env::temp_dir().join(format!("quill-stale-{}.wrec", std::process::id()));
+        // A directory reliably makes remove_file fail, even as root.
+        std::fs::create_dir(&path).unwrap();
+        let detail = try_delete_copy(&path).unwrap_err();
+        assert!(detail.contains("may reopen") && detail.contains(&path.display().to_string()));
+        std::fs::remove_dir(&path).unwrap();
+        assert!(try_delete_copy(&path).is_ok());
     }
 
     #[test]
@@ -371,7 +401,7 @@ mod tests {
         let back = quill_formats::load(&path).unwrap();
         assert_eq!(back.main.paras[0].text, "Second draft");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        remove(Some(path));
+        try_delete_copy(&path).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

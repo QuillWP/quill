@@ -353,7 +353,10 @@ pub fn names(raw: &str) -> Vec<Name> {
     out
 }
 
-fn kind_from(entry_type: &str, has_url: bool) -> SourceKind {
+/// The kind of source a BibTeX or biblatex entry type names. ODT's
+/// `bibliography-type` uses the same names, so `odt_sources` reads them
+/// here too, with `has_url` false because ODT has no such rule.
+pub(crate) fn kind_from(entry_type: &str, has_url: bool) -> SourceKind {
     match entry_type {
         "book" | "booklet" | "mvbook" | "collection" => SourceKind::Book,
         "article" | "periodical" | "suppperiodical" => SourceKind::JournalArticle,
@@ -630,6 +633,44 @@ impl Scanner {
     }
 }
 
+/// Read a `@string` macro definition: its name and value, cut short at the
+/// macro character budget, then skip to the closing brace.
+fn parse_macro(
+    sc: &mut Scanner,
+    close: char,
+    macros: &mut HashMap<String, String>,
+    macro_chars: &mut usize,
+) {
+    sc.skip_space();
+    let name = sc.word().to_lowercase();
+    sc.skip_space();
+    if sc.peek() == Some('=') {
+        sc.at += 1;
+        // All macros together hold at most MAX_MACRO_CHARS, so
+        // the ones past that are cut short or left empty. A
+        // macro defined again gives back what it held.
+        let old = macros.get(&name).map(|v| v.chars().count());
+        let room = if old.is_some() || macros.len() < MAX_MACROS {
+            MAX_MACRO_CHARS - *macro_chars + old.unwrap_or(0)
+        } else {
+            0
+        };
+        let value = clean(&sc.value(macros, room));
+        if !name.is_empty() && room > 0 {
+            *macro_chars = (macro_chars.saturating_sub(old.unwrap_or(0)) + value.chars().count())
+                .min(MAX_MACRO_CHARS);
+            macros.insert(name, value);
+        }
+    }
+    // Up to the closing brace.
+    while let Some(c) = sc.peek() {
+        sc.at += 1;
+        if c == close {
+            break;
+        }
+    }
+}
+
 /// The sources in a .bib file's text.
 pub fn parse(text: &str) -> Imported {
     let mut macros: HashMap<String, String> = [
@@ -669,35 +710,7 @@ pub fn parse(text: &str) -> Imported {
                 continue;
             }
             "string" => {
-                sc.skip_space();
-                let name = sc.word().to_lowercase();
-                sc.skip_space();
-                if sc.peek() == Some('=') {
-                    sc.at += 1;
-                    // All macros together hold at most MAX_MACRO_CHARS, so
-                    // the ones past that are cut short or left empty. A
-                    // macro defined again gives back what it held.
-                    let old = macros.get(&name).map(|v| v.chars().count());
-                    let room = if old.is_some() || macros.len() < MAX_MACROS {
-                        MAX_MACRO_CHARS - macro_chars + old.unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    let value = clean(&sc.value(&macros, room));
-                    if !name.is_empty() && room > 0 {
-                        macro_chars = (macro_chars.saturating_sub(old.unwrap_or(0))
-                            + value.chars().count())
-                        .min(MAX_MACRO_CHARS);
-                        macros.insert(name, value);
-                    }
-                }
-                // Up to the closing brace.
-                while let Some(c) = sc.peek() {
-                    sc.at += 1;
-                    if c == close {
-                        break;
-                    }
-                }
+                parse_macro(&mut sc, close, &mut macros, &mut macro_chars);
                 continue;
             }
             _ => {}

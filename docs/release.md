@@ -61,15 +61,6 @@ currently built and published by hand from the maintainer's Mac.
       Without those variables it produces a completely ad-hoc-signed local
       build, suitable for testing but not for distribution through Gatekeeper.
 
-## Notes for the next release
-
-- Quill 0.38.0 and 0.39.0 write .qwp format 1.16 (a tab's own fill character and
-  the character a decimal tab lines up on). Quill 0.35.0 to 0.37.0 open
-  its files with a "newer version of Quill" warning. The 1.16 baseline
-  file, `qwp-baseline/tab-stops.qwp`, was written by the 0.38.0 release
-  build. A change to the format raises it to 1.17 and needs a file of its
-  own from that release's build.
-
 ## Each package
 
 - [ ] macOS (.dmg): double-clicking a .docx in the Finder opens it in
@@ -127,4 +118,4 @@ were set) and which are debug.
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
 
-None yet: 0.39.0 shipped the list that stood here.
+(None yet since 0.40.0.)

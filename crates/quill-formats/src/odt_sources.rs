@@ -67,16 +67,13 @@ fn type_name(k: SourceKind) -> &'static str {
     }
 }
 
+/// The kind a `bibliography-type` names. ODT uses BibTeX's type names, so
+/// they are read as BibTeX reads them, except that ODT also calls an
+/// article "journal". ODT has no "a misc entry with an address is a web
+/// page" rule, so a source's address is not looked at.
 fn kind_from(t: &str) -> SourceKind {
-    match t {
-        "book" | "booklet" => SourceKind::Book,
-        "article" | "journal" => SourceKind::JournalArticle,
-        "incollection" | "inbook" => SourceKind::BookChapter,
-        "inproceedings" | "conference" | "proceedings" => SourceKind::Conference,
-        "techreport" | "manual" | "mastersthesis" | "phdthesis" => SourceKind::Report,
-        "www" => SourceKind::Website,
-        _ => SourceKind::Misc,
-    }
+    let t = if t == "journal" { "article" } else { t };
+    crate::bibtex::kind_from(t, false)
 }
 
 /// Names as BibTeX has them: "Last, First Middle", joined by " and ". An
@@ -319,6 +316,71 @@ mod tests {
             url: "https://example.org/a?b=1&c=2".into(),
             doi: "10.1000/xyz".into(),
             ..Source::default()
+        }
+    }
+
+    #[test]
+    fn every_bibliography_type_reads_as_bibtex_reads_it() {
+        use SourceKind::*;
+        for (t, kind) in [
+            ("book", Book),
+            ("booklet", Book),
+            ("mvbook", Book),
+            ("collection", Book),
+            ("article", JournalArticle),
+            ("journal", JournalArticle),
+            ("periodical", JournalArticle),
+            ("suppperiodical", JournalArticle),
+            ("incollection", BookChapter),
+            ("inbook", BookChapter),
+            ("bookinbook", BookChapter),
+            ("suppbook", BookChapter),
+            ("inproceedings", Conference),
+            ("conference", Conference),
+            ("proceedings", Conference),
+            ("techreport", Report),
+            ("report", Report),
+            ("manual", Report),
+            ("mastersthesis", Report),
+            ("phdthesis", Report),
+            ("thesis", Report),
+            ("www", Website),
+            ("online", Website),
+            ("electronic", Website),
+            ("webpage", Website),
+            ("misc", Misc),
+            ("email", Misc),
+            ("unpublished", Misc),
+            ("", Misc),
+        ] {
+            assert_eq!(kind_from(t), kind, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_misc_source_with_an_address_stays_misc_in_odt() {
+        // BibTeX reads this as a web page; ODT has never done so.
+        let m = mark(
+            r#"text:identifier="x" text:bibliography-type="misc" text:url="https://example.org/""#,
+        );
+        assert_eq!(source_from_mark(&m).unwrap().kind, SourceKind::Misc);
+    }
+
+    #[test]
+    fn each_source_kind_survives_the_type_it_is_written_as() {
+        use SourceKind::*;
+        for kind in [
+            Book,
+            JournalArticle,
+            BookChapter,
+            Conference,
+            Report,
+            Website,
+            Misc,
+        ] {
+            let s = Source::new("t", kind);
+            let m = mark(&mark_attributes(&s));
+            assert_eq!(source_from_mark(&m).unwrap().kind, kind, "{kind:?}");
         }
     }
 

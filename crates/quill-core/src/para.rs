@@ -127,6 +127,7 @@ impl Paragraph {
             // Any byte of the previous character lies in that character's run.
             Some(_) => self.chp_of_char(offset - 1),
         };
+        chp.field_marker = false;
         if chp.link != 0 {
             let inside = offset > 0
                 && offset < self.len()
@@ -311,17 +312,16 @@ impl Paragraph {
     }
 
     /// Restore the invariants: drop empty runs and merge equal neighbors.
-    fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.runs.retain(|r| r.len > 0);
-        let mut i = 1;
-        while i < self.runs.len() {
-            if self.runs[i].chp == self.runs[i - 1].chp && self.runs[i].chp.object == 0 {
-                self.runs[i - 1].len += self.runs[i].len;
-                self.runs.remove(i);
+        self.runs.dedup_by(|next, prev| {
+            if next.chp == prev.chp && next.chp.object == 0 {
+                prev.len += next.len;
+                true
             } else {
-                i += 1;
+                false
             }
-        }
+        });
         debug_assert_eq!(
             self.runs.iter().map(|r| r.len).sum::<usize>(),
             self.text.len()

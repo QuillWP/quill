@@ -21,6 +21,7 @@ pub enum Action {
 
 const DONE: &str = "The entire document has been checked.";
 const NO_DICTIONARY: &str = "No spelling service is installed for the current system language.";
+const SPELLING_RESTART: &str = "The document changed. Run Spelling again to check the edited text.";
 
 // ----- Spelling -----
 
@@ -28,14 +29,17 @@ const NO_DICTIONARY: &str = "No spelling service is installed for the current sy
 pub struct SpellState {
     /// The unknown word, where it is and as written.
     at: (Position, Position),
+    scan: quill_core::spell::WordScan,
+    shown: bool,
     word: String,
     suggestions: Vec<String>,
+    revision: u64,
     /// Where checking began, and whether it has gone round from the top.
     start: Position,
     wrapped: bool,
 }
 
-/// Tools > Spelling (⌘L): the window on the first unknown word from the
+/// Tools > Spelling: the window on the first unknown word from the
 /// insertion point, or a message when there is none.
 pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str> {
     if let Err(error) = crate::language::prepare_dictionary() {
@@ -47,6 +51,25 @@ pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str
     if !crate::spellcheck::available() {
         return Err(NO_DICTIONARY);
     }
+    let mut d = spelling_window();
+    let start = view.sel.range().0;
+    let mut st = SpellState {
+        at: (start, start),
+        word: String::new(),
+        suggestions: Vec::new(),
+        revision: view.doc.main_story_revision(),
+        scan: Default::default(),
+        shown: view.hidden_text_shown(),
+        start,
+        wrapped: false,
+    };
+    if !next_word(&mut st, &mut d, view, start) {
+        return Err(DONE);
+    }
+    Ok((d, st))
+}
+
+fn spelling_window() -> Dialog {
     let mut d = Dialog::new("Spelling", 458.0, 150.0);
     d.modeless = true;
     d.close_box = true;
@@ -73,37 +96,32 @@ pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str
         122.0,
         159.0,
     );
-    let start = view.sel.range().0;
-    let mut st = SpellState {
-        at: (start, start),
-        word: String::new(),
-        suggestions: Vec::new(),
-        start,
-        wrapped: false,
-    };
-    if !next_word(&mut st, &mut d, view, start) {
-        return Err(DONE);
-    }
-    Ok((d, st))
+    d
 }
 
 /// Go on to the next unknown word from `from`, going round from the top
 /// once. False when the whole document has been checked.
 fn next_word(st: &mut SpellState, d: &mut Dialog, view: &mut DocView, from: Position) -> bool {
     let top = Position::new(0, 0);
-    let mut found = view.next_misspelling(from);
+    if st.revision != view.doc.main_story_revision() || from != st.at.1 {
+        st.scan = Default::default();
+    }
+    let mut found = view.next_misspelling(from, &mut st.scan);
     if st.wrapped {
         // Round from the top: stop where checking began.
-        found = found.filter(|(s, _)| *s < st.start);
+        found = found.filter(|(s, _, _)| *s < st.start);
     } else if found.is_none() && st.start != top {
         st.wrapped = true;
-        found = view.next_misspelling(top).filter(|(s, _)| *s < st.start);
+        found = view
+            .next_misspelling(top, &mut st.scan)
+            .filter(|(s, _, _)| *s < st.start);
     }
-    let Some((s, e)) = found else {
+    let Some((s, e, word)) = found else {
         return false;
     };
     st.at = (s, e);
-    st.word = view.doc.main.paras[s.para].text[s.offset..e.offset].to_string();
+    st.word = word;
+    st.revision = view.doc.main_story_revision();
     view.set_selection(quill_core::Selection::new(s, e));
     view.scroll_to_caret();
     d.set_label("word", &st.word);
@@ -137,6 +155,9 @@ pub fn spelling_button(
     view: &mut DocView,
     id: &str,
 ) -> Action {
+    if st.revision != view.doc.main_story_revision() || st.shown != view.hidden_text_shown() {
+        return Action::Close(Some(SPELLING_RESTART));
+    }
     let (s, e) = st.at;
     let to = d.field_text("to");
     let after = match id {
@@ -168,18 +189,26 @@ pub fn spelling_button(
         }
         "change" => {
             if to != st.word && !to.is_empty() {
+                let before = view.doc.main.paras[s.para].len();
                 view.replace_word(s, e, &to);
+                // The stopping point follows the original text, including
+                // any hidden runs and tracked deletions left behind.
+                if st.start.para == s.para && st.start > s {
+                    st.start.offset = if st.start <= e {
+                        view.sel.focus.offset
+                    } else {
+                        view.doc.main.paras[s.para].len() - (before - st.start.offset)
+                    };
+                }
             }
             view.sel.focus
         }
         "changeall" => {
-            if to != st.word && !to.is_empty() {
-                view.change_all(&st.word, &to);
+            if to != st.word && !to.is_empty() && view.change_all(&st.word, &to, &mut st.start) == 0
+            {
+                return Action::Close(Some("Could not change all words."));
             }
-            Position::new(
-                s.para,
-                (s.offset + to.len()).min(view.doc.main.paras[s.para].len()),
-            )
+            view.sel.range().1
         }
         "suggest" => {
             suggest(st, d);
@@ -680,15 +709,10 @@ pub fn thesaurus_changed(st: &mut ThesState, d: &mut Dialog, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quill_core::Document;
 
     #[test]
     fn spelling_uses_only_standard_controls() {
-        let mut view = DocView::new(Document::new(), "Test".to_string());
-        view.type_text("teh");
-        let Ok((dialog, _)) = spelling(&mut view) else {
-            return;
-        };
+        let dialog = spelling_window();
         assert!(dialog.modeless);
         assert_eq!(dialog.selected("dict"), 0);
         let dictionary = dialog.items.iter().find(|item| item.id == "dict").unwrap();
@@ -703,10 +727,113 @@ mod tests {
         );
     }
 
+    #[test]
+    fn spelling_refuses_stale_changes_after_edit_or_undo() {
+        use quill_core::{Selection, text::from_plain_text};
+
+        for (undo, button) in [(false, "change"), (true, "changeall")] {
+            let mut view = DocView::new(from_plain_text("cats qzxwv dogs"), "Test".into());
+            if undo {
+                view.insert_plain_text("Insert", "nice ");
+            }
+            let start = view.doc.main.paras[0].text.find("qzxwv").unwrap();
+            let mut st = SpellState {
+                at: (Position::new(0, start), Position::new(0, start + 5)),
+                word: "qzxwv".into(),
+                suggestions: Vec::new(),
+                revision: view.doc.main_story_revision(),
+                scan: Default::default(),
+                shown: view.hidden_text_shown(),
+                start: Position::default(),
+                wrapped: false,
+            };
+            let mut d = spelling_window();
+            d.set_field("to", "fixed");
+            if undo {
+                let sel = view.doc.undo().unwrap();
+                view.set_selection(sel);
+                // Layout may already have consumed the changes.
+                view.doc.take_changes();
+            } else {
+                view.set_selection(Selection::default());
+                view.insert_plain_text("Insert", "nice ");
+            }
+            let before = view.doc.main.paras[0].text.clone();
+            let undo_depth = view.doc.undo_depth();
+            assert_eq!(
+                spelling_button(&mut st, &mut d, &mut view, button),
+                Action::Close(Some(SPELLING_RESTART))
+            );
+            assert_eq!(view.doc.main.paras[0].text, before);
+            assert_eq!(view.doc.undo_depth(), undo_depth);
+        }
+    }
+
+    #[test]
+    fn spelling_wrap_follows_edits_before_the_original_caret() {
+        for (button, tracking) in [
+            ("change", false),
+            ("changeall", false),
+            ("change", true),
+            ("changeall", true),
+        ] {
+            let mut view = DocView::new(
+                quill_core::text::from_plain_text("qzxwv blorf qzxwv"),
+                "Test".into(),
+            );
+            view.doc.props.track_changes = tracking;
+            let mut st = SpellState {
+                at: (Position::default(), Position::new(0, 5)),
+                word: "qzxwv".into(),
+                suggestions: Vec::new(),
+                revision: view.doc.main_story_revision(),
+                scan: Default::default(),
+                shown: view.hidden_text_shown(),
+                start: Position::new(0, 17),
+                wrapped: true,
+            };
+            view.set_selection(quill_core::Selection::new(st.at.0, st.at.1));
+            let mut d = spelling_window();
+            d.set_field("to", "the the the the the");
+            spelling_button(&mut st, &mut d, &mut view, button);
+            let text = &view.doc.main.paras[0].text;
+            let expected = if tracking && button == "changeall" {
+                text.len() - 5
+            } else {
+                text.len()
+            };
+            assert_eq!(st.start, Position::new(0, expected));
+            assert!(text.find("blorf").unwrap() < st.start.offset);
+        }
+    }
+
+    #[test]
+    fn spelling_changes_a_current_word() {
+        let mut view = DocView::new(quill_core::text::from_plain_text("qzxwv"), "Test".into());
+        let mut st = SpellState {
+            at: (Position::default(), Position::new(0, 5)),
+            word: "qzxwv".into(),
+            suggestions: Vec::new(),
+            revision: view.doc.main_story_revision(),
+            scan: Default::default(),
+            shown: view.hidden_text_shown(),
+            start: Position::default(),
+            wrapped: false,
+        };
+        let mut d = spelling_window();
+        d.set_field("to", "fixed");
+        assert_eq!(
+            spelling_button(&mut st, &mut d, &mut view, "change"),
+            Action::Close(Some(DONE))
+        );
+        assert_eq!(view.doc.main.paras[0].text, "fixed");
+        assert_eq!(view.doc.undo_label(), Some("Change"));
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn thesaurus_uses_only_standard_controls() {
-        let mut view = DocView::new(Document::new(), "Test".to_string());
+        let mut view = DocView::new(quill_core::Document::new(), "Test".to_string());
         view.type_text("happy");
         let Ok((dialog, _)) = thesaurus(&mut view) else {
             return;

@@ -1,7 +1,7 @@
 //! Scrolling and the split window: the scroll bars, the wheel, and the
 //! two panes of Window > Split Window.
 
-use super::{DIVIDER, MIN_PANE, WinState, revisions};
+use super::{DIVIDER, MIN_PANE, WinState};
 use crate::canvas::Rect;
 use crate::chrome::{BAR, ScrollPart};
 use crate::docview::DocView;
@@ -65,11 +65,7 @@ impl WinState {
         let top = self.text_top();
         let bottom = self.height - BAR;
         let (x0, narrower) = self.side_toolbar();
-        let lane = if self.view.show_changes && self.view.doc.has_changes() {
-            revisions::BADGE_LANE
-        } else {
-            0.0
-        };
+        let lane = self.badge_lane(self.width - self.right_gutter() - narrower);
         let w = self.width - self.right_gutter() - narrower - lane;
         let upper = sp.upper.clamp(0.0, (bottom - top - DIVIDER).max(0.0));
         let low_top = top + upper + DIVIDER;

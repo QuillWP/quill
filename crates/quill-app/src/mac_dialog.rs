@@ -6,7 +6,7 @@
 //! using Quill's canvas until they receive a native replacement of their own.
 
 use crate::app::UserEvent;
-use crate::dialog::{Dialog, Heading, Kind, Outcome};
+use crate::dialog::{Dialog, Heading, Item, Kind, Outcome};
 use crate::mac_string::rust_string;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
@@ -1830,6 +1830,208 @@ unsafe fn make_switch(
     }
 }
 
+/// The AppKit class and Quill control kind for an item, and the NSButton
+/// type to set after it is made.
+fn control_class(item: &Item) -> (&'static AnyClass, ControlKind, Option<usize>) {
+    match item.kind {
+        Kind::Button { .. } => (class!(NSButton), ControlKind::Button, Some(0)),
+        Kind::Check { .. } => (class!(NSButton), ControlKind::Check, Some(3)),
+        Kind::Radio { group, .. } => (class!(NSButton), ControlKind::Radio(group), Some(4)),
+        Kind::Field { .. } => (class!(NSTextField), ControlKind::Field, None),
+        Kind::Popup { .. } if item.segmented => {
+            (class!(NSSegmentedControl), ControlKind::Segmented, None)
+        }
+        Kind::Popup { selected, .. } => (
+            class!(NSPopUpButton),
+            ControlKind::Popup(selected == usize::MAX),
+            None,
+        ),
+        Kind::Text | Kind::Note => (class!(NSTextField), ControlKind::Static, None),
+        Kind::Group => (class!(NSBox), ControlKind::Group, None),
+        Kind::Swatch { button: true, .. } => (class!(NSButton), ControlKind::Swatch, Some(0)),
+        Kind::Stepper { .. } => (class!(NSStepper), ControlKind::Stepper, None),
+        Kind::Custom | Kind::Swatch { .. } | Kind::Slider { .. } | Kind::List { .. } => {
+            unreachable!()
+        }
+    }
+}
+
+/// A button, checkbox or radio button's title and key equivalent or
+/// mixed-state allowance.
+unsafe fn configure_button(ptr: *mut AnyObject, item: &Item, label: &NSString) {
+    unsafe {
+        match &item.kind {
+            Kind::Button { default } => {
+                let _: () = msg_send![ptr, setTitle: label];
+                if *default {
+                    let key = NSString::from_str("\r");
+                    let _: () = msg_send![ptr, setKeyEquivalent: &*key];
+                } else if item.id == "cancel" {
+                    let key = NSString::from_str("\u{1b}");
+                    let _: () = msg_send![ptr, setKeyEquivalent: &*key];
+                }
+            }
+            Kind::Check { tri, .. } => {
+                let _: () = msg_send![ptr, setTitle: label];
+                let _: () = msg_send![ptr, setAllowsMixedState: *tri];
+            }
+            Kind::Radio { .. } => {
+                let _: () = msg_send![ptr, setTitle: label];
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A text field's value, delegate and wrapping.
+unsafe fn configure_field(ptr: *mut AnyObject, item: &Item, delegate: *mut AnyObject) {
+    let Kind::Field { text, .. } = &item.kind else {
+        return;
+    };
+    unsafe {
+        set_field_enabled(ptr, item.enabled);
+        let value = NSString::from_str(text);
+        let _: () = msg_send![ptr, setStringValue: &*value];
+        let _: () = msg_send![ptr, setDelegate: delegate];
+        if item.wrapped {
+            // Several lines that wrap at words. Return still ends
+            // the editing and presses the default button.
+            let cell: *mut AnyObject = msg_send![ptr, cell];
+            let _: () = msg_send![cell, setUsesSingleLineMode: false];
+            let _: () = msg_send![cell, setWraps: true];
+            let _: () = msg_send![cell, setScrollable: false];
+            // NSLineBreakByWordWrapping.
+            let _: () = msg_send![cell, setLineBreakMode: 0usize];
+        }
+    }
+}
+
+/// A popup, segmented or ordinary: its options, selected item, font
+/// decoration and line images.
+unsafe fn configure_popup(
+    ptr: *mut AnyObject,
+    item: &Item,
+    panel: *mut AnyObject,
+    delegate: *mut AnyObject,
+) {
+    let Kind::Popup {
+        options,
+        selected,
+        font_families,
+    } = &item.kind
+    else {
+        return;
+    };
+    unsafe {
+        if item.segmented {
+            let _: () = msg_send![ptr, setSegmentCount: options.len() as isize];
+            for (i, option) in options.iter().enumerate() {
+                let value = NSString::from_str(option);
+                let _: () = msg_send![ptr, setLabel: &*value forSegment: i as isize];
+            }
+            // NSSegmentSwitchTrackingSelectOne, the segments sharing the
+            // width equally (NSSegmentDistributionFillEqually).
+            let _: () = msg_send![ptr, setTrackingMode: 0usize];
+            let _: () = msg_send![ptr, setSegmentDistribution: 2usize];
+            let _: () = msg_send![ptr, setSelectedSegment: *selected as isize];
+            return;
+        }
+        if *selected == usize::MAX {
+            let title = NSString::from_str(&item.label);
+            let _: () = msg_send![ptr, addItemWithTitle: &*title];
+        }
+        for option in options {
+            let value = NSString::from_str(option);
+            let _: () = msg_send![ptr, addItemWithTitle: &*value];
+        }
+        if *selected != usize::MAX {
+            let _: () = msg_send![ptr, selectItemAtIndex: *selected as isize];
+        }
+        if let Some(families) = font_families {
+            decorate_font_popup(ptr, panel, delegate, item.id, families);
+        }
+        if item.mixed_last {
+            // A hidden item can still be the one the button shows.
+            let last = options.len() as isize - 1;
+            let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: last];
+            if !menu_item.is_null() {
+                let _: () = msg_send![menu_item, setHidden: true];
+            }
+        }
+        let widths = item.line_widths.iter().map(|&w| line_image(w));
+        let shapes = item.line_shapes.iter().map(|&s| shape_image(s));
+        for (index, image) in widths.chain(shapes).enumerate() {
+            let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: index as isize];
+            if !menu_item.is_null() {
+                let _: () = msg_send![menu_item, setImage: image];
+            }
+            let _: () = msg_send![image, release];
+        }
+    }
+}
+
+/// Static text and notes: uneditable, with heading or note fonts and the
+/// note's gray color.
+unsafe fn configure_text(ptr: *mut AnyObject, item: &Item, label: &NSString) {
+    unsafe {
+        let _: () = msg_send![ptr, setStringValue: label];
+        let _: () = msg_send![ptr, setEditable: false];
+        let _: () = msg_send![ptr, setSelectable: false];
+        let _: () = msg_send![ptr, setBezeled: false];
+        let _: () = msg_send![ptr, setDrawsBackground: false];
+        // Headings are bold; notes are the small gray help text
+        // under a setting.
+        let font: *mut AnyObject = match (&item.kind, item.heading) {
+            (_, Some(Heading::Title)) => {
+                msg_send![class!(NSFont), boldSystemFontOfSize: 17.0f64]
+            }
+            (_, Some(Heading::Section)) => {
+                msg_send![class!(NSFont), boldSystemFontOfSize: 13.0f64]
+            }
+            (Kind::Note, None) => msg_send![class!(NSFont), systemFontOfSize: 11.0f64],
+            _ => std::ptr::null_mut(),
+        };
+        if !font.is_null() {
+            let _: () = msg_send![ptr, setFont: font];
+        }
+        if matches!(item.kind, Kind::Note) {
+            let gray: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
+            let _: () = msg_send![ptr, setTextColor: gray];
+        }
+        set_item_label(ptr, item);
+    }
+}
+
+/// A group box, swatch or stepper.
+unsafe fn configure_other(ptr: *mut AnyObject, item: &Item, label: &NSString, frame: NSRect) {
+    unsafe {
+        match &item.kind {
+            Kind::Group if item.rect.h <= 1.0 => {
+                // NSBoxSeparator: a thin line between rows.
+                let _: () = msg_send![ptr, setBoxType: 2usize];
+            }
+            Kind::Group => {
+                let _: () = msg_send![ptr, setTitle: label];
+            }
+            Kind::Swatch { rgb, .. } => {
+                let _: () = msg_send![ptr, setBordered: false];
+                show_swatch(ptr, *rgb, item.unset, frame.size);
+            }
+            Kind::Stepper { .. } => {
+                let _: () = msg_send![ptr, setMinValue: -1.0f64];
+                let _: () = msg_send![ptr, setMaxValue: 1.0f64];
+                let _: () = msg_send![ptr, setIncrement: 1.0f64];
+                let _: () = msg_send![ptr, setDoubleValue: 0.0f64];
+                let _: () = msg_send![ptr, setValueWraps: false];
+                let _: () = msg_send![ptr, setAutorepeat: true];
+                // NSControlSizeSmall, to sit beside a field.
+                let _: () = msg_send![ptr, setControlSize: 1usize];
+            }
+            _ => {}
+        }
+    }
+}
+
 unsafe fn make_control(
     item: &crate::dialog::Item,
     frame: NSRect,
@@ -1860,27 +2062,7 @@ unsafe fn make_control(
     if matches!(item.kind, Kind::Check { switch: true, .. }) {
         return unsafe { make_switch(item, frame, panel, delegate, content) };
     }
-    let (class, kind, button_type): (&AnyClass, ControlKind, Option<usize>) = match item.kind {
-        Kind::Button { .. } => (class!(NSButton), ControlKind::Button, Some(0)),
-        Kind::Check { .. } => (class!(NSButton), ControlKind::Check, Some(3)),
-        Kind::Radio { group, .. } => (class!(NSButton), ControlKind::Radio(group), Some(4)),
-        Kind::Field { .. } => (class!(NSTextField), ControlKind::Field, None),
-        Kind::Popup { .. } if item.segmented => {
-            (class!(NSSegmentedControl), ControlKind::Segmented, None)
-        }
-        Kind::Popup { selected, .. } => (
-            class!(NSPopUpButton),
-            ControlKind::Popup(selected == usize::MAX),
-            None,
-        ),
-        Kind::Text | Kind::Note => (class!(NSTextField), ControlKind::Static, None),
-        Kind::Group => (class!(NSBox), ControlKind::Group, None),
-        Kind::Swatch { button: true, .. } => (class!(NSButton), ControlKind::Swatch, Some(0)),
-        Kind::Stepper { .. } => (class!(NSStepper), ControlKind::Stepper, None),
-        Kind::Custom | Kind::Swatch { .. } | Kind::Slider { .. } | Kind::List { .. } => {
-            unreachable!()
-        }
-    };
+    let (class, kind, button_type) = control_class(item);
     let raw: *mut AnyObject = unsafe { msg_send![class, alloc] };
     let raw: *mut AnyObject =
         if let (Kind::Popup { selected, .. }, false) = (&item.kind, item.segmented) {
@@ -1893,137 +2075,14 @@ unsafe fn make_control(
     let label = NSString::from_str(&item.label);
     unsafe {
         match &item.kind {
-            Kind::Button { default } => {
-                let _: () = msg_send![ptr, setTitle: &*label];
-                if *default {
-                    let key = NSString::from_str("\r");
-                    let _: () = msg_send![ptr, setKeyEquivalent: &*key];
-                } else if item.id == "cancel" {
-                    let key = NSString::from_str("\u{1b}");
-                    let _: () = msg_send![ptr, setKeyEquivalent: &*key];
-                }
+            Kind::Button { .. } | Kind::Check { .. } | Kind::Radio { .. } => {
+                configure_button(ptr, item, &label)
             }
-            Kind::Check { tri, .. } => {
-                let _: () = msg_send![ptr, setTitle: &*label];
-                let _: () = msg_send![ptr, setAllowsMixedState: *tri];
-            }
-            Kind::Radio { .. } => {
-                let _: () = msg_send![ptr, setTitle: &*label];
-            }
-            Kind::Field { text, .. } => {
-                set_field_enabled(ptr, item.enabled);
-                let value = NSString::from_str(text);
-                let _: () = msg_send![ptr, setStringValue: &*value];
-                let _: () = msg_send![ptr, setDelegate: delegate];
-                if item.wrapped {
-                    // Several lines that wrap at words. Return still ends
-                    // the editing and presses the default button.
-                    let cell: *mut AnyObject = msg_send![ptr, cell];
-                    let _: () = msg_send![cell, setUsesSingleLineMode: false];
-                    let _: () = msg_send![cell, setWraps: true];
-                    let _: () = msg_send![cell, setScrollable: false];
-                    // NSLineBreakByWordWrapping.
-                    let _: () = msg_send![cell, setLineBreakMode: 0usize];
-                }
-            }
-            Kind::Popup {
-                options, selected, ..
-            } if item.segmented => {
-                let _: () = msg_send![ptr, setSegmentCount: options.len() as isize];
-                for (i, option) in options.iter().enumerate() {
-                    let value = NSString::from_str(option);
-                    let _: () = msg_send![ptr, setLabel: &*value forSegment: i as isize];
-                }
-                // NSSegmentSwitchTrackingSelectOne, the segments sharing the
-                // width equally (NSSegmentDistributionFillEqually).
-                let _: () = msg_send![ptr, setTrackingMode: 0usize];
-                let _: () = msg_send![ptr, setSegmentDistribution: 2usize];
-                let _: () = msg_send![ptr, setSelectedSegment: *selected as isize];
-            }
-            Kind::Popup {
-                options,
-                selected,
-                font_families,
-            } => {
-                if *selected == usize::MAX {
-                    let title = NSString::from_str(&item.label);
-                    let _: () = msg_send![ptr, addItemWithTitle: &*title];
-                }
-                for option in options {
-                    let value = NSString::from_str(option);
-                    let _: () = msg_send![ptr, addItemWithTitle: &*value];
-                }
-                if *selected != usize::MAX {
-                    let _: () = msg_send![ptr, selectItemAtIndex: *selected as isize];
-                }
-                if let Some(families) = font_families {
-                    decorate_font_popup(ptr, panel, delegate, item.id, families);
-                }
-                if item.mixed_last {
-                    // A hidden item can still be the one the button shows.
-                    let last = options.len() as isize - 1;
-                    let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: last];
-                    if !menu_item.is_null() {
-                        let _: () = msg_send![menu_item, setHidden: true];
-                    }
-                }
-                let widths = item.line_widths.iter().map(|&w| line_image(w));
-                let shapes = item.line_shapes.iter().map(|&s| shape_image(s));
-                for (index, image) in widths.chain(shapes).enumerate() {
-                    let menu_item: *mut AnyObject = msg_send![ptr, itemAtIndex: index as isize];
-                    if !menu_item.is_null() {
-                        let _: () = msg_send![menu_item, setImage: image];
-                    }
-                    let _: () = msg_send![image, release];
-                }
-            }
-            Kind::Text | Kind::Note => {
-                let _: () = msg_send![ptr, setStringValue: &*label];
-                let _: () = msg_send![ptr, setEditable: false];
-                let _: () = msg_send![ptr, setSelectable: false];
-                let _: () = msg_send![ptr, setBezeled: false];
-                let _: () = msg_send![ptr, setDrawsBackground: false];
-                // Headings are bold; notes are the small gray help text
-                // under a setting.
-                let font: *mut AnyObject = match (&item.kind, item.heading) {
-                    (_, Some(Heading::Title)) => {
-                        msg_send![class!(NSFont), boldSystemFontOfSize: 17.0f64]
-                    }
-                    (_, Some(Heading::Section)) => {
-                        msg_send![class!(NSFont), boldSystemFontOfSize: 13.0f64]
-                    }
-                    (Kind::Note, None) => msg_send![class!(NSFont), systemFontOfSize: 11.0f64],
-                    _ => std::ptr::null_mut(),
-                };
-                if !font.is_null() {
-                    let _: () = msg_send![ptr, setFont: font];
-                }
-                if matches!(item.kind, Kind::Note) {
-                    let gray: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
-                    let _: () = msg_send![ptr, setTextColor: gray];
-                }
-                set_item_label(ptr, item);
-            }
-            Kind::Group if item.rect.h <= 1.0 => {
-                // NSBoxSeparator: a thin line between rows.
-                let _: () = msg_send![ptr, setBoxType: 2usize];
-            }
-            Kind::Group => {
-                let _: () = msg_send![ptr, setTitle: &*label];
-            }
-            Kind::Swatch { rgb, .. } => {
-                let _: () = msg_send![ptr, setBordered: false];
-                show_swatch(ptr, *rgb, item.unset, frame.size);
-            }
-            Kind::Stepper { .. } => {
-                let _: () = msg_send![ptr, setMinValue: -1.0f64];
-                let _: () = msg_send![ptr, setMaxValue: 1.0f64];
-                let _: () = msg_send![ptr, setIncrement: 1.0f64];
-                let _: () = msg_send![ptr, setDoubleValue: 0.0f64];
-                let _: () = msg_send![ptr, setValueWraps: false];
-                let _: () = msg_send![ptr, setAutorepeat: true];
-                // NSControlSizeSmall, to sit beside a field.
-                let _: () = msg_send![ptr, setControlSize: 1usize];
+            Kind::Field { .. } => configure_field(ptr, item, delegate),
+            Kind::Popup { .. } => configure_popup(ptr, item, panel, delegate),
+            Kind::Text | Kind::Note => configure_text(ptr, item, &label),
+            Kind::Group | Kind::Swatch { .. } | Kind::Stepper { .. } => {
+                configure_other(ptr, item, &label, frame)
             }
             Kind::Custom | Kind::Slider { .. } | Kind::List { .. } => unreachable!(),
         }

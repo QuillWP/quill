@@ -63,7 +63,6 @@ pub fn exercise(data: &[u8]) {
         let a = position(&doc, op[1], op[2]);
         let b = position(&doc, op[3], op[4]);
         let mut selection = Selection::new(a, b);
-        let (start, end) = selection.range();
         match op[0] % 13 {
             10 => {
                 if let Some(expected) = undo.pop() {
@@ -98,100 +97,16 @@ pub fn exercise(data: &[u8]) {
                 let before = round_trip::snapshot(&doc);
                 doc.mark_saved();
                 doc.begin("Fuzz edit", selection);
-                let chp = CharProps {
-                    object: 0,
-                    ..doc.main.paras[start.para].chp_at(start.offset)
-                };
-                match action {
-                    0 | 1 if op[5] >= 0x80 => {
-                        // Typing in a symbol font: its codes as typed letters,
-                        // high bytes (95 is a control character in Unicode)
-                        // and Word's private-use F0xx form. DOCX and RTF must
-                        // bring back the same codes in the same font.
-                        let font = ["Wingdings", "Symbol", "Zapf Dingbats", "Webdings"]
-                            [usize::from(op[5]) % 4];
-                        let text = [
-                            "J",
-                            "\u{FE}\u{E0}",
-                            "\u{95}\u{A8}",
-                            "\u{F04A}",
-                            "aJ\u{F0FE}",
-                        ][usize::from(op[5] >> 2) % 5];
-                        let chp = CharProps {
-                            font: doc.font_id(font),
-                            ..chp
-                        };
-                        let at = doc.insert_plain(MAIN, start, text, chp);
-                        selection = Selection::caret(at);
-                    }
-                    0 | 1 => {
-                        let text =
-                            ["a", "é", "\u{1f980}", "\n", "one\ntwo", " "][usize::from(op[5]) % 6];
-                        let at = doc.insert_plain(MAIN, start, text, chp);
-                        selection = Selection::caret(at);
-                    }
-                    2 => {
-                        selection = Selection::caret(doc.delete(MAIN, start, end));
-                    }
-                    3 => doc.format_chars(MAIN, start, end, |c| c.bold = !c.bold),
-                    4 => {
-                        let mut props = doc.props.clone();
-                        props.track_changes = !props.track_changes;
-                        doc.set_document_props("Fuzz tracking", props, selection);
-                    }
-                    5 => {
-                        doc.author = ["Ada", "Grace", "Linus"][usize::from(op[5]) % 3].into();
-                    }
-                    6 => {
-                        selection = Selection::caret(doc.accept_changes(MAIN, start, end));
-                    }
-                    7 => {
-                        selection = Selection::caret(doc.reject_changes(MAIN, start, end));
-                    }
-                    8 => {
-                        // Exchange formats support one continuous range per
-                        // comment. Keep generated ranges disjoint; overlapping
-                        // ranges are a separate compatibility case.
-                        let clear = start.para == end.para
-                            && doc.main.paras[start.para]
-                                .run_bounds()
-                                .filter(|(a, b, _)| *a < end.offset && *b > start.offset)
-                                .all(|(_, _, c)| c.comment == 0 && c.object == 0);
-                        if !clear {
-                            doc.commit(selection);
-                            continue;
-                        }
-                        let info = AnnotationInfo {
-                            author: "Reviewer".into(),
-                            initials: "R".into(),
-                            date: "2026-10-24T12:00:00Z".into(),
-                            ..Default::default()
-                        };
-                        let id = doc.insert_annotation_on(start, end, chp, info);
-                        if let Some(at) = doc.annotation_text_start(id) {
-                            doc.insert_text(
-                                StoryId::Annotations,
-                                at,
-                                "Comment é",
-                                CharProps::default(),
-                            );
-                        }
-                    }
-                    9 => {
-                        let mut ids: Vec<_> = doc.annotation_info.keys().copied().collect();
-                        ids.sort_unstable();
-                        if let Some(id) = ids.get(usize::from(op[5]) % ids.len().max(1)) {
-                            doc.set_annotation_done(*id, !doc.annotation_info[id].done);
-                        }
-                    }
-                    _ => unreachable!(),
+                let result = apply_action(&mut doc, &mut selection, action, op[5]);
+                if matches!(result, Action::Unchanged) {
+                    continue;
                 }
                 selection.anchor = doc.main.clamp(selection.anchor);
                 selection.focus = doc.main.clamp(selection.focus);
                 doc.commit(selection);
                 // Resolution metadata is deliberately outside text Undo in the
                 // current editor. Treat it as a history boundary in this model.
-                if action == 9 {
+                if matches!(result, Action::HistoryBoundary) {
                     doc.forget_history();
                     undo.clear();
                     redo.clear();
@@ -210,6 +125,105 @@ pub fn exercise(data: &[u8]) {
     }
     round_trip::check_supported(&doc);
     save_anyway(start, &doc);
+}
+
+/// What applying a fuzz action leaves the loop to do.
+enum Action {
+    /// Clamp and commit the selection, and keep history.
+    Done,
+    /// A comment could not start here: commit the empty edit and go on.
+    Unchanged,
+    /// The action is outside text Undo: forget history and check the save.
+    HistoryBoundary,
+}
+
+/// Apply one fuzz edit action to `doc`, updating `selection`; the caller
+/// commits and keeps history.
+fn apply_action(doc: &mut Document, selection: &mut Selection, action: u8, pick: u8) -> Action {
+    let (start, end) = selection.range();
+    let chp = CharProps {
+        object: 0,
+        ..doc.main.paras[start.para].chp_at(start.offset)
+    };
+    match action {
+        0 | 1 if pick >= 0x80 => {
+            // Typing in a symbol font: its codes as typed letters,
+            // high bytes (95 is a control character in Unicode)
+            // and Word's private-use F0xx form. DOCX and RTF must
+            // bring back the same codes in the same font.
+            let font = ["Wingdings", "Symbol", "Zapf Dingbats", "Webdings"][usize::from(pick) % 4];
+            let text = [
+                "J",
+                "\u{FE}\u{E0}",
+                "\u{95}\u{A8}",
+                "\u{F04A}",
+                "aJ\u{F0FE}",
+            ][usize::from(pick >> 2) % 5];
+            let chp = CharProps {
+                font: doc.font_id(font),
+                ..chp
+            };
+            let at = doc.insert_plain(MAIN, start, text, chp);
+            *selection = Selection::caret(at);
+        }
+        0 | 1 => {
+            let text = ["a", "é", "\u{1f980}", "\n", "one\ntwo", " "][usize::from(pick) % 6];
+            let at = doc.insert_plain(MAIN, start, text, chp);
+            *selection = Selection::caret(at);
+        }
+        2 => {
+            *selection = Selection::caret(doc.delete(MAIN, start, end));
+        }
+        3 => doc.format_chars(MAIN, start, end, |c| c.bold = !c.bold),
+        4 => {
+            let mut props = doc.props.clone();
+            props.track_changes = !props.track_changes;
+            doc.set_document_props("Fuzz tracking", props, *selection);
+        }
+        5 => {
+            doc.author = ["Ada", "Grace", "Linus"][usize::from(pick) % 3].into();
+        }
+        6 => {
+            *selection = Selection::caret(doc.accept_changes(MAIN, start, end));
+        }
+        7 => {
+            *selection = Selection::caret(doc.reject_changes(MAIN, start, end));
+        }
+        8 => {
+            // Exchange formats support one continuous range per
+            // comment. Keep generated ranges disjoint; overlapping
+            // ranges are a separate compatibility case.
+            let clear = start.para == end.para
+                && doc.main.paras[start.para]
+                    .run_bounds()
+                    .filter(|(a, b, _)| *a < end.offset && *b > start.offset)
+                    .all(|(_, _, c)| c.comment == 0 && c.object == 0);
+            if !clear {
+                doc.commit(*selection);
+                return Action::Unchanged;
+            }
+            let info = AnnotationInfo {
+                author: "Reviewer".into(),
+                initials: "R".into(),
+                date: "2026-10-24T12:00:00Z".into(),
+                ..Default::default()
+            };
+            let id = doc.insert_annotation_on(start, end, chp, info);
+            if let Some(at) = doc.annotation_text_start(id) {
+                doc.insert_text(StoryId::Annotations, at, "Comment é", CharProps::default());
+            }
+        }
+        9 => {
+            let mut ids: Vec<_> = doc.annotation_info.keys().copied().collect();
+            ids.sort_unstable();
+            if let Some(id) = ids.get(usize::from(pick) % ids.len().max(1)) {
+                doc.set_annotation_done(*id, !doc.annotation_info[id].done);
+            }
+            return Action::HistoryBoundary;
+        }
+        _ => unreachable!(),
+    }
+    Action::Done
 }
 
 /// Save Anyway makes a document what its file holds as one step: from the

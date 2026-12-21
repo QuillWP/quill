@@ -77,13 +77,15 @@ impl DocView {
             StyleDialog => Effect::Dialog(DialogId::Style),
             CharacterStylesDialog => Effect::Dialog(DialogId::CharacterStyles),
             Preferences => Effect::Dialog(DialogId::Preferences),
+            // F1. Does nothing on Linux, whose Help menu has no page items
+            // yet (see `is_it_available_for_this_os`).
+            Help if Cmd::Help.is_it_available_for_this_os() => Effect::Help,
             Find => Effect::Dialog(DialogId::Find),
             Replace => Effect::Dialog(DialogId::Replace),
             GoTo => Effect::Dialog(DialogId::GoTo),
             Grep => Effect::Dialog(DialogId::Grep),
             RegexSearch => Effect::Dialog(DialogId::RegexSearch),
             Sed => Effect::Dialog(DialogId::Sed),
-            WordCount => Effect::Dialog(DialogId::WordCount),
             ChangeCase if !self.sel.is_empty() => Effect::Dialog(DialogId::ChangeCase),
             Renumber => Effect::Dialog(DialogId::Renumber),
             ShowClipboard => Effect::Dialog(DialogId::ShowClipboard),
@@ -100,8 +102,11 @@ impl DocView {
             }
             PictureProperties | PictureMetadata => Effect::None,
             ReplaceFonts => Effect::ReplaceFonts,
+            // The dialog exists only where the system checker does.
             #[cfg(target_os = "macos")]
             Grammar => Effect::Dialog(DialogId::Grammar),
+            #[cfg(not(target_os = "macos"))]
+            Grammar => Effect::None,
             Spelling => Effect::Dialog(DialogId::Spelling),
             PrintMerge => Effect::Dialog(DialogId::PrintMerge),
             PrintMergeHelper => {
@@ -362,6 +367,36 @@ impl DocView {
         Some(Effect::None)
     }
 
+    /// Break the current paragraph at the insertion point, carrying a list
+    /// mark, keeping an Outline heading's style, and auto-linking the word
+    /// before.
+    fn new_paragraph_break(&mut self) {
+        self.doc.begin_typing(self.sel);
+        let at = self.delete_selection();
+        let list_mark = self.list_mark_to_carry(at);
+        let style = self.doc.main.paras[at.para].pap.style;
+        let typing = self
+            .editing
+            .typing_chp
+            .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
+        let word_end = at;
+        let at = self.doc.split_paragraph_typing(MAIN, at, Some(typing));
+        // In Outline view a new paragraph after a heading is a
+        // heading of the same level.
+        if self.outline
+            && self.doc.styles.heading_level(style).is_some()
+            && self.doc.main.paras[at.para].pap.style != style
+        {
+            self.doc.apply_style(MAIN, at.para, at.para, style);
+        }
+        let at = match list_mark {
+            Some((mark, chp)) => self.doc.insert_text(MAIN, at, &mark, chp),
+            None => at,
+        };
+        self.finish_edit(Selection::caret(at));
+        self.auto_link(word_end);
+    }
+
     /// Keys that type something other than text: Return, breaks, Tab and
     /// the special characters.
     fn typing_command(&mut self, cmd: Cmd, _: bool, _: &mut Clipboard) -> Option<Effect> {
@@ -391,32 +426,7 @@ impl DocView {
             NewParagraph if self.on_empty_list_item() => self.leave_list_item(),
             NewParagraph if self.on_empty_quote() => self.leave_quote_here(),
             NewParagraph if self.on_empty_frame() => self.leave_frame_here(),
-            NewParagraph => {
-                self.doc.begin_typing(self.sel);
-                let at = self.delete_selection();
-                let list_mark = self.list_mark_to_carry(at);
-                let style = self.doc.main.paras[at.para].pap.style;
-                let typing = self
-                    .editing
-                    .typing_chp
-                    .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
-                let word_end = at;
-                let at = self.doc.split_paragraph_typing(MAIN, at, Some(typing));
-                // In Outline view a new paragraph after a heading is a
-                // heading of the same level.
-                if self.outline
-                    && self.doc.styles.heading_level(style).is_some()
-                    && self.doc.main.paras[at.para].pap.style != style
-                {
-                    self.doc.apply_style(MAIN, at.para, at.para, style);
-                }
-                let at = match list_mark {
-                    Some((mark, chp)) => self.doc.insert_text(MAIN, at, &mark, chp),
-                    None => at,
-                };
-                self.finish_edit(Selection::caret(at));
-                self.auto_link(word_end);
-            }
+            NewParagraph => self.new_paragraph_break(),
             LineBreak => self.type_special(chars::LINE_BREAK),
             // A break can't go inside a table cell: say so rather than
             // do nothing, or break only the line.

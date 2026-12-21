@@ -85,6 +85,9 @@ what is missing or different today, so you do not have to find it yourself.
   Quill 0.35.0 on keep opening in every later version, but Quill 0.35.0
   opens a file from a newer version without warning and drops what it
   does not know when saving it. Later versions warn.
+- A table of contents, table of figures or index made in Word is kept as
+  Word's field and shows its last result. Quill does not update it, and
+  its page numbers are as Word last put them. Update it in Word.
 
 ## Different from other Mac apps
 

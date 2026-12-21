@@ -525,8 +525,7 @@ impl App {
                 if !self.confirm_close(id) {
                     return false;
                 }
-                crate::recovery::remove(self.windows[i].1.recovery.take());
-                crate::recovery::discard(self.windows[i].1.recovery_opening.take());
+                self.clear_recovery(i);
                 #[cfg(windows)]
                 self.open_warnings.retain(|(w, _)| *w != id);
                 #[cfg(target_os = "macos")]
@@ -575,16 +574,18 @@ impl App {
         restore_frame(frame, &screens, &taken)
     }
 
-    pub(super) fn new_window(
-        &mut self,
+    /// The attributes a new document window is created with: its title,
+    /// size (a saved frame's when the document has one), icon and platform
+    /// options. Also returns the saved outer top left for the Mac to restore.
+    fn new_window_attrs(
+        &self,
         el: &ActiveEventLoop,
-        doc: Document,
-        title: Option<String>,
-    ) -> Option<usize> {
-        let title = title.unwrap_or_else(|| {
-            self.untitled += 1;
-            format!("Untitled{}", self.untitled)
-        });
+        title: &str,
+        doc: &Document,
+    ) -> (
+        winit::window::WindowAttributes,
+        Option<winit::dpi::LogicalPosition<f64>>,
+    ) {
         let size = el
             .primary_monitor()
             .map(|m| {
@@ -594,13 +595,13 @@ impl App {
             })
             .unwrap_or_else(|| LogicalSize::new(1100.0, 850.0));
         let mut attrs = Window::default_attributes()
-            .with_title(&title)
+            .with_title(title)
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(480.0, 240.0));
         // A document saved with its window opens where it was; any other
         // opens at the default size, wherever the system puts it.
         let mut top_left = None;
-        if let Some([x, y, w, h]) = self.saved_place(el, &doc, None) {
+        if let Some([x, y, w, h]) = self.saved_place(el, doc, None) {
             attrs = attrs
                 .with_inner_size(LogicalSize::new(w, h))
                 .with_position(winit::dpi::LogicalPosition::new(x, y));
@@ -633,6 +634,20 @@ impl App {
         // until it is ready.
         #[cfg(windows)]
         let attrs = attrs.with_visible(false);
+        (attrs, top_left)
+    }
+
+    pub(super) fn new_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        doc: Document,
+        title: Option<String>,
+    ) -> Option<usize> {
+        let title = title.unwrap_or_else(|| {
+            self.untitled += 1;
+            format!("Untitled{}", self.untitled)
+        });
+        let (attrs, top_left) = self.new_window_attrs(el, &title, &doc);
         #[cfg(target_os = "linux")]
         let created = Window::create(el, attrs, self.proxy.clone());
         #[cfg(not(target_os = "linux"))]

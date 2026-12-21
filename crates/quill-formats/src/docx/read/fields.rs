@@ -44,6 +44,8 @@ pub(super) struct FieldState {
     pub(super) entry_in_text: bool,
     /// The outermost field began in this paragraph and is a TOC.
     pub(super) contents: bool,
+    /// The outermost field is kept as marked text (see `keeps_field`).
+    pub(super) foreign: bool,
 }
 
 /// A field starting (w:fldChar begin).
@@ -64,6 +66,7 @@ pub(super) fn field_begin(x: &Element, field: &mut FieldState) {
         field.placed = false;
         field.separated = false;
         field.entry_in_text = x.attr("inText") == Some("1");
+        field.foreign = false;
         field.locked = x
             .attr("fldLock")
             .is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -104,7 +107,13 @@ impl Reader<'_, '_> {
                 chp.link = field.link;
             } else if field.known.is_none() && field.cite.is_none() {
                 let instr = field.instr.clone();
-                self.note_field(&instr);
+                if self.keeps_field(&instr) {
+                    flush(p, text, *chp);
+                    self.mark_field_start(p, *chp, &instr, field.locked);
+                    field.foreign = true;
+                } else {
+                    self.note_field(&instr);
+                }
             }
         }
         if let Some(c) = field.known.filter(|_| !field.placed) {
@@ -133,6 +142,17 @@ impl Reader<'_, '_> {
         if field.depth == 0 || (field.depth == 1 && field.contents) {
             self.in_contents = false;
             field.contents = false;
+        }
+        // The end of a table of contents or index that began in an earlier
+        // paragraph.
+        if field.depth == 0 && self.foreign_depth > 0 {
+            flush(p, text, *chp);
+            self.mark_field_end(p, *chp);
+        }
+        if field.depth == 1 && field.foreign {
+            flush(p, text, *chp);
+            self.mark_field_end(p, *chp);
+            field.foreign = false;
         }
         if field.depth == 1 {
             // An index entry becomes Quill's hidden entry, unless Quill
@@ -179,6 +199,17 @@ impl Reader<'_, '_> {
         field.depth = field.depth.saturating_sub(1);
         field.showing = field.showing.min(field.depth);
     }
+}
+
+/// An INDEX field with no switches, the one Quill writes for its own
+/// index. One with switches (a separator, a leader, columns) is Word's own
+/// layout, which Quill keeps as it was written.
+fn is_bare_index(instr: &str) -> bool {
+    let mut words = instr.split_whitespace();
+    words
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("INDEX"))
+        && words.next().is_none()
 }
 
 /// The link a HYPERLINK field instruction makes, as Word writes it:
@@ -379,6 +410,107 @@ impl Reader<'_, '_> {
         });
     }
 
+    /// Adopts fields that match a whole Quill-generated section. Other
+    /// generated fields keep their original instruction for DOCX saves.
+    pub(super) fn settle_generated_fields(&mut self) {
+        let toc = self.doc.existing_toc();
+        let index = self.doc.existing_index();
+        let mut drop = Vec::new();
+        let mut left = false;
+        for pair in quill_core::contents::field_pairs(&self.doc.main.paras) {
+            let (para, start, m) = (pair.first, pair.start, pair.end);
+            let name = start.text.split_whitespace().next().unwrap_or_default();
+            let covers = |r: &std::ops::Range<usize>| {
+                start.flags != "locked"
+                    && para == r.start
+                    && start.start == 0
+                    && pair.last + 1 == r.end
+                    && m.end == self.doc.main.paras[pair.last].len()
+            };
+            let toc_options = (name == "TOC" && toc.as_ref().is_some_and(covers))
+                .then(|| crate::docx::write::toc_options(&start.text))
+                .flatten();
+            if let Some(options) = toc_options {
+                self.doc.props.live_toc = Some(options);
+            }
+            if toc_options.is_some()
+                || (is_bare_index(&start.text) && index.as_ref().is_some_and(covers))
+            {
+                drop.push((para, start.start, start.end));
+                drop.push((pair.last, m.start, m.end));
+            } else if name != "SEQ" {
+                left = true;
+            }
+        }
+        drop.sort_unstable();
+        for (para, start, end) in drop.into_iter().rev() {
+            self.doc.main.paras[para].remove(start, end);
+        }
+        if left {
+            self.report.note(notes::CONTENTS_FOR_WORD);
+        }
+    }
+
+    /// Whether a field made in another program is kept as marked text, so
+    /// that a save writes it as the field again: a table of contents or
+    /// index (which Word updates) and a sequence number (a caption's).
+    pub(super) fn keeps_field(&self, instr: &str) -> bool {
+        let first = instr.split_whitespace().next().unwrap_or_default();
+        ["TOC", "INDEX", "SEQ"]
+            .iter()
+            .any(|k| first.eq_ignore_ascii_case(k))
+            && !instr.contains(';')
+    }
+
+    /// The hidden mark for the start of a kept field's result.
+    pub(super) fn mark_field_start(
+        &mut self,
+        p: &mut Paragraph,
+        chp: CharProps,
+        instr: &str,
+        locked: bool,
+    ) {
+        let name_end = instr.trim_start().find(char::is_whitespace);
+        let trimmed = instr.trim();
+        let instr = match name_end {
+            Some(_) => {
+                let (name, rest) = trimmed
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((trimmed, ""));
+                format!("{} {}", name.to_ascii_uppercase(), rest.trim_start())
+            }
+            None => trimmed.to_ascii_uppercase(),
+        };
+        let at = p.len();
+        p.insert(
+            at,
+            &quill_core::contents::field_start_marker(&instr, locked),
+            CharProps {
+                hidden: true,
+                field_marker: true,
+                link: 0,
+                ..chp
+            },
+        );
+        self.foreign_depth += 1;
+    }
+
+    /// The hidden mark for the end of a kept field's result.
+    pub(super) fn mark_field_end(&mut self, p: &mut Paragraph, chp: CharProps) {
+        let at = p.len();
+        p.insert(
+            at,
+            quill_core::contents::FIELD_END_MARKER,
+            CharProps {
+                hidden: true,
+                field_marker: true,
+                link: 0,
+                ..chp
+            },
+        );
+        self.foreign_depth -= 1;
+    }
+
     pub(super) fn note_field(&mut self, instr: &str) {
         if crate::docx::write::marked_entry(instr).is_some() {
             return;
@@ -387,27 +519,6 @@ impl Reader<'_, '_> {
         if self.citing && first.eq_ignore_ascii_case("BIBLIOGRAPHY") {
             self.saw_bibliography |= self.part == Part::Main;
             return;
-        }
-        let toc = crate::docx::write::toc_options(instr);
-        if self.part == Part::Main && self.toc_field.is_none() && toc.is_some() {
-            self.toc_field = toc;
-        } else if self.part == Part::Main
-            && !self.index_field
-            && instr
-                .split_whitespace()
-                .next()
-                .is_some_and(|w| w.eq_ignore_ascii_case("INDEX"))
-        {
-            self.index_field = true;
-        } else if matches!(
-            instr
-                .split_whitespace()
-                .next()
-                .map(str::to_ascii_uppercase)
-                .as_deref(),
-            Some("TOC" | "INDEX")
-        ) {
-            self.other_generated = true;
         }
         let name = instr.split_whitespace().next().unwrap_or_default();
         let what = match name.to_ascii_uppercase().as_str() {
@@ -419,7 +530,7 @@ impl Reader<'_, '_> {
         self.report.note(what);
     }
 
-    /// A content control: a table of contents in one is a generated index.
+    /// Reports content controls which lose their behaviour on import.
     pub(super) fn note_control(&mut self, sdt: &Element) {
         // The controls around citations and the bibliography are kept.
         if self.citing
@@ -434,9 +545,9 @@ impl Reader<'_, '_> {
             return;
         }
         let gallery = descendant(sdt, "docPartGallery").and_then(|g| g.attr("val"));
-        if gallery.is_some_and(|g| g.contains("Table of Contents")) {
-            self.report.note(notes::GENERATED_INDEXES);
-        } else if gallery.is_none() {
+        // A gallery is only a wrapper. The field inside it reports its
+        // own status, and a manual contents list has no field to lose.
+        if gallery.is_none() {
             self.report.note(notes::CONTROLS);
         }
     }

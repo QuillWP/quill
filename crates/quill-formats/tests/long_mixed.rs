@@ -91,6 +91,51 @@ impl Builder {
             .format_chars(StoryId::Main, Position::new(i, a), Position::new(i, b), f);
     }
 
+    /// One chapter's table: a header row and figures, merging two cells of
+    /// the last row every fourth chapter.
+    fn chapter_table(&mut self, k: usize) {
+        // A table: a header row, then figures; every fourth chapter merges
+        // two cells of the last row.
+        self.para(&format!("Table {k}. Figures by region."), "Normal");
+        let at = self.last();
+        self.doc
+            .insert_table(StoryId::Main, Position::new(at, 0), 6, 4, 2160);
+        let mut row = at;
+        for r in 0..6 {
+            let Some(rw) = row_at(&self.doc.main.paras, row) else {
+                break;
+            };
+            for (c, &(a, _)) in rw.cells.iter().enumerate().rev() {
+                let text = if r == 0 {
+                    ["Region", "Q1", "Q2", "Q3"][c].to_string()
+                } else {
+                    format!("{}", (k * 31 + r * 7 + c * 13) % 1000)
+                };
+                let chp = CharProps {
+                    bold: r == 0,
+                    ..self.doc.main.paras[a].mark_chp
+                };
+                self.doc
+                    .insert_text(StoryId::Main, Position::new(a, 0), &text, chp);
+            }
+            let rw = row_at(&self.doc.main.paras, row).unwrap();
+            if r == 0 {
+                let mut p = row_props(&self.doc.main.paras, &rw, 8640);
+                for cell in &mut p.cells {
+                    cell.shading_color = Some(quill_core::Rgb(0xD9D9D9));
+                    cell.borders.bottom.style = BorderStyle::Single;
+                }
+                self.doc.set_row(StoryId::Main, rw.end, p);
+            }
+            if r == 5 && k.is_multiple_of(4) {
+                let p = row_props(&self.doc.main.paras, &rw, 8640);
+                self.doc.merge_cells(StoryId::Main, &rw, &p, 1, 2);
+            }
+            let rw = row_at(&self.doc.main.paras, row).unwrap();
+            row = rw.end + 1;
+        }
+    }
+
     fn chapter(&mut self, k: usize, picture: &[u8]) {
         self.para(&format!("Chapter {k}: {}", words(k, 4)), "heading 1");
         for s in 0..3 {
@@ -163,46 +208,7 @@ impl Builder {
                 p.borders.bottom.style = BorderStyle::Single;
             });
         }
-        // A table: a header row, then figures; every fourth chapter merges
-        // two cells of the last row.
-        self.para(&format!("Table {k}. Figures by region."), "Normal");
-        let at = self.last();
-        self.doc
-            .insert_table(StoryId::Main, Position::new(at, 0), 6, 4, 2160);
-        let mut row = at;
-        for r in 0..6 {
-            let Some(rw) = row_at(&self.doc.main.paras, row) else {
-                break;
-            };
-            for (c, &(a, _)) in rw.cells.iter().enumerate().rev() {
-                let text = if r == 0 {
-                    ["Region", "Q1", "Q2", "Q3"][c].to_string()
-                } else {
-                    format!("{}", (k * 31 + r * 7 + c * 13) % 1000)
-                };
-                let chp = CharProps {
-                    bold: r == 0,
-                    ..self.doc.main.paras[a].mark_chp
-                };
-                self.doc
-                    .insert_text(StoryId::Main, Position::new(a, 0), &text, chp);
-            }
-            let rw = row_at(&self.doc.main.paras, row).unwrap();
-            if r == 0 {
-                let mut p = row_props(&self.doc.main.paras, &rw, 8640);
-                for cell in &mut p.cells {
-                    cell.shading_color = Some(quill_core::Rgb(0xD9D9D9));
-                    cell.borders.bottom.style = BorderStyle::Single;
-                }
-                self.doc.set_row(StoryId::Main, rw.end, p);
-            }
-            if r == 5 && k.is_multiple_of(4) {
-                let p = row_props(&self.doc.main.paras, &rw, 8640);
-                self.doc.merge_cells(StoryId::Main, &rw, &p, 1, 2);
-            }
-            let rw = row_at(&self.doc.main.paras, row).unwrap();
-            row = rw.end + 1;
-        }
+        self.chapter_table(k);
         // A picture of its own.
         let mut pic = Picture::from_bytes(picture.to_vec()).unwrap();
         pic.size = (4320, 2880);

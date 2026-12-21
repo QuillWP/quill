@@ -68,7 +68,9 @@ Lists below). Web addresses in the text become links when a file is opened.
 Saving copies the pictures into a folder beside the file (for Trip.md, a
 folder called Trip_images) and names them where they stand, so keep the
 folder with the file. Changed pictures get new file names; existing picture
-files are never overwritten. If a picture file conflicts, saving stops and
+files are never overwritten. Quill writes and syncs each new picture before
+giving it its final name. This requires a folder that supports hard links.
+If a picture file conflicts, saving stops and
 leaves the old Markdown file alone. A picture the Markdown links to on the
 web stays a link to it. When a file is opened, pictures beside it or in a
 folder under it load on their own. If the file names pictures anywhere else,
@@ -496,7 +498,7 @@ Light", "Arial Black") finds that face when it is installed.
 
 The Fonts panel sets the font, style (the faces the chosen font has, by their
 own names) and size of new documents. Until you choose one, new documents use
-Helvetica. If that font is not installed, the system font is used instead.
+Helvetica on the Mac and Arial on Windows. If that font is not installed, the system font is used instead.
 
 Fonts the system keeps private (the ones whose names start with a dot, such as
 the Mac's system font) are left out of the font menus unless Settings > Fonts >
@@ -642,6 +644,12 @@ paragraphs.
 text also prints and saves into a PDF. Turn it off to hide the text again and
 leave it out of the printout. The choice belongs to the program, not to a
 document.
+
+Spelling checks the text on screen. While hidden text is shown, it is checked
+like any other text, in Tools > Spelling and in the red underlines. While it is
+hidden, it is skipped. A word with hidden letters inside it is checked as the
+letters that show, and hidden text between two words with no visible space
+joins them, as they look. Text deleted by a tracked change is never checked.
 
 ## Ligatures
 
@@ -1073,6 +1081,15 @@ so a table of contents lists it, among the headings, when its TOC Entries box is
 Entry does the same for the index. Both save in .docx as Word's own TC and XE fields,
 and the index saves as an INDEX field, so Word can update them.
 
+A table of contents, a table of figures or an index made in Word is kept as Word wrote
+it: Quill shows its last result and saves it in .docx as the same field, with its
+switches (such as an index's tab leader), so Word can update it. Quill does not update
+these itself, and the page numbers in them are as Word last put them. Caption numbers
+(SEQ fields) are kept the same way. Hidden text, shown with View > Hidden Text, holds the
+marks that say where each field starts and ends. Leave them in place.
+Quill documents preserve the marks for later DOCX saves. Text and Markdown
+exports include the displayed result without the marks.
+
 A document opens in the view it was saved in; Settings > View > In View is for
 new documents. Settings > View also has Interface Size and Ribbon Size, and
 Advanced has Smart Quotes.
@@ -1214,6 +1231,11 @@ On macOS, Quill uses system hyphenation. Tools > Thesaurus… opens
 the macOS lookup panel for the word at the insertion point or selection.
 Synonyms depend on the sources enabled in Dictionary settings. To use a
 synonym, edit the document after dismissing the panel.
+
+Word's F keys work too: F7 opens Tools > Spelling, Shift+F7 the
+Thesaurus, and F1 opens this guide in the browser (Help > Quill Help).
+The former keys still work: Option-Command-L for Spelling, and
+Control-Command-D on the Mac for Look Up.
 
 Tools > Check Grammar on macOS checks the selection or starts at the insertion
 point and continues to the end of the document. Choose Wrap to Beginning to

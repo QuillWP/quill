@@ -171,8 +171,12 @@ impl Reader {
     /// and time characters.
     fn field_word(&mut self, w: &str, _: Option<i32>) -> bool {
         match w {
-            "field" => self.field_locked = false,
-            "fldlock" => self.field_locked = true,
+            "field" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
+                self.field_depth = Some(self.stack.len());
+                self.field_instr.clear();
+                self.field_locked = false;
+            }
+            "fldlock" if self.field_depth == Some(self.stack.len()) => self.field_locked = true,
             "fldinst" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
                 self.field_instr.clear();
                 self.st.dest = Dest::FieldInst;
@@ -182,6 +186,7 @@ impl Reader {
             // instruction; any other field keeps its result, as does a
             // locked one.
             "fldrslt" if matches!(self.st.dest, Dest::Text | Dest::Header(_)) => {
+                self.field_depth = None;
                 let instr = std::mem::take(&mut self.field_instr);
                 let known = crate::docx::read::known_field(&instr).filter(|_| !self.field_locked);
                 match known {
@@ -240,20 +245,7 @@ impl Reader {
                         (self.next_note, true)
                     }
                 };
-                let chp = self.st.chp;
-                self.note = Some(NoteRead {
-                    id,
-                    depth: self.stack.len(),
-                    custom,
-                    annotation: false,
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                    list_text: self.lists.text_end.take(),
-                });
+                self.open_note(id, custom, false);
             }
             "atnid" => {
                 self.atn_initials.clear();
@@ -300,19 +292,7 @@ impl Reader {
                     "headerl" => 4,
                     _ => 5,
                 };
-                let chp = self.st.chp;
-                self.header = Some(HeaderRead {
-                    index,
-                    depth: self.stack.len(),
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                    list_text: self.lists.text_end.take(),
-                });
-                self.st.dest = Dest::Header(index);
+                self.open_header(index);
             }
             "annotation" if self.note.is_none() && self.st.dest == Dest::Text => {
                 let id = match self.pending_atn.take() {
@@ -322,71 +302,98 @@ impl Reader {
                         self.next_note
                     }
                 };
-                let chp = self.st.chp;
-                self.note = Some(NoteRead {
-                    id,
-                    depth: self.stack.len(),
-                    custom: false,
-                    annotation: true,
-                    para: std::mem::replace(
-                        &mut self.para,
-                        Paragraph::new(ParaProps::default(), chp),
-                    ),
-                    paras: std::mem::take(&mut self.paras),
-                    pap: std::mem::take(&mut self.pap),
-                    list_text: self.lists.text_end.take(),
-                });
+                self.open_note(id, false, true);
             }
-            "chatn" if self.st.dest == Dest::Text => {
-                let id = match &self.note {
-                    Some(n) => n.id,
-                    None => {
-                        self.next_note += 1;
-                        let id = self.next_note;
-                        self.pending_atn = Some(id);
-                        self.doc.annotation_info.insert(
-                            id,
-                            quill_core::notes::AnnotationInfo {
-                                initials: self.atn_initials.trim().to_string(),
-                                author: self.atn_author.trim().to_string(),
-                                date: self.atn_date.trim().to_string(),
-                                done: std::mem::take(&mut self.atn_done),
-                                ..Default::default()
-                            },
-                        );
-                        if let Some(tag) = self.atn_parent.take() {
-                            self.parents.push((id, tag));
-                        }
-                        self.atn_order.push(id);
-                        id
-                    }
-                };
-                let chp = CharProps {
-                    object: id,
-                    ..self.st.chp
-                };
-                let at = self.para.len();
-                self.para.insert(at, &chars::ANNOTATION.to_string(), chp);
-            }
-            "chftn" if self.st.dest == Dest::Text => {
-                let id = match &self.note {
-                    Some(n) => n.id,
-                    None => {
-                        self.next_note += 1;
-                        self.pending_ref = Some(self.next_note);
-                        self.next_note
-                    }
-                };
-                let chp = CharProps {
-                    object: id,
-                    ..self.text_chp()
-                };
-                let at = self.para.len();
-                self.para.insert(at, &chars::FOOTNOTE.to_string(), chp);
-            }
+            "chatn" if self.st.dest == Dest::Text => self.annotation_start(),
+            "chftn" if self.st.dest == Dest::Text => self.footnote_mark(),
             _ => return false,
         }
         true
+    }
+
+    /// Begin a footnote or annotation `note` with `id`, saving the
+    /// paragraph and lists of the text it interrupts.
+    fn open_note(&mut self, id: u32, custom: bool, annotation: bool) {
+        let chp = self.st.chp;
+        self.note = Some(NoteRead {
+            id,
+            depth: self.stack.len(),
+            custom,
+            annotation,
+            para: std::mem::replace(&mut self.para, Paragraph::new(ParaProps::default(), chp)),
+            paras: std::mem::take(&mut self.paras),
+            pap: std::mem::take(&mut self.pap),
+            list_text: self.lists.text_end.take(),
+        });
+    }
+
+    /// Begin header or footer `index`, saving the paragraph and lists of
+    /// the text it interrupts.
+    fn open_header(&mut self, index: usize) {
+        let chp = self.st.chp;
+        self.header = Some(HeaderRead {
+            index,
+            depth: self.stack.len(),
+            para: std::mem::replace(&mut self.para, Paragraph::new(ParaProps::default(), chp)),
+            paras: std::mem::take(&mut self.paras),
+            pap: std::mem::take(&mut self.pap),
+            list_text: self.lists.text_end.take(),
+        });
+        self.st.dest = Dest::Header(index);
+    }
+
+    /// A `\chatn` annotation mark: in an annotation being read it marks
+    /// that note, otherwise it starts the annotation and records its
+    /// writer, date and reply.
+    fn annotation_start(&mut self) {
+        let id = match &self.note {
+            Some(n) => n.id,
+            None => {
+                self.next_note += 1;
+                let id = self.next_note;
+                self.pending_atn = Some(id);
+                self.doc.annotation_info.insert(
+                    id,
+                    quill_core::notes::AnnotationInfo {
+                        initials: self.atn_initials.trim().to_string(),
+                        author: self.atn_author.trim().to_string(),
+                        date: self.atn_date.trim().to_string(),
+                        done: std::mem::take(&mut self.atn_done),
+                        ..Default::default()
+                    },
+                );
+                if let Some(tag) = self.atn_parent.take() {
+                    self.parents.push((id, tag));
+                }
+                self.atn_order.push(id);
+                id
+            }
+        };
+        let chp = CharProps {
+            object: id,
+            ..self.st.chp
+        };
+        let at = self.para.len();
+        self.para.insert(at, &chars::ANNOTATION.to_string(), chp);
+    }
+
+    /// A `\chftn` footnote mark: in a footnote being read it marks that
+    /// note, otherwise it starts the next footnote.
+    fn footnote_mark(&mut self) {
+        let id = match &self.note {
+            Some(n) => n.id,
+            None => {
+                self.next_note += 1;
+                self.pending_ref = Some(self.next_note);
+                self.next_note
+            }
+        };
+        let chp = CharProps {
+            object: id,
+            ..self.text_chp()
+        };
+        let at = self.para.len();
+        self.para.insert(at, &chars::FOOTNOTE.to_string(), chp);
     }
 
     /// Tracked changes: who made them and when, and the table of authors.
@@ -629,6 +636,7 @@ impl Reader {
             "sectd" => {
                 self.sec = SectionProps {
                     start: SectionStart::NewPage,
+                    headers: self.sec.headers.take(),
                     ..SectionProps::default()
                 }
             }
@@ -730,11 +738,18 @@ impl Reader {
                     .filter(|p| p.mark == Mark::SectionBreak)
                     .count()
                     == 1;
-                if first_section && let Some(headers) = self.sec.headers.take() {
-                    self.doc.headers = (*headers).clone();
+                if let Some(headers) = &self.sec.headers {
+                    self.previous_headers = Some(headers.clone());
+                    if first_section {
+                        self.doc.headers = (**headers).clone();
+                    }
                 }
+                let props = SectionProps {
+                    headers: self.sec.headers.take().filter(|_| !first_section),
+                    ..self.sec.clone()
+                };
                 if let Some(p) = self.paras.last_mut() {
-                    p.section = Some(Box::new(self.sec.clone()));
+                    p.section = Some(Box::new(props));
                 }
             }
             "cell" => self.end_paragraph(Mark::CellEnd),

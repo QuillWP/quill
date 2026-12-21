@@ -68,8 +68,8 @@ const MAJOR: u16 = 1;
 /// cell spacing and the outline round spaced cells, and cells whose last
 /// empty line the row leaves out (Word's hideMark). 1.16: a tab's own fill
 /// character (leader 4, tag 5) and the character a Decimal tab lines up on
-/// (tag 4).
-const MINOR: u16 = 16;
+/// (tag 4). 1.17: a DOCX field boundary (CharProps tag 22).
+const MINOR: u16 = 17;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -139,8 +139,17 @@ pub fn write_owned(doc: Document, secs: u64) -> Vec<u8> {
     write_compact(&doc.compact_owned_for_save(), secs)
 }
 
-fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
-    // Pictures: each file once, entries sharing data sharing the file.
+/// The picture files a compact document needs, and each object's picture
+/// and preview file names.
+struct PackedPictures {
+    files: Vec<(String, Arc<[u8]>)>,
+    file_of: Vec<(String, Option<String>)>,
+}
+
+/// Name every object's picture and preview file, adding each file once;
+/// entries sharing data share the file. A compact document holds only
+/// pictures.
+fn pack_pictures(doc: &Document) -> PackedPictures {
     let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
     let mut file_of: Vec<(String, Option<String>)> = Vec::new();
     for o in &doc.objects {
@@ -173,8 +182,11 @@ fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
         });
         file_of.push((name, preview));
     }
+    PackedPictures { files, file_of }
+}
 
-    let mut o = Out(Vec::new());
+/// Every field of the model, in file order, written to `o`.
+fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<String>)]) {
     for f in &doc.fonts {
         o.text(1, f);
     }
@@ -213,7 +225,7 @@ fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
             o.nest(2, |o| story(o, doc.story(id)));
         });
     }
-    for (obj, (file, preview)) in doc.objects.iter().zip(&file_of) {
+    for (obj, (file, preview)) in doc.objects.iter().zip(file_of) {
         let Object::Picture(p) = obj else {
             unreachable!("compact documents contain no vacant objects")
         };
@@ -272,6 +284,12 @@ fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
             }
         });
     }
+}
+
+fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
+    let packed = pack_pictures(doc);
+    let mut o = Out(Vec::new());
+    write_body_fields(&mut o, doc, &packed.file_of);
 
     let mut bin = MAGIC.to_vec();
     bin.extend_from_slice(&MAJOR.to_le_bytes());
@@ -289,7 +307,7 @@ fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
         .as_bytes(),
     );
     z.add("document.bin", &bin);
-    for (name, data) in &files {
+    for (name, data) in &packed.files {
         z.add(name, data);
     }
     z.finish()
@@ -311,6 +329,7 @@ fn chp(o: &mut Out, c: &CharProps) {
         small_caps,
         all_caps,
         hidden,
+        field_marker,
         color,
         position,
         script,
@@ -342,6 +361,9 @@ fn chp(o: &mut Out, c: &CharProps) {
     o.flag(9, small_caps);
     o.flag(10, all_caps);
     o.flag(11, hidden);
+    if field_marker {
+        o.flag(22, true);
+    }
     o.uint(12, color.0 as u64);
     o.int(13, position as i64);
     o.int(14, spacing as i64);
@@ -1329,6 +1351,7 @@ fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
             9 => c.small_caps = flag(f)?,
             10 => c.all_caps = flag(f)?,
             11 => c.hidden = flag(f)?,
+            22 => c.field_marker = flag(f)?,
             12 => c.color = Rgb(u32_of(f)? & 0xFF_FFFF),
             13 => c.position = i32_of(f)?,
             14 => c.spacing = i32_of(f)?,
@@ -2158,7 +2181,7 @@ fn read_paragraph(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Paragraph,
     let mut p = Paragraph::default();
     for (tag, f) in fields(b)? {
         match tag {
-            1 => p.text = text(f),
+            1 => p.text = std::str::from_utf8(f).map_err(|_| Damaged)?.to_owned(),
             2 => {
                 let mut run = Run {
                     len: 0,
@@ -2283,43 +2306,30 @@ pub fn read_reported(bytes: &[u8]) -> Result<(Document, crate::report::ImportRep
     Ok((doc, report))
 }
 
-fn read_body(
-    b: &[u8],
-    z: &zip::Archive,
-    budget: &mut crate::ReadBudget,
-) -> Result<Document, Damaged> {
-    let mut doc = Document::for_import();
-    let mut character_names = quill_core::character_styles::CharacterNames::of(&doc.styles);
-    let mut fonts = Vec::new();
-    let mut styles = Vec::new();
-    let mut objects = Vec::new();
-    // Picture files read so far, so entries sharing one share its data.
-    let mut loaded: HashMap<String, Arc<[u8]>> = HashMap::new();
-    for (tag, f) in fields(b)? {
+/// What reading the top-level body fields collects besides the document.
+struct BodyFields {
+    character_names: quill_core::character_styles::CharacterNames,
+    fonts: Vec<String>,
+    styles: Vec<Style>,
+    objects: Vec<Object>,
+    /// Picture files read so far, so entries sharing one share its data.
+    loaded: HashMap<String, Arc<[u8]>>,
+}
+
+impl BodyFields {
+    /// Apply one top-level field of the body.
+    fn field(
+        &mut self,
+        doc: &mut Document,
+        tag: u32,
+        f: &[u8],
+        z: &zip::Archive,
+        budget: &mut crate::ReadBudget,
+    ) -> Result<(), Damaged> {
         match tag {
-            1 => fonts.push(text(f)),
-            2 => styles.push(read_style(f)?),
-            13 => {
-                let (mut name, mut mask, mut props) = (String::new(), 0, CharProps::default());
-                for (tag, f) in fields(f)? {
-                    match tag {
-                        1 => name = text(f),
-                        2 => mask = u16_of(f)?,
-                        3 => props = read_chp(f)?,
-                        _ => {}
-                    }
-                }
-                if character_names
-                    .add(
-                        &mut doc.styles,
-                        &name,
-                        quill_core::character_styles::CharacterFormat::new(props, mask),
-                    )
-                    .is_none()
-                {
-                    return Err(Damaged);
-                }
-            }
+            1 => self.fonts.push(text(f)),
+            2 => self.styles.push(read_style(f)?),
+            13 => self.character_style(doc, f)?,
             14 => {
                 if doc.styles.numbering.definitions.len()
                     >= quill_core::limits::MAX_LIST_DEFINITIONS
@@ -2342,90 +2352,157 @@ fn read_body(
             6 => doc.main = read_story(f, budget)?,
             7 => doc.notes = read_story(f, budget)?,
             8 => doc.annotations = read_story(f, budget)?,
-            9 => {
-                let (mut k, mut s) = (usize::MAX, None);
-                for (tag, f) in fields(f)? {
-                    match tag {
-                        1 => k = uint(f)?.min(usize::MAX as u64) as usize,
-                        2 => s = Some(read_story(f, budget)?),
-                        _ => {}
-                    }
-                }
-                if let (Some(&id), Some(s)) = (StoryId::HEADERS.get(k), s) {
-                    *story_mut(&mut doc, id) = s;
-                }
-            }
-            10 => objects.push(read_picture(f, z, &mut loaded, budget)?),
-            11 => {
-                let (mut id, mut m) = (0, String::new());
-                for (tag, f) in fields(f)? {
-                    match tag {
-                        1 => id = u32_of(f)?,
-                        2 => m = text(f),
-                        _ => {}
-                    }
-                }
-                doc.note_marks.insert(id, m);
-            }
-            12 => {
-                let (mut id, mut info) = (0, AnnotationInfo::default());
-                for (tag, f) in fields(f)? {
-                    match tag {
-                        1 => id = u32_of(f)?,
-                        2 => info.initials = text(f),
-                        3 => info.author = text(f),
-                        4 => info.date = text(f),
-                        5 => info.parent = Some(u32_of(f)?),
-                        6 => info.done = flag(f)?,
-                        _ => {}
-                    }
-                }
-                doc.annotation_info.insert(id, info);
-            }
+            9 => Self::header_story(doc, f, budget)?,
+            10 => self
+                .objects
+                .push(read_picture(f, z, &mut self.loaded, budget)?),
+            11 => Self::note_mark(doc, f)?,
+            12 => Self::annotation_field(doc, f)?,
             16 => {
                 let src = read_source(f)?;
                 if doc.sources.len() < quill_core::limits::MAX_SOURCES {
                     doc.sources.push(src);
                 }
             }
-            17 => {
-                let (mut id, mut c) = (0, Citation::default());
-                for (tag, g) in fields(f)? {
-                    match tag {
-                        1 => id = u32_of(g)?,
-                        2 if c.entries.len() < quill_core::limits::MAX_CITATION_ENTRIES => {
-                            c.entries.push(read_entry(g)?)
-                        }
-                        _ => {}
-                    }
-                }
-                if doc.citations.len() < quill_core::limits::MAX_CITATIONS {
-                    doc.citations.insert(id, c);
-                }
-            }
-            18 if doc.font_alternates.len() < 4096 => {
-                let (mut name, mut alternate) = ("", "");
-                for (tag, data) in fields(f)? {
-                    match tag {
-                        1 => name = std::str::from_utf8(data).map_err(|_| Damaged)?,
-                        2 => alternate = std::str::from_utf8(data).map_err(|_| Damaged)?,
-                        _ => {}
-                    }
-                }
-                if !name.is_empty()
-                    && !alternate.is_empty()
-                    && name.len() <= 1020
-                    && alternate.len() <= 255
-                {
-                    doc.font_alternates
-                        .insert(name.to_owned(), alternate.to_owned());
-                }
-            }
+            17 => Self::citation_field(doc, f)?,
+            18 if doc.font_alternates.len() < 4096 => Self::font_alternate(doc, f)?,
             _ => {}
         }
+        Ok(())
     }
-    if !fonts.is_empty() {
-        doc.fonts = fonts;
+
+    /// Tag 13: a named character style.
+    fn character_style(&mut self, doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
+        let (mut name, mut mask, mut props) = (String::new(), 0, CharProps::default());
+        for (tag, f) in fields(f)? {
+            match tag {
+                1 => name = text(f),
+                2 => mask = u16_of(f)?,
+                3 => props = read_chp(f)?,
+                _ => {}
+            }
+        }
+        if self
+            .character_names
+            .add(
+                &mut doc.styles,
+                &name,
+                quill_core::character_styles::CharacterFormat::new(props, mask),
+            )
+            .is_none()
+        {
+            return Err(Damaged);
+        }
+        Ok(())
+    }
+
+    /// Tag 9: the story of one header or footer.
+    fn header_story(
+        doc: &mut Document,
+        f: &[u8],
+        budget: &mut crate::ReadBudget,
+    ) -> Result<(), Damaged> {
+        let (mut k, mut s) = (usize::MAX, None);
+        for (tag, f) in fields(f)? {
+            match tag {
+                1 => k = uint(f)?.min(usize::MAX as u64) as usize,
+                2 => s = Some(read_story(f, budget)?),
+                _ => {}
+            }
+        }
+        if let (Some(&id), Some(s)) = (StoryId::HEADERS.get(k), s) {
+            *story_mut(doc, id) = s;
+        }
+        Ok(())
+    }
+
+    /// Tag 11: a note's mark text.
+    fn note_mark(doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
+        let (mut id, mut m) = (0, String::new());
+        for (tag, f) in fields(f)? {
+            match tag {
+                1 => id = u32_of(f)?,
+                2 => m = text(f),
+                _ => {}
+            }
+        }
+        doc.note_marks.insert(id, m);
+        Ok(())
+    }
+
+    /// Tag 12: an annotation's author, date, reply and resolved state.
+    fn annotation_field(doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
+        let (mut id, mut info) = (0, AnnotationInfo::default());
+        for (tag, f) in fields(f)? {
+            match tag {
+                1 => id = u32_of(f)?,
+                2 => info.initials = text(f),
+                3 => info.author = text(f),
+                4 => info.date = text(f),
+                5 => info.parent = Some(u32_of(f)?),
+                6 => info.done = flag(f)?,
+                _ => {}
+            }
+        }
+        doc.annotation_info.insert(id, info);
+        Ok(())
+    }
+
+    /// Tag 17: a citation and its entries.
+    fn citation_field(doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
+        let (mut id, mut c) = (0, Citation::default());
+        for (tag, g) in fields(f)? {
+            match tag {
+                1 => id = u32_of(g)?,
+                2 if c.entries.len() < quill_core::limits::MAX_CITATION_ENTRIES => {
+                    c.entries.push(read_entry(g)?)
+                }
+                _ => {}
+            }
+        }
+        if doc.citations.len() < quill_core::limits::MAX_CITATIONS {
+            doc.citations.insert(id, c);
+        }
+        Ok(())
+    }
+
+    /// Tag 18: a font and the name it is shown as.
+    fn font_alternate(doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
+        let (mut name, mut alternate) = ("", "");
+        for (tag, data) in fields(f)? {
+            match tag {
+                1 => name = std::str::from_utf8(data).map_err(|_| Damaged)?,
+                2 => alternate = std::str::from_utf8(data).map_err(|_| Damaged)?,
+                _ => {}
+            }
+        }
+        if !name.is_empty() && !alternate.is_empty() && name.len() <= 1020 && alternate.len() <= 255
+        {
+            doc.font_alternates
+                .insert(name.to_owned(), alternate.to_owned());
+        }
+        Ok(())
+    }
+}
+
+fn read_body(
+    b: &[u8],
+    z: &zip::Archive,
+    budget: &mut crate::ReadBudget,
+) -> Result<Document, Damaged> {
+    let mut doc = Document::for_import();
+    let mut body = BodyFields {
+        character_names: quill_core::character_styles::CharacterNames::of(&doc.styles),
+        fonts: Vec::new(),
+        styles: Vec::new(),
+        objects: Vec::new(),
+        loaded: HashMap::new(),
+    };
+    for (tag, f) in fields(b)? {
+        body.field(&mut doc, tag, f, z, budget)?;
+    }
+    if !body.fonts.is_empty() {
+        doc.fonts = body.fonts;
     }
     // Every list uses a definition the file holds.
     let numbering = &doc.styles.numbering;
@@ -2436,10 +2513,10 @@ fn read_body(
     {
         return Err(Damaged);
     }
-    if !styles.is_empty() {
-        doc.styles.styles = styles;
+    if !body.styles.is_empty() {
+        doc.styles.styles = body.styles;
     }
-    doc.objects = objects;
+    doc.objects = body.objects;
     repair(&mut doc);
     doc.styles.ensure_normal_character();
     doc.styles.ensure_title_styles();

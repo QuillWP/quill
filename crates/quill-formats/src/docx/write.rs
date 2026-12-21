@@ -15,7 +15,7 @@ use quill_core::para::Mark;
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, Rgb, StyleId,
-    TabAlign, TabLeader, Underline,
+    TabAlign, TabLeader, TabStop, Underline,
 };
 use quill_core::{Document, PageNumberFormat, SectionProps, SectionStart, StoryId};
 use std::fmt::Write as _;
@@ -166,6 +166,43 @@ fn set_citing(doc: &Document) -> CitingGuard {
     CitingGuard
 }
 
+/// Which optional parts the document needs.
+struct Extras {
+    lists: bool,
+    notes: bool,
+    end_notes: bool,
+    comments: bool,
+    sources: bool,
+}
+
+impl Extras {
+    fn of(doc: &Document) -> Extras {
+        Extras {
+            lists: !doc.styles.numbering.definitions.is_empty(),
+            notes: !quill_core::notes::note_ids(&doc.main.paras).is_empty(),
+            end_notes: ends_notes(doc),
+            comments: !quill_core::notes::annotation_ids(&doc.main.paras).is_empty(),
+            sources: !doc.sources.is_empty(),
+        }
+    }
+
+    /// The notes part's name: "footnotes" or "endnotes".
+    fn notes_kind(&self) -> &'static str {
+        if self.end_notes {
+            "endnotes"
+        } else {
+            "footnotes"
+        }
+    }
+}
+
+/// The .rels part for a story part that holds pictures.
+fn story_rels(pic_rels: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{pic_rels}</Relationships>"#
+    )
+}
+
 /// Write `doc` as a .docx file's bytes. `now` is Unix time for the zip
 /// entry dates and the document's modified date.
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
@@ -174,10 +211,35 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     CHANGE_ID.set(1);
     let mut z = zip::Writer::new(now);
     let parts = header_parts(doc);
-    let mut types = CONTENT_TYPES.to_string();
-    let mut rels = DOC_RELS.to_string();
     let pics = pictures(doc);
     let pic_rels = picture_rels(doc, &pics);
+    let ex = Extras::of(doc);
+    let types = content_types(&parts, &pics, &ex);
+    let rels = document_rels(&parts, &pic_rels, &ex);
+    z.add("[Content_Types].xml", types.as_bytes());
+    z.add("_rels/.rels", ROOT_RELS.as_bytes());
+    z.add("word/_rels/document.xml.rels", rels.as_bytes());
+    write_document(&mut z, doc, &ids, ex.end_notes);
+    write_optional_parts(&mut z, doc, &ids, &pics, &pic_rels, &ex);
+    write_header_parts(&mut z, doc, &ids, &parts, &pics, &pic_rels);
+    write_pictures(&mut z, doc, &pics);
+    write_sources(&mut z, doc, ex.sources);
+    z.add("word/styles.xml", styles_xml(doc, &ids).as_bytes());
+    z.add("word/settings.xml", settings_xml(doc).as_bytes());
+    z.add("word/fontTable.xml", font_table_xml(doc).as_bytes());
+    z.add("docProps/core.xml", core_xml(doc, now).as_bytes());
+    z.add("docProps/app.xml", APP_XML.as_bytes());
+    z.finish()
+}
+
+/// `[Content_Types].xml`: image defaults for the picture types used, and
+/// an override for every optional part.
+fn content_types(
+    parts: &[(usize, StoryId, String, String)],
+    pics: &[(u32, String)],
+    ex: &Extras,
+) -> String {
+    let mut types = CONTENT_TYPES.to_string();
     for ext in ["png", "jpeg"] {
         if pics.iter().any(|(_, n)| n.ends_with(ext)) {
             let at = types.rfind("</Types>").unwrap_or(types.len());
@@ -187,9 +249,7 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             );
         }
     }
-    let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
-    rels.insert_str(at, &pic_rels);
-    for (_, id, name, rid) in &parts {
+    for (_, id, name, _) in parts {
         let kind = if id.is_footer() { "footer" } else { "header" };
         let at = types.rfind("</Types>").unwrap_or(types.len());
         types.insert_str(
@@ -198,6 +258,53 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
                 r#"<Override PartName="/word/{name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
             ),
         );
+    }
+    if ex.lists {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
+        );
+    }
+    if ex.notes {
+        let kind = ex.notes_kind();
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            &format!(
+                r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+            ),
+        );
+    }
+    if ex.comments {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/>"#,
+        );
+    }
+    if ex.sources {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(
+            at,
+            r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#,
+        );
+    }
+    types
+}
+
+/// `word/_rels/document.xml.rels`: the relationships to pictures, header
+/// and footer parts and the optional parts.
+fn document_rels(
+    parts: &[(usize, StoryId, String, String)],
+    pic_rels: &str,
+    ex: &Extras,
+) -> String {
+    let mut rels = DOC_RELS.to_string();
+    let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
+    rels.insert_str(at, pic_rels);
+    for (_, id, name, rid) in parts {
+        let kind = if id.is_footer() { "footer" } else { "header" };
         let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
         rels.insert_str(
             at,
@@ -206,33 +313,15 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             ),
         );
     }
-    // The lists.
-    let lists = !doc.styles.numbering.definitions.is_empty();
-    if lists {
-        let at = types.rfind("</Types>").unwrap_or(types.len());
-        types.insert_str(
-            at,
-            r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
-        );
+    if ex.lists {
         let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
         rels.insert_str(
             at,
             r#"<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
         );
     }
-    // Footnotes, as endnotes when they go at the end of sections or of
-    // the document.
-    let notes = !quill_core::notes::note_ids(&doc.main.paras).is_empty();
-    let end = ends_notes(doc);
-    let kind = if end { "endnotes" } else { "footnotes" };
-    if notes {
-        let at = types.rfind("</Types>").unwrap_or(types.len());
-        types.insert_str(
-            at,
-            &format!(
-                r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
-            ),
-        );
+    if ex.notes {
+        let kind = ex.notes_kind();
         let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
         rels.insert_str(
             at,
@@ -241,85 +330,102 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             ),
         );
     }
-    // Annotations, as comments, with their replies and resolved state in
-    // Word's commentsExtended part.
-    let comments = !quill_core::notes::annotation_ids(&doc.main.paras).is_empty();
-    if comments {
-        let at = types.rfind("</Types>").unwrap_or(types.len());
-        types.insert_str(
-            at,
-            r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/>"#,
-        );
+    if ex.comments {
         let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
         rels.insert_str(
             at,
             r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdCommentsEx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#,
         );
     }
-    // The sources, as Word keeps them in a custom XML part.
-    let sources = !doc.sources.is_empty();
-    if sources {
-        let at = types.rfind("</Types>").unwrap_or(types.len());
-        types.insert_str(
-            at,
-            r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#,
-        );
+    if ex.sources {
         let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
         rels.insert_str(
             at,
             r#"<Relationship Id="rIdSources" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>"#,
         );
     }
-    z.add("[Content_Types].xml", types.as_bytes());
-    z.add("_rels/.rels", ROOT_RELS.as_bytes());
-    z.add("word/_rels/document.xml.rels", rels.as_bytes());
-    let mut body = document_xml(doc, &ids);
+    rels
+}
+
+/// `word/document.xml`, with footnote references renamed when notes are
+/// endnotes.
+fn write_document(z: &mut zip::Writer, doc: &Document, ids: &[String], end: bool) {
+    let mut body = document_xml(doc, ids);
     if end {
         body = body.replace("<w:footnoteReference ", "<w:endnoteReference ");
     }
     z.add("word/document.xml", body.as_bytes());
-    if lists {
-        z.add("word/numbering.xml", numbering_xml(doc, &ids).as_bytes());
+}
+
+/// The numbering, comments and notes parts, and their picture
+/// relationship parts.
+fn write_optional_parts(
+    z: &mut zip::Writer,
+    doc: &Document,
+    ids: &[String],
+    pics: &[(u32, String)],
+    pic_rels: &str,
+    ex: &Extras,
+) {
+    if ex.lists {
+        z.add("word/numbering.xml", numbering_xml(doc, ids).as_bytes());
     }
-    if comments {
-        z.add("word/comments.xml", comments_xml(doc, &ids).as_bytes());
+    if ex.comments {
+        z.add("word/comments.xml", comments_xml(doc, ids).as_bytes());
         z.add(
             "word/commentsExtended.xml",
             comments_extended_xml(doc).as_bytes(),
         );
         if !pics.is_empty() {
-            let r = format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{pic_rels}</Relationships>"#
+            z.add(
+                "word/_rels/comments.xml.rels",
+                story_rels(pic_rels).as_bytes(),
             );
-            z.add("word/_rels/comments.xml.rels", r.as_bytes());
         }
     }
-    if notes {
+    if ex.notes {
+        let kind = ex.notes_kind();
         z.add(
             &format!("word/{kind}.xml"),
-            notes_xml(doc, &ids, end).as_bytes(),
+            notes_xml(doc, ids, ex.end_notes).as_bytes(),
         );
         if !pics.is_empty() {
-            let r = format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{pic_rels}</Relationships>"#
+            z.add(
+                &format!("word/_rels/{kind}.xml.rels"),
+                story_rels(pic_rels).as_bytes(),
             );
-            z.add(&format!("word/_rels/{kind}.xml.rels"), r.as_bytes());
         }
     }
-    for (k, id, name, _) in &parts {
+}
+
+/// A header or footer part for every section that has one, and its
+/// picture relationship part.
+fn write_header_parts(
+    z: &mut zip::Writer,
+    doc: &Document,
+    ids: &[String],
+    parts: &[(usize, StoryId, String, String)],
+    pics: &[(u32, String)],
+    pic_rels: &str,
+) {
+    for (k, id, name, _) in parts {
         z.add(
             &format!("word/{name}"),
-            header_xml(doc, &ids, *k, *id).as_bytes(),
+            header_xml(doc, ids, *k, *id).as_bytes(),
         );
         if !pics.is_empty() {
-            let r = format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{pic_rels}</Relationships>"#
+            z.add(
+                &format!("word/_rels/{name}.rels"),
+                story_rels(pic_rels).as_bytes(),
             );
-            z.add(&format!("word/_rels/{name}.rels"), r.as_bytes());
         }
     }
+}
+
+/// Each picture's bytes once, even when several parts show the picture.
+fn write_pictures(z: &mut zip::Writer, doc: &Document, pics: &[(u32, String)]) {
     let mut written = Vec::new();
-    for (id, name) in &pics {
+    for (id, name) in pics {
         if written.contains(name) {
             continue;
         }
@@ -328,26 +434,25 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             written.push(name.clone());
         }
     }
-    if sources {
-        z.add(
-            "customXml/item1.xml",
-            docsrc::sources_xml(&doc.sources, doc.props.citation_style).as_bytes(),
-        );
-        z.add(
-            "customXml/itemProps1.xml",
-            docsrc::item_props_xml().as_bytes(),
-        );
-        z.add(
-            "customXml/_rels/item1.xml.rels",
-            docsrc::ITEM_RELS.as_bytes(),
-        );
+}
+
+/// The sources part, as Word keeps them in a custom XML part.
+fn write_sources(z: &mut zip::Writer, doc: &Document, sources: bool) {
+    if !sources {
+        return;
     }
-    z.add("word/styles.xml", styles_xml(doc, &ids).as_bytes());
-    z.add("word/settings.xml", settings_xml(doc).as_bytes());
-    z.add("word/fontTable.xml", font_table_xml(doc).as_bytes());
-    z.add("docProps/core.xml", core_xml(doc, now).as_bytes());
-    z.add("docProps/app.xml", APP_XML.as_bytes());
-    z.finish()
+    z.add(
+        "customXml/item1.xml",
+        docsrc::sources_xml(&doc.sources, doc.props.citation_style).as_bytes(),
+    );
+    z.add(
+        "customXml/itemProps1.xml",
+        docsrc::item_props_xml().as_bytes(),
+    );
+    z.add(
+        "customXml/_rels/item1.xml.rels",
+        docsrc::ITEM_RELS.as_bytes(),
+    );
 }
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -642,6 +747,39 @@ fn frame_pr(o: &mut String, f: &quill_core::Frame) {
     o.push_str("/>");
 }
 
+/// The `w:tabs` element: tabs in `base` but not `tabs` are cleared and
+/// tabs in `tabs` but not `base` are written.
+fn tabs_xml(o: &mut String, tabs: &[TabStop], base: &[TabStop]) {
+    o.push_str("<w:tabs>");
+    for t in base {
+        if !tabs.contains(t) {
+            let _ = write!(o, r#"<w:tab w:val="clear" w:pos="{}"/>"#, t.pos);
+        }
+    }
+    for t in tabs {
+        if base.contains(t) {
+            continue;
+        }
+        let val = match t.align {
+            TabAlign::Left => "left",
+            TabAlign::Center => "center",
+            TabAlign::Right => "right",
+            TabAlign::Decimal => "decimal",
+            TabAlign::Bar => "bar",
+        };
+        let leader = match t.leader {
+            TabLeader::None => "",
+            // Word has no leader of another character: dots are
+            // nearest.
+            TabLeader::Dots | TabLeader::Char(_) => r#" w:leader="dot""#,
+            TabLeader::Dashes => r#" w:leader="hyphen""#,
+            TabLeader::Underline => r#" w:leader="underscore""#,
+        };
+        let _ = write!(o, r#"<w:tab w:val="{val}"{leader} w:pos="{}"/>"#, t.pos);
+    }
+    o.push_str("</w:tabs>");
+}
+
 fn ppr(p: &ParaProps, base: &ParaProps) -> String {
     let mut o = String::new();
     on_off(&mut o, "keepNext", p.keep_with_next, base.keep_with_next);
@@ -689,34 +827,7 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
         );
     }
     if p.tabs != base.tabs {
-        o.push_str("<w:tabs>");
-        for t in &base.tabs {
-            if !p.tabs.contains(t) {
-                let _ = write!(o, r#"<w:tab w:val="clear" w:pos="{}"/>"#, t.pos);
-            }
-        }
-        for t in &p.tabs {
-            if base.tabs.contains(t) {
-                continue;
-            }
-            let val = match t.align {
-                TabAlign::Left => "left",
-                TabAlign::Center => "center",
-                TabAlign::Right => "right",
-                TabAlign::Decimal => "decimal",
-                TabAlign::Bar => "bar",
-            };
-            let leader = match t.leader {
-                TabLeader::None => "",
-                // Word has no leader of another character: dots are
-                // nearest.
-                TabLeader::Dots | TabLeader::Char(_) => r#" w:leader="dot""#,
-                TabLeader::Dashes => r#" w:leader="hyphen""#,
-                TabLeader::Underline => r#" w:leader="underscore""#,
-            };
-            let _ = write!(o, r#"<w:tab w:val="{val}"{leader} w:pos="{}"/>"#, t.pos);
-        }
-        o.push_str("</w:tabs>");
+        tabs_xml(&mut o, &p.tabs, &base.tabs);
     }
     let autos = (p.auto_before(), p.auto_after());
     let base_autos = (base.auto_before(), base.auto_after());
@@ -831,7 +942,13 @@ fn rpr_tracked(doc: &Document, c: &CharProps, base: &CharProps) -> String {
     o
 }
 
-fn paragraph(doc: &Document, ids: &[String], p: &Paragraph, out: &mut String) {
+fn paragraph(
+    doc: &Document,
+    ids: &[String],
+    p: &Paragraph,
+    mut marks: Vec<quill_core::contents::EntrySpan>,
+    out: &mut String,
+) {
     let style = doc.styles.get(p.pap.style);
     let main = main_index(doc, p);
     // The bibliography is a content control holding its heading and a
@@ -873,7 +990,13 @@ fn paragraph(doc: &Document, ids: &[String], p: &Paragraph, out: &mut String) {
     let toc = doc.props.live_toc.zip(toc_range);
     // The index Quill made is an INDEX field and its entries are XE fields,
     // so Word can update it.
-    let marks = quill_core::contents::marked_entry_spans(p);
+    let mut entries = quill_core::contents::marked_entry_spans(p);
+    entries.retain(|entry| {
+        !marks
+            .iter()
+            .any(|m| entry.start >= m.start && entry.start < m.end)
+    });
+    marks.extend(entries);
     if let (Some(range), Some(at)) = (&index, main)
         && range.start == at
     {
@@ -1142,6 +1265,10 @@ impl RunWriter<'_> {
             ..*chp
         };
         let props = rpr(self.doc, &shown, self.base);
+        if mark.kind == 'f' || mark.kind == 'e' {
+            out.push_str(&kept_field_mark(mark, &props));
+            return;
+        }
         let look = EntryLook { props, in_text };
         if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text, &look) {
             out.push_str(&xe);
@@ -1405,6 +1532,40 @@ fn entry_field(kind: char, flags: &str, text: &str, look: &EntryLook) -> Option<
     ))
 }
 
+/// The start (begin, instruction, separate) or the end of a field made in
+/// another program that Quill kept as text between two marks, such as a
+/// table of contents Word can update. A tab in the instruction is a tab
+/// element, as Word writes it.
+fn kept_field_mark(mark: &quill_core::contents::EntrySpan, props: &str) -> String {
+    let r = if props.is_empty() {
+        "<w:r>".to_string()
+    } else {
+        format!("<w:r><w:rPr>{props}</w:rPr>")
+    };
+    if mark.kind == 'e' {
+        return format!(r#"{r}<w:fldChar w:fldCharType="end"/></w:r>"#);
+    }
+    let lock = if mark.flags == "locked" {
+        r#" w:fldLock="1""#
+    } else {
+        ""
+    };
+    let padded = format!(" {} ", mark.text);
+    let code: Vec<String> = padded
+        .split('\t')
+        .map(|part| {
+            format!(
+                r#"<w:instrText xml:space="preserve">{}</w:instrText>"#,
+                esc(part)
+            )
+        })
+        .collect();
+    format!(
+        r#"{r}<w:fldChar w:fldCharType="begin"{lock}/></w:r>{r}{code}</w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r>"#,
+        code = code.join("<w:tab/>")
+    )
+}
+
 /// How an index or contents entry's field is written.
 struct EntryLook {
     /// The run properties each of the field's runs gets: the entry's look,
@@ -1446,30 +1607,24 @@ pub(crate) fn toc_options(instr: &str) -> Option<quill_core::contents::TocOption
         entries: false,
         ..Default::default()
     };
-    let mut known = false;
-    let rest: Vec<&str> = words.collect();
-    for (k, w) in rest.iter().enumerate() {
-        match *w {
+    while let Some(word) = words.next() {
+        match word.to_ascii_lowercase().as_str() {
             "\\o" => {
-                o.outline = true;
-                known = true;
-                let range = rest.get(k + 1).map(|r| r.trim_matches('"'));
-                if let Some((a, b)) = range.and_then(|r| r.split_once('-'))
-                    && let (Ok(a), Ok(b)) = (a.parse::<u8>(), b.parse::<u8>())
-                {
-                    o.from = a.clamp(1, 9);
-                    o.to = b.clamp(1, 9).max(o.from);
+                let (from, to) = words.next()?.trim_matches('"').split_once('-')?;
+                o.from = from.parse().ok()?;
+                o.to = to.parse().ok()?;
+                if !(1..=9).contains(&o.from) || !(o.from..=9).contains(&o.to) {
+                    return None;
                 }
+                o.outline = true;
             }
-            "\\f" => {
-                o.entries = true;
-                known = true;
-            }
+            "\\f" => o.entries = true,
             "\\n" => o.page_numbers = false,
-            _ => {}
+            // Quill has no equivalent for any other switch or argument.
+            _ => return None,
         }
     }
-    known.then_some(o)
+    (o.outline || o.entries).then_some(o)
 }
 
 /// A field argument's text, with the backslashes and quotes Word's field
@@ -1966,7 +2121,27 @@ thread_local! {
 fn content_ranges(doc: &Document) -> ContentRanges {
     CONTENT_RANGES
         .with(|c| c.borrow().clone())
-        .unwrap_or_else(|| (doc.existing_toc(), doc.existing_index()))
+        .unwrap_or_else(|| (doc.existing_toc(), index_range(doc)))
+}
+
+/// The index Quill writes as its own INDEX field: one laid out as Quill's
+/// is. An index with its field kept from another program (marked text, see
+/// `kept_field_mark`) is written as that field instead.
+fn index_range(doc: &Document) -> Option<std::ops::Range<usize>> {
+    let range = doc.existing_index()?;
+    // A nearby caption is unrelated. Only an INDEX enclosing the
+    // entries replaces the native field. The section can end on a blank.
+    let mut entries = range.clone().filter(|&i| !doc.main.paras[i].is_empty());
+    let first = entries.next()?;
+    let last = entries.next_back().unwrap_or(first);
+    let kept = quill_core::contents::field_pairs(&doc.main.paras)
+        .iter()
+        .any(|pair| {
+            pair.first <= first
+                && pair.last >= last
+                && pair.start.text.split_whitespace().next() == Some("INDEX")
+        });
+    (!kept).then_some(range)
 }
 
 pub(crate) fn comment_edges(doc: &Document) -> CommentEdges {
@@ -2021,7 +2196,7 @@ fn comment_marks(out: &mut String, at: Option<(usize, usize)>, start: bool) {
 
 fn document_xml(doc: &Document, ids: &[String]) -> String {
     COMMENT_EDGES.with(|e| *e.borrow_mut() = comment_edges(doc));
-    CONTENT_RANGES.with(|c| *c.borrow_mut() = Some((doc.existing_toc(), doc.existing_index())));
+    CONTENT_RANGES.with(|c| *c.borrow_mut() = Some((doc.existing_toc(), index_range(doc))));
     let out = document_body(doc, ids);
     COMMENT_EDGES.with(|e| *e.borrow_mut() = CommentEdges::default());
     CONTENT_RANGES.with(|c| *c.borrow_mut() = None);
@@ -2044,35 +2219,35 @@ fn document_body(doc: &Document, ids: &[String]) -> String {
 /// cell's width, span, borders and shading. `paras` are those of the table
 /// and what is in its cells, and the table is in a cell `outer` tables
 /// deep (0 for one in the body).
-fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &mut String) {
-    let text_width = doc.props.text_width();
-    let mut rows = Vec::new();
-    let mut i = 0;
-    while let Some(r) = quill_core::table::row_at_level(paras, i, outer + 1) {
-        i = r.end + 1;
-        let props = quill_core::table::row_props(paras, &r, text_width);
-        rows.push((r, props));
-    }
-    if rows.is_empty() {
-        for p in paras {
-            paragraph(doc, ids, p, out);
-        }
-        return;
-    }
+/// A table row's paragraph range and its properties.
+type TableRow = (quill_core::table::Row, quill_core::RowProps);
+
+/// The column edges of a table: every row's lefts and its right edge,
+/// sorted and without repeats.
+fn table_edges(rows: &[TableRow], text_width: i32) -> Vec<i32> {
     let mut edges: Vec<i32> = Vec::new();
-    for (_, props) in &rows {
+    for (_, props) in rows {
         let lefts = props.lefts(text_width);
         edges.extend(&lefts);
         edges.push(lefts[0].saturating_add(props.width()));
     }
     edges.sort_unstable();
     edges.dedup();
-    let first = &rows[0].1;
-    let jc = match first.align {
+    edges
+}
+
+/// The alignment attribute value of a table row.
+fn align_attr(align: quill_core::Align) -> &'static str {
+    match align {
         quill_core::Align::Center => "center",
         quill_core::Align::Right => "right",
         _ => "left",
-    };
+    }
+}
+
+/// The table's own quill:space attributes, its accessibility text and
+/// its floating position, as the start of w:tblPr.
+fn table_open_attrs(rows: &[TableRow]) -> (String, String, String) {
     // Room above and below the table, in Quill's own attributes.
     let (space_before, space_after) = (
         rows.first().map_or(0, |r| r.1.spacing.before),
@@ -2097,9 +2272,176 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
         }
     }
     let mut float = String::new();
-    if let Some(f) = &first.float {
+    if let Some(f) = &rows[0].1.float {
         float_pr(&mut float, f);
     }
+    (space, alt, float)
+}
+
+/// A row's own exceptions to the table's properties (cell spacing,
+/// indent, cell margins), then its row properties: keeping, grid before,
+/// alignment, height and header repeat.
+fn write_row_props(
+    out: &mut String,
+    props: &quill_core::RowProps,
+    first: &quill_core::RowProps,
+    edges: &[i32],
+    lefts: &[i32],
+) {
+    // A centered or right-aligned row keeps its indent for when it is
+    // aligned left again; Word ignores it. A row whose cells are
+    // further apart or closer than the first row's says so.
+    let mut own = String::new();
+    if props.cell_spacing != first.cell_spacing {
+        let _ = write!(
+            own,
+            r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#,
+            props.cell_spacing
+        );
+    }
+    if props.align != quill_core::Align::Left {
+        let _ = write!(
+            own,
+            r#"<w:tblInd w:w="{}" w:type="dxa"/>"#,
+            props.indent - props.gap / 2
+        );
+    }
+    if props.gap != first.gap
+        || props.spacing.pad_top != first.spacing.pad_top
+        || props.spacing.pad_bottom != first.spacing.pad_bottom
+    {
+        let _ = write!(
+            own,
+            r#"<w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar>"#,
+            props.spacing.pad_top,
+            props.gap / 2,
+            props.spacing.pad_bottom,
+            props.gap - props.gap / 2
+        );
+    }
+    if !own.is_empty() {
+        let _ = write!(out, "<w:tblPrEx>{own}</w:tblPrEx>");
+    }
+    out.push_str("<w:trPr>");
+    if props.keep_whole {
+        out.push_str("<w:cantSplit/>");
+    }
+    // A row that starts further in than the table skips grid columns.
+    let before = edges.iter().filter(|&&e| e < lefts[0]).count();
+    if before > 0 {
+        let _ = write!(
+            out,
+            r#"<w:gridBefore w:val="{before}"/><w:wBefore w:w="{}" w:type="dxa"/>"#,
+            lefts[0] - edges[0]
+        );
+    }
+    let jc = align_attr(props.align);
+    let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
+    match props.height {
+        quill_core::RowHeight::Auto => {}
+        quill_core::RowHeight::AtLeast(h) => {
+            let _ = write!(out, r#"<w:trHeight w:val="{h}" w:hRule="atLeast"/>"#);
+        }
+        quill_core::RowHeight::Exactly(h) => {
+            let _ = write!(out, r#"<w:trHeight w:val="{h}" w:hRule="exact"/>"#);
+        }
+    }
+    if props.repeat_header {
+        out.push_str("<w:tblHeader/>");
+    }
+    out.push_str("</w:trPr>");
+}
+
+/// A cell's w:tcPr: width, grid span, vertical merge, borders, shading,
+/// padding, vertical alignment and hidden mark. The caller writes the
+/// cell's blocks and closes the cell after them.
+fn write_cell(
+    out: &mut String,
+    cell: &quill_core::props::CellProps,
+    span: usize,
+    merged: quill_core::table::Merged,
+) {
+    let _ = write!(
+        out,
+        r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,
+        cell.width
+    );
+    if span > 1 {
+        let _ = write!(out, r#"<w:gridSpan w:val="{span}"/>"#);
+    }
+    match merged {
+        quill_core::table::Merged::No => {}
+        quill_core::table::Merged::Top(_) => out.push_str(r#"<w:vMerge w:val="restart"/>"#),
+        quill_core::table::Merged::Under => out.push_str("<w:vMerge/>"),
+    }
+    cell_borders(out, cell);
+    if cell.shading_color.is_some() {
+        let _ = write!(
+            out,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
+            fill_attr(cell.shading_color)
+        );
+    }
+    // A cell's own padding, on the sides it sets.
+    let pad = &cell.pad;
+    if pad != &quill_core::CellPad::default() {
+        out.push_str("<w:tcMar>");
+        for (name, side) in [
+            ("top", pad.top),
+            ("left", pad.left),
+            ("bottom", pad.bottom),
+            ("right", pad.right),
+        ] {
+            if let Some(t) = side {
+                let _ = write!(out, r#"<w:{name} w:w="{t}" w:type="dxa"/>"#);
+            }
+        }
+        out.push_str("</w:tcMar>");
+    }
+    match cell.valign {
+        quill_core::props::VAlign::Top => {}
+        quill_core::props::VAlign::Center => out.push_str(r#"<w:vAlign w:val="center"/>"#),
+        quill_core::props::VAlign::Bottom => out.push_str(r#"<w:vAlign w:val="bottom"/>"#),
+    }
+    if cell.hide_mark {
+        out.push_str("<w:hideMark/>");
+    }
+    out.push_str("</w:tcPr>");
+}
+
+fn table(
+    doc: &Document,
+    ids: &[String],
+    paras: &[Paragraph],
+    outer: u8,
+    fields: &mut FieldMarks,
+    offset: usize,
+    out: &mut String,
+) {
+    let text_width = doc.props.text_width();
+    let mut rows: Vec<TableRow> = Vec::new();
+    let mut i = 0;
+    while let Some(r) = quill_core::table::row_at_level(paras, i, outer + 1) {
+        i = r.end + 1;
+        let props = quill_core::table::row_props(paras, &r, text_width);
+        rows.push((r, props));
+    }
+    if rows.is_empty() {
+        for (i, p) in paras.iter().enumerate() {
+            paragraph(
+                doc,
+                ids,
+                p,
+                fields.remove(&(offset + i)).unwrap_or_default(),
+                out,
+            );
+        }
+        return;
+    }
+    let edges = table_edges(&rows, text_width);
+    let first = &rows[0].1;
+    let jc = align_attr(first.align);
+    let (space, alt, float) = table_open_attrs(&rows);
     let (spacing, outline) = spacing_pr(first);
     let _ = write!(
         out,
@@ -2119,124 +2461,14 @@ fn table(doc: &Document, ids: &[String], paras: &[Paragraph], outer: u8, out: &m
     for (ri, (row, props)) in rows.iter().enumerate() {
         let lefts = props.lefts(text_width);
         out.push_str("<w:tr>");
-        // A centered or right-aligned row keeps its indent for when it is
-        // aligned left again; Word ignores it. A row whose cells are
-        // further apart or closer than the first row's says so.
-        let mut own = String::new();
-        if props.cell_spacing != first.cell_spacing {
-            let _ = write!(
-                own,
-                r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#,
-                props.cell_spacing
-            );
-        }
-        if props.align != quill_core::Align::Left {
-            let _ = write!(
-                own,
-                r#"<w:tblInd w:w="{}" w:type="dxa"/>"#,
-                props.indent - props.gap / 2
-            );
-        }
-        if props.gap != first.gap
-            || props.spacing.pad_top != first.spacing.pad_top
-            || props.spacing.pad_bottom != first.spacing.pad_bottom
-        {
-            let _ = write!(
-                own,
-                r#"<w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar>"#,
-                props.spacing.pad_top,
-                props.gap / 2,
-                props.spacing.pad_bottom,
-                props.gap - props.gap / 2
-            );
-        }
-        if !own.is_empty() {
-            let _ = write!(out, "<w:tblPrEx>{own}</w:tblPrEx>");
-        }
-        out.push_str("<w:trPr>");
-        if props.keep_whole {
-            out.push_str("<w:cantSplit/>");
-        }
-        // A row that starts further in than the table skips grid columns.
-        let before = edges.iter().filter(|&&e| e < lefts[0]).count();
-        if before > 0 {
-            let _ = write!(
-                out,
-                r#"<w:gridBefore w:val="{before}"/><w:wBefore w:w="{}" w:type="dxa"/>"#,
-                lefts[0] - edges[0]
-            );
-        }
-        let jc = match props.align {
-            quill_core::Align::Center => "center",
-            quill_core::Align::Right => "right",
-            _ => "left",
-        };
-        let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
-        match props.height {
-            quill_core::RowHeight::Auto => {}
-            quill_core::RowHeight::AtLeast(h) => {
-                let _ = write!(out, r#"<w:trHeight w:val="{h}" w:hRule="atLeast"/>"#);
-            }
-            quill_core::RowHeight::Exactly(h) => {
-                let _ = write!(out, r#"<w:trHeight w:val="{h}" w:hRule="exact"/>"#);
-            }
-        }
-        if props.repeat_header {
-            out.push_str("<w:tblHeader/>");
-        }
-        out.push_str("</w:trPr>");
+        write_row_props(out, props, first, &edges, &lefts);
         for (k, &(a, b)) in row.cells.iter().enumerate() {
             let cell = &props.cells[k];
             let l = lefts[k];
             let r = l.saturating_add(cell.width);
             let span = crate::odt::edges_between(&edges, l, r).max(1);
-            let _ = write!(
-                out,
-                r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,
-                cell.width
-            );
-            if span > 1 {
-                let _ = write!(out, r#"<w:gridSpan w:val="{span}"/>"#);
-            }
-            match merged[ri][k] {
-                quill_core::table::Merged::No => {}
-                quill_core::table::Merged::Top(_) => out.push_str(r#"<w:vMerge w:val="restart"/>"#),
-                quill_core::table::Merged::Under => out.push_str("<w:vMerge/>"),
-            }
-            cell_borders(out, cell);
-            if cell.shading_color.is_some() {
-                let _ = write!(
-                    out,
-                    r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
-                    fill_attr(cell.shading_color)
-                );
-            }
-            // A cell's own padding, on the sides it sets.
-            let pad = &cell.pad;
-            if pad != &quill_core::CellPad::default() {
-                out.push_str("<w:tcMar>");
-                for (name, side) in [
-                    ("top", pad.top),
-                    ("left", pad.left),
-                    ("bottom", pad.bottom),
-                    ("right", pad.right),
-                ] {
-                    if let Some(t) = side {
-                        let _ = write!(out, r#"<w:{name} w:w="{t}" w:type="dxa"/>"#);
-                    }
-                }
-                out.push_str("</w:tcMar>");
-            }
-            match cell.valign {
-                quill_core::props::VAlign::Top => {}
-                quill_core::props::VAlign::Center => out.push_str(r#"<w:vAlign w:val="center"/>"#),
-                quill_core::props::VAlign::Bottom => out.push_str(r#"<w:vAlign w:val="bottom"/>"#),
-            }
-            if cell.hide_mark {
-                out.push_str("<w:hideMark/>");
-            }
-            out.push_str("</w:tcPr>");
-            blocks_at(doc, ids, &paras[a..=b], outer + 1, out);
+            write_cell(out, cell, span, merged[ri][k]);
+            blocks_at(doc, ids, &paras[a..=b], outer + 1, fields, offset + a, out);
             out.push_str("</w:tc>");
         }
         out.push_str("</w:tr>");
@@ -2287,17 +2519,39 @@ fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps) {
 }
 
 /// Paragraphs and tables.
+type FieldMarks = std::collections::HashMap<usize, Vec<quill_core::contents::EntrySpan>>;
+
 fn blocks(doc: &Document, ids: &[String], paras: &[Paragraph], out: &mut String) {
-    blocks_at(doc, ids, paras, 0, out);
+    // Pair once per story, including paragraphs inside table cells.
+    let mut fields = FieldMarks::new();
+    for pair in quill_core::contents::field_pairs(paras) {
+        fields.entry(pair.first).or_default().push(pair.start);
+        fields.entry(pair.last).or_default().push(pair.end);
+    }
+    blocks_at(doc, ids, paras, 0, &mut fields, 0, out);
 }
 
 /// The paragraphs of a story or cell that is `level` tables deep. Those
-/// deeper make tables in it.
-fn blocks_at(doc: &Document, ids: &[String], paras: &[Paragraph], level: u8, out: &mut String) {
+/// deeper make tables in it. The offset counts paragraphs from the story start.
+fn blocks_at(
+    doc: &Document,
+    ids: &[String],
+    paras: &[Paragraph],
+    level: u8,
+    fields: &mut FieldMarks,
+    offset: usize,
+    out: &mut String,
+) {
     let mut i = 0;
     while i < paras.len() {
         if paras[i].pap.level() <= level {
-            paragraph(doc, ids, &paras[i], out);
+            paragraph(
+                doc,
+                ids,
+                &paras[i],
+                fields.remove(&(offset + i)).unwrap_or_default(),
+                out,
+            );
             i += 1;
             continue;
         }
@@ -2307,7 +2561,15 @@ fn blocks_at(doc: &Document, ids: &[String], paras: &[Paragraph], level: u8, out
         while end < paras.len() && paras[end].pap.level() > level {
             end += 1;
         }
-        table(doc, ids, &paras[start..end], level, out);
+        table(
+            doc,
+            ids,
+            &paras[start..end],
+            level,
+            fields,
+            offset + start,
+            out,
+        );
         i = end;
     }
 }

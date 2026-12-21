@@ -1,12 +1,12 @@
 //! OpenDocument Text 1.3 export. Native ODF content with metadata for uncited sources.
 
-use crate::export::{Block, blocks_at, escape, points};
+use crate::export::{Block, blocks_at, escape, escape_attr, points};
 use crate::zip;
 use quill_core::Document;
-use quill_core::para::{Paragraph, chars};
+use quill_core::para::{Paragraph, Run, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, RowHeight,
-    RowProps, Twips, Underline, VAlign,
+    RowProps, TabAlign, Twips, Underline, VAlign,
 };
 use quill_core::table::{Merged, Row};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -145,7 +145,7 @@ fn text_props_mask(c: &CharProps, mask: u16) -> String {
     out
 }
 
-fn para_props(p: &ParaProps) -> String {
+fn para_props(p: &ParaProps, parent: Option<&ParaProps>) -> String {
     let line = match p.line {
         LineSpacing::Auto => "fo:line-height=\"normal\"".into(),
         LineSpacing::Multiple(n) => format!("fo:line-height=\"{}%\"", n as f64 * 100. / 240.),
@@ -156,8 +156,8 @@ fn para_props(p: &ParaProps) -> String {
         Some(c) => format!("#{:06x}", c.0),
         None => "transparent".into(),
     };
-    format!(
-        r##"<style:paragraph-properties fo:text-align="{}" fo:margin-left="{}pt" fo:margin-right="{}pt" fo:margin-top="{}pt" fo:margin-bottom="{}pt" fo:text-indent="{}pt" {line} fo:break-before="{}" fo:keep-with-next="{}" fo:keep-together="{}" fo:background-color="{fill}"/>"##,
+    let mut out = format!(
+        r##"<style:paragraph-properties fo:text-align="{}" fo:margin-left="{}pt" fo:margin-right="{}pt" fo:margin-top="{}pt" fo:margin-bottom="{}pt" fo:text-indent="{}pt" {line} fo:break-before="{}" fo:keep-with-next="{}" fo:keep-together="{}" fo:background-color="{fill}""##,
         match p.align {
             Align::Left => "start",
             Align::Center => "center",
@@ -172,7 +172,44 @@ fn para_props(p: &ParaProps) -> String {
         if p.page_break_before { "page" } else { "auto" },
         if p.keep_with_next { "always" } else { "auto" },
         if p.keep_together { "always" } else { "auto" }
-    )
+    );
+    if parent.map_or(p.tabs.is_empty(), |base| {
+        p.tabs == base.tabs && (p.tabs.is_empty() || p.left == base.left)
+    }) {
+        out.push_str("/>");
+        return out;
+    }
+    // ODT counts tab positions from the paragraph indent. An empty list
+    // clears inherited stops.
+    out.push_str("><style:tab-stops>");
+    for tab in &p.tabs {
+        let kind = match tab.align {
+            TabAlign::Left => "left",
+            TabAlign::Center => "center",
+            TabAlign::Right => "right",
+            TabAlign::Decimal => "char",
+            TabAlign::Bar => continue,
+        };
+        let _ = write!(
+            out,
+            r#"<style:tab-stop style:position="{}pt" style:type="{kind}""#,
+            points(tab.pos.saturating_sub(p.left))
+        );
+        if tab.align == TabAlign::Decimal {
+            let on = escape_attr(&tab.on.to_string());
+            let _ = write!(out, r#" style:char="{on}""#);
+        }
+        if let Some(leader) = tab.leader.fill_char() {
+            let leader = escape_attr(&leader.to_string());
+            let _ = write!(
+                out,
+                r#" style:leader-style="solid" style:leader-type="single" style:leader-text="{leader}""#
+            );
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</style:tab-stops></style:paragraph-properties>");
+    out
 }
 
 /// The most columns a table's grid has. The reader takes no more.
@@ -327,6 +364,26 @@ struct OpenList {
     item: bool,
 }
 
+/// The opening and closing tags around a linked run's text, or empty
+/// strings for a run that is not linked.
+fn link_wrap(run: &Run) -> (String, &'static str) {
+    match quill_core::link::get(run.chp.link) {
+        Some(l) => (
+            format!(
+                r#"<text:a xlink:type="simple" xlink:href="{}"{}>"#,
+                escape(&l.url),
+                if l.new_window {
+                    r#" office:target-frame-name="_blank" xlink:show="new""#
+                } else {
+                    ""
+                }
+            ),
+            "</text:a>",
+        ),
+        None => (String::new(), ""),
+    }
+}
+
 impl Writer<'_> {
     /// Close every open text:list-item and text:list.
     fn close_list(open: &mut Option<OpenList>, out: &mut String) {
@@ -420,7 +477,7 @@ impl Writer<'_> {
             if *p == self.doc.styles.get(p.style).pap {
                 String::new()
             } else {
-                para_props(p)
+                para_props(p, Some(&self.doc.styles.get(p.style).pap))
             }
         );
         name
@@ -435,10 +492,13 @@ impl Writer<'_> {
         } else {
             0
         };
-        let props = para_props(&ParaProps {
-            page_break_before: false,
-            ..p.clone()
-        })
+        let props = para_props(
+            &ParaProps {
+                page_break_before: false,
+                ..p.clone()
+            },
+            Some(&self.doc.styles.get(p.style).pap),
+        )
         .replace(r#"fo:break-before="auto""#, r#"fo:break-before="column""#);
         let _ = write!(
             self.automatic,
@@ -547,59 +607,9 @@ impl Writer<'_> {
         let _ = write!(out, r#"<text:p text:style-name="{name}">"#);
         let mut start = 0;
         for run in &p.runs {
-            let t = self.id("t");
-            let mut base = self.doc.styles.get(p.pap.style).chp;
-            if let Some(style) = self.doc.styles.character(run.chp.character_style) {
-                quill_core::character_styles::CharacterFormat::copy_fields(
-                    &mut base,
-                    style.format.props,
-                    style.format.mask,
-                );
-                if style.format.mask & (1 << 12) != 0 {
-                    base.position = run.chp.position.wrapping_add(1);
-                }
-                // A different position, so the run says its own.
-                if style.format.mask & (1 << 14) != 0 {
-                    base.position = run.chp.position.wrapping_add(1);
-                }
-            }
-            let _ = write!(
-                self.automatic,
-                r#"<style:style style:name="{t}" style:family="text">{}</style:style>"#,
-                text_props(&run.chp, Some(&base))
-            );
-            if let Some(style) = self.doc.styles.character(run.chp.character_style) {
-                let at = self
-                    .automatic
-                    .rfind("<style:style")
-                    .expect("just wrote a text style");
-                let end = self.automatic[at..].find('>').unwrap() + at;
-                self.automatic.insert_str(
-                    end,
-                    &format!(
-                        r#" style:parent-style-name="c{}" quill:character="{}" quill:direct="{}""#,
-                        run.chp.character_style,
-                        escape(&style.name),
-                        run.chp.direct_format
-                    ),
-                );
-            }
+            let t = self.run_style(p, run);
             // A linked run's text goes in a text:a inside its span.
-            let (a_open, a_close) = match quill_core::link::get(run.chp.link) {
-                Some(l) => (
-                    format!(
-                        r#"<text:a xlink:type="simple" xlink:href="{}"{}>"#,
-                        escape(&l.url),
-                        if l.new_window {
-                            r#" office:target-frame-name="_blank" xlink:show="new""#
-                        } else {
-                            ""
-                        }
-                    ),
-                    "</text:a>",
-                ),
-                None => (String::new(), ""),
-            };
+            let (a_open, a_close) = link_wrap(run);
             // The text an annotation is about starts here: ODF puts the
             // annotation itself at the start, and its end where Quill's
             // mark is.
@@ -619,90 +629,12 @@ impl Writer<'_> {
                     ' ' => out.push_str("<text:s/>"),
                     '\t' => out.push_str("<text:tab/>"),
                     chars::LINE_BREAK | '\n' => out.push_str("<text:line-break/>"),
-                    chars::PAGE_BREAK => {
-                        let mut pap = p.pap.clone();
-                        pap.page_break_before = true;
-                        let next = self.paragraph_style(&pap);
-                        let _ = write!(
-                            out,
-                            r#"{a_close}</text:span></text:p><text:p text:style-name="{next}"><text:span text:style-name="{t}">{a_open}"#
-                        );
+                    chars::PAGE_BREAK | chars::COLUMN_BREAK => {
+                        self.break_paragraph(p, c, &t, &a_open, a_close, out);
                     }
-                    chars::COLUMN_BREAK => {
-                        let next = self.column_style(&p.pap);
-                        let _ = write!(
-                            out,
-                            r#"{a_close}</text:span></text:p><text:p text:style-name="{next}"><text:span text:style-name="{t}">{a_open}"#
-                        );
-                    }
-                    chars::OBJECT => {
-                        let id = run.chp.object;
-                        if let Some(pic) = self.doc.picture(id) {
-                            self.pictures.insert(id);
-                            // The picture's own link wraps its frame, unless
-                            // its run is already inside a link.
-                            let own = !pic.link.is_empty() && a_open.is_empty();
-                            if own {
-                                let _ = write!(
-                                    out,
-                                    r#"<draw:a xlink:type="simple" xlink:href="{}">"#,
-                                    escape(&pic.link)
-                                );
-                            }
-                            let mut text = String::new();
-                            if !pic.caption.is_empty() {
-                                let _ =
-                                    write!(text, "<svg:title>{}</svg:title>", escape(&pic.caption));
-                            }
-                            if !pic.description.is_empty() {
-                                let _ = write!(
-                                    text,
-                                    "<svg:desc>{}</svg:desc>",
-                                    escape(&pic.description)
-                                );
-                            }
-                            let _ = write!(
-                                out,
-                                r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="Pictures/image{id}.{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>{text}</draw:frame>"#,
-                                points(pic.size.0),
-                                points(pic.size.1),
-                                pic.format.extension()
-                            );
-                            if own {
-                                out.push_str("</draw:a>");
-                            }
-                        }
-                    }
-                    chars::FOOTNOTE if !in_note => {
-                        let id = run.chp.object;
-                        if let Some(range) = self.notes.get(&id).cloned() {
-                            let label =
-                                escape(self.labels.get(&id).map(String::as_str).unwrap_or("*"));
-                            let _ = write!(
-                                out,
-                                r#"<text:note text:id="note{id}" text:note-class="footnote"><text:note-citation>{label}</text:note-citation><text:note-body>"#
-                            );
-                            for p in &self.doc.notes.paras[range] {
-                                self.paragraph(p, out, true);
-                            }
-                            out.push_str("</text:note-body></text:note>");
-                        }
-                    }
-                    chars::FOOTNOTE => {}
-                    chars::ANNOTATION => {
-                        let id = run.chp.object;
-                        if in_note {
-                            // Quill keeps annotations in the main text only.
-                        } else if self.opened.contains(&id) {
-                            let _ = write!(
-                                out,
-                                r#"<office:annotation-end office:name="{}"/>"#,
-                                annotation_name(id)
-                            );
-                        } else {
-                            self.annotation(id, out);
-                        }
-                    }
+                    chars::OBJECT => self.object_run(run.chp.object, &a_open, out),
+                    chars::FOOTNOTE => self.footnote_run(run.chp.object, in_note, out),
+                    chars::ANNOTATION => self.annotation_mark(run.chp.object, in_note, out),
                     chars::CITATION => self.citation(run.chp.object, out, in_note),
                     chars::FIELD_PAGE => out.push_str("<text:page-number>1</text:page-number>"),
                     chars::FIELD_PAGES => out.push_str("<text:page-count>1</text:page-count>"),
@@ -716,6 +648,145 @@ impl Writer<'_> {
             start = end;
         }
         out.push_str("</text:p>\n");
+    }
+
+    /// The automatic text style for one run, named by a fresh id, with the
+    /// paragraph style's character properties under the run's and its
+    /// character style's.
+    fn run_style(&mut self, p: &Paragraph, run: &Run) -> String {
+        let t = self.id("t");
+        let mut base = self.doc.styles.get(p.pap.style).chp;
+        if let Some(style) = self.doc.styles.character(run.chp.character_style) {
+            quill_core::character_styles::CharacterFormat::copy_fields(
+                &mut base,
+                style.format.props,
+                style.format.mask,
+            );
+            if style.format.mask & (1 << 12) != 0 {
+                base.position = run.chp.position.wrapping_add(1);
+            }
+            // A different position, so the run says its own.
+            if style.format.mask & (1 << 14) != 0 {
+                base.position = run.chp.position.wrapping_add(1);
+            }
+        }
+        let _ = write!(
+            self.automatic,
+            r#"<style:style style:name="{t}" style:family="text">{}</style:style>"#,
+            text_props(&run.chp, Some(&base))
+        );
+        if let Some(style) = self.doc.styles.character(run.chp.character_style) {
+            let at = self
+                .automatic
+                .rfind("<style:style")
+                .expect("just wrote a text style");
+            let end = self.automatic[at..].find('>').unwrap() + at;
+            self.automatic.insert_str(
+                end,
+                &format!(
+                    r#" style:parent-style-name="c{}" quill:character="{}" quill:direct="{}""#,
+                    run.chp.character_style,
+                    escape(&style.name),
+                    run.chp.direct_format
+                ),
+            );
+        }
+        t
+    }
+
+    /// Break the paragraph at a page or column break: close the span and
+    /// paragraph and open a new one in the style for the break.
+    fn break_paragraph(
+        &mut self,
+        p: &Paragraph,
+        c: char,
+        t: &str,
+        a_open: &str,
+        a_close: &str,
+        out: &mut String,
+    ) {
+        let next = if c == chars::PAGE_BREAK {
+            let mut pap = p.pap.clone();
+            pap.page_break_before = true;
+            self.paragraph_style(&pap)
+        } else {
+            self.column_style(&p.pap)
+        };
+        let _ = write!(
+            out,
+            r#"{a_close}</text:span></text:p><text:p text:style-name="{next}"><text:span text:style-name="{t}">{a_open}"#
+        );
+    }
+
+    /// A picture in the text, as an inline drawing frame (wrapped in its
+    /// own link unless its run is already in one).
+    fn object_run(&mut self, id: u32, a_open: &str, out: &mut String) {
+        let Some(pic) = self.doc.picture(id) else {
+            return;
+        };
+        self.pictures.insert(id);
+        // The picture's own link wraps its frame, unless
+        // its run is already inside a link.
+        let own = !pic.link.is_empty() && a_open.is_empty();
+        if own {
+            let _ = write!(
+                out,
+                r#"<draw:a xlink:type="simple" xlink:href="{}">"#,
+                escape(&pic.link)
+            );
+        }
+        let mut text = String::new();
+        if !pic.caption.is_empty() {
+            let _ = write!(text, "<svg:title>{}</svg:title>", escape(&pic.caption));
+        }
+        if !pic.description.is_empty() {
+            let _ = write!(text, "<svg:desc>{}</svg:desc>", escape(&pic.description));
+        }
+        let _ = write!(
+            out,
+            r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="Pictures/image{id}.{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>{text}</draw:frame>"#,
+            points(pic.size.0),
+            points(pic.size.1),
+            pic.format.extension()
+        );
+        if own {
+            out.push_str("</draw:a>");
+        }
+    }
+
+    /// A footnote reference in the text, with its note beside it. Notes
+    /// hold no notes of their own.
+    fn footnote_run(&mut self, id: u32, in_note: bool, out: &mut String) {
+        if in_note {
+            return;
+        }
+        let Some(range) = self.notes.get(&id).cloned() else {
+            return;
+        };
+        let label = escape(self.labels.get(&id).map(String::as_str).unwrap_or("*"));
+        let _ = write!(
+            out,
+            r#"<text:note text:id="note{id}" text:note-class="footnote"><text:note-citation>{label}</text:note-citation><text:note-body>"#
+        );
+        for p in &self.doc.notes.paras[range] {
+            self.paragraph(p, out, true);
+        }
+        out.push_str("</text:note-body></text:note>");
+    }
+
+    /// An annotation's start or end marker.
+    fn annotation_mark(&mut self, id: u32, in_note: bool, out: &mut String) {
+        if in_note {
+            // Quill keeps annotations in the main text only.
+        } else if self.opened.contains(&id) {
+            let _ = write!(
+                out,
+                r#"<office:annotation-end office:name="{}"/>"#,
+                annotation_name(id)
+            );
+        } else {
+            self.annotation(id, out);
+        }
     }
 
     /// Annotation `id` as office:annotation (ODF 1.3 Part 3, 14.1): who
@@ -1200,7 +1271,7 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
             named,
             r#"<style:style style:name="s{id}" style:display-name="{}" style:family="paragraph">{}{}</style:style>"#,
             escape(&style.name),
-            para_props(&style.pap),
+            para_props(&style.pap, None),
             text_props(&style.chp, None)
         );
     }

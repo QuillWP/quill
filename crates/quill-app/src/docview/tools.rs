@@ -1,14 +1,12 @@
 //! The editing tools of milestone 8 as the document window runs them:
 //! Change Case, Sort, Calculate, Renumber, Bullet, Go Back, and the
-//! selection and counting that Find and Word Count need.
+//! selection that Find needs.
 
 use super::clipboard::Clipboard;
 use super::{DocView, MAIN};
 use crate::build_info::APP_NAME;
 use quill_core::document::Fragment;
 use quill_core::find::{Pattern, Replacement};
-use quill_core::para::Mark;
-use quill_core::text::WordCount;
 use quill_core::tools::{self, Case, Renumber};
 use quill_core::{Document, Position, Selection, table};
 
@@ -529,76 +527,5 @@ impl DocView {
     /// insertion point's format.
     pub fn insert_text(&mut self, text: &str) {
         self.insert_service_text(text);
-    }
-
-    /// Tools > Word Count over the selection, or the whole text without
-    /// one: characters, words, lines and paragraphs.
-    pub fn word_count(&self) -> (WordCount, usize) {
-        let whole = (self.doc.main.start(), self.doc.main.end());
-        // Select All counts as the whole document, marks and all.
-        let all = self.sel.is_empty() || self.sel.range() == whole;
-        let (s, e) = if all { whole } else { self.sel.range() };
-        let mut counted = Document::new();
-        let frag = self.doc.copy(MAIN, s, e);
-        counted.main.paras = frag.paras.clone();
-        if !all && !frag.ends_with_mark {
-            // A piece of a paragraph has no mark to count.
-            let wc = quill_core::text::word_count(&counted);
-            let lines = self.lines_in(s.para, e.para);
-            return (
-                WordCount {
-                    characters: wc.characters - 1,
-                    ..wc
-                },
-                lines,
-            );
-        }
-        let wc = quill_core::text::word_count(&counted);
-        (wc, self.lines_in(s.para, e.para))
-    }
-
-    /// Word Count's footnote column: the notes of the references in the
-    /// selection (or all of them), and their lines.
-    pub fn note_count(&self) -> (WordCount, usize) {
-        let whole = (self.doc.main.start(), self.doc.main.end());
-        let all = self.sel.is_empty() || self.sel.range() == whole;
-        let (s, e) = if all { whole } else { self.sel.range() };
-        let frag = self.doc.copy(MAIN, s, e);
-        let ids = quill_core::notes::note_ids(&frag.paras);
-        let mut counted = Document::new();
-        counted.main.paras.clear();
-        let mut lines = 0;
-        for id in ids {
-            if let Some(r) = self.story_layout.note_ranges.get(&id) {
-                counted
-                    .main
-                    .paras
-                    .extend(self.doc.notes.paras[r.clone()].iter().cloned());
-                lines += r
-                    .clone()
-                    .filter_map(|i| self.story_layout.note_layouts.get(i))
-                    .map(|l| l.lines.len())
-                    .sum::<usize>();
-            }
-        }
-        if counted.main.paras.is_empty() {
-            return (WordCount::default(), 0);
-        }
-        (quill_core::text::word_count(&counted), lines)
-    }
-
-    /// Lines laid out in paragraphs `first..=last` (row end marks have
-    /// none of their own).
-    fn lines_in(&self, first: usize, last: usize) -> usize {
-        (first..=last)
-            .filter(|&i| self.doc.main.paras[i].mark != Mark::RowEnd)
-            .map(|i| {
-                self.layout_cache
-                    .layouts
-                    .get(i)
-                    .and_then(|l| l.as_ref())
-                    .map_or(1, |l| l.lines.len().max(1))
-            })
-            .sum()
     }
 }
