@@ -344,6 +344,20 @@ pub fn autoscroll(menu: &Menu, open: &mut OpenMenu, y: f32) -> bool {
     false
 }
 
+/// How far one notch of a mouse wheel scrolls, in points: three rows of a
+/// menu, or as much of the document.
+pub const WHEEL_NOTCH: f32 = 3.0 * ITEM_HEIGHT;
+
+/// Whole menu rows from wheel movement of `dy` points, keeping the remainder
+/// in `rest` for the next turn of the wheel. Quill's own menus and GTK's
+/// both scroll by it.
+pub fn wheel_rows(rest: &mut f32, dy: f32) -> i32 {
+    *rest += dy;
+    let rows = (*rest / ITEM_HEIGHT).trunc();
+    *rest -= rows * ITEM_HEIGHT;
+    rows as i32
+}
+
 /// Scroll a tall menu by item rows, as from a wheel or trackpad.
 /// Returns true when the visible portion changed.
 pub fn scroll_by(menu: &Menu, open: &mut OpenMenu, rows: i32) -> bool {
@@ -576,6 +590,16 @@ pub fn draw_styled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notch_of_the_wheel_is_three_rows_and_parts_of_one_add_up() {
+        let mut rest = 0.0;
+        assert_eq!(wheel_rows(&mut rest, WHEEL_NOTCH), 3);
+        assert_eq!(wheel_rows(&mut rest, -2.0 * WHEEL_NOTCH), -6);
+        // A trackpad's small movements.
+        let rows: Vec<i32> = (0..4).map(|_| wheel_rows(&mut rest, 6.0)).collect();
+        assert_eq!(rows, [0, 0, 1, 0]);
+    }
 
     #[test]
     fn ordinary_actions_do_not_have_toggle_state() {

@@ -13,7 +13,7 @@ Quill is beta software and bug reports are the most useful help.
 - after a crash, the crash log. The downloaded Mac release app runs in
   the App Sandbox, so it is in its container:
   `~/Library/Containers/com.quillwp.Quill/Data/Library/Preferences/Quill Crash Log`
-  The debug package is not sandboxed, and neither is a build from source: they
+  A debug build is not sandboxed, and neither is a build from source: they
   keep it in `~/Library/Preferences/` (`Quill Debug Crash Log` for debug);
 - after a freeze, which leaves no crash log: start Quill from a terminal with
   `quill --with-events`, make it freeze and send the end of `quill-events.log`

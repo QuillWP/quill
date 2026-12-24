@@ -3,6 +3,7 @@
 
 use crate::app::UserEvent;
 use crate::build_info::{APP_NAME, app_text};
+use crate::commands::Cmd;
 use objc2::declare::ClassBuilder;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -413,7 +414,7 @@ pub fn page_setup(
         let raw: *mut AnyObject = msg_send![raw,
             initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(280., 44.))];
         let view = Retained::from_raw(raw).ok_or("Could not create Page Setup options.")?;
-        let title = NSString::from_str("Document Setup…");
+        let title = NSString::from_str(Cmd::DocumentDialog.name());
         let button: *mut AnyObject = msg_send![class!(NSButton),
             buttonWithTitle: &*title target: &*delegate action: sel!(quillDocument:)];
         let _: () = msg_send![button,
@@ -424,7 +425,7 @@ pub fn page_setup(
         let _: () = msg_send![&*accessory, setTitle: &*title];
         let _: () = msg_send![&*panel, addAccessoryController: &*accessory];
         let context = Box::new(Completion {
-            title: "Page Setup",
+            title: Cmd::PageSetup.title(),
             titled: Cell::new(false),
             document_requested: Cell::new(false),
             proxy,

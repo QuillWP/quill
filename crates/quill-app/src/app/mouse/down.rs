@@ -378,6 +378,10 @@ impl WinState {
     ) -> Option<Effect> {
         let (bounds, story, section) =
             self.pane.as_ref().map(|p| (p.bounds, p.story, p.section))?;
+        if self.editing_on_page() {
+            let used = self.click_page_editor((p.cx, p.cy), (p.dx, p.dy), (p.shift, p.cmd));
+            return used.then_some(Effect::None);
+        }
         if !bounds.contains(p.cx, p.cy) {
             return None;
         }
@@ -386,14 +390,8 @@ impl WinState {
             PaneHit::Close => self.close_pane(),
             PaneHit::Chrome => {}
             PaneHit::SameAsPrevious => {
-                // Back to the main text, link, and show what it shares.
-                self.close_pane();
-                let v = &mut self.view;
-                let sel = v.sel;
-                v.doc.begin("Same as Previous", sel);
-                v.doc.link_headers(section);
-                v.doc.commit(sel);
-                self.open_pane_in(story, section);
+                let page = self.pane.as_ref().map_or(0, |p| p.page);
+                self.share_previous_headers(story, section, page);
             }
             PaneHit::Field(ch) => {
                 self.focus_pane();
@@ -485,8 +483,8 @@ impl WinState {
         None
     }
 
-    /// In Page Layout view a click in a page's header or footer opens it,
-    /// and a click on a footnote opens the footnote pane at it.
+    /// In Page Layout view a double-click in a page's header or footer edits
+    /// it in place, making one where there is none, and a click on a footnote opens the footnote pane at it.
     fn click_header_or_note(
         &mut self,
         p: &Down,
@@ -497,8 +495,10 @@ impl WinState {
         if p.cx >= self.width - self.right_gutter() {
             return None;
         }
-        if let Some((story, section)) = self.view.header_at(p.dx, p.dy) {
-            self.open_pane_in(story, section);
+        if self.view.is_second_click(p.dx, p.dy)
+            && let Some(hit) = self.view.header_at(p.dx, p.dy)
+        {
+            self.open_header_hit(hit);
             return Some(Effect::None);
         }
         if let Some(note) = self.view.note_at(p.dx, p.dy) {

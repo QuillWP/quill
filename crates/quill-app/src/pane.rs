@@ -4,8 +4,8 @@
 use crate::canvas::{Canvas, Label, LabelFont, Rect, color};
 use crate::docview::DocView;
 use crate::icon;
-use quill_core::StoryId;
 use quill_core::para::chars;
+use quill_core::{Position, StoryId};
 
 /// Heights of the title strip and the icon row, in interface units.
 pub const TITLE: f32 = 32.0;
@@ -21,6 +21,95 @@ pub struct Pane {
     pub focused: bool,
     /// Panel bounds in interface units, shared by painting and input.
     pub bounds: Rect,
+    /// For a header or footer: the page to show it on.
+    pub page: usize,
+    /// Set while it is edited in place on that page. `bounds` is then its
+    /// part of the page.
+    pub on_page: Option<OnPage>,
+    /// A click to put the insertion point at once the text has its place,
+    /// from the page's top left corner in points.
+    pub click: Option<(f32, f32)>,
+    /// The insertion point last scrolled to, in place on the page.
+    pub shown_caret: Option<(Position, u64)>,
+    /// The comments pane was open and comes back when this one closes.
+    pub over_review: bool,
+}
+
+/// A header or footer edited in place, in interface units.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OnPage {
+    /// The part of the window that shows the pages.
+    pub window: Rect,
+    /// The line between the header or footer and the text.
+    pub line: f32,
+    /// The tag on that line, with its name and buttons.
+    pub tag: Rect,
+}
+
+pub const TAG_HEIGHT: f32 = 24.0;
+const TAG_CLOSE: f32 = 54.0;
+const TAG_SAME: f32 = 122.0;
+
+/// The tag's width: its name, Same as Previous in a later section, Close.
+pub fn tag_width(sections: bool, section: usize) -> f32 {
+    let name = if sections { 176.0 } else { 104.0 };
+    let same = if section > 0 { TAG_SAME + 6.0 } else { 0.0 };
+    name + same + TAG_CLOSE + 4.0
+}
+
+impl OnPage {
+    fn close(&self) -> Rect {
+        let t = self.tag;
+        Rect::new(t.right() - TAG_CLOSE - 4.0, t.y + 3.0, TAG_CLOSE, t.h - 6.0)
+    }
+
+    fn same(&self, section: usize) -> Option<Rect> {
+        let close = self.close();
+        (section > 0).then(|| Rect::new(close.x - TAG_SAME - 6.0, close.y, TAG_SAME, close.h))
+    }
+
+    /// What a click at (`cx`, `cy`) hits on the tag, if it is on it; `same`
+    /// is whether Same as Previous can be clicked.
+    pub fn hit(&self, section: usize, same: bool, cx: f32, cy: f32) -> Option<PaneHit> {
+        if !self.tag.contains(cx, cy) {
+            return None;
+        }
+        Some(if self.close().contains(cx, cy) {
+            PaneHit::Close
+        } else if same && self.same(section).is_some_and(|r| r.contains(cx, cy)) {
+            PaneHit::SameAsPrevious
+        } else {
+            PaneHit::Chrome
+        })
+    }
+
+    /// The dotted line across the window and the tag on it.
+    pub fn draw(&self, c: &mut Canvas, label: &mut Label, title: &str, section: usize, same: bool) {
+        let clip = c.set_clip(self.window);
+        c.dotted_hline(
+            self.window.x,
+            self.window.right(),
+            self.line,
+            color::GRAY_DARK,
+        );
+        c.fill(self.tag, 0xF3F3F3);
+        c.frame(self.tag, 0xD0D0D0);
+        let font = |bold| LabelFont::new(quill_layout::fonts::UI_FONT, 12.0, bold);
+        let base = self.tag.y + 16.0;
+        label.draw(c, font(true), self.tag.x + 8.0, base, title, color::BLACK);
+        let mut button = |r: Rect, text: &str, ink: u32| {
+            c.fill(r, color::WHITE);
+            c.frame(r, 0xCCCCCC);
+            let w = label.width(quill_layout::fonts::UI_FONT, 12.0, false, text);
+            label.draw(c, font(false), r.x + (r.w - w) / 2.0, base, text, ink);
+        };
+        if let Some(r) = self.same(section) {
+            let ink = if same { color::BLACK } else { color::GRAY_DARK };
+            button(r, "Same as Previous", ink);
+        }
+        button(self.close(), "Close", color::BLACK);
+        c.restore_clip(clip);
+    }
 }
 
 /// What a click in the pane's furniture hit.

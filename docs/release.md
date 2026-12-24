@@ -1,9 +1,8 @@
 # Releasing Quill
 
 A checklist for each release. Work down it in order; every box is a thing
-to check by hand. The workflows in `.github/workflows` are not relied on
-today (the Mac runners cannot build Quill yet), so the checks below are run on
-the maintainer's own machines.
+to check by hand. The checks below are run on the maintainer's own machines;
+the workflows in `.github/workflows` do not stand in for any of them.
 
 On macOS, run the tests with access to the desktop's native services. A restricted
 runner can deny the spelling service and substitute printer paper dimensions;
@@ -22,8 +21,19 @@ The fuzz targets and their tools stay in the development repository:
 production repository with `git archive` and they are left out.
 `tools/package.sh` remains a compatibility wrapper for existing commands.
 
-The Release workflow can build artifacts through GitHub Actions, but releases are
-currently built and published by hand from the maintainer's Mac.
+The Release workflow builds the Windows and Linux packages in the development
+repository for each version tag, on a draft release there. Look at both results
+after tagging. From 0.41.0 the public release carries the Linux files too, taken
+from that draft: the `.tar.gz` and the AppImage's own `.tar.gz`. It does not run in the production repository, and
+releases are built and published by hand from the maintainer's Mac.
+
+Linux gets a `.tar.gz`, an AppImage, and the AppImage in a `.tar.gz` of its own
+with a README and `install-linux.sh`, which adds the menu entry and icon.
+All are built on Ubuntu 22.04, need glibc 2.35 or later and use the system's
+GTK 3. The workflow runs the smoke test on the AppImage on Ubuntu, Debian,
+Fedora and Arch. To make one on a Linux machine, install `squashfs-tools`,
+download the launcher named beside `APPIMAGE_RUNTIMES` in `tools/package.py`
+and run `python3 tools/package.py --dist --appimage FILE`.
 
 - [ ] `python3 tools/package.py --check` passes on the Mac (format, clippy with
       `--all-targets -D warnings`, and the whole test suite).
@@ -63,13 +73,16 @@ currently built and published by hand from the maintainer's Mac.
 
 ## Each package
 
+Debug builds are not published from 0.41.0 on. `python3 tools/package.py --debug`
+still makes one, for testing and for tracking down a crash.
+
 - [ ] macOS (.dmg): double-clicking a .docx in the Finder opens it in
       Quill, whether Quill is running or not. Check the window that opens:
-      QUILL_OPEN_LOG works only in debug builds, and the debug package
-      claims no document types.
+      QUILL_OPEN_LOG works only in debug builds, which claim no document
+      types.
 - [ ] macOS (.dmg): the app opens from /Applications, finds its language
       data (Tools > Spelling works), opens and saves .docx, .rtf and .txt,
-      prints. The release package runs in the App Sandbox (the debug package does
+      prints. The release package runs in the App Sandbox (a debug build does
       not; its settings are in `~/Library/Preferences`): `codesign -d --entitlements -
       Quill.app` shows `com.apple.security.app-sandbox`, and its settings
       appear under `~/Library/Containers/com.quillwp.Quill`. Saving makes a
@@ -92,8 +105,8 @@ For each tag:
 - Add its section to `VERSION-HISTORY.md`, headed with the date of the tag
   commit in quill-review.
 - Run the checks above.
-- Build the release and debug packages (`--dist` and `--dist --debug`; each
-  makes an Apple Silicon and an Intel disk image) and keep all the disk images
+- Build the release packages (`--dist` makes an Apple Silicon and an Intel disk
+  image) and keep all the disk images
   of every version in `dist/`.
 - Check the Apple Silicon app is under the 10 MB cap and say whether the
   README's "less than 10 MB" claim still holds. Refresh the sizes on the
@@ -102,15 +115,17 @@ For each tag:
 
 Review all the commits together before pushing, then push, and make one GitHub
 release per tag with all the disk images and that version's history section.
-State in the release which packages were built (Mac only, the Intel ones built
-but not tested on Intel hardware, ad hoc signed unless the signing variables
-were set) and which are debug.
+State in the release which packages were built, that the Intel ones were not
+tested on Intel hardware, and that they are ad hoc signed unless the signing
+variables were set.
 
 ## Tagging
 
 - [ ] Tag the release (`git tag vX.Y.Z && git push --tags`) and create the
-      GitHub release by hand, attaching the Mac disk images.
-- [ ] Write the release notes (what is new, known gaps), check
+      GitHub release by hand, attaching the Mac disk images, the Windows ZIP,
+      the two Linux `.tar.gz` files and the source ZIP.
+- [ ] Write the release notes (what is new, known gaps, and that the builds
+      are not signed yet, with the links in the README), check
       the attached packages download and open, then publish the draft.
 
 ## Changes for the next release
@@ -118,4 +133,4 @@ were set) and which are debug.
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
 
-(None yet since 0.40.1.)
+(None yet since 0.41.0.)

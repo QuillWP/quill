@@ -100,7 +100,7 @@ const HOME: &[Group] = &[
         "Styles",
         &[Col::Stack(&[
             Cell::Fields(&[(Hit::StylePopup, 120.0)]),
-            small("style", Cmd::StyleDialog),
+            small("stylesheets", Cmd::ShowStylesheets),
         ])],
     ),
     group(
@@ -314,10 +314,13 @@ const VIEW: &[Group] = &[
     ),
     group(
         "Show",
-        &[Col::Stack(&[
-            small("marks", Cmd::ShowMarks),
-            small("footnote", Cmd::ViewFootnotes),
-        ])],
+        &[
+            big("stylesheets", Cmd::ShowStylesheets),
+            Col::Stack(&[
+                small("marks", Cmd::ShowMarks),
+                small("footnote", Cmd::ViewFootnotes),
+            ]),
+        ],
     ),
     group(
         "Zoom",

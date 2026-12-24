@@ -5,6 +5,7 @@
 //! out into a small window of its own that can go anywhere on the screen.
 
 use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
+use crate::commands::Cmd;
 use quill_core::Document;
 use quill_core::props::StyleId;
 use std::time::Instant;
@@ -212,7 +213,7 @@ fn visible_paragraph_styles(doc: &Document, show_all: bool, keep: Option<StyleId
 pub fn name(doc: &Document, e: Entry) -> String {
     match e {
         Entry::NoParagraph => "No Style".to_string(),
-        Entry::ClearParagraph | Entry::ClearCharacter => "Clear Formatting".to_string(),
+        Entry::ClearParagraph | Entry::ClearCharacter => Cmd::ClearFormatting.name().to_string(),
         Entry::Paragraph(id) => doc.styles.get(id).display_name(),
         Entry::Character(0) => "No Style".to_string(),
         Entry::Character(id) => doc
@@ -440,7 +441,7 @@ pub fn draw(
     c.restore_clip(clip);
 }
 
-/// The title strip: the STYLESHEET label while docked, and the close or
+/// The title strip: the palette's name while docked, and the close or
 /// dock button at the right.
 fn draw_header(c: &mut Canvas, label: &mut Label, p: &Palette, b: Rect, l: &Layout, os: bool) {
     let font = quill_layout::fonts::UI_FONT;
@@ -451,7 +452,7 @@ fn draw_header(c: &mut Canvas, label: &mut Label, p: &Palette, b: Rect, l: &Layo
             LabelFont::new(font, 10.0, true),
             b.x + 8.0,
             l.title.y + 15.0,
-            "STYLESHEET",
+            &Cmd::ShowStylesheets.name().to_uppercase(),
             0x55555C,
         );
     }

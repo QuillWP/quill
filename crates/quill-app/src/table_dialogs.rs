@@ -1,6 +1,7 @@
 //! Insert > Table and Format > Table Layout. Layouts
 //! measured from the original.
 
+use crate::commands::Cmd;
 use std::ops::RangeInclusive;
 
 use crate::build_info::APP_NAME;
@@ -217,7 +218,7 @@ pub fn insert_table(view: &DocView) -> (Dialog, InsertState) {
     }
     let room = available_width(view);
     let width = room / cols as Twips;
-    let mut d = Dialog::new("Table", 318.0, 186.0);
+    let mut d = Dialog::new(Cmd::InsertTable.title(), 318.0, 186.0);
     d.text("Number of Columns:", 13.0, 16.0);
     d.field("cols", &cols.to_string(), 151.0, 14.0, 67.0);
     d.text("Number of Rows:", 13.0, 40.0);
@@ -381,7 +382,7 @@ pub fn insert_apply(st: &InsertState, d: &Dialog, view: &mut DocView) -> bool {
         #[cfg(test)]
         let _ = (total, room, place);
     }
-    view.doc.begin("Insert Table", view.sel);
+    view.doc.begin(Cmd::InsertTable.full_name(), view.sel);
     let before = view.doc.main.paras.len();
     let at = match st.convert {
         Some((a, b)) => {
@@ -525,7 +526,7 @@ pub fn convert_lines(view: &mut DocView, plan: &ConvertPlan, with_neighbors: boo
         return;
     }
     let text_width = view.doc.column_width_at(a);
-    view.doc.begin("Convert to Table", view.sel);
+    view.doc.begin(Cmd::ConvertToTable.title(), view.sel);
     let at = view
         .doc
         .convert_to_table(MAIN, a, b, plan.how, |n| (text_width / n as Twips).max(144));
@@ -666,7 +667,7 @@ pub(crate) fn in_range(
 
 pub fn table_layout(view: &DocView) -> Option<Dialog> {
     let ts = table_selection(view)?;
-    let mut d = Dialog::new("Table Layout", 241.0, 130.0);
+    let mut d = Dialog::new(Cmd::TableLayout.title(), 241.0, 130.0);
     d.radio("row", "Row", 16.0, 8.0, 1, false);
     d.radio("column", "Column", 16.0, 26.0, 1, false);
     d.radio("selection", "Selection", 16.0, 43.0, 1, true);
@@ -675,8 +676,8 @@ pub fn table_layout(view: &DocView) -> Option<Dialog> {
     d.radio("vert", "Vertically", 21.0, 98.0, 2, false);
     d.button("insert", "Insert", 141.0, 10.0, 84.0, false);
     d.button("delete", "Delete", 141.0, 33.0, 84.0, false);
-    d.button("merge", "Merge Cells", 141.0, 56.0, 84.0, false);
-    d.button("split", "Split Cell", 141.0, 79.0, 84.0, false);
+    d.button("merge", Cmd::MergeCells.name(), 141.0, 56.0, 84.0, false);
+    d.button("split", Cmd::SplitCell.name(), 141.0, 79.0, 84.0, false);
     d.button("cancel", "Cancel", 141.0, 102.0, 84.0, false);
     if ts.from == ts.to && ts.rows.len() == 1 {
         d.disable("merge");
@@ -850,9 +851,9 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
     let tw = view.doc.column_width_at(ts.rows[0].first);
     let label = match id {
         "insert" | "after" => "Insert Cells",
-        "delete" => "Delete Cells",
-        "split" => "Split Cell",
-        _ => "Merge Cells",
+        "delete" => Cmd::DeleteCells.full_name(),
+        "split" => Cmd::SplitCell.title(),
+        _ => Cmd::MergeCells.title(),
     };
     let first_para = ts.rows[0].first;
     let all_rows = table::table_rows(&view.doc.main.paras, first_para);

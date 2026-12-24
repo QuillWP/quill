@@ -96,6 +96,7 @@ impl WinState {
         #[cfg(target_os = "macos")]
         self.sync_grammar_mark();
         self.sync_pane();
+        self.settle_page_editor();
         self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
         let bottom = h - BAR;
@@ -117,7 +118,8 @@ impl WinState {
             color::WHITE,
         );
         c.set_scale(background_scale);
-        let panel = self.pane.as_ref().map(|p| {
+        let on_page = self.editing_on_page();
+        let panel = self.pane.as_ref().filter(|_| !on_page).map(|p| {
             if p.story == StoryId::Annotations {
                 self.review_bounds(available)
             } else {
@@ -153,10 +155,12 @@ impl WinState {
             (panel.h - pane_text).max(0.0) * k / z,
         );
         self.main_view_mut().area = main_area;
-        if let Some(p) = &mut self.pane {
+        if let Some(p) = self.pane.as_mut().filter(|_| !on_page) {
             p.bounds = panel;
         }
-        if sidebar {
+        if on_page {
+            // Its place depends on the pages: see `draw_page_editor`.
+        } else if sidebar {
             // The comments view is the open annotation's text field: its
             // width is the field's here, its place the list's when drawn.
             let (x, width) = WinState::review_editor_span(panel);
@@ -181,7 +185,7 @@ impl WinState {
             BAR,
             split - top - box_h,
         );
-        if sidebar {
+        if sidebar || on_page {
             self.split.other_scrollbar = Rect::default();
         } else if self.pane.is_some() {
             self.split.other_scrollbar = Rect::new(
@@ -251,6 +255,7 @@ impl WinState {
         let resize_text_width = self.review.resize.and(self.review.resize_text_width);
         let mut views: Vec<(&mut DocView, bool)> = Vec::new();
         match &mut self.pane {
+            Some(p) if p.on_page.is_some() => {}
             Some(p) => {
                 let (a, b) = (&mut self.view, &mut p.other);
                 views.push((a, live));
@@ -284,6 +289,9 @@ impl WinState {
             v.prepare(fonts);
             v.area.w = width;
             v.draw(c, fonts, cache, active);
+        }
+        if self.editing_on_page() {
+            self.draw_page_editor(c, fonts, cache, live, z / k);
         }
         crate::docview::set_review_emphasis(0, 0);
         // The other pane of a split window: the same view, scrolled and
@@ -428,7 +436,9 @@ impl WinState {
                 p.story.name().to_string()
             };
             let same = self.same_as_previous_allowed();
-            if p.story != StoryId::Annotations {
+            if let Some(on) = &p.on_page {
+                on.draw(c, &mut label, &title, p.section, same);
+            } else if p.story != StoryId::Annotations {
                 pane::draw(
                     c,
                     &mut label,
@@ -439,7 +449,7 @@ impl WinState {
                     same,
                 );
             }
-            if !self.native.scrollbars {
+            if !self.native.scrollbars && p.on_page.is_none() {
                 let v = self.pane_view().unwrap();
                 let max = v.max_scroll();
                 let frac = if max > 0.0 { v.scroll_y / max } else { 0.0 };
@@ -562,6 +572,11 @@ impl WinState {
         self.draw_tool_palette(c, label);
         let below_ruler = self.text_top() + 8.0;
         for (which, d) in &mut self.dialogs {
+            // GTK shows them all, or on native Wayland none.
+            #[cfg(target_os = "linux")]
+            if self.native.dialogs {
+                continue;
+            }
             #[cfg(target_os = "macos")]
             if self.native.dialogs && crate::mac_dialog::supported(d) {
                 continue;

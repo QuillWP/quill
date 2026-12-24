@@ -1,6 +1,7 @@
-# Tagging a version (git tag v0.1.0 && git push --tags) builds the three
-# packages and attaches them to a draft GitHub release to check and
-# publish by hand (see docs/release.md).
+# Tagging a version builds the Windows and Linux packages and attaches them
+# to a draft GitHub release, to see that both still build (see
+# docs/release.md). It can also be run by hand from the Actions page. The Mac
+# packages are made on a Mac. This runs in the development repository only.
 name: Release
 
 on:
@@ -12,33 +13,66 @@ permissions:
   contents: write
 
 jobs:
-  package:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  windows:
+    if: github.repository == 'QuillWP/quill-review'
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
-      - name: Linux libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev
       - name: Package
         run: python tools/package.py --dist
-      - name: Source package
-        if: runner.os == 'Linux'
-        run: python tools/package.py --source
       - uses: actions/upload-artifact@v4
         with:
-          name: quill-${{ runner.os }}
+          name: quill-Windows
+          path: dist/*.zip
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          draft: true
+          files: dist/*.zip
+
+  # A Linux program needs a C library at least as new as the one it was
+  # built with, so this builds on the oldest Ubuntu Quill is meant for.
+  linux:
+    if: github.repository == 'QuillWP/quill-review'
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Tools and libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            libgtk-3-dev libxkbcommon-dev pkg-config python3.11 squashfs-tools
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        env:
+          # In a container GitHub's HOME is not root's own, which rustup
+          # would otherwise take for a mistaken sudo.
+          RUSTUP_INIT_SKIP_SUDO_CHECK: "yes"
+      # package.py checks this file against the checksum it holds.
+      - name: AppImage launcher
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/runtime" \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+      - name: Package
+        run: python3.11 tools/package.py --dist --appimage "$RUNNER_TEMP/runtime"
+      - name: Source package
+        run: python3.11 tools/package.py --source
+      - name: Newest C library the program needs
+        run: objdump -T target/release/quill | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quill-Linux
           path: |
-            dist/*.dmg
             dist/*.tar.gz
+            dist/*.AppImage
             dist/*.zip
           if-no-files-found: error
       - uses: softprops/action-gh-release@v2
@@ -46,6 +80,58 @@ jobs:
         with:
           draft: true
           files: |
-            dist/*.dmg
             dist/*.tar.gz
+            dist/*.AppImage
             dist/*.zip
+
+  # Start the AppImage as people will: it mounts itself with FUSE.
+  appimage:
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: quill-Linux
+          path: dist
+      - name: Desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 libgtk-3-0 libxkbcommon-x11-0 fonts-dejavu-core xvfb
+      - name: Smoke test
+        run: |
+          chmod +x dist/*.AppImage
+          xvfb-run -a python3 tools/smoketest.py --launch --app dist/*.AppImage
+
+  # The same file on other systems. A container cannot mount it, so here it
+  # unpacks itself first.
+  appimage-elsewhere:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            install: apt-get update && apt-get install -y python3 libgtk-3-0 libxkbcommon-x11-0 fonts-dejavu-core xvfb xauth
+          - image: debian:12
+            install: apt-get update && apt-get install -y python3 libgtk-3-0 libxkbcommon-x11-0 fonts-dejavu-core xvfb xauth
+          - image: fedora:latest
+            install: dnf install -y python3 gtk3 libxkbcommon-x11 dejavu-sans-fonts xorg-x11-server-Xvfb xorg-x11-xauth
+          - image: archlinux:latest
+            install: pacman -Syu --noconfirm python gtk3 libxkbcommon-x11 ttf-dejavu xorg-server-xvfb xorg-xauth
+    container: ${{ matrix.image }}
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - name: Desktop libraries
+        run: ${{ matrix.install }}
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: quill-Linux
+          path: dist
+      - name: Smoke test
+        run: |
+          chmod +x dist/*.AppImage
+          xvfb-run -a python3 tools/smoketest.py --launch --app dist/*.AppImage

@@ -362,6 +362,7 @@ impl WinState {
                 original,
                 draft,
                 families,
+                reset_ignored,
             },
             d,
         )) = self.dialogs.last_mut()
@@ -377,6 +378,9 @@ impl WinState {
                     crate::prefs_dialog::style_changed(families, d, draft);
                 }
                 crate::prefs_dialog::save(original, draft);
+                if std::mem::take(reset_ignored) {
+                    crate::language::reset_ignored();
+                }
                 if *o == Outcome::Ok {
                     self.dialogs.pop();
                 }
@@ -407,7 +411,12 @@ impl WinState {
                     crate::prefs_dialog::sync_colors(d, draft, row);
                 }
             }
-            Outcome::Button("reset") => crate::language::reset_ignored(),
+            Outcome::Button("reset") => {
+                *reset_ignored = true;
+                d.enable("reset", false);
+            }
+            #[cfg(target_os = "linux")]
+            Outcome::Button("app_menu") => self.add_to_app_menu(),
             Outcome::Button("reset_warnings") => crate::prefs_dialog::reset_warnings(d, draft),
             Outcome::Button(id @ ("dictionary_new" | "dictionary_choose")) => {
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
@@ -422,12 +431,26 @@ impl WinState {
                         &error,
                     ),
                 }
-                let origin = d.origin;
-                *d = crate::prefs_dialog::preferences_with(*panel, families, draft);
-                d.origin = origin;
+                crate::prefs_dialog::rebuild(d, *panel, families, draft, *reset_ignored);
             }
             _ => self.form_outcome(o),
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl WinState {
+    /// Settings > Advanced > Add Icon to App Menu.
+    fn add_to_app_menu(&mut self) {
+        let message = match crate::linux_install::install() {
+            Ok(program) => format!(
+                "Quill is in your app menu, which opens {}. If you move that file, add it \
+                 again. If the icon does not show, log out and back in.",
+                program.display()
+            ),
+            Err(error) => format!("Quill could not be added to your app menu. {error}"),
+        };
+        self.alert(&message, crate::format_dialogs::Alert::Info);
     }
 }
 

@@ -2,6 +2,7 @@
 //! in a new window, and its colors. The same dialog edits a link the
 //! cursor is in, and can remove it.
 
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::{DocView, LinkTarget};
 use quill_core::Link;
@@ -27,9 +28,9 @@ pub fn dialog(view: &DocView) -> (Dialog, LinkState) {
         .map(|l| (*l).clone())
         .unwrap_or_else(|| Link::new(""));
     let title = if target.link == 0 {
-        "Hyperlink"
+        Cmd::Hyperlink.title()
     } else {
-        "Edit Hyperlink"
+        Cmd::Hyperlink.edit_title()
     };
     // A selection that holds a link starts with what to do about it.
     let top = if target.within != 0 { 66.0 } else { 0.0 };

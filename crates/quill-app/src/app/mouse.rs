@@ -230,7 +230,7 @@ impl WinState {
             return true;
         }
         if let Some((ScrollPart::Thumb, start_y, start_scroll)) = self.scroll_press {
-            let bar = if self.pane.as_ref().is_some_and(|p| p.focused) {
+            let bar = if !self.editing_on_page() && self.pane.as_ref().is_some_and(|p| p.focused) {
                 self.split.other_scrollbar
             } else {
                 self.vscroll
@@ -293,7 +293,10 @@ impl WinState {
         if std::mem::take(&mut self.view.border_for_table) {
             return (Effect::Dialog(DialogId::BorderTable), None);
         }
-        self.scroll_press = None;
+        if self.scroll_press.take().is_some() && self.editing_on_page() {
+            // The scroll bar borrowed the keyboard from the header.
+            self.focus_pane();
+        }
         self.horizontal_press = None;
         if self.toolbar.scale_drag.take().is_some() {
             self.view.end_ruler_drag();

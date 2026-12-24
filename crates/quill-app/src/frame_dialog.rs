@@ -1,6 +1,7 @@
 //! Format > Frame and Insert > Drop Cap. Drop Cap is also available from
 //! Format > Paragraph, beside the other paragraph-related dialogs.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::limits::MAX_LENGTH;
@@ -114,7 +115,7 @@ pub(crate) fn read_position(
 pub fn frame(view: &DocView) -> Dialog {
     let pap = view.current_pap();
     let f = pap.frame.unwrap_or_default();
-    let mut d = Dialog::new("Frame", 352.0, 190.0);
+    let mut d = Dialog::new(Cmd::FrameDialog.title(), 352.0, 190.0);
     let v_rel = usize::from(f.v_rel == FrameRel::Page);
     position_groups(&mut d, (f.h, f.h_rel), f.v, (&V_RELS, v_rel));
     d.text("Frame Width:", 8.0, 104.0);
@@ -191,7 +192,7 @@ fn frame_distance(text: &str, old: Option<i32>, what: &str) -> Result<i32, Strin
 // ----- Drop Cap -----
 
 pub fn drop_cap(view: &DocView, fonts: &[String]) -> Dialog {
-    let mut d = Dialog::new("Drop Cap", 336.0, 221.0);
+    let mut d = Dialog::new(Cmd::DropCap.title(), 336.0, 221.0);
     let chp = view.current_chp();
     let current = view.doc.font_name(chp.font).to_string();
     let mut names = fonts.to_vec();

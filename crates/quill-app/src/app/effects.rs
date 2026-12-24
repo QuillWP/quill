@@ -1,6 +1,7 @@
 //! Carrying out what a window asks the app to do.
 
 use super::{App, Env, WinState, about, licenses, open_page};
+use crate::commands::Cmd;
 use crate::docview::{Clipboard, DialogId, Effect};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
@@ -244,7 +245,7 @@ impl App {
     /// Asks for a picture, starting in the document's folder, and inserts it.
     fn choose_picture(&mut self, id: WindowId) {
         let mut dialog = crate::file_dialog::FileDialog::new()
-            .set_title("Picture")
+            .set_title(Cmd::InsertPicture.title())
             .add_filter(
                 "Pictures",
                 &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"],

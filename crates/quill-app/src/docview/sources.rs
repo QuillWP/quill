@@ -3,6 +3,7 @@
 
 use super::DocView;
 use crate::build_info::app_text;
+use crate::commands::Cmd;
 use quill_core::bibstyle::BibStyle;
 use quill_core::para::chars;
 use quill_core::sources::{BibliographyOptions, Citation, ImportOutcome, Source, SourceError};
@@ -64,7 +65,7 @@ impl DocView {
             return;
         };
         let sel = self.sel;
-        self.doc.begin("Convert Citation to Text", sel);
+        self.doc.begin(Cmd::ConvertCitationToText.title(), sel);
         let after = self.doc.citation_to_text(at);
         self.finish_edit(Selection::caret(after.unwrap_or(at)));
     }
@@ -76,7 +77,7 @@ impl DocView {
             return;
         }
         let sel = self.sel;
-        self.doc.begin("Convert Citations to Text", sel);
+        self.doc.begin(Cmd::ConvertCitationsToText.title(), sel);
         self.doc.all_citations_to_text();
         let end = self.doc.main.paras.len() - 1;
         let caret = if sel.focus.para <= end {
@@ -100,7 +101,7 @@ impl DocView {
 
     /// Replace the source tagged `old`; its citations follow a new tag.
     pub fn edit_source(&mut self, old: &str, source: Source) -> Result<(), SourceError> {
-        self.doc.begin("Edit Source", self.sel);
+        self.doc.begin(Cmd::EditCitationSource.title(), self.sel);
         let done = self.doc.replace_source(old, source);
         self.doc.commit(self.sel);
         done
@@ -124,7 +125,7 @@ impl DocView {
     /// Insert > Citation: a citation of `c` at the insertion point, in the
     /// text's own format. Returns its id, or None if it was refused.
     pub fn insert_citation(&mut self, c: Citation) -> Option<u32> {
-        self.doc.begin("Citation", self.sel);
+        self.doc.begin(Cmd::InsertCitation.title(), self.sel);
         let at = self.delete_selection();
         let chp = self
             .editing
@@ -146,7 +147,7 @@ impl DocView {
         if self.doc.citation(id) == Some(&c) {
             return true;
         }
-        self.doc.begin("Edit Citation", self.sel);
+        self.doc.begin(Cmd::InsertCitation.edit_title(), self.sel);
         let done = self.doc.set_citation(id, c);
         self.doc.commit(self.sel);
         done
@@ -156,7 +157,7 @@ impl DocView {
     /// the one there again, in `style`.
     pub fn insert_bibliography(&mut self, o: BibliographyOptions, style: BibStyle) {
         let sel = self.sel;
-        self.doc.begin("Bibliography", sel);
+        self.doc.begin(Cmd::InsertBibliography.title(), sel);
         self.doc.change_document_props(quill_core::DocumentProps {
             citation_style: style,
             ..self.doc.props.clone()
@@ -201,7 +202,7 @@ impl DocView {
             return;
         }
         let sel = self.sel;
-        self.doc.begin("Bibliography", sel);
+        self.doc.begin(Cmd::InsertBibliography.title(), sel);
         let start = self.doc.update_bibliography();
         let caret = start.map_or(sel, |s| Selection::caret(Position::new(s, 0)));
         self.finish_edit(caret);

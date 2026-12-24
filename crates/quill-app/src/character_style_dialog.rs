@@ -1,9 +1,8 @@
-//! Character Styles: the document's named character styles in a list, and
-//! The character style editor, which shows everything a style sets on one page.
-//! A blank control there means the style leaves that property to the
+//! The character style editor, which shows everything a style sets on one page,
+//! and the changes the Stylesheet list and palette make to character styles.
+//! A blank control in the editor means the style leaves that property to the
 //! paragraph, so what a style sets is always in view.
 use crate::build_info::app_text;
-use crate::canvas::Rect;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::character_styles::CharacterFormat;
@@ -12,67 +11,6 @@ use quill_core::{CharProps, Document, Underline};
 
 /// The on/off properties, as the Character dialog names its check boxes.
 const SWITCHES: [&str; 6] = ["bold", "italic", "strike", "smallcaps", "allcaps", "hidden"];
-
-pub fn dialog(view: &DocView) -> Dialog {
-    let mut d = Dialog::new("Character Styles", 460.0, 336.0);
-    let current = view.current_chp().character_style;
-    d.list(
-        "list",
-        names(view),
-        current.saturating_sub(1) as usize,
-        Rect::new(12.0, 12.0, 256.0, 200.0),
-        Some("edit"),
-    );
-    d.button("new", "+", 12.0, 218.0, 30.0, false);
-    d.button("delete", "−", 46.0, 218.0, 30.0, false);
-    d.button("edit", "Edit…", 84.0, 218.0, 84.0, false);
-    d.button("duplicate", "Duplicate", 174.0, 218.0, 94.0, false);
-    d.button("apply", "Apply", 282.0, 12.0, 166.0, false);
-    d.button("remove", "Remove Style", 282.0, 42.0, 166.0, false);
-    d.button("update", "Update to Selection", 282.0, 72.0, 166.0, false);
-    d.button("clear", "Clear Formatting", 282.0, 112.0, 166.0, false);
-    d.note("description", "", 12.0, 252.0, 436.0);
-    d.note("status", "", 12.0, 272.0, 436.0);
-    d.action_buttons(&[("ok", "Close", 100.0, true)]);
-    changed(&mut d, view);
-    d
-}
-
-fn names(view: &DocView) -> Vec<String> {
-    view.doc
-        .styles
-        .characters
-        .iter()
-        .map(|s| s.name.clone())
-        .collect()
-}
-
-/// The style chosen in the list, numbered from one; zero when there are none.
-pub fn selected_style(d: &Dialog) -> u16 {
-    d.list_selected("list").map_or(0, |row| row as u16 + 1)
-}
-
-/// Show the document's styles again with style `id` chosen.
-pub fn refresh(d: &mut Dialog, view: &DocView, id: u16) {
-    d.set_rows("list", names(view), id.saturating_sub(1) as usize);
-    changed(d, view);
-}
-
-pub fn changed(d: &mut Dialog, view: &DocView) {
-    let style = view.doc.styles.character(selected_style(d));
-    let description = match style {
-        Some(s) => summary(&view.doc, s.format),
-        None => "No character styles yet. Press + to make one.".into(),
-    };
-    d.set_label("description", &description);
-    d.enable(
-        "delete",
-        view.doc.styles.can_delete_character(selected_style(d)),
-    );
-    for id in ["edit", "duplicate", "apply", "update"] {
-        d.enable(id, style.is_some());
-    }
-}
 
 /// What a style sets, in plain words: "Sets: Georgia, 12 pt, Bold, Red".
 /// Bold and the other on/off properties switch the paragraph's own value,
@@ -260,7 +198,6 @@ pub fn editor(view: &DocView, fonts: &[quill_layout::FontFamilyInfo], id: Option
 /// style edited, None for a new one. Returns the style's number.
 pub fn finish_editor(
     editor: &Dialog,
-    list: &mut Dialog,
     view: &mut DocView,
     id: Option<u16>,
 ) -> Result<u16, &'static str> {
@@ -291,11 +228,6 @@ pub fn finish_editor(
     view.doc.commit(view.sel);
     let id = saved.ok_or(app_text!("", " could not add another style."))?;
     view.finish_character_style_edit(None);
-    refresh(list, view, id);
-    list.set_label(
-        "status",
-        "Style saved in this document. Changes can be undone.",
-    );
     Ok(id)
 }
 
@@ -370,49 +302,6 @@ pub fn update(view: &mut DocView, id: u16) -> Option<u16> {
     changed.then_some(id)
 }
 
-/// The list window's own buttons: everything but +, Edit…, Import… and
-/// Close, which open other windows.
-pub fn button(d: &mut Dialog, view: &mut DocView, action: &str) {
-    let id = selected_style(d);
-    match action {
-        "apply" | "remove" => {
-            view.set_character_style(if action == "remove" { 0 } else { id });
-            d.set_label(
-                "status",
-                "Applied to the selection or to the next text you type.",
-            );
-            return;
-        }
-        "clear" => {
-            view.clear_character_formatting();
-            d.set_label(
-                "status",
-                "Formatting cleared from the selection or the next text you type.",
-            );
-            return;
-        }
-        "update" | "duplicate" | "delete" if id != 0 => {}
-        _ => return,
-    }
-    let changed = match action {
-        "update" => update(view, id),
-        "duplicate" => duplicate(view, id),
-        _ => delete(view, id).then_some(id.saturating_sub(1).max(1)),
-    };
-    let Some(chosen) = changed else {
-        d.set_label("status", "No changes.");
-        return;
-    };
-    if action == "update" {
-        view.set_character_style(id);
-    }
-    refresh(d, view, chosen);
-    d.set_label(
-        "status",
-        "Style saved in this document. Changes can be undone.",
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,10 +348,6 @@ mod tests {
             quill_core::text::from_plain_text("Some text"),
             "Test".into(),
         );
-        let mut list = dialog(&view);
-        assert_eq!(list.list_selected("list"), Some(0));
-        assert_eq!(selected_style(&list), view.doc.styles.normal_character());
-
         let mut ed = editor(&view, &[], None);
         assert_eq!(ed.title, "New Character Style");
         assert_eq!(ed.field_text("name"), "New Style");
@@ -471,11 +356,10 @@ mod tests {
         ed.set_field("name", "Callout");
         ed.set_field("size", "18");
         ed.set_on("bold", true);
-        let id = finish_editor(&ed, &mut list, &mut view, None).unwrap();
+        let id = finish_editor(&ed, &mut view, None).unwrap();
         let format = view.doc.styles.character(id).unwrap().format;
         assert_eq!(format, bold_format());
-        assert_eq!(list.item_label("description"), "Sets: 18 pt, Bold");
-        assert_eq!(selected_style(&list), id);
+        assert_eq!(summary(&view.doc, format), "Sets: 18 pt, Bold");
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
 
         let mut ed = editor(&view, &[], Some(id));
@@ -484,7 +368,7 @@ mod tests {
         assert!(ed.is_on("bold"));
         ed.set_field("size", "");
         ed.set_field("name", "Loud");
-        finish_editor(&ed, &mut list, &mut view, Some(id)).unwrap();
+        finish_editor(&ed, &mut view, Some(id)).unwrap();
         let style = view.doc.styles.character(id).unwrap();
         assert_eq!(style.name, "Loud");
         assert_eq!(style.format.mask, 1 << 2, "a blank size is no longer set");
@@ -499,19 +383,18 @@ mod tests {
         view.doc
             .add_character_style("Taken", bold_format())
             .unwrap();
-        let mut list = dialog(&view);
         let mut ed = editor(&view, &[], None);
         ed.set_field("name", "Taken");
-        assert!(finish_editor(&ed, &mut list, &mut view, None).is_err());
+        assert!(finish_editor(&ed, &mut view, None).is_err());
         ed.set_field("name", "  ");
-        assert!(finish_editor(&ed, &mut list, &mut view, None).is_err());
+        assert!(finish_editor(&ed, &mut view, None).is_err());
         ed.set_field("name", "Fresh");
         ed.set_field("size", "big");
-        assert!(finish_editor(&ed, &mut list, &mut view, None).is_err());
+        assert!(finish_editor(&ed, &mut view, None).is_err());
         assert_eq!(view.doc.styles.characters.len(), 2);
         // Keeping its own name is fine.
         let ed = editor(&view, &[], Some(2));
-        assert!(finish_editor(&ed, &mut list, &mut view, Some(2)).is_ok());
+        assert!(finish_editor(&ed, &mut view, Some(2)).is_ok());
     }
 
     #[test]
@@ -528,42 +411,37 @@ mod tests {
         let id = view.doc.add_character_style("Odd", format).unwrap();
         let ed = editor(&view, &[], Some(id));
         assert_eq!(ed.selected_text("font"), "Nowhere Sans");
-        let mut list = dialog(&view);
-        finish_editor(&ed, &mut list, &mut view, Some(id)).unwrap();
+        finish_editor(&ed, &mut view, Some(id)).unwrap();
         assert_eq!(view.doc.styles.character(id).unwrap().format, format);
     }
 
     #[test]
-    fn apply_update_duplicate_and_delete_from_the_list() {
+    fn apply_update_duplicate_and_delete() {
         let mut view = DocView::new(quill_core::text::from_plain_text("One two"), "Test".into());
         let id = view
             .doc
             .add_character_style("Emphasis", bold_format())
             .unwrap();
-        let mut d = dialog(&view);
-        refresh(&mut d, &view, id);
         view.set_selection(Selection::new(Position::new(0, 0), Position::new(0, 3)));
-        button(&mut d, &mut view, "apply");
+        view.set_character_style(id);
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, id);
         assert!(view.doc.main.paras[0].chp_of_char(0).bold);
         view.format_chars("Italic", |c| c.italic = true);
-        button(&mut d, &mut view, "update");
+        assert_eq!(update(&mut view, id), Some(id));
         let format = view.doc.styles.character(id).unwrap().format;
         assert_eq!(format.mask, (1 << 1) | (1 << 2) | (1 << 3));
-        button(&mut d, &mut view, "duplicate");
+        assert_eq!(duplicate(&mut view, id), Some(3));
         assert_eq!(view.doc.styles.characters[2].name, "Emphasis copy");
-        assert_eq!(selected_style(&d), 3);
-        button(&mut d, &mut view, "duplicate");
+        assert_eq!(duplicate(&mut view, 3), Some(4));
         assert_eq!(view.doc.styles.characters[3].name, "Emphasis copy 2");
-        refresh(&mut d, &view, id);
-        button(&mut d, &mut view, "delete");
+        assert!(delete(&mut view, id));
         assert_eq!(view.doc.styles.characters.len(), 3);
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
         assert!(
             view.doc.main.paras[0].chp_of_char(0).italic,
             "its look stays"
         );
-        button(&mut d, &mut view, "remove");
+        view.set_character_style(0);
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
     }
 }

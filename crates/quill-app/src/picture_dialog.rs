@@ -2,6 +2,7 @@
 //! its scale and how much is cropped from each edge. The right-click
 //! Edit Metadata... has its own dialog for its description, caption and link.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use quill_core::{Picture, Position};
 
@@ -33,7 +34,7 @@ pub fn dialog(at: Position, picture: Picture) -> (Dialog, PictureState) {
     let size = picture.full_size();
     let crop = picture.crop_on_page();
     let (nw, nh) = picture.natural;
-    let mut d = Dialog::new("Picture", 348.0, 238.0);
+    let mut d = Dialog::new(Cmd::PictureProperties.title(), 348.0, 238.0);
     d.group("Size", 5.0, 5.0, 258.0, 95.0);
     d.text("Width:", 11.0, 24.0);
     d.field("width", &units::length(twips(size.0)), 62.0, 21.0, 65.0);
@@ -191,7 +192,7 @@ pub fn read(d: &Dialog, st: &PictureState) -> Option<Picture> {
 
 /// The dialog for the picture's description (alt text), caption and link.
 pub fn text_dialog(picture: &Picture) -> Dialog {
-    let mut d = Dialog::new("Picture Metadata", 388.0, 226.0);
+    let mut d = Dialog::new(Cmd::PictureMetadata.title(), 388.0, 226.0);
     d.text("Description:", 12.0, 14.0);
     d.field_wrapped("description", &picture.description, 12.0, 32.0, 364.0, 70.0);
     d.check(

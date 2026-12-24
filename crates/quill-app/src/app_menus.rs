@@ -35,8 +35,6 @@ pub enum Action {
     /// View > Ribbon: show or hide the ribbon.
     ToggleToolbar,
     ToggleRuler,
-    /// Show or hide the Stylesheet palette.
-    ToggleStylesPalette,
     ToggleMissingFonts,
     /// View > Hidden Text: show hidden text on screen and print it.
     ToggleHidden,
@@ -567,7 +565,7 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             sep(),
             b.item("Ribbon", Action::ToggleToolbar)
                 .checked(crate::settings::with(|s| s.view_toolbar)),
-            b.item("Stylesheet", Action::ToggleStylesPalette)
+            b.cmd(Cmd::ShowStylesheets)
                 .checked(crate::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
                 // Ctrl+R is Align Right elsewhere, as in Word.
@@ -1051,7 +1049,7 @@ pub fn style_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
     used.insert(0, 0);
     let mut items = vec![
         b.item("No Style", Action::NoStyle),
-        b.item("Clear Formatting", Action::ClearFormatting),
+        b.item(Cmd::ClearFormatting.name(), Action::ClearFormatting),
     ];
     items.extend(used.iter().map(|&id| {
         b.item(doc.styles.get(id).display_name(), Action::Style(id))
@@ -1676,8 +1674,8 @@ mod tests {
             Some(Action::Cmd(Cmd::StyleDialog))
         );
         assert_eq!(
-            action("View", "Stylesheet"),
-            Some(Action::ToggleStylesPalette)
+            action("View", "Stylesheets"),
+            Some(Action::Cmd(Cmd::ShowStylesheets))
         );
         assert_eq!(action("Window", "Style Sheets"), None);
         assert_eq!(action("Window", "Stylesheet"), None);

@@ -70,7 +70,12 @@ impl WinState {
             return None;
         }
         let (cx, cy) = (x / self.ui, y / self.ui);
-        if let Some((bounds, story)) = self.pane.as_ref().map(|p| (p.bounds, p.story)) {
+        if self.editing_on_page() {
+            let (dx, dy) = self.document_point(x, y);
+            if !self.view.area.contains(dx, dy) {
+                self.close_pane();
+            }
+        } else if let Some((bounds, story)) = self.pane.as_ref().map(|p| (p.bounds, p.story)) {
             if bounds.contains(cx, cy)
                 && pane::hit(bounds, story, self.same_as_previous_allowed(), cx, cy)
                     == PaneHit::Text

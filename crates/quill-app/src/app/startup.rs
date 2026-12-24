@@ -102,6 +102,14 @@ pub(super) struct StartupWindow {
     _menu: Option<crate::win_menu::NativeMenu>,
 }
 
+#[cfg(target_os = "linux")]
+impl StartupWindow {
+    /// Whether GTK hosts this window, as it does under X11.
+    pub(super) fn has_native_menu(&self) -> bool {
+        self.window.has_native_menu()
+    }
+}
+
 /// How long the start window waits to learn which recent documents are
 /// missing. A document on a network disk that does not answer in time is
 /// taken to be there, so a slow server never holds up the window.
@@ -179,21 +187,13 @@ fn choice_at(cursor: Option<(f32, f32)>, count: usize, top: usize) -> Option<Cho
 #[cfg(not(target_os = "macos"))]
 fn startup_menus() -> (Vec<crate::menu::Menu>, Vec<Action>) {
     use crate::menu::{Item, Menu};
-    let entries = [
-        ("New", Cmd::New),
-        ("Open…", Cmd::Open),
-        ("Open as Template…", Cmd::OpenAsTemplate),
-        ("Quit", Cmd::Quit),
-    ];
+    let entries = [Cmd::New, Cmd::Open, Cmd::OpenAsTemplate, Cmd::Quit];
     let items = entries
         .iter()
         .enumerate()
-        .map(|(i, (label, cmd))| Item::new(*label, i as u32).key(commands::shortcut_label(*cmd)))
+        .map(|(i, cmd)| Item::new(cmd.name(), i as u32).key(commands::shortcut_label(*cmd)))
         .collect();
-    let mut actions: Vec<_> = entries
-        .into_iter()
-        .map(|(_, cmd)| Action::Cmd(cmd))
-        .collect();
+    let mut actions: Vec<_> = entries.into_iter().map(Action::Cmd).collect();
     let menus = vec![
         Menu {
             title: "File".into(),
@@ -592,7 +592,7 @@ fn paint(
         text,
     };
     for (choice, rect, title) in [
-        (Choice::Open, OPEN_TILE, "Open…"),
+        (Choice::Open, OPEN_TILE, Cmd::Open.name()),
         (Choice::New, NEW_TILE, "New Document"),
     ] {
         let state = (selected == choice, hovered == Some(choice));
@@ -713,7 +713,7 @@ fn access_items(
         row: false,
     };
     let mut items = vec![
-        tile(OPEN_TILE, "Open…", 0),
+        tile(OPEN_TILE, Cmd::Open.name(), 0),
         tile(NEW_TILE, "New Document", 1),
     ];
     let names = crate::recent::names(recent);

@@ -2,11 +2,12 @@
 //! document's tracked changes, says what each one is and who made it, and
 //! accepts or rejects it.
 
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 
 pub fn dialog(view: &DocView) -> Dialog {
-    let mut d = Dialog::new("Review Changes", 364.0, 120.0);
+    let mut d = Dialog::new(Cmd::ReviewChanges.title(), 364.0, 120.0);
     d.text_as("what", "", 13.0, 10.0);
     d.text_as("who", "", 13.0, 30.0);
     d.button("previous", "Previous", 13.0, 58.0, 78.0, false);

@@ -3,6 +3,7 @@
 use super::doc_windows::strip_ext;
 use super::{App, UserEvent, alert};
 use crate::build_info::app_text;
+use crate::commands::Cmd;
 use crate::docview::DocView;
 use quill_layout::{Fonts, GlyphCache};
 
@@ -74,7 +75,7 @@ impl App {
         let native_props = doc.props.clone();
         let target = if job.pdf {
             let mut dialog = crate::file_dialog::FileDialog::new()
-                .set_title("Save as PDF")
+                .set_title(Cmd::SavePdf.title())
                 .set_file_name(format!("{title}.pdf"))
                 .add_filter("PDF", &["pdf"]);
             if let Some(dir) = w.st.main_view().path.as_ref().and_then(|p| p.parent()) {

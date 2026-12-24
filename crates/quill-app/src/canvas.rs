@@ -266,6 +266,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Mix what is drawn in `r` half and half with `color`.
+    pub fn fade(&mut self, r: Rect, color: u32) {
+        let half = |v: u32| (v >> 1) & 0x7F7F7F;
+        let color = half(self.ink(color));
+        let p = self.clipped(self.px(r));
+        if p.x0 >= p.x1 {
+            return;
+        }
+        for y in p.y0..p.y1 {
+            let row = (y * self.width) as usize;
+            for pixel in &mut self.buf[row + p.x0 as usize..row + p.x1 as usize] {
+                *pixel = half(*pixel) + color;
+            }
+        }
+    }
+
     /// A diffuse current-macOS panel shadow. The shadow is evaluated as a
     /// rounded-rectangle distance field, giving a soft halo without storing
     /// or shipping a bitmap asset. It is slightly lower than the panel, as

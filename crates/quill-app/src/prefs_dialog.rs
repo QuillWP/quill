@@ -3,6 +3,7 @@
 
 use crate::build_info::app_text;
 use crate::canvas::Rect;
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, Heading};
 use crate::settings::{self, Unit};
 
@@ -182,7 +183,7 @@ pub fn preferences_with(
     s: &settings::Settings,
 ) -> Dialog {
     let panel = panel.min(PANELS.len() - 1);
-    let mut d = Dialog::new("Settings", WIDTH + SIDEBAR_WIDTH, HEIGHT);
+    let mut d = Dialog::new(Cmd::Preferences.title(), WIDTH + SIDEBAR_WIDTH, HEIGHT);
     d.close_box = true;
     d.modeless = true;
     d.sidebar(
@@ -213,6 +214,23 @@ pub fn preferences_with(
         ("ok", "Save and Close", 130.0, true),
     ]);
     d
+}
+
+/// Show panel `panel` of the draft in the open window `d`, where it stands.
+/// `reset_ignored` says that Reset List was chosen and waits for Save.
+pub fn rebuild(
+    d: &mut Dialog,
+    panel: usize,
+    families: &[quill_layout::FontFamilyInfo],
+    draft: &settings::Settings,
+    reset_ignored: bool,
+) {
+    let origin = d.origin;
+    *d = preferences_with(panel, families, draft);
+    d.origin = origin;
+    if reset_ignored {
+        d.enable("reset", false);
+    }
 }
 
 /// Settings > General: who you are, editing behavior and the paper for new documents.
@@ -252,6 +270,16 @@ fn general_panel(p: &mut Rows, s: &settings::Settings) {
             ),
         ],
         s.auto_capitalize,
+    );
+    #[cfg(target_os = "macos")]
+    p.toggle(
+        "autocorrect",
+        "Correct Spelling Mistakes as You Type",
+        &[(
+            "",
+            "Uses the Mac's corrections. Undo puts back what you typed.",
+        )],
+        s.auto_correct,
     );
     p.toggle(
         "autolists",
@@ -386,6 +414,7 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
     p.toggle("numbers", "Words with Numbers", &[], s.ignore_numbers);
     let y = p.row("Words Added with Ignore All", &[], 100.0);
     p.d.button("reset", "Reset List", RIGHT - 100.0, y, 100.0, false);
+    p.d.enable("reset", crate::language::has_ignored());
     p.section("Dictionary");
     let path = s
         .custom_dictionary
@@ -486,6 +515,20 @@ fn advanced_panel(p: &mut Rows, s: &settings::Settings) {
         false,
     );
     p.d.enable("reset_warnings", has_warnings_to_reset(s));
+    #[cfg(any(test, target_os = "linux"))]
+    app_menu_row(p);
+}
+
+/// The button that gives Quill its icon in the desktop's menu and dock. It
+/// works at once, as the desktop's own files are not settings to save. The tests
+/// build it everywhere, to see that it fits.
+#[cfg(any(test, target_os = "linux"))]
+fn app_menu_row(p: &mut Rows) {
+    p.section("Desktop");
+    let help = "Shows Quill, with its icon, in your applications and the dock.";
+    let y = p.row("App Menu", &[("", help)], 150.0);
+    let label = "Add Icon to App Menu";
+    p.d.button("app_menu", label, RIGHT - 150.0, y, 150.0, false);
 }
 
 /// Settings > Fonts: the default font for new documents and font options.
@@ -784,6 +827,9 @@ pub fn choose_font_source(current: Option<&std::path::Path>) -> Option<std::path
 }
 
 fn pick_font_source(directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if crate::system_reach::held_back() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         let picked = crate::mac_dialog::pick_font_folder(directory);
@@ -860,6 +906,10 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 s.formatted_clipboard = on("fmtclip");
                 s.auto_lists = on("autolists");
                 s.auto_capitalize = on("autocaps");
+                #[cfg(target_os = "macos")]
+                {
+                    s.auto_correct = on("autocorrect");
+                }
             }
         }
         1 => {
@@ -1040,7 +1090,6 @@ pub fn update_saved_color_editor(d: &mut Dialog) {
     }
 }
 
-/// Apply only settings edited in Preferences, preserving unrelated changes made elsewhere.
 /// Whether Reset Warnings has anything to bring back.
 fn has_warnings_to_reset(s: &settings::Settings) -> bool {
     let mut reset = s.clone();
@@ -1055,6 +1104,7 @@ pub fn reset_warnings(d: &mut Dialog, draft: &mut settings::Settings) {
     d.enable("reset_warnings", false);
 }
 
+/// Apply only settings edited in Preferences, preserving unrelated changes made elsewhere.
 pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
     settings::update(|current| {
         macro_rules! copy_changes {
@@ -1072,6 +1122,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             formatted_clipboard,
             auto_lists,
             auto_capitalize,
+            auto_correct,
             show_hidden,
             text_boundaries,
             table_gridlines,
@@ -1461,10 +1512,10 @@ mod tests {
                 d.items
                     .iter()
                     .filter(|item| !item.enabled)
-                    .all(|item| item.id == "reset_warnings"
+                    .all(|item| matches!(item.id, "reset" | "reset_warnings")
                         || is_source_item(item.id)
                         || item.id.starts_with("saved_color_")),
-                "only Reset Warnings and the source buttons start off"
+                "only the reset, source and color buttons start off"
             );
         }
     }

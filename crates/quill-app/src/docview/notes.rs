@@ -7,6 +7,7 @@
 use super::DocView;
 use super::drawing::{Painter, draw_border_box, paint_paragraph};
 use crate::canvas::{Rect, Surface, color};
+use crate::commands::Cmd;
 use quill_core::document::FootnotePosition;
 use quill_core::notes::note_ids;
 use quill_core::para::chars;
@@ -410,7 +411,7 @@ impl DocView {
     /// about that text and its mark goes after it. Returns its id.
     pub fn insert_annotation(&mut self) -> u32 {
         let info = Self::annotation_writer();
-        self.doc.begin("Comment", self.sel);
+        self.doc.begin(Cmd::InsertAnnotation.caption(), self.sel);
         let (s, e) = self.sel.range();
         let chp = self
             .editing
@@ -439,7 +440,7 @@ impl DocView {
     pub fn resolve_comment_label(&self) -> &'static str {
         match self.annotation_thread_resolved() {
             Some(true) => "Reopen Comment",
-            _ => "Resolve Comment",
+            _ => Cmd::ResolveAnnotation.title(),
         }
     }
 
@@ -483,7 +484,7 @@ impl DocView {
     /// Reply to Annotation: a reply to `parent` by whoever Preferences
     /// names. Returns the reply's id.
     pub fn reply_to(&mut self, parent: u32) -> Option<u32> {
-        self.doc.begin("Reply", self.sel);
+        self.doc.begin(Cmd::ReplyToAnnotation.caption(), self.sel);
         let id = self.doc.insert_reply(parent, Self::annotation_writer());
         let sel = self.sel;
         self.finish_edit(sel);
@@ -494,7 +495,7 @@ impl DocView {
     /// where its mark was.
     pub fn delete_annotation(&mut self, id: u32) {
         let sel = self.sel;
-        self.doc.begin("Delete Comment", sel);
+        self.doc.begin(Cmd::DeleteAnnotation.title(), sel);
         let at = self.doc.delete_annotation(id).unwrap_or(sel.focus);
         self.finish_edit(Selection::caret(at));
     }
@@ -545,7 +546,7 @@ impl DocView {
     /// Insert > Footnote: a reference at the insertion point, with `mark`
     /// instead of a number if given. Returns the note's id.
     pub fn insert_footnote(&mut self, mark: Option<String>) -> u32 {
-        self.doc.begin("Footnote", self.sel);
+        self.doc.begin(Cmd::InsertFootnote.title(), self.sel);
         let at = self.delete_selection();
         let chp = self
             .editing

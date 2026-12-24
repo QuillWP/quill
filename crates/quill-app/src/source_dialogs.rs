@@ -9,6 +9,7 @@
 
 use crate::build_info::{APP_NAME, app_text};
 use crate::canvas::Rect;
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::bibstyle::BibStyle;
@@ -110,7 +111,7 @@ fn rows(view: &DocView) -> (Vec<String>, Vec<String>) {
 // ---- Manage Sources ----
 
 pub fn manage(view: &DocView) -> Dialog {
-    let mut d = Dialog::new("Manage Sources", 470.0, 270.0);
+    let mut d = Dialog::new(Cmd::ManageSources.title(), 470.0, 270.0);
     d.list(
         "list",
         Vec::new(),
@@ -274,7 +275,7 @@ pub fn source_editor(original: Option<&Source>) -> (Dialog, SourceEdit) {
     let s = original.unwrap_or(&blank);
     let mut d = Dialog::new(
         if original.is_some() {
-            "Edit Source"
+            Cmd::EditCitationSource.title()
         } else {
             "New Source"
         },
@@ -496,9 +497,9 @@ pub fn citation(view: &DocView) -> (Dialog, CitationState) {
         .and_then(|(id, _)| view.doc.citation(id).map(|c| (id, c.clone())));
     let mut d = Dialog::new(
         if here.is_some() {
-            "Edit Citation"
+            Cmd::InsertCitation.edit_title()
         } else {
-            "Citation"
+            Cmd::InsertCitation.title()
         },
         470.0,
         346.0,
@@ -696,7 +697,7 @@ pub fn bibliography(view: &DocView) -> Dialog {
         .iter()
         .position(|&s| s == view.doc.props.citation_style)
         .unwrap_or(0);
-    let mut d = Dialog::new("Bibliography", 340.0, 114.0);
+    let mut d = Dialog::new(Cmd::InsertBibliography.title(), 340.0, 114.0);
     d.text("Style:", 12.0, 15.0);
     d.popup("style", &styles, at, 70.0, 12.0, 160.0);
     d.check("cited", "Cited Sources Only", 70.0, 43.0, o.cited_only);

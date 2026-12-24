@@ -1,6 +1,10 @@
 """Archive-content checks; no compiler, signing credentials, or network needed."""
 
+import hashlib
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -24,11 +28,13 @@ class PackageTests(unittest.TestCase):
                      "assets/quill.icns", "assets/quill-debug.icns", "assets/quill-document.icns",
                      "assets/quill-template.icns", "assets/quill-about.jpg",
                      "assets/quill.ico", "assets/quill-document.ico", "assets/quill-document.png",
-                     "tools/quill-mime.xml", "tools/install-linux.sh"]:
+                     "tools/quill-mime.xml", "tools/install-linux.sh",
+                     "tools/appimage-licenses.txt"]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
         (self.root / "tools/dmg-readme.txt").write_text("Quill VERSION\n")
+        (self.root / "tools/appimage-readme.txt").write_text("Quill VERSION for Linux\n")
         self.output = self.root / "dist"
         self.output.mkdir()
 
@@ -48,7 +54,8 @@ class PackageTests(unittest.TestCase):
             for name in ["assets/quill.png", "tests/visual/example.png", "data/language.dat",
                          "data/licenses/notice.txt", "crates/new-uncommitted.rs", "Cargo.lock",
                          "fuzz/fuzz_targets/example.rs",
-                         "BUILD_INSTRUCTIONS_MAC.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
+                         "BUILD_INSTRUCTIONS_MAC.md", "BUILD_INSTRUCTIONS_UBUNTU.md",
+                         "CONTRIBUTING.md", "KNOWN-ISSUES.md",
                          "SECURITY.md", "VERSION-HISTORY.md"]:
                 self.assertIn("Quill/" + name, names)
             self.assertFalse(any("huge.bin" in name or "corpus/" in name or ".git/" in name
@@ -102,6 +109,88 @@ class PackageTests(unittest.TestCase):
                     {n for n in names if "/" not in n},
                     {"quill.exe", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "README.md"},
                 )
+
+    def test_appimage_is_the_expected_launcher_then_the_image(self):
+        executable = Path(self.tmp.name) / "quill"
+        executable.write_bytes(b"program")
+        runtime = Path(self.tmp.name) / "runtime"
+        runtime.write_bytes(b"launcher")
+        held = {}
+
+        def pack(command, folder, image, *options):
+            self.assertEqual(command, "mksquashfs")
+            folder = Path(folder)
+            held["names"] = {str(p.relative_to(folder)) for p in folder.rglob("*")}
+            held["start"] = (folder / "AppRun").read_bytes()
+            Path(image).write_bytes(b"+image")
+
+        known = {"x86_64": hashlib.sha256(b"launcher").hexdigest()}
+        with (patch.object(package, "ROOT", self.root), patch.object(package, "run", pack),
+              patch.object(package, "APPIMAGE_RUNTIMES", known)):
+            made = package.appimage(executable, self.output, "1.2.3", "x86_64", runtime)
+            self.assertEqual(made.name, "Quill-1.2.3-linux-x86_64.AppImage")
+            self.assertEqual(made.read_bytes(), b"launcher+image")
+            self.assertTrue(made.stat().st_mode & 0o111)
+            self.assertEqual(held["start"], b"program")
+            self.assertLessEqual({"quill", "quill.desktop", "quill.png", ".DirIcon", "data/language.dat",
+                                  "THIRD-PARTY-NOTICES.txt", "APPIMAGE-LICENSES.txt"}, held["names"])
+            runtime.write_bytes(b"something else")
+            with self.assertRaises(ValueError):
+                package.appimage(executable, self.output, "1.2.3", "x86_64", runtime)
+
+    def test_appimage_bundle_has_a_readme_and_can_be_installed(self):
+        image = self.output / "Quill-1.2.3-linux-x86_64.AppImage"
+        image.write_bytes(b"image")
+        with patch.object(package, "ROOT", self.root):
+            made = package.appimage_bundle(image, "1.2.3")
+        folder = "Quill-1.2.3-linux-x86_64-AppImage"
+        self.assertEqual(made.name, folder + ".tar.gz")
+        with tarfile.open(made) as bundle:
+            names = {name.removeprefix(folder + "/") for name in bundle.getnames()} - {folder}
+            self.assertEqual(names, {image.name, "README.txt", "install-linux.sh",
+                                     "quill.desktop", "quill.png"})
+            for name in (image.name, "install-linux.sh"):
+                self.assertTrue(bundle.getmember(f"{folder}/{name}").mode & 0o111)
+            text = bundle.extractfile(f"{folder}/README.txt").read()
+        self.assertEqual(text, b"Quill 1.2.3 for Linux\n")
+
+    @unittest.skipIf(os.name == "nt", "a shell script")
+    def test_install_script_finds_the_program_and_quotes_its_path(self):
+        tools = package.ROOT / "tools"
+        for folder, program, quoted in [
+                ("plain", "quill", "plain/quill"),
+                ("My Apps", "Quill-1.2.3-linux-x86_64.AppImage",
+                 "My Apps/Quill-1.2.3-linux-x86_64.AppImage"),
+                ("100% $a", "quill", "100%% \\\\$a/quill")]:
+            place = Path(self.tmp.name).resolve() / folder
+            place.mkdir()
+            (place / program).write_bytes(b"program")
+            (place / "quill.png").write_bytes(b"icon")
+            for name in ("quill.desktop", "install-linux.sh"):
+                shutil.copy2(tools / name, place / name)
+            data = place / "share"
+            subprocess.run(["sh", str(place / "install-linux.sh")], check=True, capture_output=True,
+                           env={**os.environ, "XDG_DATA_HOME": str(data)})
+            lines = (data / "applications/quill.desktop").read_text().splitlines()
+            self.assertEqual([line for line in lines if line.startswith("Exec=")],
+                             [f'Exec="{place.parent}/{quoted}" %f'])
+            self.assertIn("Icon=quill", lines)
+            self.assertTrue((data / "icons/hicolor/512x512/apps/quill.png").is_file())
+            self.assertTrue((place / program).stat().st_mode & 0o111)
+
+    def test_debug_appimage_is_a_program_of_its_own(self):
+        executable = Path(self.tmp.name) / "quill"
+        executable.write_bytes(b"program")
+        entry = (package.ROOT / "tools/quill.desktop").read_text()
+        (self.root / "tools/quill.desktop").write_text(entry)
+        folder = Path(self.tmp.name) / "Quill.AppDir"
+        with patch.object(package, "ROOT", self.root):
+            package.appimage_folder(executable, folder, debug=True)
+        lines = (folder / "quill-debug.desktop").read_text().splitlines()
+        self.assertIn("Name=Quill Debug", lines)
+        self.assertIn("Exec=quill-debug %f", lines)
+        self.assertIn("StartupWMClass=quill-debug", lines)
+        self.assertFalse([line for line in lines if line.startswith("MimeType")])
 
     def assert_claims_nothing(self, info):
         # Every type is still declared, which the App Sandbox needs before it

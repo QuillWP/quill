@@ -7,6 +7,7 @@
 use crate::border_dialog::{
     CUSTOM, SHAPES, WIDTHS, parse_width, shape_index, shape_styles, width_index, width_text,
 };
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::SectionProps;
@@ -67,7 +68,7 @@ fn read_state(section: &SectionProps) -> PageBorderState {
 pub fn page_borders(view: &DocView) -> (Dialog, PageBorderState) {
     let st = read_state(view.current_section());
     let several = view.doc.sections().len() > 1;
-    let mut d = Dialog::new("Page Borders", 386.0, 366.0);
+    let mut d = Dialog::new(Cmd::PageBordersDialog.title(), 386.0, 366.0);
     d.group("Lines", 12.0, 6.0, 179.0, 100.0);
     d.check("top", "Top", 21.0, 26.0, st.sides[0]);
     d.check("bottom", "Bottom", 105.0, 26.0, st.sides[2]);

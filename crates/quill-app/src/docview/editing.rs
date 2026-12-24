@@ -1,5 +1,6 @@
 //! Keyboard commands, selection mutation, formatting, and ruler edits.
 
+use super::autocorrect::ends_word;
 use super::clipboard::Clipboard;
 use super::{DocView, Effect, MAIN, Repeatable, SIZE_STEPS};
 use crate::build_info::APP_NAME;
@@ -81,6 +82,11 @@ impl DocView {
             let end = self.doc.insert_text(MAIN, at, &capital, chp);
             self.finish_edit(Selection::caret(end));
         }
+        let mut typed = text.chars();
+        let at = match (typed.next(), typed.next()) {
+            (Some(c), None) if ends_word(c) => self.autocorrect(at),
+            _ => at,
+        };
         if text == " " {
             self.auto_link(at);
             self.auto_list(at);
@@ -512,6 +518,7 @@ impl DocView {
     pub(super) fn type_special(&mut self, c: char) {
         let at = self.type_text_raw(&c.to_string());
         if c == chars::TAB || c == chars::LINE_BREAK {
+            let at = self.autocorrect(at);
             self.auto_link(at);
         }
     }
@@ -661,7 +668,7 @@ impl DocView {
     /// Replace Missing Fonts: each (old, new) pair of font names, as one
     /// undo step.
     pub fn replace_fonts(&mut self, pairs: &[(String, String)]) {
-        self.doc.begin("Replace Fonts", self.sel);
+        self.doc.begin(Cmd::ReplaceFonts.title(), self.sel);
         for (old, new) in pairs {
             let from: Vec<u16> = (0..self.doc.fonts.len())
                 .filter_map(|id| u16::try_from(id).ok())
@@ -788,7 +795,6 @@ impl DocView {
             }
             Superscript => toggle_script(self, quill_core::Script::Super),
             Subscript => toggle_script(self, quill_core::Script::Sub),
-            PlainText => self.format_chars(F, |c| c.clear_styles()),
             FontSizeUp => self.format_chars(F, |c| c.size = (c.size + 2).min(3200)),
             FontSizeDown => self.format_chars(F, |c| c.size = c.size.saturating_sub(2).max(8)),
             LargerFontSize => self.format_chars(F, |c| {
@@ -815,9 +821,6 @@ impl DocView {
             DoubleSpace => self.format_paras(P, |p| p.line = LineSpacing::AtLeast(480)),
             SpaceBefore12 => {
                 self.format_paras(P, |p| p.before = if p.before == 240 { 0 } else { 240 })
-            }
-            FirstLineIndent => {
-                self.format_paras(P, |p| p.first = if p.first == 720 { 0 } else { 720 })
             }
             HangingIndent => self.format_paras(P, |p| {
                 p.left += 720;
@@ -961,7 +964,7 @@ impl DocView {
         }
     }
 
-    /// Clear Formatting in the Character Styles list: the selected text
+    /// Clear Formatting on a character style in the Stylesheet list: the selected text
     /// loses its character styles and hand formatting, and its paragraphs
     /// stay as they are. With only a caret, the next text typed is plain.
     pub fn clear_character_formatting(&mut self) {
@@ -971,7 +974,7 @@ impl DocView {
             self.editing.typing_chp = Some(self.doc.styles.get(style).chp);
             return;
         }
-        self.doc.begin("Clear Formatting", self.sel);
+        self.doc.begin(Cmd::ClearFormatting.title(), self.sel);
         self.doc.apply_character_style(MAIN, s, e, 0);
         self.revert_chars_to_style(s, e);
         let sel = self.sel;
@@ -983,7 +986,7 @@ impl DocView {
     /// Where they sit (in a table, say) and what they hold stays.
     pub fn clear_formatting(&mut self) {
         let (first, last) = self.selected_paras();
-        self.doc.begin("Clear Formatting", self.sel);
+        self.doc.begin(Cmd::ClearFormatting.title(), self.sel);
         let end = Position::new(last, self.doc.main.paras[last].len());
         self.doc
             .apply_character_style(MAIN, Position::new(first, 0), end, 0);

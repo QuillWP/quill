@@ -3,6 +3,7 @@
 //! a bar under the formatting toolbar in the original, is a small window here.
 
 use crate::build_info::APP_NAME;
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::Document;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// File > Mail Merge.
 pub fn print_merge() -> Dialog {
-    let mut d = Dialog::new("Mail Merge", 291.0, 208.0);
+    let mut d = Dialog::new(Cmd::PrintMerge.title(), 291.0, 208.0);
     d.group("Records", 9.0, 17.0, 133.0, 68.0);
     d.radio("all", "All", 15.0, 26.0, 1, true);
     d.radio("range", "From:", 15.0, 43.0, 1, false);
@@ -250,7 +251,7 @@ pub fn answer(session: &mut Session, request: &AskRequest, answer: String) {
 
 /// A standard native-control ASK prompt for one recipient.
 pub fn ask(request: &AskRequest) -> Dialog {
-    let mut d = Dialog::new("Mail Merge", 370.0, 118.0);
+    let mut d = Dialog::new(Cmd::PrintMerge.title(), 370.0, 118.0);
     d.text(&format!("Record {}", request.key.record + 1), 12.0, 12.0);
     d.text(&request.prompt, 12.0, 34.0);
     d.field("answer", &request.default, 12.0, 57.0, 346.0);
@@ -294,7 +295,7 @@ const INSTRUCTIONS: [(&str, &str); 10] = [
 /// and the original's merge instructions, each inserted at the insertion point.
 pub fn helper(view: &DocView) -> Result<(Dialog, Vec<String>), String> {
     let (name, data) = data_for(view)?;
-    let mut d = Dialog::new("Mail Merge Helper", 460.0, 118.0);
+    let mut d = Dialog::new(Cmd::PrintMergeHelper.title(), 460.0, 118.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Data:", 10.0, 8.0);
@@ -345,13 +346,13 @@ pub fn attach_data(view: &mut DocView, path: &std::path::Path) {
     match data_instruction(&view.doc) {
         Some((_, s, e)) => {
             view.set_selection(quill_core::Selection::new(s, e));
-            view.insert_plain_text("Mail Merge Helper", &instruction);
+            view.insert_plain_text(Cmd::PrintMergeHelper.title(), &instruction);
         }
         None => {
             view.set_selection(quill_core::Selection::caret(quill_core::Position::new(
                 0, 0,
             )));
-            view.insert_plain_text("Mail Merge Helper", &format!("{instruction}\n"));
+            view.insert_plain_text(Cmd::PrintMergeHelper.title(), &format!("{instruction}\n"));
         }
     }
 }

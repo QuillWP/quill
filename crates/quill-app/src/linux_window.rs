@@ -3,6 +3,7 @@
 
 use crate::app::UserEvent;
 use crate::app_menus::Action;
+use crate::linux_menu;
 use crate::menu::{Item, Menu};
 use gtk::prelude::*;
 use std::cell::Cell;
@@ -71,6 +72,23 @@ fn icons() -> Vec<gtk::gdk_pixbuf::Pixbuf> {
     )]
 }
 
+/// Start GTK, on the window system that Quill's own windows use. This comes
+/// before anything is shown: a question about recovered or reopened documents
+/// can be up before the first window, and it is a GTK window too.
+pub fn start_gtk(el: &ActiveEventLoop) {
+    if gtk::is_initialized() {
+        return;
+    }
+    gtk::gdk::set_allowed_backends(if el.is_x11() { "x11" } else { "wayland" });
+    // The program name becomes the window class, which is how a desktop
+    // matches the window to quill.desktop.
+    gtk::glib::set_prgname(Some(PROGRAM));
+    gtk::glib::set_application_name(crate::build_info::APP_NAME);
+    if let Err(error) = gtk::init() {
+        eprintln!("quill: GTK menus and dialogs unavailable: {error}");
+    }
+}
+
 impl Window {
     pub fn default_attributes() -> WindowAttributes {
         winit::window::Window::default_attributes()
@@ -81,24 +99,8 @@ impl Window {
         attrs: WindowAttributes,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, winit::error::OsError> {
-        let host = if el.is_x11() {
-            if !gtk::is_initialized() {
-                gtk::gdk::set_allowed_backends("x11");
-                // The program name becomes the window class, which is how
-                // a desktop matches the window to quill.desktop.
-                gtk::glib::set_prgname(Some(PROGRAM));
-                gtk::glib::set_application_name(crate::build_info::APP_NAME);
-            }
-            match gtk::init() {
-                Ok(()) => Some(Host::new(&attrs, proxy)),
-                Err(error) => {
-                    eprintln!("quill: GTK menu bar unavailable: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let hosted = el.is_x11() && gtk::is_initialized_main_thread();
+        let host = hosted.then(|| Host::new(&attrs, proxy));
         let attrs = match &host {
             Some(host) => attrs.with_embed_parent_window(host.socket.id() as u32),
             None => attrs,
@@ -130,6 +132,11 @@ impl Window {
         } else {
             self.inner.focus_window();
         }
+    }
+
+    /// GTK's window, which its dialogs belong to. None on native Wayland.
+    pub fn gtk_window(&self) -> Option<&gtk::Window> {
+        self.host.as_ref().map(|host| &host.window)
     }
 
     pub fn has_native_menu(&self) -> bool {
@@ -379,39 +386,13 @@ impl Host {
         window: winit::window::WindowId,
         nodes: &mut Vec<gtk::MenuItem>,
     ) -> gtk::Menu {
-        let native = gtk::Menu::new();
+        let native = linux_menu::new_menu();
         for item in &menu.items {
             if item.separator {
                 native.append(&gtk::SeparatorMenuItem::new());
                 continue;
             }
-            let node: gtk::MenuItem = if item.checkable {
-                gtk::CheckMenuItem::with_label(&item.label).upcast()
-            } else {
-                gtk::MenuItem::with_label(&item.label)
-            };
-            if let Some(label) = node.child().and_then(|w| w.downcast::<gtk::Label>().ok())
-                && (item.font.is_some() || item.style != Default::default())
-            {
-                let mut font = gtk::pango::FontDescription::new();
-                if let Some(family) = &item.font {
-                    font.set_family(family);
-                }
-                if item.style.bold {
-                    font.set_weight(gtk::pango::Weight::Bold);
-                }
-                if item.style.italic {
-                    font.set_style(gtk::pango::Style::Italic);
-                }
-                let attrs = gtk::pango::AttrList::new();
-                attrs.insert(gtk::pango::AttrFontDesc::new(&font));
-                if item.style.underline {
-                    attrs.insert(gtk::pango::AttrInt::new_underline(
-                        gtk::pango::Underline::Single,
-                    ));
-                }
-                label.set_attributes(Some(&attrs));
-            }
+            let node = linux_menu::new_item(item);
             nodes.push(node.clone());
             if let Some(spec) = accelerator_spec(&item.key) {
                 let (key, mods) = gtk::accelerator_parse(&spec);
@@ -483,7 +464,7 @@ fn sync_items(menu: &Menu, nodes: &[gtk::MenuItem], index: &mut usize) {
         if let Some(check) = node.downcast_ref::<gtk::CheckMenuItem>()
             && check.is_active() != item.checked
         {
-            check.set_active(item.checked);
+            linux_menu::set_checked(check, item.checked);
         }
         if let Some(menu) = &item.submenu {
             sync_items(menu, nodes, index);

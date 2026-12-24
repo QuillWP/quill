@@ -12,6 +12,7 @@ use quill_layout::{LayoutOptions, ParaLayout};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod autocorrect;
 mod availability;
 pub use availability::Availability;
 mod cells;
@@ -40,6 +41,8 @@ pub use language::HyphenSpot;
 mod borders;
 mod notes;
 mod outline;
+mod page_editor;
+pub use page_editor::{HeaderHit, flows_on_page};
 mod page_border;
 mod picture;
 mod sections;
@@ -192,7 +195,6 @@ pub enum DialogId {
     /// Border with Apply To: Table chosen.
     BorderTable,
     Style,
-    CharacterStyles,
     Preferences,
     Find,
     Replace,
@@ -355,6 +357,10 @@ pub struct DocView {
     /// always shows its text in Normal view; the view commands given while
     /// it has the keyboard change the main text's view.
     pub in_pane: bool,
+    /// For a header or footer edited in place: how its page lays it out.
+    on_page: Option<page_editor::PagePlace>,
+    /// The page and header or footer not to draw, while its own view does.
+    pub edited_header: Option<(usize, StoryId)>,
     /// For the comments pane: how large its own text is drawn compared with
     /// its nominal size, so the document's zoom does not enlarge comments.
     pub comment_scale: f32,
@@ -557,6 +563,7 @@ struct EditingState {
     repeat: Option<Repeatable>,
     /// Where the last few edits were, newest last, for Go Back.
     back: Vec<Position>,
+    autocorrect: autocorrect::AutoCorrect,
 }
 
 /// Collapse and display state retained when switching out of Outline view.
@@ -603,6 +610,8 @@ impl DocView {
             show_changes: true,
             captions: false,
             in_pane: false,
+            on_page: None,
+            edited_header: None,
             caption_look: Default::default(),
             caption_lines: Vec::new(),
             comment_scale: 1.0,
@@ -692,6 +701,7 @@ impl DocView {
                 last_click: None,
                 repeat: None,
                 back: Vec::new(),
+                autocorrect: Default::default(),
             },
             outline_state: OutlineState {
                 collapsed: Vec::new(),
@@ -969,7 +979,7 @@ impl DocView {
         if self.page_view {
             self.page_left(page) + self.page_horizontal_margins(page).0 as f32 / 20.0
         } else {
-            TEXT_LEFT - self.scroll_x
+            self.on_page.map_or(TEXT_LEFT, |p| p.left) - self.scroll_x
         }
     }
 

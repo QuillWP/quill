@@ -1,8 +1,9 @@
 //! The Grep, Regex Search and Sed windows of Edit > Advanced. The matching itself is in
 //! `advanced.rs`; this file builds the windows and reads them back.
 
-use crate::advanced::{self, GrepHit, GrepOptions, Sed};
+use crate::advanced::{self, GrepHit, GrepOptions, NextChange, Sed, StartAt};
 use crate::canvas::Rect;
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::Position;
@@ -17,7 +18,10 @@ const ROW_CHARS: usize = 90;
 /// Status lines under the entry field.
 const STATUS_LINES: [&str; 3] = ["status1", "status2", "status3"];
 
-/// What the two windows showed last, so they open as they were left.
+/// Shown when a search starts over.
+const WRAPPED: &str = "Reached the end; continued from the top.";
+
+/// What the windows showed last, so they open as they were left.
 #[derive(Clone, Default)]
 struct Last {
     pattern: String,
@@ -33,6 +37,12 @@ struct Last {
 
 thread_local! {
     static LAST: RefCell<Last> = RefCell::new(Last::default());
+}
+
+/// Forget the last search, so a test starts as a new Quill does.
+#[cfg(test)]
+pub fn forget_last() {
+    LAST.with(|l| *l.borrow_mut() = Last::default());
 }
 
 fn last() -> Last {
@@ -51,6 +61,28 @@ fn set_status(d: &mut Dialog, text: &str) {
     }
 }
 
+/// Say how many changes a Replace All made, or why it made none.
+fn set_result(d: &mut Dialog, result: Result<usize, String>) {
+    let message = match result {
+        Ok(0) => "No changes.".to_string(),
+        Ok(1) => "1 change.".to_string(),
+        Ok(n) => format!("{n} changes."),
+        Err(message) => message,
+    };
+    set_status(d, &message);
+}
+
+/// The two buttons Regex Search and Sed change text with, the first at `y`.
+fn add_replace_buttons(d: &mut Dialog, y: f32, default: bool) {
+    d.button("replace", "Replace Next", 369.0, y, 88.0, default);
+    d.button("replaceall", "Replace All", 369.0, y + 27.0, 88.0, false);
+}
+
+fn enable_replace(d: &mut Dialog, on: bool) {
+    d.enable("replace", on);
+    d.enable("replaceall", on);
+}
+
 fn add_status(d: &mut Dialog, x: f32, y: f32) {
     for (i, id) in STATUS_LINES.iter().enumerate() {
         d.note(id, "", x, y + 13.0 * i as f32, 350.0);
@@ -67,7 +99,7 @@ pub struct GrepState {
 
 pub fn grep(_view: &DocView) -> (Dialog, GrepState) {
     let last = last();
-    let mut d = Dialog::new("Grep", 465.0, 300.0);
+    let mut d = Dialog::new(Cmd::Grep.title(), 465.0, 300.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Pattern:", 8.0, 7.0);
@@ -135,12 +167,12 @@ pub fn grep_search(st: &mut GrepState, d: &mut Dialog, view: &DocView) {
             let total = hits.len();
             let shown: Vec<String> = hits.iter().take(MAX_ROWS).map(row).collect();
             d.set_rows("hits", shown, 0);
-            let noun = if total == 1 {
-                "paragraph"
-            } else {
-                "paragraphs"
+            let (noun, verb) = match (total == 1, opts.invert) {
+                (true, false) => ("paragraph", "matches"),
+                (true, true) => ("paragraph", "does not match"),
+                (false, false) => ("paragraphs", "match"),
+                (false, true) => ("paragraphs", "do not match"),
             };
-            let verb = if opts.invert { "do not match" } else { "match" };
             let message = match total {
                 0 if opts.invert => "Every paragraph matches.".to_string(),
                 0 => "No paragraph matches.".to_string(),
@@ -198,34 +230,15 @@ pub fn grep_go(st: &mut GrepState, d: &mut Dialog, view: &mut DocView) {
 
 // ----- Sed -----
 
-pub const SED_DOCUMENT: usize = 0;
-pub const SED_SELECTION: usize = 1;
-
-pub fn sed(view: &DocView) -> Dialog {
-    let last = last();
-    let has_sel = !view.sel.is_empty();
-    let mut d = Dialog::new("Sed", 465.0, 190.0);
+pub fn sed() -> Dialog {
+    let mut d = Dialog::new(Cmd::Sed.title(), 465.0, 100.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Script:", 8.0, 7.0);
-    d.field("script", &last.script, 62.0, 5.0, 298.0);
-    d.text("Apply to:", 8.0, 34.0);
-    let mut scopes = vec!["Document"];
-    if has_sel {
-        scopes.push("Selection");
-    }
-    let multi = has_sel && view.sel.start().para != view.sel.end().para;
-    d.popup(
-        "scope",
-        &scopes,
-        if multi { SED_SELECTION } else { SED_DOCUMENT },
-        62.0,
-        32.0,
-        120.0,
-    );
-    add_status(&mut d, 8.0, 62.0);
-    d.button("apply", "Apply", 369.0, 9.0, 88.0, true);
-    d.button("cancel", "Close", 369.0, 36.0, 88.0, false);
+    d.field("script", &last().script, 62.0, 5.0, 298.0);
+    add_status(&mut d, 8.0, 34.0);
+    add_replace_buttons(&mut d, 9.0, true);
+    d.button("cancel", "Close", 369.0, 63.0, 88.0, false);
     d.focus("script");
     sed_check(&mut d);
     d
@@ -240,7 +253,7 @@ pub fn sed_check(d: &mut Dialog) {
             d,
             "Example: s/colour/color/g. Separate commands with ; or put them on new lines.",
         );
-        d.enable("apply", false);
+        enable_replace(d, false);
         return;
     }
     match Sed::parse(&script) {
@@ -253,47 +266,76 @@ pub fn sed_check(d: &mut Dialog) {
                     if n == 1 { "" } else { "s" }
                 ),
             );
-            d.enable("apply", true);
+            enable_replace(d, true);
         }
         Err(message) => {
             set_status(d, &message);
-            d.enable("apply", false);
+            enable_replace(d, false);
         }
     }
 }
 
-/// Run the script on the document or the selection. Returns the number
-/// of changes, or why it could not run.
-pub fn sed_apply(d: &mut Dialog, view: &mut DocView) -> Result<usize, String> {
-    let sed = Sed::parse(&d.field_text("script"))?;
-    let in_selection = d.selected("scope") == SED_SELECTION && !view.sel.is_empty();
-    let n = match view.sed(&sed, in_selection) {
-        Ok(n) => n,
+/// Run the whole script on the document.
+pub fn sed_replace_all(d: &mut Dialog, view: &mut DocView) {
+    let result = Sed::parse(&d.field_text("script")).and_then(|sed| view.sed(&sed));
+    set_result(d, result);
+}
+
+/// Make the selected change if it is one the script makes, then select the
+/// next. `index` is the command under way, kept between calls: the text a
+/// later command changes may match an earlier one again.
+pub fn sed_replace_next(d: &mut Dialog, view: &mut DocView, index: &mut usize) {
+    let sed = match Sed::parse(&d.field_text("script")) {
+        Ok(sed) => sed,
         Err(message) => {
             set_status(d, &message);
-            return Err(message);
+            return;
         }
     };
-    set_status(
-        d,
-        &match n {
-            0 => "No changes.".to_string(),
-            1 => "1 change.".to_string(),
-            n => format!("{n} changes."),
-        },
-    );
-    Ok(n)
+    let (a, b) = view.sel.range();
+    let selected = if a.para == b.para {
+        let place = (a.offset, b.offset);
+        sed.edit_at(*index, &view.search_lines(), a.para, place)
+    } else {
+        None
+    };
+    if let Some(edit) = &selected
+        && let Err(message) = view.replace_edit(edit)
+    {
+        set_status(d, &message);
+        return;
+    }
+    let end = view.sel.end();
+    let from = if selected.is_some() {
+        StartAt::Change(end.para, end.offset)
+    } else {
+        StartAt::Place(end.para, end.offset)
+    };
+    let next = sed.next_change(*index, &view.search_lines(), from);
+    let message = match &next {
+        Some(next) if next.wrapped => WRAPPED,
+        Some(_) => "The next change is selected.",
+        None if selected.is_some() => "1 change. There are no more.",
+        None => "No changes.",
+    };
+    set_status(d, message);
+    *index = next.as_ref().map_or(0, |n| n.index);
+    if let Some(NextChange { edit, .. }) = next {
+        view.select_found(
+            Position::new(edit.para, edit.start),
+            Position::new(edit.para, edit.end),
+        );
+    }
 }
 
 // ----- Regex Search -----
 
 /// Build the Regex Search window. It is laid out like Find (⌘F): Find What
 /// on top, and a button that opens the Replace part below it (`replace`).
-pub fn regex_search(view: &DocView, replace: bool) -> Dialog {
+pub fn regex_search(replace: bool) -> Dialog {
     let last = last();
-    let has_sel = !view.sel.is_empty();
     let h = if replace { 238.0 } else { 142.0 };
-    let mut d = Dialog::new("Regex Search", 465.0, h);
+    let mut d = Dialog::new(Cmd::RegexSearch.title(), 465.0, h);
     d.modeless = true;
     d.close_box = true;
     d.text("Find What:", 8.0, 7.0);
@@ -306,22 +348,7 @@ pub fn regex_search(view: &DocView, replace: bool) -> Dialog {
     if replace {
         d.text("Replace With:", 8.0, 150.0);
         d.field("with", &last.rx_with, 102.0, 148.0, 250.0);
-        d.button("replace", "Replace", 369.0, 152.0, 88.0, false);
-        d.button("replaceall", "Replace All", 369.0, 178.0, 88.0, false);
-        d.text("Replace All in:", 376.0, 66.0);
-        let mut scopes = vec!["Document"];
-        if has_sel {
-            scopes.push("Selection");
-        }
-        let multi = has_sel && view.sel.start().para != view.sel.end().para;
-        d.popup(
-            "scope",
-            &scopes,
-            if multi { SED_SELECTION } else { SED_DOCUMENT },
-            367.0,
-            81.0,
-            89.0,
-        );
+        add_replace_buttons(&mut d, 151.0, false);
     }
     d.button(
         "mode",
@@ -342,10 +369,10 @@ pub fn regex_search(view: &DocView, replace: bool) -> Dialog {
 
 /// Show or hide the Replace part, keeping what was typed and the window's
 /// place on the screen.
-pub fn rx_switch(d: &mut Dialog, view: &DocView, replace: bool) {
+pub fn rx_switch(d: &mut Dialog, replace: bool) {
     // Remember the fields as they stand, then rebuild.
     let _ = rx_read(d, !replace);
-    let mut next = regex_search(view, replace);
+    let mut next = regex_search(replace);
     next.origin = d.origin;
     *d = next;
 }
@@ -394,8 +421,7 @@ pub fn rx_check(d: &mut Dialog, replace: bool) {
     };
     d.enable("findnext", ok);
     if replace {
-        d.enable("replace", ok);
-        d.enable("replaceall", ok);
+        enable_replace(d, ok);
     }
 }
 
@@ -414,14 +440,7 @@ pub fn rx_find_next(d: &mut Dialog, view: &mut DocView, replace: bool) -> bool {
     match found {
         Some(((para, start, stop), wrapped)) => {
             view.select_found(Position::new(para, start), Position::new(para, stop));
-            set_status(
-                d,
-                if wrapped {
-                    "Reached the end; continued from the top."
-                } else {
-                    ""
-                },
-            );
+            set_status(d, if wrapped { WRAPPED } else { "" });
             true
         }
         None => {
@@ -449,29 +468,9 @@ pub fn rx_replace(d: &mut Dialog, view: &mut DocView) {
     rx_find_next(d, view, true);
 }
 
-/// Replace every match in the document or the selection.
+/// Replace every match in the document.
 pub fn rx_replace_all(d: &mut Dialog, view: &mut DocView) {
-    let search = match rx_read(d, true) {
-        Ok(s) => s,
-        Err(m) => {
-            set_status(d, &m);
-            return;
-        }
-    };
-    let in_selection = d.selected("scope") == SED_SELECTION && !view.sel.is_empty();
-    let n = match view.run_script("Replace All", &search.replace_all_script(), in_selection) {
-        Ok(n) => n,
-        Err(message) => {
-            set_status(d, &message);
-            return;
-        }
-    };
-    set_status(
-        d,
-        &match n {
-            0 => "No changes.".to_string(),
-            1 => "1 change.".to_string(),
-            n => format!("{n} changes."),
-        },
-    );
+    let result = rx_read(d, true)
+        .and_then(|search| view.run_script("Replace All", &search.replace_all_script()));
+    set_result(d, result);
 }

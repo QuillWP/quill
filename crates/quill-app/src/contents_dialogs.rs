@@ -2,6 +2,7 @@
 //! Their controls are the original's; the layouts are
 //! Quill's own, as these dialogs were not measured.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::LineNumbering;
@@ -49,7 +50,7 @@ fn collection_dialog(
 /// Insert > Table of Contents.
 pub fn toc() -> Dialog {
     collection_dialog(
-        "Table of Contents",
+        Cmd::InsertToc.title(),
         [("outline", "Headings"), ("entries", "TOC Entries")],
         "Level",
         true,
@@ -92,7 +93,7 @@ pub fn read_toc(d: &Dialog) -> Option<TocOptions> {
 /// Insert > Index.
 pub fn index() -> Dialog {
     collection_dialog(
-        "Index",
+        Cmd::InsertIndex.title(),
         [("nested", "Nested"), ("runin", "Run-in")],
         "Index Characters",
         false,

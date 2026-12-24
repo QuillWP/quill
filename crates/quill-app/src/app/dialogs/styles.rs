@@ -102,8 +102,8 @@ impl WinState {
         }
     }
 
-    /// The character style editor, from the Character Styles list, the style
-    /// editor or the Stylesheet palette.
+    /// The character style editor, from the Stylesheet list, the style
+    /// editor or the Stylesheets palette.
     pub(super) fn character_style_edit_outcome(&mut self, o: &Outcome) {
         if self.color_popout_outcome(o) {
             return;
@@ -120,24 +120,7 @@ impl WinState {
             }
             Outcome::Ok => {
                 let id = *id;
-                let n = self.dialogs.len();
-                let (rest, last) = self.dialogs.split_at_mut(n - 1);
-                // Opened from the Stylesheet palette there is no list
-                // underneath; a stand-in takes the list's refresh.
-                let mut stand_in;
-                let list = match rest.last_mut() {
-                    Some((Which::CharacterStyles, list)) => list,
-                    _ => {
-                        stand_in = crate::character_style_dialog::dialog(&self.view);
-                        &mut stand_in
-                    }
-                };
-                match crate::character_style_dialog::finish_editor(
-                    &last[0].1,
-                    list,
-                    &mut self.view,
-                    id,
-                ) {
+                match crate::character_style_dialog::finish_editor(d, &mut self.view, id) {
                     Ok(saved) => {
                         self.close_color_dialog();
                         self.refresh_style_list(Some(Entry::Character(saved)));
@@ -192,26 +175,6 @@ impl WinState {
                 }
                 _ => {}
             },
-            _ => self.form_outcome(o),
-        }
-    }
-
-    /// The list of character styles.
-    pub(super) fn character_styles_outcome(&mut self, o: &Outcome) {
-        let Some((_, d)) = self.dialogs.last_mut() else {
-            return;
-        };
-        match *o {
-            Outcome::Apply => crate::character_style_dialog::button(d, &mut self.view, "apply"),
-            Outcome::Button(id @ ("new" | "edit")) => {
-                let style = crate::character_style_dialog::selected_style(d);
-                let edit = (id == "edit" && style != 0).then_some(style);
-                if id == "edit" && edit.is_none() {
-                    return;
-                }
-                self.open_character_editor(edit);
-            }
-            Outcome::Button(id) => crate::character_style_dialog::button(d, &mut self.view, id),
             _ => self.form_outcome(o),
         }
     }

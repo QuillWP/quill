@@ -3,6 +3,8 @@
 //! hyphen would let a line take part of the next line's first word.
 
 use super::{DocView, MAIN};
+use crate::commands::Cmd;
+use crate::spell_language::{LanguageScan, Languages};
 use quill_core::para::chars;
 use quill_core::spell::{WordScan, is_seen};
 use quill_core::{Position, Selection};
@@ -41,19 +43,37 @@ impl DocView {
         from: Position,
         scan: &mut WordScan,
     ) -> Option<(Position, Position, String)> {
-        self.next_misspelling_by(from, scan, crate::language::word_ok)
+        self.next_misspelling_in(
+            from,
+            scan,
+            crate::spellcheck::languages_of,
+            crate::language::word_ok,
+        )
     }
 
+    /// `next_misspelling` with a test's own dictionary, in no language.
+    #[cfg(test)]
     pub(super) fn next_misspelling_by(
         &self,
         from: Position,
         scan: &mut WordScan,
         word_ok: impl Fn(&str) -> bool,
     ) -> Option<(Position, Position, String)> {
+        self.next_misspelling_in(from, scan, |_| Languages::default(), |w, _| word_ok(w))
+    }
+
+    fn next_misspelling_in(
+        &self,
+        from: Position,
+        scan: &mut WordScan,
+        detect: impl Fn(&str) -> Languages,
+        word_ok: impl Fn(&str, &Languages) -> bool,
+    ) -> Option<(Position, Position, String)> {
         let (upper, numbers) = crate::settings::with(|s| (s.ignore_uppercase, s.ignore_numbers));
         let shown = self.hidden_text_shown();
         let mut budget = usize::MAX;
         for (i, p) in self.doc.main.paras.iter().enumerate().skip(from.para) {
+            let mut languages = LanguageScan::default();
             while let Some(word) = scan.next_word(p, shown, &mut budget, usize::MAX) {
                 if i == from.para && word.start < from.offset {
                     continue;
@@ -65,7 +85,7 @@ impl DocView {
                 if upper && w.chars().count() > 1 && w.chars().all(|c| !c.is_lowercase()) {
                     continue;
                 }
-                if !word_ok(w) {
+                if !word_ok(w, languages.at(&p.text, word.start, &detect)) {
                     return Some((
                         Position::new(i, word.start),
                         Position::new(i, word.end),
@@ -336,7 +356,7 @@ impl DocView {
                 .map_or(spot.word.len(), |(k, _)| k);
         let pos = Position::new(spot.start.para, off);
         let chp = self.doc.main.paras[pos.para].chp_of_char(spot.start.offset);
-        self.doc.begin("Hyphenation", self.sel);
+        self.doc.begin(Cmd::Hyphenation.title(), self.sel);
         self.doc
             .insert_text(MAIN, pos, &chars::OPTIONAL_HYPHEN.to_string(), chp);
         if self.hyph_job.is_none() {
@@ -348,7 +368,7 @@ impl DocView {
     /// Hyphenate All: hyphenate every line it can from `from`, as one
     /// undoable step, while the layout catches up after each.
     pub fn hyphenate_all(&mut self, from: Position, end: Option<Position>, capitals: bool) {
-        self.doc.begin("Hyphenation", self.sel);
+        self.doc.begin(Cmd::Hyphenation.title(), self.sel);
         self.hyph_job = Some(HyphenJob {
             from,
             end,

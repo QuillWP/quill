@@ -1,5 +1,6 @@
 //! Format > Document and Format > Section. Layouts measured from the original.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::document::FootnotePosition;
@@ -16,7 +17,7 @@ pub fn document(view: &DocView) -> Dialog {
     let p = &view.doc.props;
     // Everything below the paper row sits 30 points lower than it did.
     let dy = 30.0;
-    let mut d = Dialog::new("Document Setup", 501.0, 212.0 + dy);
+    let mut d = Dialog::new(Cmd::DocumentDialog.title(), 501.0, 212.0 + dy);
     let at_paper = paper_row(&paper_choices(false), p.page_width, p.page_height);
     let names: Vec<String> = paper_choices(offers_manage())
         .into_iter()
@@ -262,7 +263,7 @@ pub fn apply_document(d: &Dialog, view: &mut DocView) -> bool {
     let Some(p) = read_document(d, &view.doc.props) else {
         return false;
     };
-    view.set_document_props("Document", p);
+    view.set_document_props(Cmd::DocumentDialog.title(), p);
     true
 }
 
@@ -424,7 +425,7 @@ pub fn page_setup(view: &DocView) -> Dialog {
     let p = &view.doc.props;
     let list = paper_choices(false);
     let at = paper_row(&list, p.page_width, p.page_height);
-    let mut d = Dialog::new("Page Setup", 422.0, 146.0);
+    let mut d = Dialog::new(Cmd::PageSetup.title(), 422.0, 146.0);
     d.text("Paper:", 12.0, 13.0);
     d.popup_owned(
         "paper",
@@ -439,7 +440,14 @@ pub fn page_setup(view: &DocView) -> Dialog {
     let wide = p.page_width > p.page_height;
     d.radio("tall", "Tall", 100.0, 45.0, 1, !wide);
     d.radio("wide", "Wide", 170.0, 45.0, 1, wide);
-    d.button("document", "Document Setup…", 12.0, 80.0, 120.0, false);
+    d.button(
+        "document",
+        Cmd::DocumentDialog.name(),
+        12.0,
+        80.0,
+        120.0,
+        false,
+    );
     d.action_buttons(&[("cancel", "Cancel", 70.0, false), ("ok", "OK", 70.0, true)]);
     d
 }
@@ -455,7 +463,7 @@ pub fn apply_page_setup(d: &Dialog, view: &mut DocView) -> bool {
 
 /// Apply paper dimensions picked in either Page Setup panel.
 pub(crate) fn set_paper_size(view: &mut DocView, width: i32, height: i32) {
-    view.edit_document_props("Page Setup", |p| {
+    view.edit_document_props(Cmd::PageSetup.title(), |p| {
         if (p.page_width, p.page_height) != (width, height) {
             p.page_width = width;
             p.page_height = height;
@@ -479,7 +487,7 @@ pub struct PrintJob {
 /// dialog; this is Quill's own, with a Save as PDF… button.
 #[cfg(any(test, target_os = "linux"))]
 pub fn print() -> Dialog {
-    let mut d = Dialog::new("Print", 400.0, 156.0);
+    let mut d = Dialog::new(Cmd::Print.title(), 400.0, 156.0);
     d.text("Copies:", 12.0, 12.0);
     d.field("copies", "1", 80.0, 10.0, 40.0);
     d.text("Pages:", 12.0, 44.0);
@@ -489,7 +497,7 @@ pub fn print() -> Dialog {
     d.text("To:", 238.0, 44.0);
     d.field("to", "", 264.0, 42.0, 34.0);
     d.action_buttons(&[
-        ("savepdf", "Save as PDF…", 118.0, false),
+        ("savepdf", Cmd::SavePdf.name(), 118.0, false),
         ("cancel", "Cancel", 72.0, false),
         ("ok", "Print", 72.0, true),
     ]);
@@ -549,7 +557,7 @@ const COLUMN_PRESETS: [(&str, u16); 3] = [("one", 1), ("two", 2), ("three", 3)];
 pub fn columns(view: &DocView) -> Dialog {
     let s = view.current_section();
     let sections = view.doc.sections().len() > 1;
-    let mut d = Dialog::new("Columns", 336.0, 212.0);
+    let mut d = Dialog::new(Cmd::ColumnsDialog.title(), 336.0, 212.0);
     d.group("Presets", 9.0, 4.0, 318.0, 52.0);
     d.radio("one", "One", 15.0, 26.0, 1, false);
     d.radio("two", "Two", 125.0, 26.0, 1, false);
@@ -646,7 +654,7 @@ pub fn apply_columns(d: &Dialog, view: &mut DocView) -> bool {
 
 pub fn section(view: &DocView) -> Dialog {
     let s = view.current_section();
-    let mut d = Dialog::new("Section", 492.0, 321.0);
+    let mut d = Dialog::new(Cmd::SectionDialog.title(), 492.0, 321.0);
     d.text("Start:", 11.0, 8.0);
     let names: Vec<&str> = STARTS.iter().map(|x| x.0).collect();
     let at = STARTS.iter().position(|x| x.1 == s.start).unwrap_or(0);

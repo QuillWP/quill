@@ -6,6 +6,93 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.41.0 - 2026-12-23
+
+This beta brings the first Linux build, for Ubuntu, along with spelling
+correction as you type on the Mac and headers and footers edited right on the
+page. Files are still .qwp format 1.17, as in 0.40.0. The Linux build has been
+tried by hand on Ubuntu 24.04 only, the Windows build has had far less use than
+the Mac app, and Intel Mac builds are made but have not been run on an Intel
+Mac.
+
+### Downloads
+
+- The builds are not signed yet, so macOS and Windows warn the first time you
+  open one. On a Mac, see Apple's
+  [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
+  On Windows, choose More info, then Run anyway; Microsoft explains
+  [why the warning appears](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+- Releases no longer include debug builds. To make one, for a detailed crash
+  report, see "A debug build" in the build instructions.
+
+### Linux
+
+- Quill comes for 64-bit Linux desktops with GTK 3, built on Ubuntu 22.04. The
+  download is a `.tar.gz` with the program, or an AppImage (one file with the
+  whole program in it) in a folder with a README and an install script.
+- Settings > Advanced > Add Icon to App Menu puts Quill, with its icon, in the
+  desktop's applications and dock. `install-linux.sh` in each package does the
+  same from a terminal.
+- Dialogs and alerts are GTK windows, in the desktop's own theme, font and dark
+  or light look. They can be moved off the text; GNOME keeps alerts fixed to
+  their window. Find, Spelling and the others that stay open let the document
+  be used beside them. One taller than the screen scrolls. On native Wayland
+  (`QUILL_BACKEND=wayland`) Quill still draws them all.
+- The start window answers the desktop at once. Before, Quill slept for up to
+  30 seconds with only that window open, so it came up slowly or blank and
+  Ubuntu said it was not responding.
+- After a crash, Quill can ask whether to reopen the documents that were open.
+  Before, on Linux it stopped before showing the question, at every start.
+- The mouse wheel scrolls the menu bar's Font menu, three fonts a notch as in
+  the ribbon's list. Passing over a font with a submenu no longer turns its
+  check mark on or off.
+- Step-by-step instructions for building on Ubuntu are in
+  `BUILD_INSTRUCTIONS_UBUNTU.md`.
+
+### Spelling
+
+- On the Mac, Quill corrects spelling mistakes as you type, using the system's
+  corrections. Undo puts back what was typed, and Settings > General turns it
+  off.
+- On a Mac that detects the language by itself, Tools > Spelling and the red
+  underlines check each word in the language of its sentence. Before, common
+  mistakes such as "teh" and "dont" passed because another language has those
+  words.
+- Settings > Spelling > Reset List waits for Save, so Cancel keeps the Ignore
+  All words, and it is dimmed when there are none. Before, it cleared them at
+  once.
+
+### Headers, footers and stylesheets
+
+- In Page Layout view, double-click above or below a page's text to edit or
+  make its header or footer right on the page. A single click there no longer
+  opens the pane at the bottom of the window, which Normal view and headers with
+  tables or positioned frames still use.
+- The ribbon has a Stylesheets button, in Styles on the Home tab and in Show on
+  the View tab, that shows and hides the palette. On the Home tab it takes the
+  place of the button for the Stylesheet dialog, which is still at Format >
+  Stylesheet. View > Stylesheet and the palette's title are now "Stylesheets".
+
+### Find and replace
+
+- Edit > Advanced > Sed works: before, its Apply button and Return did nothing.
+  It has Replace Next, which shows each change and then makes it, and Replace
+  All.
+- Regex Search and Sed always work on the whole document. The Selection choice
+  is gone; it could change the whole document when nothing was selected any
+  more. Regex Search's Replace is now Replace Next.
+- Grep says "1 paragraph matches" for a single result.
+
+### Recovery and wording
+
+- If a recovery file cannot be opened at startup, Quill says so and where the
+  file is, instead of leaving the document out without a word.
+- If the background recovery save itself fails with a fault, the usual autosave
+  warning appears.
+- Undo calls a change what its menu does: Numbering and Bullets, Change to
+  Numbered List and Change to Bulleted List, Document Setup, and Replace Missing
+  Fonts. Find's Special menu says Nonbreaking Space, as the other menus do.
+
 ## 0.40.1 - 2026-12-21
 
 This patch cleans up the Windows downloads and changes no program behavior.

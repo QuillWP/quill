@@ -1,6 +1,7 @@
 //! Format > Borders and Shading: the sides to draw, a line style and color, presets,
 //! distance from text and a background color, for a paragraph, cells or a whole table.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use quill_core::props::{BorderLine, BorderStyle, Borders, Rgb, Twips};
@@ -497,7 +498,7 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
         .flat_map(|b| [b.top, b.bottom, b.left, b.right, b.between])
         .find(|l| !l.is_none())
         .map_or(Rgb::BLACK, |l| l.color);
-    let mut d = Dialog::new("Borders and Shading", 386.0, 330.0);
+    let mut d = Dialog::new(Cmd::BorderDialog.title(), 386.0, 330.0);
     d.group("Lines", 12.0, 6.0, 179.0, 148.0);
     // Between (paragraphs only) and Down-right (cells only) share a place:
     // `offered` never shows both, so keep it that way if it changes.
@@ -1257,11 +1258,11 @@ pub fn apply(st: &BorderState, d: &Dialog, view: &mut DocView) -> bool {
     };
     if edit.changed() {
         if edit.cells {
-            view.doc.begin("Borders and Shading", view.sel);
+            view.doc.begin(Cmd::BorderDialog.title(), view.sel);
             edit.apply(view);
             view.doc.commit(view.sel);
         } else {
-            view.format_paras("Borders and Shading", |p| edit.format_paragraph(p));
+            view.format_paras(Cmd::BorderDialog.title(), |p| edit.format_paragraph(p));
         }
     }
     true

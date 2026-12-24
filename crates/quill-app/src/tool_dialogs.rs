@@ -1,5 +1,6 @@
 //! Tools > Renumber, Format > Change Case, and Window > Show Clipboard. Layouts from the original.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, wrap};
 use quill_core::tools::{Case, Numbers, Renumber};
 
@@ -14,7 +15,7 @@ const CASES: [(&str, &str, Case); 5] = [
 ];
 
 pub fn change_case() -> Dialog {
-    let mut d = Dialog::new("Change Case", 217.0, 138.0);
+    let mut d = Dialog::new(Cmd::ChangeCase.title(), 217.0, 138.0);
     for (k, (id, label, _)) in CASES.iter().enumerate() {
         d.radio(id, label, 11.0, 9.0 + 17.0 * k as f32, 1, k == 0);
     }
@@ -36,7 +37,7 @@ pub fn chosen_case(d: &Dialog) -> Case {
 /// automatic number). The original's separator buttons are left out: Quill
 /// draws one standard separator line and has nothing for them to edit.
 pub fn footnote() -> Dialog {
-    let mut d = Dialog::new("Footnote", 384.0, 108.0);
+    let mut d = Dialog::new(Cmd::InsertFootnote.title(), 384.0, 108.0);
     d.text("Footnote Reference Mark:", 12.0, 12.0);
     d.field("mark", "", 180.0, 9.0, 70.0);
     d.check("auto", "Auto-numbered Reference", 12.0, 38.0, true);
@@ -61,7 +62,7 @@ pub fn footnote_mark(d: &Dialog) -> Option<String> {
 // ----- Renumber -----
 
 pub fn renumber() -> Dialog {
-    let mut d = Dialog::new("Renumber", 352.0, 112.0);
+    let mut d = Dialog::new(Cmd::Renumber.title(), 352.0, 112.0);
     d.text("Paragraphs:", 14.0, 8.0);
     d.radio("all", "All", 104.0, 8.0, 1, true);
     d.radio("numbered", "Only If Already Numbered", 142.0, 8.0, 1, false);
@@ -83,7 +84,7 @@ pub fn renumber() -> Dialog {
 /// above, for the item at the caret. Opens on the item's own number.
 pub fn numbering_value(view: &crate::docview::DocView) -> Dialog {
     let now = view.list_number_here().unwrap_or(1);
-    let mut d = Dialog::new("Set Numbering Value", 300.0, 104.0);
+    let mut d = Dialog::new(Cmd::SetNumberingValue.title(), 300.0, 104.0);
     d.radio("new", "Start New List", 14.0, 8.0, 1, true);
     d.radio(
         "continue",

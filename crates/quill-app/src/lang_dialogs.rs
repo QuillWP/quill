@@ -3,6 +3,7 @@
 //! it stays open.
 
 use crate::build_info::app_text;
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::{DocView, HyphenSpot};
 use quill_core::Position;
@@ -70,7 +71,7 @@ pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str
 }
 
 fn spelling_window() -> Dialog {
-    let mut d = Dialog::new("Spelling", 458.0, 150.0);
+    let mut d = Dialog::new(Cmd::Spelling.title(), 458.0, 150.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Not in Dictionary:", 14.0, 8.0);
@@ -168,7 +169,9 @@ pub fn spelling_button(
         }
         "add" => {
             let system = d.selected("dict") == 1;
-            let result = if system {
+            let result = if crate::system_reach::held_back() {
+                Ok(())
+            } else if system {
                 crate::spellcheck::learn(&st.word)
             } else {
                 crate::language::add_word(&st.word)
@@ -259,7 +262,7 @@ pub fn hyphenation(view: &mut DocView) -> Result<(Dialog, HyphState), &'static s
             )
         });
     }
-    let mut d = Dialog::new("Hyphenation", 460.0, 84.0);
+    let mut d = Dialog::new(Cmd::Hyphenation.title(), 460.0, 84.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Hyphenate:", 14.0, 9.0);
@@ -383,7 +386,7 @@ pub fn grammar(view: &mut DocView) -> Result<(Dialog, GrammarState), &'static st
     if issues.is_empty() && wrap_at.is_none() {
         return Err("macOS found no grammar issues in the text checked.");
     }
-    let mut d = Dialog::new("Check Grammar", 470.0, 177.0);
+    let mut d = Dialog::new(Cmd::Grammar.title(), 470.0, 177.0);
     d.modeless = true;
     d.close_box = true;
     d.text_as("progress", "", 14.0, 12.0);
@@ -525,7 +528,7 @@ pub fn thesaurus(view: &mut DocView) -> Result<(Dialog, ThesState), &'static str
     if let Some((s, e)) = range {
         view.set_selection(quill_core::Selection::new(s, e));
     }
-    let mut d = Dialog::new("Thesaurus", 454.0, 230.0);
+    let mut d = Dialog::new(Cmd::Thesaurus.title(), 454.0, 230.0);
     d.modeless = true;
     d.close_box = true;
     d.text("Replace:", 10.0, 10.0);

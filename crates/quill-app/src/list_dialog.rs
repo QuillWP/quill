@@ -5,6 +5,7 @@
 //! .docx as Word would write it.
 
 use crate::canvas::{Canvas, Label, LabelFont, Rect, color};
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_core::numbering::{LEVELS, ListDefinition, ListKind, ListLevel};
@@ -229,7 +230,7 @@ pub fn dialog(view: &DocView) -> (Dialog, ListDialogState) {
         chosen: current(view, tab),
     };
     let width = GALLERY_X * 2.0 + COLS as f32 * TILE_W + (COLS - 1) as f32 * GAP;
-    let mut d = Dialog::new("Bullets and Numbering", width, 312.0);
+    let mut d = Dialog::new(Cmd::BulletsAndNumbering.title(), width, 312.0);
     d.radio("bulleted", "Bulleted", 120.0, 8.0, 1, tab == Tab::Bulleted);
     d.radio("numbered", "Numbered", 210.0, 8.0, 1, tab == Tab::Numbered);
     d.radio("outline", "Outline", 310.0, 8.0, 1, tab == Tab::Outline);
@@ -244,7 +245,14 @@ pub fn dialog(view: &DocView) -> (Dialog, ListDialogState) {
     } else {
         d.custom("gallery", gallery.x, gallery.y, gallery.w, gallery.h);
     }
-    d.radio("restart", "Restart Numbering", 14.0, 240.0, 2, false);
+    d.radio(
+        "restart",
+        Cmd::RestartNumbering.title(),
+        14.0,
+        240.0,
+        2,
+        false,
+    );
     d.radio("continue", "Continue Previous List", 170.0, 240.0, 2, true);
     d.button("customize", "Customize…", 14.0, 272.0, 100.0, false);
     d.action_buttons(&[("cancel", "Cancel", 70.0, false), ("ok", "OK", 70.0, true)]);

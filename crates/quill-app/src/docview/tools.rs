@@ -5,6 +5,7 @@
 use super::clipboard::Clipboard;
 use super::{DocView, MAIN};
 use crate::build_info::APP_NAME;
+use crate::commands::Cmd;
 use quill_core::document::Fragment;
 use quill_core::find::{Pattern, Replacement};
 use quill_core::tools::{self, Case, Renumber};
@@ -55,7 +56,7 @@ impl DocView {
         match_case: bool,
         clip: Option<&Fragment>,
     ) -> (Position, Position) {
-        self.doc.begin("Replace", self.sel);
+        self.doc.begin(Cmd::Replace.title(), self.sel);
         let r = quill_core::find::replace(&mut self.doc, MAIN, start, end, rep, match_case, clip);
         self.finish_edit(Selection::new(r.0, r.1));
         r
@@ -109,16 +110,11 @@ impl DocView {
             .collect()
     }
 
-    /// Run a Sed script on the document, or on the selection, as one
-    /// undoable step. Each command works on the text the one before it
+    /// Run a Sed script on the document as one undoable step. Each command works on the text the one before it
     /// left. Returns the number of changes and shows it in the status bar,
     /// or why the script was not run.
-    pub fn sed(
-        &mut self,
-        script: &crate::advanced::Sed,
-        in_selection: bool,
-    ) -> Result<usize, String> {
-        self.run_script("Sed", script, in_selection)
+    pub fn sed(&mut self, script: &crate::advanced::Sed) -> Result<usize, String> {
+        self.run_script(Cmd::Sed.title(), script)
     }
 
     /// Run a script as one undoable step named `label`. A script that would
@@ -128,17 +124,7 @@ impl DocView {
         &mut self,
         label: &'static str,
         script: &crate::advanced::Sed,
-        in_selection: bool,
     ) -> Result<usize, String> {
-        use quill_core::find::FromEnd;
-        let (from, to) = if in_selection {
-            self.sel.range()
-        } else {
-            let story = &self.doc.main;
-            (story.start(), story.end())
-        };
-        let from = (from.para, from.offset);
-        let end = FromEnd::new(&self.doc.main, to);
         let saved = self.sel;
         // A tracked change keeps the text it replaces, struck through.
         let keeps_old = self.doc.props.track_changes;
@@ -146,11 +132,10 @@ impl DocView {
         let mut count = 0;
         let mut refused = None;
         for index in 0..script.command_count() {
-            let to = end.get(&self.doc.main);
             let room = crate::advanced::Room::left(self.doc.size(), keeps_old);
             let edits = {
                 let lines = self.search_lines();
-                script.edits_within(index, &lines, (from, (to.para, to.offset)), room)
+                script.edits_within(index, &lines, room)
             };
             let edits = match edits {
                 Ok(edits) => edits,
@@ -232,14 +217,14 @@ impl DocView {
         at
     }
 
-    /// Replace one match for Regex Search, as an undoable step. The
+    /// Make one change for Replace Next in Regex Search or Sed, as an undoable step. The
     /// insertion point ends after the new text.
     pub fn replace_edit(&mut self, edit: &crate::advanced::Edit) -> Result<(), String> {
         // Not if the document would then be too large to save. The
         // replacement is made and measured, formatting and tracked
         // deletion included, and taken back if it is.
         let saved = self.sel;
-        self.doc.begin("Replace", saved);
+        self.doc.begin(Cmd::Replace.title(), saved);
         let at = self.apply_sed_edit(edit);
         if let Some(why) = self.doc.size().too_large() {
             self.doc.abandon();
@@ -306,13 +291,13 @@ impl DocView {
         self.scroll_to_caret();
     }
 
-    /// Format > Change Case, and the case commands.
+    /// Format > Change Case, and Cycle Case.
     pub fn change_case(&mut self, case: Case) {
         if self.sel.is_empty() {
             return;
         }
         let (s, e) = self.sel.range();
-        self.doc.begin("Change Case", self.sel);
+        self.doc.begin(Cmd::ChangeCase.title(), self.sel);
         let end = tools::change_case(&mut self.doc, MAIN, s, e, case);
         let sel = if self.sel.anchor <= self.sel.focus {
             Selection::new(s, end)
@@ -398,7 +383,7 @@ impl DocView {
         let column = table::row_at(&self.doc.main.paras, first)
             .and_then(|r| r.cell_of(first))
             .unwrap_or(0);
-        self.doc.begin("Sort", self.sel);
+        self.doc.begin(Cmd::Sort.title(), self.sel);
         if tools::sort(&mut self.doc, MAIN, first, last, column, descending) {
             // The sorted paragraphs stay selected.
             let end_para = last.min(self.doc.main.paras.len() - 1);
@@ -443,12 +428,12 @@ impl DocView {
 
     /// Insert > Bullet and the Toolbar's Bullet button.
     pub fn bullet(&mut self) {
-        self.toggle_list("Bullet", true);
+        self.toggle_list(Cmd::Bullet.title(), true);
     }
 
     /// Insert > Numbered List.
     pub fn numbered_list(&mut self) {
-        self.toggle_list("Numbered List", false);
+        self.toggle_list(Cmd::NumberedList.title(), false);
     }
 
     /// Put the selected paragraphs in a list as Word's list buttons do, or
@@ -468,7 +453,7 @@ impl DocView {
             let end = self.doc.main.end();
             self.sel = Selection::new(self.doc.main.start(), end);
         }
-        self.edit_paragraph_starts("Renumber", |doc, a, b| {
+        self.edit_paragraph_starts(Cmd::Renumber.title(), |doc, a, b| {
             tools::renumber(doc, MAIN, a, b, opts)
         });
     }
@@ -498,7 +483,7 @@ impl DocView {
             .and_then(|l| l.lines.first().map(|ln| ln.height))
             .unwrap_or(p.mark_chp.size as f32 / 2.0 * 4.0 / 3.0);
         let font = self.doc.font_id(&dc.font);
-        self.doc.begin("Drop Cap", self.sel);
+        self.doc.begin(Cmd::DropCap.title(), self.sel);
         let ok = tools::drop_cap(
             &mut self.doc,
             MAIN,

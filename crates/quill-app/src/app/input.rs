@@ -209,6 +209,10 @@ impl App {
             PhysicalKey::Code(c) => Some(c),
             PhysicalKey::Unidentified(_) => None,
         };
+        if event.logical_key == Key::Named(NamedKey::Escape) && w.st.leave_page_editor() {
+            w.window.request_redraw();
+            return;
+        }
         if code == Some(KeyCode::KeyR) && mods.cmd && !mods.shift {
             // ⌃⌘R on the Mac only: Ctrl+R is Align Right elsewhere.
             let ruler = cfg!(target_os = "macos") && mods.ctrl && !mods.opt;

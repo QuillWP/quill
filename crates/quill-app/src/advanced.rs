@@ -8,7 +8,8 @@
 //! `advanced_dialog.rs` and the document changes in `docview/tools.rs`.
 
 use crate::build_info::APP_NAME;
-use regex::{Regex, RegexBuilder};
+use regex::{Captures, Regex, RegexBuilder};
+use std::ops::ControlFlow;
 
 /// Longest pattern or script Quill will compile.
 const MAX_SCRIPT: usize = 4000;
@@ -60,6 +61,12 @@ impl<'a> Line<'a> {
             text,
             deleted: Vec::new(),
         }
+    }
+
+    /// The text without what was deleted.
+    #[cfg(test)]
+    pub fn visible_text(&self) -> String {
+        self.visible().text.into_owned()
     }
 
     fn visible(&self) -> Visible<'a> {
@@ -241,6 +248,60 @@ struct Substitute {
     skip_empty: bool,
 }
 
+impl Substitute {
+    /// Give `visit` each edit this command makes to paragraph `para` of
+    /// `count`, with the text it replaces, until it breaks.
+    fn each_edit<B>(
+        &self,
+        para: usize,
+        line: &Line,
+        count: usize,
+        mut visit: impl FnMut(Edit, &str) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let seen = line.visible();
+        let text: &str = &seen.text;
+        if !self.address.covers(para + 1, count, text) {
+            return ControlFlow::Continue(());
+        }
+        let matches = self
+            .re
+            .captures_iter(text)
+            .filter(|caps| !(self.skip_empty && caps[0].is_empty()))
+            .skip(self.nth - 1);
+        for caps in matches {
+            let whole = caps.get(0).unwrap();
+            let out = expand(&self.replacement, &caps);
+            // A match that changes nothing is not an edit.
+            if out != whole.as_str() {
+                let (start, end) = seen.original(whole.start(), whole.end());
+                let edit = Edit {
+                    para,
+                    start,
+                    end,
+                    text: out,
+                };
+                visit(edit, whole.as_str())?;
+            }
+            if !self.global {
+                break;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// The replacement for one match, its groups filled in.
+fn expand(pieces: &[Piece], caps: &Captures) -> String {
+    let mut out = String::new();
+    for piece in pieces {
+        match piece {
+            Piece::Text(t) => out.push_str(t),
+            Piece::Group(n) => out.push_str(caps.get(*n).map_or("", |m| m.as_str())),
+        }
+    }
+    out
+}
+
 /// A parsed Sed script: the `s` commands, in order.
 #[derive(Clone, Debug)]
 pub struct Sed {
@@ -256,10 +317,6 @@ pub struct Edit {
     pub end: usize,
     pub text: String,
 }
-
-/// Where a Sed script may change text: from `.0` to `.1`, each a
-/// (paragraph, byte offset). A match has to lie wholly inside.
-pub type Span = ((usize, usize), (usize, usize));
 
 struct Reader<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
@@ -484,11 +541,11 @@ impl Sed {
         self.commands.len()
     }
 
-    /// The edits command `index` makes to `paras`, within `span`, in
-    /// document order. Apply them last first so the offsets stay true.
+    /// The edits command `index` makes to `paras`, in document order. Apply
+    /// them last first so the offsets stay true.
     #[cfg(test)]
-    pub fn edits(&self, index: usize, paras: &[Line], span: Span) -> Vec<Edit> {
-        self.edits_within(index, paras, span, Room::UNLIMITED)
+    pub fn edits(&self, index: usize, paras: &[Line]) -> Vec<Edit> {
+        self.edits_within(index, paras, Room::UNLIMITED)
             .expect("no limit")
     }
 
@@ -499,89 +556,124 @@ impl Sed {
         &self,
         index: usize,
         paras: &[Line],
-        span: Span,
         room: Room,
     ) -> Result<Vec<Edit>, String> {
         let cmd = &self.commands[index];
         let mut added = 0usize;
         let mut removed = 0usize;
         let mut new_paras = 0usize;
-        let last = paras.len();
         let mut edits = Vec::new();
-        let (from, to) = span;
         for (para, line) in paras.iter().enumerate() {
-            if para < from.0 || para > to.0 {
-                continue;
-            }
-            let seen = line.visible();
-            let text: &str = &seen.text;
-            if !cmd.address.covers(para + 1, last, text) {
-                continue;
-            }
-            let lo = if para == from.0 { from.1 } else { 0 };
-            let hi = if para == to.0 {
-                to.1.min(line.text.len())
-            } else {
-                line.text.len()
-            };
-            // Matches are numbered among those inside the span, so `s/a/b/2`
-            // changes the second one there, not the second in the paragraph.
-            let mut inside = 0;
-            for caps in cmd.re.captures_iter(text) {
-                let whole = caps.get(0).unwrap();
-                if cmd.skip_empty && whole.is_empty() {
-                    continue;
+            let stopped = cmd.each_edit(para, line, paras.len(), |edit, old| {
+                added += edit.text.chars().count();
+                if !room.keeps_old {
+                    removed += old.chars().count();
                 }
-                let (start, end) = seen.original(whole.start(), whole.end());
-                if start < lo || end > hi {
-                    continue;
+                new_paras += edit.text.matches('\n').count();
+                if added.saturating_sub(removed) > room.characters {
+                    return ControlFlow::Break(format!(
+                        "it would have more than {} characters, {APP_NAME}'s limit",
+                        room.limit_characters
+                    ));
                 }
-                inside += 1;
-                if inside < cmd.nth {
-                    continue;
+                if new_paras > room.paragraphs {
+                    return ControlFlow::Break(format!(
+                        "it would have more than {} paragraphs, {APP_NAME}'s limit",
+                        room.limit_paragraphs
+                    ));
                 }
-                let mut out = String::new();
-                for piece in &cmd.replacement {
-                    match piece {
-                        Piece::Text(t) => out.push_str(t),
-                        Piece::Group(n) => {
-                            out.push_str(caps.get(*n).map_or("", |m| m.as_str()));
-                        }
-                    }
-                }
-                // A match that changes nothing is not an edit.
-                if out != whole.as_str() {
-                    added += out.chars().count();
-                    if !room.keeps_old {
-                        removed += whole.as_str().chars().count();
-                    }
-                    new_paras += out.matches('\n').count();
-                    if added.saturating_sub(removed) > room.characters {
-                        return Err(format!(
-                            "it would have more than {} characters, {APP_NAME}'s limit",
-                            room.limit_characters
-                        ));
-                    }
-                    if new_paras > room.paragraphs {
-                        return Err(format!(
-                            "it would have more than {} paragraphs, {APP_NAME}'s limit",
-                            room.limit_paragraphs
-                        ));
-                    }
-                    edits.push(Edit {
-                        para,
-                        start,
-                        end,
-                        text: out,
-                    });
-                }
-                if !cmd.global {
-                    break;
-                }
+                edits.push(edit);
+                ControlFlow::Continue(())
+            });
+            if let ControlFlow::Break(why) = stopped {
+                return Err(why);
             }
         }
         Ok(edits)
     }
+
+    /// The edit command `index` makes to exactly `start..end` of paragraph
+    /// `para`, or `None` when it would not change that text.
+    pub fn edit_at(
+        &self,
+        index: usize,
+        paras: &[Line],
+        para: usize,
+        (start, end): (usize, usize),
+    ) -> Option<Edit> {
+        let from = StartAt::Place(para, start);
+        self.next_edit(index, paras, from)
+            .filter(|e| (e.para, e.start, e.end) == (para, start, end))
+    }
+
+    /// The first edit command `index` makes at or after `from`.
+    fn next_edit(&self, index: usize, paras: &[Line], from: StartAt) -> Option<Edit> {
+        let cmd = self.commands.get(index)?;
+        let (first, lo, changed) = match from {
+            StartAt::Place(para, offset) => (para, offset, false),
+            // Without g a command changes a paragraph once, so it is done
+            // with the one it just changed.
+            StartAt::Change(para, _) if !cmd.global => (para + 1, 0, false),
+            StartAt::Change(para, offset) => (para, offset, true),
+        };
+        for (para, line) in paras.iter().enumerate().skip(first) {
+            let found = cmd.each_edit(para, line, paras.len(), |edit, _| {
+                let ahead = para > first
+                    || edit.start > lo
+                    // An empty match right after a change is the place just
+                    // changed: taking it again would never move on.
+                    || (edit.start == lo && !(changed && edit.start == edit.end));
+                if ahead {
+                    ControlFlow::Break(edit)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            if let ControlFlow::Break(edit) = found {
+                return Some(edit);
+            }
+        }
+        None
+    }
+
+    /// The change Replace Next comes to after `from`, with command `index`
+    /// under way. A command goes through to the end of the document before
+    /// the next one starts from the top, as when the whole script runs, and
+    /// after the last command the script starts over.
+    pub fn next_change(&self, index: usize, paras: &[Line], from: StartAt) -> Option<NextChange> {
+        let top = StartAt::Place(0, 0);
+        let count = self.commands.len();
+        std::iter::once((index, from, false))
+            .chain((index + 1..count).map(|i| (i, top, false)))
+            .chain((0..count.min(index + 1)).map(|i| (i, top, true)))
+            .find_map(|(index, from, wrapped)| {
+                let edit = self.next_edit(index, paras, from)?;
+                Some(NextChange {
+                    index,
+                    edit,
+                    wrapped,
+                })
+            })
+    }
+}
+
+/// Where Replace Next looks from: a paragraph and a byte offset in it.
+#[derive(Clone, Copy, Debug)]
+pub enum StartAt {
+    /// Somewhere in the document, such as the insertion point.
+    Place(usize, usize),
+    /// The end of the text a change just put in.
+    Change(usize, usize),
+}
+
+/// The next change a script makes, for Replace Next.
+#[derive(Clone, Debug)]
+pub struct NextChange {
+    /// The command that makes it.
+    pub index: usize,
+    pub edit: Edit,
+    /// Whether the script started over to find it.
+    pub wrapped: bool,
 }
 
 /// How much a script may still add to a document: characters and
@@ -623,8 +715,8 @@ impl Room {
 
 // ----- Regex Search -----
 
-/// A pattern and its replacement, for Regex Search: Find Next, Replace and
-/// Replace All with the same syntax as Grep and Sed.
+/// A pattern and its replacement, for Regex Search: Find Next, Replace Next
+/// and Replace All with the same syntax as Grep and Sed.
 #[derive(Clone, Debug)]
 pub struct Search {
     re: Regex,
@@ -690,18 +782,11 @@ impl Search {
             c.get(0)
                 .is_some_and(|m| !m.is_empty() && seen.original(m.start(), m.end()) == (start, end))
         })?;
-        let mut out = String::new();
-        for piece in &self.replacement {
-            match piece {
-                Piece::Text(t) => out.push_str(t),
-                Piece::Group(n) => out.push_str(caps.get(*n).map_or("", |m| m.as_str())),
-            }
-        }
         Some(Edit {
             para,
             start,
             end,
-            text: out,
+            text: expand(&self.replacement, &caps),
         })
     }
 
@@ -736,8 +821,7 @@ mod tests {
         let mut current: Vec<String> = text.split('\n').map(String::from).collect();
         for i in 0..sed.command_count() {
             let refs: Vec<Line> = current.iter().map(|l| Line::plain(l)).collect();
-            let end = (refs.len() - 1, refs[refs.len() - 1].text.len());
-            let edits = sed.edits(i, &refs, ((0, 0), end));
+            let edits = sed.edits(i, &refs);
             for e in edits.iter().rev() {
                 let line = &mut current[e.para];
                 let mut new = format!("{}{}{}", &line[..e.start], e.text, &line[e.end..]);
@@ -885,24 +969,9 @@ mod tests {
     }
 
     #[test]
-    fn sed_only_changes_what_lies_inside_the_span() {
-        let sed = Sed::parse("s/a/X/g").unwrap();
-        let paras = lines("aaa\naaa\naaa");
-        let edits = sed.edits(0, &paras, ((0, 1), (2, 2)));
-        let spots: Vec<_> = edits.iter().map(|e| (e.para, e.start)).collect();
-        assert_eq!(
-            spots,
-            [(0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]
-        );
-        // A match that runs past the end of the span is left alone.
-        let sed = Sed::parse("s/aa/X/").unwrap();
-        assert!(sed.edits(0, &lines("aaa"), ((0, 0), (0, 1))).is_empty());
-    }
-
-    #[test]
     fn sed_leaves_a_match_that_does_not_change_alone() {
         let sed = Sed::parse("s/a/a/g").unwrap();
-        assert!(sed.edits(0, &lines("aaa"), ((0, 0), (0, 3))).is_empty());
+        assert!(sed.edits(0, &lines("aaa")).is_empty());
     }
 
     #[test]
@@ -931,26 +1000,6 @@ mod tests {
     }
 
     #[test]
-    fn sed_numbers_matches_inside_the_selection_only() {
-        // Select "a a" (bytes 2 to 5) of "a a a a".
-        let paras = lines("a a a a");
-        let span = ((0, 2), (0, 5));
-        // The first match in the selection, not the paragraph.
-        let sed = Sed::parse("s/a/X/").unwrap();
-        let edits = sed.edits(0, &paras, span);
-        assert_eq!(edits.len(), 1);
-        assert_eq!((edits[0].start, edits[0].end), (2, 3));
-        // The second one in the selection is the third in the paragraph.
-        let sed = Sed::parse("s/a/X/2").unwrap();
-        let edits = sed.edits(0, &paras, span);
-        assert_eq!(edits.len(), 1);
-        assert_eq!((edits[0].start, edits[0].end), (4, 5));
-        // Past the last one in the selection there is nothing to change.
-        let sed = Sed::parse("s/a/X/3").unwrap();
-        assert!(sed.edits(0, &paras, span).is_empty());
-    }
-
-    #[test]
     fn tracked_deleted_text_is_not_matched_or_counted() {
         // "one cat two" with "cat" deleted by a tracked change.
         let line = Line {
@@ -958,16 +1007,15 @@ mod tests {
             deleted: vec![(4, 7)],
         };
         let paras = [line];
-        let span = ((0, 0), (0, 11));
         let sed = Sed::parse("s/cat/dog/").unwrap();
-        assert!(sed.edits(0, &paras, span).is_empty());
+        assert!(sed.edits(0, &paras).is_empty());
         // The text around it reads as if it were not there: a match across
         // the gap covers the deleted text, and anchors see the new ends.
         let sed = Sed::parse("s/one  two/X/").unwrap();
-        let edits = sed.edits(0, &paras, span);
+        let edits = sed.edits(0, &paras);
         assert_eq!((edits[0].start, edits[0].end), (0, 11));
         let sed = Sed::parse("s/two$/X/").unwrap();
-        assert_eq!(sed.edits(0, &paras, span).len(), 1);
+        assert_eq!(sed.edits(0, &paras).len(), 1);
         // Grep does not list it either.
         let hits = grep("cat", &GrepOptions::default(), &paras).unwrap();
         assert!(hits.is_empty());
@@ -980,20 +1028,18 @@ mod tests {
         // Every place is an empty match for x*, and Find skips them all.
         assert!(search.find(&paras, (0, 0)).is_none());
         let all = search.replace_all_script();
-        assert!(all.edits(0, &paras, ((0, 0), (0, 3))).is_empty());
+        assert!(all.edits(0, &paras).is_empty());
         // Real matches next to empty ones are still found and replaced.
         let search = Search::new("b*", "-", false, false).unwrap();
         let paras = lines("abbc");
         let found = search.find(&paras, (0, 0)).unwrap().0;
         assert_eq!(found, (0, 1, 3));
-        let edits = search
-            .replace_all_script()
-            .edits(0, &paras, ((0, 0), (0, 4)));
+        let edits = search.replace_all_script().edits(0, &paras);
         assert_eq!(edits.len(), 1);
         assert_eq!((edits[0].start, edits[0].end), (1, 3));
         // Sed itself still treats an empty match as a place to put text.
         let sed = Sed::parse("s/^/> /").unwrap();
-        assert_eq!(sed.edits(0, &lines("abc"), ((0, 0), (0, 3))).len(), 1);
+        assert_eq!(sed.edits(0, &lines("abc")).len(), 1);
     }
 
     #[test]

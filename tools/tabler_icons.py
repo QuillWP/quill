@@ -70,7 +70,7 @@ NAMES = [
     ("borders", "border-all"), ("document", "file-settings"),
     ("previous-change", "arrow-up"), ("reply", "message-reply"),
     ("review", "list-check"), ("paste-text", "clipboard-text"),
-    ("style", "brush"), ("column-break", "columns-off"),
+    ("column-break", "columns-off"),
     ("header", "layout-navbar"), ("footer", "layout-bottombar"),
     ("update-bibliography", "refresh-dot"),
 ]
@@ -110,6 +110,8 @@ path k/1.5 M 12 7 v 5 l 3 3"""),
     ("pages", """path k/1.5 M 15 3 v 4 a 1 1 0 0 0 1 1 h 4
 path k/1.5 M 18 17 h -7 a 2 2 0 0 1 -2 -2 v -10 a 2 2 0 0 1 2 -2 h 4 l 5 5 v 7 a 2 2 0 0 1 -2 2 z
 path k/1.5 M 16 17 v 2 a 2 2 0 0 1 -2 2 h -7 a 2 2 0 0 1 -2 -2 v -10 a 2 2 0 0 1 2 -2 h 2"""),
+    ("stylesheets", """path k/1.5 M 4 4 m 0 2 a 2 2 0 0 1 2 -2 h 12 a 2 2 0 0 1 2 2 v 12 a 2 2 0 0 1 -2 2 h -12 a 2 2 0 0 1 -2 -2 z
+path k/1.5 M 15 4 l 0 16"""),
 ]
 
 

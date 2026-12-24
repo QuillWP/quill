@@ -1,6 +1,7 @@
 //! Pictures, hyperlinks, frames and drop caps.
 
 use crate::app::WinState;
+use crate::commands::Cmd;
 use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
@@ -108,7 +109,7 @@ impl WinState {
                 };
                 let position = *o == Outcome::Button("position");
                 self.dialogs.pop();
-                self.view.format_paras("Frame", |p| {
+                self.view.format_paras(Cmd::FrameDialog.title(), |p| {
                     if !p.in_table {
                         p.frame = Some(quill_core::Frame {
                             drop_lines: p.frame.map_or(0, |x| x.drop_lines),

@@ -11,7 +11,7 @@ use crate::styles_palette::{self as sp, Button, Entry, Hit, Tab};
 use std::time::{Duration, Instant};
 
 impl WinState {
-    /// Whether the palette is showing in this window (View > Stylesheet
+    /// Whether the palette is showing in this window (View > Stylesheets
     /// is for every window).
     pub(super) fn palette_shown() -> bool {
         crate::settings::with(|s| s.show_styles_palette)

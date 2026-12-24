@@ -72,10 +72,6 @@ impl WinState {
         if matches!(id, DialogId::ReviewChanges) {
             self.focus_main();
         }
-        if id == DialogId::CharacterStyles && self.pane.as_ref().is_some_and(|p| p.focused) {
-            self.alert("Define and change character styles in the main document. Existing styles can be applied in this pane.", format_dialogs::Alert::Info);
-            return;
-        }
         self.menu = None;
         self.font_names = env.font_names.to_vec();
         self.font_families = env.font_families.to_vec();
@@ -130,10 +126,10 @@ impl WinState {
                 (d, Which::Grep(st))
             }
             DialogId::RegexSearch => (
-                crate::advanced_dialog::regex_search(&self.view, false),
+                crate::advanced_dialog::regex_search(false),
                 Which::RegexSearch(false),
             ),
-            DialogId::Sed => (crate::advanced_dialog::sed(&self.view), Which::Sed),
+            DialogId::Sed => (crate::advanced_dialog::sed(), Which::Sed(0)),
             DialogId::ChangeCase => (crate::tool_dialogs::change_case(), Which::ChangeCase),
             DialogId::Footnote => (crate::tool_dialogs::footnote(), Which::Footnote),
             DialogId::Hyperlink => {
@@ -211,10 +207,6 @@ impl WinState {
             #[cfg(not(any(test, target_os = "linux")))]
             DialogId::Print => return None,
             DialogId::Preferences => preferences_dialog(0, env),
-            DialogId::CharacterStyles => (
-                crate::character_style_dialog::dialog(&self.view),
-                Which::CharacterStyles,
-            ),
             DialogId::Style => {
                 let (d, st) = crate::style_dialog::list(&self.view);
                 (d, Which::ParagraphStyles(st))
@@ -510,13 +502,12 @@ impl WinState {
             Which::StyleParagraph(_) => self.style_paragraph_outcome(o),
             Which::CharacterStyleEdit(_) => self.character_style_edit_outcome(o),
             Which::ParagraphStyles(_) => self.paragraph_styles_outcome(o),
-            Which::CharacterStyles => self.character_styles_outcome(o),
             // search.rs
             Which::Find(_) => self.find_outcome(o, clip),
             Which::GoTo => self.go_to_outcome(o),
             Which::Grep(_) => self.grep_outcome(o),
             Which::RegexSearch(_) => self.regex_search_outcome(o),
-            Which::Sed => self.sed_outcome(o),
+            Which::Sed(_) => self.sed_outcome(o),
             // language.rs
             Which::Spelling(_) => self.spelling_outcome(o),
             Which::Hyphenation(_) => self.hyphenation_outcome(o),
@@ -666,6 +657,7 @@ fn preferences_dialog(panel: usize, env: &Env) -> (Dialog, Which) {
             families: env.font_families.to_vec(),
             original: Box::new(crate::settings::get()),
             draft: Box::new(crate::settings::get()),
+            reset_ignored: false,
         },
     )
 }

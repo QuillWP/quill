@@ -2,6 +2,7 @@
 //! that is not installed, with an installed font to use from now on.
 
 use crate::build_info::{APP_NAME, app_text};
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 use crate::docview::DocView;
 use quill_layout::FontFamilyInfo;
@@ -166,7 +167,7 @@ pub fn dialog(missing: &[(String, String)], families: &[FontFamilyInfo]) -> (Dia
     let any_link = links.iter().any(Option::is_some);
     let width = if any_link { 560.0 } else { 440.0 };
     let height = 92.0 + rows as f32 * ROW + if more > 0 { 20.0 } else { 0.0 };
-    let mut d = Dialog::new("Replace Missing Fonts", width, height);
+    let mut d = Dialog::new(Cmd::ReplaceFonts.title(), width, height);
     d.text_in(
         "Use these installed fonts in place of the missing ones:",
         12.0,

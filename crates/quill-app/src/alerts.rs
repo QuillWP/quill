@@ -13,6 +13,9 @@ pub(crate) fn message_box(
     text: impl AsRef<str>,
     buttons: rfd::MessageButtons,
 ) -> rfd::MessageDialogResult {
+    if crate::system_reach::held_back() {
+        return rfd::MessageDialogResult::Cancel;
+    }
     let what = format!(
         "message box {title:?}: {}",
         crate::events::short(text.as_ref())
@@ -74,6 +77,9 @@ pub(crate) fn alert(message: &str, detail: &str) {
 /// Says whether `ok` was chosen and whether the box was ticked. Off the Mac
 /// there is no checkbox yet, so it is never ticked.
 pub(crate) fn confirm_once(message: &str, detail: &str, ok: &str) -> (bool, bool) {
+    if crate::system_reach::held_back() {
+        return (false, false);
+    }
     #[cfg(target_os = "macos")]
     {
         crate::mac_alert::confirm_with_checkbox(message, detail, ok, "Don't show this again")

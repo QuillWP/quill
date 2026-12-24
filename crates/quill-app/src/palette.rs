@@ -419,8 +419,7 @@ pub fn select(st: &mut PaletteState, c: Rgb) {
 }
 
 /// What a press on item `id` of a pop-out means to the dialog it is in: a
-/// box, or the Edit or Delete button, in the native Mac and Windows dialogs.
-#[cfg(any(test, target_os = "macos", windows))]
+/// box, or the Edit or Delete button, in the system's own dialogs.
 pub fn pop_outcome(id: &'static str, double: bool) -> Option<crate::dialog::Outcome> {
     use crate::dialog::Outcome;
     match id {

@@ -118,14 +118,18 @@ too.
 
 **Regex Search** is Find and Replace with regular expressions. Find Next
 selects the next match after the selection and wraps to the top at the end.
-Replace changes the selected match, if it is one, and moves to the next.
-Replace All changes every match in the document or the selection as one
-step that Undo takes back. The replacement reads `&` (the whole match), `\1`
+Replace Next changes the selected match, if it is one, and moves to the next.
+Replace All changes every match in the document as one step that Undo takes
+back. The replacement reads `&` (the whole match), `\1`
 to `\9`, `\n` and `\t` as in Sed. A match is within one paragraph, and an
 empty match is skipped. Ignore Case and Whole Word are check boxes.
 
-**Sed** runs a script of `s` (substitute) commands on the document or the
-selection, as one step that Undo takes back.
+**Sed** runs a script of `s` (substitute) commands on the document. Replace
+All runs the whole script as one step that Undo takes back. Replace Next
+(or Return) selects the next change the script would make; choosing it again
+makes that change and moves to the next one, and at the end it continues from
+the top. With several commands it goes through the document with one before
+starting the next.
 
 - `s/old/new/` changes the first match in each paragraph, and `s/old/new/g`
   every match. A number flag changes only that match (`s/a/b/2`), and `2g`
@@ -143,9 +147,7 @@ selection, as one step that Undo takes back.
 - Other sed commands (`d`, `y`, `p` and so on) and `\U`, `\L` in a
   replacement are not supported, and the script is not run if it uses one.
 
-New text takes the character format of the text it replaces. With Apply to
-set to Selection, only matches wholly inside the selection change; `^` and
-`$` still mean the start and end of the paragraph.
+New text takes the character format of the text it replaces.
 
 ## Read Aloud on the Mac
 
@@ -202,9 +204,10 @@ Changes sharing a line are grouped in one badge; click again to cycle them. A
 plus sign means the group includes multiple authors. Closing Review keeps the
 badges available, and View > Comments reopens the pane.
 
-Panes always show their text in Normal view. View > Normal, Outline and Page
-Layout, chosen while the comments, footnote, header or footer pane has the
-keyboard, change the main text's view, and the pane keeps the keyboard.
+Panes at the side or bottom show their text in Normal view. View > Normal,
+Outline and Page Layout, chosen while the comments, footnote, header or
+footer pane has the keyboard, change the main text's view, and the pane
+keeps the keyboard.
 
 Tracked changes are kept in .qwp, .docx and RTF, and Word reads and writes
 them the same way. Word's tracked changes to paragraph, table and section
@@ -383,6 +386,13 @@ button discards changes since the last save.
 Smart Quotes starts enabled and can be turned off in Settings. Advanced lets
 you choose 1-50 recent documents (default 10).
 
+On Linux, Advanced also has **Add Icon to App Menu**. It puts Quill in your
+desktop's applications, with its icon there and in the dock, at once and for you
+only. The entry opens Quill where it is now, so press it again if you move the
+program or the AppImage. To take Quill out again, delete
+`~/.local/share/applications/quill.desktop` and
+`~/.local/share/icons/hicolor/512x512/apps/quill.png`.
+
 Open and Save includes "Save Foreign Files in Quill Format by Default", enabled
 and recommended. On the first Save of an imported document it opens Save As
 for a `.qwp` copy. Turning it off permits normal Save back to the imported
@@ -452,6 +462,14 @@ initial, an abbreviation such as e.g. or Mr., or another period (an ellipsis)
 does not start one either. Pasted and dictated text is left as it is. Undo
 brings back the lowercase letter, so a lowercase letter after a period is still
 possible.
+
+On the Mac, General > Correct Spelling Mistakes as You Type is on by default.
+When a space, punctuation mark, Tab or Return ends a word, Quill makes the
+correction the Mac's spelling service offers, such as "the" for "teh" or
+"don't" for "dont", and capitalizes a lone "i" in English. Undo puts back what
+you typed, and Quill then leaves that word alone in that window. Words you
+added to Quill's dictionary or passed with Ignore All are never changed, nor
+are addresses, words with numbers, acronyms, or pasted and dictated text.
 
 Word's lists open as lists and save back to .docx, RTF and ODT as the same
 lists, with their levels, restarts, legal and outline numbering and numbering
@@ -605,6 +623,22 @@ break.
 Column breaks are saved in QWP, DOCX, RTF and HTML. ODT keeps one as a
 paragraph that starts a new column, so the text splits into two paragraphs
 there. Markdown and plain text leave it out.
+
+## Headers and footers
+
+In Page Layout view, double-click the space above or below a page's text to
+edit its header or footer in place, or to make one. View > Header and Footer
+open the one for the page with the insertion point. The rest of the page is
+faded while you work. Click in the page's text, press Escape or click Close
+to go back. One click goes from a header to a footer or to another page's.
+
+The page decides which one opens: the first page's, the even pages' or the
+ordinary one. In a later section the tag also has Same as Previous, which
+shares the section before's headers and footers.
+
+In Normal and Outline view, headers and footers open in a pane at the bottom
+of the window. So do ones holding a table or a positioned frame in Page
+Layout view.
 
 ## Page number and page count
 
@@ -820,8 +854,8 @@ Rows that may not break are kept in QWP, DOCX, RTF, ODT and HTML. A table's titl
 description are kept in QWP, DOCX, HTML, ODT and Quill's RTF settings; LibreOffice does not
 keep them.
 
-On the Mac, the length fields in Table Properties and its Options and Positioning dialogs have
-up and down arrows. Widths, heights, indent and the space around a table move in steps of
+On the Mac and Linux, the length fields in Table Properties and its Options and Positioning dialogs have
+up and down arrows (minus and plus on Linux). Widths, heights, indent and the space around a table move in steps of
 0.1 in, cell margins and distances from text in steps of 0.01 in, and percentages by 1%; other
 units have steps of a similar size. Only Indent from left goes below zero.
 
@@ -871,7 +905,7 @@ choose the level this style uses. **OK** saves the style and **Apply**
 also gives it to the selected paragraphs. Choose **None** in the
 numbering picker to remove numbering supplied by the style.
 
-**Format > Stylesheet...** opens the same list of styles as the Stylesheet
+**Format > Stylesheet...** opens the same list of styles as the Stylesheets
 palette. The selector above the list shows **All Styles**, only **Paragraph**
 styles or only **Character** styles, and each row starts with the symbol that
 marks its kind (a paragraph mark or an A). **Styles in Use** under the list
@@ -903,13 +937,13 @@ that shortcut off in System Settings > Keyboard > Keyboard Shortcuts > Input
 Sources to use it in Quill.
 
 The same command is the second choice in the ribbon's style list
-(under **No Style**), a row in the Stylesheet palette, and a button in the
+(under **No Style**), a row in the Stylesheets palette, and a button in the
 Stylesheet list. **No Style** differs: it keeps what was set by hand.
 
-The **Clear Formatting** button in the Character Styles list, and the matching
-palette row on the Character tab, clear only the selected text (its character
-styles and hand formatting) and leave the paragraph alone. With just a caret,
-the next text typed is plain.
+With a character style chosen in the Stylesheet list, its **Clear Formatting**
+button, like the matching palette row on the Character tab, clears only the
+selected text (its character styles and hand formatting) and leaves the
+paragraph alone. With just a caret, the next text typed is plain.
 
 In the style editor, **Paragraph...** edits the style's indents, spacing and
 pagination in a dialog of the same kind. The **Character** menu chooses between
@@ -925,7 +959,8 @@ style on the selected paragraphs as a preview, leaving the editor open;
 writes the document file: use **Save**. Page margins are document settings in
 **File > Document Setup...**.
 
-**View > Stylesheet** shows the Stylesheet palette: one list of the document's
+**View > Stylesheets**, or the Stylesheets button on the ribbon's Home and View tabs,
+shows and hides the Stylesheets palette: one list of the document's
 paragraph styles (marked with a paragraph sign) and character styles (marked with an A),
 with **All**, **Paragraph** and **Character** filters. Clicking a style applies it
 to the selection. **No Style** removes style assignments while keeping manual
@@ -937,7 +972,7 @@ defines. Double-click a style to edit it, or use **⋯** or a right-click for
 **Edit Style...** and **Duplicate**. Deleting a paragraph style in use asks what
 its paragraphs become.
 
-Drag the **Stylesheet** header to tear the palette out of the sidebar. Click the inward
+Drag the **Stylesheets** header to tear the palette out of the sidebar. Click the inward
 arrows in the floating palette's title bar on Mac to dock it again. Drag the
 docked sidebar's left edge or a floating window edge to resize it. The sidebar
 has an **×** close button, and the floating palette has a system close button.
@@ -967,11 +1002,11 @@ paragraph style's own formatting.
 **Default Font** in **Settings > Fonts** sets the font for **Normal Character**
 in newly created documents. Open and saved documents keep
 their own fonts. To change **Normal Character** in the current document, edit it from
-the **Character** tab of the Stylesheet palette.
+the **Character** tab of the Stylesheets palette.
 
-The **Character** tab of **View > Stylesheet** lists the document's character styles. To make one,
+The **Character** tab of **View > Stylesheets** lists the document's character styles. To make one,
 format and select some text, press **+**, name it and save it. Select other text and
-press **Apply**, or click the style in the Stylesheet palette, or choose it at the
+press **Apply**, or click the style in the Stylesheets palette, or choose it at the
 caret before typing. The style stores differences from the paragraph's
 character defaults, so an emphasis style can inherit the paragraph's font and size.
 Bold, italic and similar flags follow DOCX character-style toggle rules.
@@ -1095,6 +1130,10 @@ Advanced has Smart Quotes.
 The Custom row of the color palette holds the colors saved in Settings >
 Colors, for every document, and then the colors this document uses. Pointing at
 a saved color shows its name.
+
+Settings > Spelling > Reset List forgets the words passed with Ignore All, so
+they are checked again. It takes effect with Save or Save and Close, and Cancel
+keeps the list. The button is dimmed when there are no such words.
 
 Advanced also has Reset Warnings, which brings back every message turned off
 with "Don't show this again" and the missing-font warning for documents whose
@@ -1242,7 +1281,10 @@ sentence in yellow as you move through the results with Find Next and Find
 Previous. It shows explanations supplied by macOS. If you edit the document,
 run Check Grammar again to refresh the results.
 
-Spelling uses the host OS service and its installed languages. Added words
+Spelling uses the host OS service and its installed languages. When the Mac is
+set to detect the language by itself, Quill checks each word in the language of
+its sentence and paragraph; text too short to tell, such as a lone word, passes
+if it is right in any of the Mac's languages. Added words
 default to Quill's own dictionary. Settings > Spelling provides New and Choose
 for custom UTF-8 word lists and an Add New Words To chooser. System Dictionary
 is an explicit opt-in, remembered across sessions; the Spelling window also lets

@@ -82,7 +82,7 @@ impl DocView {
             show_hidden: self.hidden_text_shown(),
             show_marks: self.show_marks && !self.printing,
             show_changes: self.show_changes,
-            page_count: self.page_count().max(1) as u32,
+            page_count: self.shown_page_count(),
             note_labels: self.story_layout.note_labels.clone(),
             annotation_labels: self.story_layout.annotation_labels.clone(),
             citation_labels: self.citation_labels.clone(),
@@ -105,8 +105,17 @@ impl DocView {
                     .collect(),
             ),
             comment_scale: self.comment_scale,
-            ..fields(1)
+            page_format: self.on_page.map(|p| p.format).unwrap_or_default(),
+            ..fields(self.on_page.map_or(1, |p| p.number))
         }
+    }
+
+    /// The number a Page Count field shows: the document's pages, also in
+    /// a header being edited on one of them.
+    fn shown_page_count(&self) -> u32 {
+        self.on_page
+            .map_or(self.page_count() as u32, |p| p.pages)
+            .max(1)
     }
 
     /// Find how captions are drawn from the Caption style and how many
@@ -208,7 +217,7 @@ impl DocView {
             if moved {
                 continue;
             }
-            if self.layout_cache.laid_out_page_count == self.page_count().max(1) as u32
+            if self.layout_cache.laid_out_page_count == self.shown_page_count()
                 || !self
                     .doc
                     .main
@@ -756,32 +765,14 @@ impl DocView {
         .max(36.0)
     }
 
-    /// The header or footer under a window point in Page Layout view, and
-    /// the section of its page: a click above or below a page's text opens
-    /// it, as in the original.
-    pub fn header_at(&self, wx: f32, wy: f32) -> Option<(StoryId, usize)> {
-        if !self.page_view || self.pagination.pages.is_empty() || self.on_table_handle(wx, wy) {
-            return None;
-        }
-        let (_, ph) = self.page_size();
-        let k = self.page_at_window(wx, wy)?;
-        let vy = wy - self.area.y + self.scroll_y;
-        let local = vy - self.page_top(k);
-        let (h, f) = self.headers_for_page(k);
-        let section = self.page_section_index(k);
-        if (0.0..self.page_body_top(k)).contains(&local) {
-            Some((h, section))
-        } else if local > ph - self.page_body_bottom_margin(k) && local <= ph {
-            Some((f, section))
-        } else {
-            None
-        }
-    }
-
     /// Draw page `k`'s header and footer, with the page's top at `top`.
     pub(super) fn draw_headers(&self, paint: &mut Painter, k: usize, ox: f32, top: f32) {
         let (h, f) = self.headers_for_page(k);
         for story in [h, f] {
+            // The one being edited draws itself here.
+            if self.edited_header == Some((k, story)) {
+                continue;
+            }
             let Some(layouts) = self.story_layout.hf.get(&self.hf_key(story, k)) else {
                 continue;
             };

@@ -11,6 +11,28 @@ pub fn is_seen(chp: &CharProps, hidden_shown: bool) -> bool {
     (hidden_shown || !chp.hidden) && !crate::revision::is_deleted(chp.rev)
 }
 
+/// Whether `fix` is `word` with a typing slip put right: two neighboring
+/// letters swapped ("teh"), or apostrophes, spaces or capitals changed
+/// ("dont", "alot").
+pub fn is_slip(word: &str, fix: &str) -> bool {
+    let letters = |s: &str| {
+        s.chars()
+            .filter(|c| !matches!(c, ' ' | '\'' | '\u{2019}'))
+            .flat_map(char::to_lowercase)
+            .collect::<Vec<char>>()
+    };
+    let (word, fix) = (letters(word), letters(fix));
+    if word.len() != fix.len() {
+        return false;
+    }
+    let differ: Vec<usize> = (0..word.len()).filter(|&i| word[i] != fix[i]).collect();
+    match differ[..] {
+        [] => true,
+        [a, b] => b == a + 1 && word[a] == fix[b] && word[b] == fix[a],
+        _ => false,
+    }
+}
+
 /// A word as a reader sees it, and where it is in the paragraph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeenWord {
@@ -197,6 +219,18 @@ pub fn words(text: &str, from: usize) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapped_letters_and_missing_marks_are_slips_but_other_changes_are_not() {
+        assert!(is_slip("teh", "the"));
+        assert!(is_slip("Taht", "that"));
+        assert!(is_slip("dont", "don't"));
+        assert!(is_slip("dosen\u{2019}t", "dosen't"));
+        assert!(is_slip("alot", "a lot"));
+        assert!(!is_slip("ect", "eat"));
+        assert!(!is_slip("wre", "are"));
+        assert!(!is_slip("abc", "cba"));
+    }
 
     /// A one-paragraph document whose `hidden` ranges (byte offsets) are
     /// hidden text and whose `deleted` ranges are tracked deletions.

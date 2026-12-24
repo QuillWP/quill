@@ -8,6 +8,7 @@ use super::doc_windows::{WindowSurface, set_window_appearance, window_surface};
 use super::window_icon;
 use super::{App, Env, Window, ui_scale};
 use crate::canvas::{Canvas, Label};
+use crate::commands::Cmd;
 use crate::docview::Clipboard;
 use crate::styles_palette::{self as sp, Palette};
 use std::num::NonZeroU32;
@@ -77,7 +78,7 @@ impl App {
         let ui = ui_scale(scale as f32) as f64;
         let (w, h) = sp::WINDOW_SIZE;
         let mut attrs = Window::default_attributes()
-            .with_title("Stylesheet")
+            .with_title(Cmd::ShowStylesheets.name())
             .with_inner_size(LogicalSize::new(w as f64 * ui, h as f64 * ui))
             .with_min_inner_size(LogicalSize::new(
                 sp::WINDOW_MIN.0 as f64 * ui,
@@ -271,7 +272,7 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * 16.0 * 3.0,
+                    MouseScrollDelta::LineDelta(_, y) => -y * crate::menu::WHEEL_NOTCH,
                     MouseScrollDelta::PixelDelta(p) => -(p.y / scale) as f32,
                 };
                 let (x, y) = pw.cursor;

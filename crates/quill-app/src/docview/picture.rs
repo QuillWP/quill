@@ -6,6 +6,7 @@
 
 use super::{DocView, Effect, MAIN};
 use crate::canvas::{Canvas, Rect, color};
+use crate::commands::Cmd;
 use quill_core::Picture;
 use quill_core::para::chars;
 use quill_core::{Position, Selection};
@@ -94,7 +95,7 @@ impl DocView {
                     return Effect::None;
                 }
                 // Plain text takes the format of the insertion point.
-                self.doc.begin("Paste", self.sel);
+                self.doc.begin(Cmd::Paste.title(), self.sel);
                 let at = self.delete_selection();
                 let chp = self.doc.main.paras[at.para].chp_at(at.offset);
                 let end = self.doc.insert_plain(super::MAIN, at, &text, chp);
@@ -119,7 +120,7 @@ impl DocView {
             let h = (pic.size.1 as i64 * width as i64 / pic.size.0.max(1) as i64) as i32;
             pic = pic.scaled_to(width, h);
         }
-        self.doc.begin("Insert Picture", self.sel);
+        self.doc.begin(Cmd::InsertPicture.full_name(), self.sel);
         let at = self.delete_selection();
         let chp = self
             .editing
@@ -400,7 +401,7 @@ impl DocView {
 
     /// Change the picture at `at`, as one undo step.
     pub fn apply_picture(&mut self, at: Position, new: Picture) {
-        self.doc.begin("Picture", self.sel);
+        self.doc.begin(Cmd::PictureProperties.title(), self.sel);
         self.doc.set_picture(MAIN, at, new);
         let sel = self.sel;
         self.finish_edit(sel);

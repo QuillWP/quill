@@ -6,6 +6,7 @@
 
 use super::drawing::Painter;
 use super::{DocView, SECTION_PAD, TEXT_LEFT, TEXT_TOP};
+use crate::commands::Cmd;
 use quill_core::para::Mark;
 use quill_core::{PageNumberFormat, SectionProps};
 use quill_layout::paginate::Band;
@@ -54,6 +55,9 @@ impl DocView {
     pub(super) fn column_twips(&self, para: usize) -> i32 {
         if self.captions {
             return ((self.area.w - 2.0 * TEXT_LEFT).max(24.0) * 20.0) as i32;
+        }
+        if let Some(place) = self.on_page {
+            return place.width;
         }
         let width = self.doc.props.text_width();
         let Some((_, s)) = self.pagination.secs.get(self.section_index(para)) else {
@@ -334,11 +338,11 @@ impl DocView {
 fn section_break_label(start: quill_core::SectionStart) -> &'static str {
     use quill_core::SectionStart::*;
     match start {
-        NoBreak => "Section Break (Continuous)",
+        NoBreak => Cmd::SectionBreakContinuous.title(),
         NewColumn => "Section Break (New Column)",
-        NewPage => "Section Break (Next Page)",
-        EvenPage => "Section Break (Even Page)",
-        OddPage => "Section Break (Odd Page)",
+        NewPage => Cmd::SectionBreakNextPage.title(),
+        EvenPage => Cmd::SectionBreakEvenPage.title(),
+        OddPage => Cmd::SectionBreakOddPage.title(),
     }
 }
 

@@ -23,6 +23,8 @@ mod commands;
 mod contents_dialogs;
 mod crash_log;
 mod dialog;
+#[cfg(any(test, target_os = "linux"))]
+mod dialog_fit;
 mod document_styles;
 mod docview;
 mod events;
@@ -38,6 +40,13 @@ mod lang_dialogs;
 mod language;
 mod licenses;
 mod link_dialog;
+#[cfg(target_os = "linux")]
+mod linux_dialog;
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_install;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 #[cfg(target_os = "linux")]
 mod linux_window;
 mod list_dialog;
@@ -112,10 +121,12 @@ mod regional;
 mod replace_fonts;
 mod review_dialog;
 mod settings;
+mod spell_language;
 mod spellcheck;
 mod style_dialog;
 mod styles_palette;
 mod system_clipboard;
+mod system_reach;
 mod table_dialogs;
 mod tool_dialogs;
 // win_dialog and win_print take the Win32 API modules they use

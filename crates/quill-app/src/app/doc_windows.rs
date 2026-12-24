@@ -86,6 +86,9 @@ pub(super) struct DocWindow {
     /// Native dialogs under the one showing, as Edit Color over Preferences.
     #[cfg(windows)]
     pub(super) dialog_below: Vec<crate::win_dialog::NativeDialog>,
+    /// The open dialogs that GTK shows, the top one last.
+    #[cfg(target_os = "linux")]
+    pub(super) gtk_dialogs: Vec<crate::linux_dialog::NativeDialog>,
     #[cfg(windows)]
     pub(super) native_menu: Option<crate::win_menu::NativeMenu>,
     pub(super) window: Rc<Window>,
@@ -256,7 +259,7 @@ pub(super) struct WindowContext<'a> {
     pub clipboard: &'a mut Option<Clipboard>,
     pub fonts: &'a mut Fonts,
     pub cache: &'a mut GlyphCache,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     pub proxy: &'a winit::event_loop::EventLoopProxy<super::UserEvent>,
 }
 
@@ -302,7 +305,7 @@ impl App {
             clipboard: &mut self.clipboard,
             fonts: self.fonts.as_mut()?,
             cache: &mut self.cache,
-            #[cfg(windows)]
+            #[cfg(any(target_os = "linux", windows))]
             proxy: &self.proxy,
         })
     }
@@ -725,6 +728,8 @@ impl App {
                 tool_popover: None,
                 #[cfg(windows)]
                 dialog_below: Vec::new(),
+                #[cfg(target_os = "linux")]
+                gtk_dialogs: Vec::new(),
                 #[cfg(windows)]
                 native_menu,
                 window,

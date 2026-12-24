@@ -3,6 +3,7 @@
 
 use super::DocView;
 use crate::canvas::{Rect, Surface};
+use crate::spell_language::{LanguageScan, Languages};
 use quill_core::para::Paragraph;
 use quill_layout::ParaLayout;
 use quill_layout::layout::Kind;
@@ -43,6 +44,7 @@ impl Config {
 #[derive(Default)]
 struct Scan {
     words: quill_core::spell::WordScan,
+    languages: LanguageScan,
     bad: Vec<(usize, usize)>,
     complete: bool,
 }
@@ -50,7 +52,8 @@ struct Scan {
 pub(super) struct LiveSpelling {
     config: Option<Config>,
     paragraphs: HashMap<usize, Scan>,
-    words: HashMap<String, bool>,
+    /// Whether each word met is right, by the languages it was checked in.
+    words: HashMap<Languages, HashMap<String, bool>>,
     due: Instant,
 }
 
@@ -85,7 +88,8 @@ impl LiveSpelling {
         visible_paras: &[usize],
         config: Config,
         now: Instant,
-        mut check: impl FnMut(&str) -> bool,
+        mut detect: impl FnMut(&str) -> Languages,
+        mut check: impl FnMut(&str, &Languages) -> bool,
     ) -> bool {
         let mut changed = false;
         if self.config != Some(config) {
@@ -128,15 +132,18 @@ impl LiveSpelling {
                 {
                     continue;
                 }
-                let correct = if let Some(&ok) = self.words.get(&word) {
+                let languages = scan.languages.at(&p.text, s, &mut detect);
+                let known = self.words.get(languages).and_then(|w| w.get(&word));
+                let correct = if let Some(&ok) = known {
                     ok
                 } else {
                     calls -= 1;
-                    let ok = check(&word);
-                    if self.words.len() >= MAX_WORDS {
+                    let ok = check(&word, languages);
+                    if self.words.values().map(HashMap::len).sum::<usize>() >= MAX_WORDS {
                         self.words.clear();
                     }
-                    self.words.insert(word, ok);
+                    let words = self.words.entry(languages.clone()).or_default();
+                    words.insert(word, ok);
                     ok
                 };
                 if !correct {
@@ -194,6 +201,7 @@ impl DocView {
             &visible,
             Config::current(self.hidden_text_shown()),
             Instant::now(),
+            crate::spellcheck::languages_of,
             crate::language::word_ok,
         )
     }
@@ -300,9 +308,19 @@ mod tests {
         config: Config,
         mut check: impl FnMut(&str) -> bool,
     ) {
+        finish_in(state, p, config, |_| Languages::default(), |w, _| check(w));
+    }
+
+    fn finish_in(
+        state: &mut LiveSpelling,
+        p: &[Paragraph],
+        config: Config,
+        mut detect: impl FnMut(&str) -> Languages,
+        mut check: impl FnMut(&str, &Languages) -> bool,
+    ) {
         for _ in 0..200 {
             let now = state.due;
-            state.tick(p, &[0], config, now, &mut check);
+            state.tick(p, &[0], config, now, &mut detect, &mut check);
             if !state.needs_work(config, &[0]) {
                 return;
             }
@@ -316,10 +334,17 @@ mod tests {
         let mut state = LiveSpelling::default();
         let mut calls = 0;
         let now = state.due;
-        state.tick(&doc.main.paras, &[0], config(), now, |_| {
-            calls += 1;
-            false
-        });
+        state.tick(
+            &doc.main.paras,
+            &[0],
+            config(),
+            now,
+            |_| Languages::default(),
+            |_, _| {
+                calls += 1;
+                false
+            },
+        );
         assert!(
             !state.paragraphs[&0].complete,
             "character budget must stop this scan"
@@ -338,10 +363,17 @@ mod tests {
         state.invalidate();
         let mut calls = 0;
         let now = state.due;
-        state.tick(&distinct.main.paras, &[0], config(), now, |_| {
-            calls += 1;
-            false
-        });
+        state.tick(
+            &distinct.main.paras,
+            &[0],
+            config(),
+            now,
+            |_| Languages::default(),
+            |_, _| {
+                calls += 1;
+                false
+            },
+        );
         assert!(calls <= 8);
         assert!(!state.paragraphs[&0].complete);
         finish(&mut state, &distinct.main.paras, config(), |_| false);
@@ -468,16 +500,63 @@ mod tests {
             crate::spellcheck::available(),
             "Mac spelling service must be available for this host check"
         );
-        assert_eq!(crate::spellcheck::check("zzqvxqword"), Some(false));
-        let doc = from_plain_text("zzqvxqword ");
+        assert_eq!(bad_words("zzqvxqword "), ["zzqvxqword"]);
+    }
+
+    /// The words this Mac's own service underlines in `text`.
+    #[cfg(target_os = "macos")]
+    fn bad_words(text: &str) -> Vec<String> {
+        let doc = from_plain_text(text);
         let mut state = LiveSpelling::default();
-        finish(
+        finish_in(
             &mut state,
             &doc.main.paras,
             config(),
+            crate::spellcheck::languages_of,
             crate::language::word_ok,
         );
-        assert_eq!(state.paragraphs[&0].bad, [(0, 10)]);
+        let bad = &state.paragraphs[&0].bad;
+        bad.iter().map(|&(s, e)| text[s..e].to_string()).collect()
+    }
+
+    /// "teh" and "dont" are words in some language the Mac checks, so they
+    /// passed when each word was checked without its sentence.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_checks_words_in_the_language_of_their_sentence() {
+        let main = crate::spellcheck::languages_of("The cat sat on the mat today.");
+        if !crate::unrestricted_host_services() || main.names().is_empty() {
+            return;
+        }
+        let english = "I went to teh store and they dont have any milk.";
+        assert_eq!(bad_words(english), ["teh", "dont"]);
+        let mut view = DocView::new(from_plain_text(english), "English".into());
+        view.set_selection(Selection::default());
+        let found = view.next_misspelling(Position::default(), &mut Default::default());
+        assert_eq!(found.unwrap().2, "teh", "Tools > Spelling agrees");
+        let french = "Je ne sais pas o\u{f9} est le chat dont je parle.";
+        if !crate::spellcheck::languages_of(french).names().is_empty() {
+            assert_eq!(bad_words(french), Vec::<String>::new());
+            let both = format!("He said it plainly to me. {french} Then he closed teh door.");
+            assert_eq!(bad_words(&both), ["teh"]);
+        }
+    }
+
+    #[test]
+    fn a_word_is_checked_again_in_another_language() {
+        let doc = from_plain_text("They dont know that. Le chat dont je parle. ");
+        let mut state = LiveSpelling::default();
+        finish_in(
+            &mut state,
+            &doc.main.paras,
+            config(),
+            |s| {
+                let name = if s.starts_with("Le") { "fr" } else { "en" };
+                [name.to_string()].into_iter().collect()
+            },
+            |w, languages| w != "dont" || languages.names().contains(&"fr".to_string()),
+        );
+        assert_eq!(state.paragraphs[&0].bad, [(5, 9)]);
     }
 
     #[test]

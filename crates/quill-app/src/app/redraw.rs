@@ -20,7 +20,7 @@ impl App {
             env,
             fonts,
             cache,
-            #[cfg(windows)]
+            #[cfg(any(target_os = "linux", windows))]
             proxy,
             ..
         }) = self.window_context(id, &mut titles)
@@ -35,6 +35,15 @@ impl App {
         sync_native_dialog(w);
         #[cfg(windows)]
         sync_native_dialog(w, proxy);
+        #[cfg(target_os = "linux")]
+        super::linux_dialogs::sync(
+            w,
+            proxy,
+            &mut crate::canvas::Label {
+                fonts: &mut *fonts,
+                cache: &mut *cache,
+            },
+        );
         let size = w.window.inner_size();
         let (Some(pw), Some(ph)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {

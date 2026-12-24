@@ -70,11 +70,18 @@ impl DocView {
         name: &dyn Fn(u16) -> String,
     ) -> ParaLayout {
         let paras = &self.doc.main.paras;
-        let j = Joins::around(paras, i);
+        // A page lays out a header's paragraphs one by one, without list
+        // numbers, and so does its editor there.
+        let on_page = self.on_page.is_some();
+        let j = if on_page {
+            Joins::default()
+        } else {
+            Joins::around(paras, i)
+        };
         let o = LayoutOptions {
             width: self.layout_cache.widths[i],
             wrap: self.pagination.wraps.get(i).cloned().unwrap_or_default(),
-            label: self.list_label(i),
+            label: self.list_label(i).filter(|_| !on_page),
             ..opts.clone()
         };
         // Each Page Number field shows the page it was found on last time.

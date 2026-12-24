@@ -2,6 +2,7 @@
 //! one change to the next, and accepting or rejecting them.
 
 use super::{DocView, MAIN};
+use crate::commands::Cmd;
 use quill_core::props::CharProps;
 use quill_core::revision;
 use quill_core::{Position, Selection};
@@ -35,7 +36,7 @@ impl DocView {
             ..self.doc.props.clone()
         };
         self.doc
-            .set_document_props("Track Changes", props, self.sel);
+            .set_document_props(Cmd::TrackChanges.title(), props, self.sel);
         self.status = Some(
             if on {
                 "Track Changes is on: insertions and deletions are marked."
@@ -94,9 +95,9 @@ impl DocView {
         let (s, e) = self.sel.range();
         let (s, e) = if s != e { (s, e) } else { (a, b) };
         let label = if accept {
-            "Accept Change"
+            Cmd::AcceptChange.title()
         } else {
-            "Reject Change"
+            Cmd::RejectChange.title()
         };
         self.doc.begin(label, self.sel);
         if accept {
@@ -113,9 +114,9 @@ impl DocView {
     /// Accept All Changes or Reject All Changes, as one undoable step.
     pub fn resolve_all(&mut self, accept: bool) {
         let label = if accept {
-            "Accept All Changes"
+            Cmd::AcceptAllChanges.title()
         } else {
-            "Reject All Changes"
+            Cmd::RejectAllChanges.title()
         };
         self.doc.begin(label, self.sel);
         self.doc.resolve_all_changes(accept);

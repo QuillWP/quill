@@ -3,6 +3,7 @@
 use super::doc_windows::{file_name, strip_ext};
 use super::{App, alert, warn};
 use crate::build_info::{APP_NAME, app_text};
+use crate::commands::Cmd;
 use crate::docview::DocView;
 use crate::format_dialogs::Which;
 use quill_core::Selection;
@@ -538,9 +539,9 @@ impl App {
         as_template: bool,
     ) {
         let title = if as_template {
-            "Open as Template"
+            Cmd::OpenAsTemplate.title()
         } else {
-            "Open"
+            Cmd::Open.title()
         };
         let directory = id
             .and_then(|id| self.index(id))
@@ -727,7 +728,7 @@ impl App {
         #[cfg(not(target_os = "macos"))]
         let selected = {
             let mut dialog = crate::file_dialog::FileDialog::new()
-                .set_title("Save As")
+                .set_title(Cmd::SaveAs.title())
                 .set_file_name(&filename);
             for format in std::iter::once(initial)
                 .chain(Format::SAVE_AS.into_iter().filter(|f| *f != initial))

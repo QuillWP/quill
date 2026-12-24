@@ -9,6 +9,7 @@
 
 mod options;
 
+use crate::commands::Cmd;
 use std::ops::RangeInclusive;
 
 use quill_core::limits::{MAX_LENGTH, MAX_NAME, MAX_PICTURE_TEXT, MAX_TABLE_INDENT};
@@ -171,7 +172,7 @@ pub fn table_properties(view: &DocView) -> Option<(Dialog, PropsState)> {
 impl PropsState {
     /// The dialog showing the current tab of the draft.
     fn build(&self) -> Dialog {
-        let mut d = Dialog::new("Table Properties", WIDTH, HEIGHT);
+        let mut d = Dialog::new(Cmd::TableProperties.title(), WIDTH, HEIGHT);
         d.group("", 14.0, 28.0, WIDTH - 28.0, HEIGHT - 70.0);
         let tabs = TABS.iter().map(|t| t.to_string()).collect();
         d.segmented("tab", tabs, self.tab, 36.0, 12.0, WIDTH - 72.0);
@@ -230,7 +231,14 @@ impl PropsState {
         d.stepper("space_after_step", "space_after", StepSize::Coarse);
 
         d.rule(LEFT, 304.0, RIGHT - LEFT);
-        d.button("border", "Borders and Shading…", LEFT, 318.0, 150.0, false);
+        d.button(
+            "border",
+            Cmd::BorderDialog.name(),
+            LEFT,
+            318.0,
+            150.0,
+            false,
+        );
         d.button("options", "Options…", 196.0, 318.0, 90.0, false);
     }
 
@@ -749,7 +757,7 @@ impl PropsState {
         if after > before && !confirm_wider(view, self.at, before, after, "Apply") {
             return false;
         }
-        view.doc.begin("Table Properties", view.sel);
+        view.doc.begin(Cmd::TableProperties.title(), view.sel);
         for (end, mut props) in changes {
             // A file cannot hold more than the limits allow, so what the
             // dialog writes is held to them too.

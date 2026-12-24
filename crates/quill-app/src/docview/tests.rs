@@ -235,7 +235,13 @@ fn hostile_text_and_extreme_settings_survive_layout_editing_and_saving() {
         ] {
             let path = std::env::temp_dir().join(format!("quill-hostile-{case}.{format:?}"));
             quill_formats::save(&view.doc, &path, format).unwrap();
-            let _ = quill_formats::load(&path);
+            // A format may refuse such a document, but a reader must not
+            // panic on it, and `load` returns a panic as an error.
+            let read = quill_formats::load(&path);
+            assert!(
+                !matches!(read, Err(quill_formats::LoadError::ReaderFault(_))),
+                "case {case}: the {format:?} reader panicked"
+            );
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -397,7 +403,7 @@ fn sed_edits_the_document_keeps_formats_and_undoes_in_one_step() {
     assert_eq!(before, ["plain cat cat", "a cat, a dog"]);
 
     let sed = crate::advanced::Sed::parse("s/cat/bird/g; s/, /,\\n/").unwrap();
-    assert_eq!(view.sed(&sed, false), Ok(4));
+    assert_eq!(view.sed(&sed), Ok(4));
     assert_eq!(paras(&view), ["plain bird bird", "a bird,", "a dog"]);
     // The new words are bold where the old ones were.
     let p = &view.doc.main.paras[0];
@@ -414,25 +420,86 @@ fn sed_edits_the_document_keeps_formats_and_undoes_in_one_step() {
     view.exec(Cmd::Undo, false, &mut clip);
     // Nothing to change is not an undo step.
     let none = crate::advanced::Sed::parse("s/zebra/x/").unwrap();
-    assert_eq!(view.sed(&none, false), Ok(0));
+    assert_eq!(view.sed(&none), Ok(0));
     assert_eq!(view.status.as_deref(), Some("No Changes"));
     assert_eq!(paras(&view), before);
 }
 
+/// Press Replace Next in Sed until the script starts over or has nothing
+/// left to change, from the top of `text`. Returns the text it leaves and
+/// the number of presses.
+fn sed_step_through(script: &str, text: &str, tracked: bool) -> (Vec<String>, usize) {
+    let doc = quill_core::text::from_plain_text(text);
+    let mut view = DocView::new(doc, "t".into());
+    view.doc.props.track_changes = tracked;
+    let mut d = crate::advanced_dialog::sed();
+    d.set_field("script", script);
+    let mut index = 0;
+    for presses in 1..100 {
+        crate::advanced_dialog::sed_replace_next(&mut d, &mut view, &mut index);
+        let said = d.item_label("status1");
+        if said.starts_with("Reached") || said.starts_with("1 change.") || said == "No changes." {
+            let lines = view.search_lines();
+            let left = lines.iter().map(|l| l.visible_text()).collect();
+            return (left, presses);
+        }
+    }
+    panic!("{script} never came to an end");
+}
+
 #[test]
-fn sed_on_the_selection_changes_only_the_selection() {
+fn sed_replace_next_steps_through_what_replace_all_does() {
+    let text = "cat cat red\nno\ncat red";
+    for script in [
+        "s/cat/dog/g",
+        "s/cat/dog/",
+        "s/cat/dog/2",
+        "s/cat/dog/g; s/dog/ox/g",
+        "s/cat/dog/; s/cat/cow/",
+        "s/cat/[&]/g; s/red/blue/",
+        "s/^/> /",
+        "s/x*/-/g",
+        "s/ /\\n/g",
+        "3s/cat/dog/; $s/red/blue/",
+        "s/zebra/x/",
+    ] {
+        let doc = quill_core::text::from_plain_text(text);
+        let mut view = DocView::new(doc, "t".into());
+        let sed = crate::advanced::Sed::parse(script).unwrap();
+        view.sed(&sed).unwrap();
+        let all: Vec<String> = view.doc.main.paras.iter().map(|p| p.text.clone()).collect();
+        assert_eq!(sed_step_through(script, text, false).0, all, "{script}");
+    }
+    // The text a tracked change keeps is not changed again.
+    let (left, presses) = sed_step_through("s/cat/cats/g", text, true);
+    assert_eq!(left, ["cats cats red", "no", "cats red"]);
+    assert_eq!(presses, 4, "one to find the first, then one for each");
+}
+
+#[test]
+fn sed_replace_next_shows_a_change_before_making_it() {
     let mut clip = Clipboard::new();
-    let mut view = DocView::new(Document::new(), "t".into());
-    view.type_text("cat cat cat");
-    // Select the middle word and the space after it: "cat ".
-    view.sel = Selection::new(Position::new(0, 4), Position::new(0, 8));
-    let sed = crate::advanced::Sed::parse("s/cat/dog/g; s/dog/ox/").unwrap();
-    assert_eq!(view.sed(&sed, true), Ok(2));
-    // The second command still sees the same selected text, though the
-    // first changed its length.
-    assert_eq!(view.doc.main.paras[0].text, "cat ox cat");
+    let doc = quill_core::text::from_plain_text("a cat\na cat");
+    let mut view = DocView::new(doc, "t".into());
+    let mut d = crate::advanced_dialog::sed();
+    d.set_field("script", "s/cat/dog/");
+    let mut index = 0;
+    // From the second paragraph, the match there is selected, not changed.
+    view.set_selection(Selection::caret(Position::new(1, 0)));
+    crate::advanced_dialog::sed_replace_next(&mut d, &mut view, &mut index);
+    assert_eq!(view.sel.range(), (Position::new(1, 2), Position::new(1, 5)));
+    assert!(view.doc.undo_label().is_none());
+    // Then it is changed, and the search goes round to the first.
+    crate::advanced_dialog::sed_replace_next(&mut d, &mut view, &mut index);
+    assert_eq!(view.doc.main.paras[1].text, "a dog");
+    assert_eq!(view.sel.range(), (Position::new(0, 2), Position::new(0, 5)));
+    assert_eq!(
+        d.item_label("status1"),
+        "Reached the end; continued from the top."
+    );
+    // Each change is its own Undo step.
     view.exec(Cmd::Undo, false, &mut clip);
-    assert_eq!(view.doc.main.paras[0].text, "cat cat cat");
+    assert_eq!(view.doc.main.paras[1].text, "a cat");
 }
 
 #[test]
@@ -443,14 +510,14 @@ fn regex_search_finds_replaces_and_wraps() {
     view.exec(Cmd::NewParagraph, false, &mut clip);
     view.type_text("bird 6");
     view.set_selection(Selection::caret(Position::new(0, 0)));
-    let mut d = crate::advanced_dialog::regex_search(&view, false);
+    let mut d = crate::advanced_dialog::regex_search(false);
     assert!(
         !d.items
             .iter()
             .any(|i| matches!(i.id, "with" | "replace" | "replaceall"))
     );
     d.set_field("pattern", "([a-z]+) (\\d+)");
-    crate::advanced_dialog::rx_switch(&mut d, &view, true);
+    crate::advanced_dialog::rx_switch(&mut d, true);
     assert_eq!(d.field_text("pattern"), "([a-z]+) (\\d+)");
     d.set_field("pattern", "([a-z]+) (\\d+)");
     d.set_field("with", "\\2 \\1");
@@ -507,19 +574,19 @@ fn sed_refuses_a_script_that_would_make_the_document_too_large() {
     const { assert!(10_000 * 3_900 > MAX_CHARACTERS) };
     let script = format!("s/a/{}/g", "b".repeat(3_900));
     let sed = crate::advanced::Sed::parse(&script).unwrap();
-    let err = view.sed(&sed, false).unwrap_err();
+    let err = view.sed(&sed).unwrap_err();
     assert!(err.contains("too large"), "{err}");
     assert!(view.doc.main.paras[0].text == before);
     assert!(view.doc.size().too_large().is_none());
     // Within the limit it runs, and a script whose later command is too
     // much changes nothing at all, the earlier commands included.
     let ok = crate::advanced::Sed::parse("s/a/bb/g").unwrap();
-    assert_eq!(view.sed(&ok, false), Ok(10_000));
+    assert_eq!(view.sed(&ok), Ok(10_000));
     view.exec(Cmd::Undo, false, &mut clip);
     assert!(view.doc.main.paras[0].text == before);
     let two = format!("s/a/b/g; s/b/{}/g", "c".repeat(3_900));
     let sed = crate::advanced::Sed::parse(&two).unwrap();
-    assert!(view.sed(&sed, false).is_err());
+    assert!(view.sed(&sed).is_err());
     assert!(view.doc.main.paras[0].text == before);
 }
 
@@ -537,7 +604,7 @@ fn sed_counts_the_text_a_tracked_replacement_keeps() {
     let mut view = DocView::new(doc, "t".into());
     view.doc.props.track_changes = true;
     let sed = crate::advanced::Sed::parse("s/a+/X&/").unwrap();
-    let err = view.sed(&sed, false).unwrap_err();
+    let err = view.sed(&sed).unwrap_err();
     assert!(err.contains("too large"), "{err}");
     assert_eq!(view.doc.main.paras[0].text.len(), n);
     assert!(view.doc.size().too_large().is_none());
@@ -560,7 +627,7 @@ fn a_refused_script_leaves_undo_and_redo_as_they_were() {
     const { assert!(10_000 * 3_900 > MAX_CHARACTERS) };
     let two = format!("s/a/b/g; s/b/{}/g", "c".repeat(3_900));
     let sed = crate::advanced::Sed::parse(&two).unwrap();
-    assert!(view.sed(&sed, false).is_err());
+    assert!(view.sed(&sed).is_err());
     assert_eq!(view.doc.main.paras[0].text, before);
     assert_eq!((view.doc.undo_label(), view.doc.redo_label()), (undo, redo));
     // Redo still brings back what was undone.
@@ -583,7 +650,7 @@ fn sed_leaves_tracked_deleted_text_alone() {
     assert_eq!(view.doc.main.paras[0].text, "one cat two");
     assert_eq!(view.search_lines()[0].deleted, [(4, 7)]);
     let sed = crate::advanced::Sed::parse("s/cat/dog/").unwrap();
-    assert_eq!(view.sed(&sed, false), Ok(0));
+    assert_eq!(view.sed(&sed), Ok(0));
     assert_eq!(view.doc.main.paras[0].text, "one cat two");
 }
 
@@ -637,18 +704,17 @@ fn grep_searches_again_instead_of_going_to_moved_text() {
 
 #[test]
 fn an_unreadable_hidden_replacement_does_not_stop_a_search() {
-    let view = DocView::new(Document::new(), "t".into());
-    let mut d = crate::advanced_dialog::regex_search(&view, true);
+    let mut d = crate::advanced_dialog::regex_search(true);
     d.set_field("pattern", "a");
     // \\9 names a group the pattern does not have.
     d.set_field("with", "\\9");
     crate::advanced_dialog::rx_check(&mut d, true);
     assert!(!d.is_enabled("findnext"));
     // Hide the Replace part: the search works, and the text is kept.
-    crate::advanced_dialog::rx_switch(&mut d, &view, false);
+    crate::advanced_dialog::rx_switch(&mut d, false);
     crate::advanced_dialog::rx_check(&mut d, false);
     assert!(d.is_enabled("findnext"));
-    crate::advanced_dialog::rx_switch(&mut d, &view, true);
+    crate::advanced_dialog::rx_switch(&mut d, true);
     assert_eq!(d.field_text("with"), "\\9");
 }
 

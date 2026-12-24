@@ -6,14 +6,14 @@
 
 <p align="center">
   <strong>Word compatibility in a much smaller package.</strong><br>
-  A capable word processor for the Mac, and now Windows, that opens and saves
+  A capable word processor for the Mac, Windows and now Ubuntu, that opens and saves
   DOCX. The Apple Silicon version is less than 10 MB.<br>
   Styles, pictures, tables, long-document tools and modern file formats.
 </p>
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.40.1.** Beta testers wanted.
+**Status: beta · version 0.41.0.** Beta testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Windows.** Quill comes for 64-bit Windows as well as the Mac. The Windows
@@ -21,6 +21,10 @@ build has had far less use than the Mac app and has a few known issues (see
 [Installing on Windows](#installing-on-windows)). Windows users, please
 [open an issue](https://github.com/QuillWP/quill/issues) for anything that goes
 wrong.
+
+**Ubuntu.** There is now a beta for Ubuntu and other 64-bit Linux desktops, as
+a program folder or an AppImage. See
+[Installing on Ubuntu](#installing-on-ubuntu).
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
 the goal is for documents to go to Word and back with nothing lost. It is not
@@ -45,20 +49,17 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.40.0
+## New in 0.41.0
 
-- A table of contents, table of figures or index made in Word is kept as
-  Word's own field when saved to DOCX, so Word can update it. Locked fields
-  stay locked.
-- Spelling follows what is on screen, including hidden text while it is
-  shown. Tools > Word Count is gone; the status bar counts live.
-- Word's F keys: F7 Spelling, Shift+F7 Thesaurus, F1 Help.
-- ODT saves keep tab leaders and warn when headers or footers would be left
-  out. RTF page fields and inherited headers and footers survive. HTML links
-  are written as one anchor.
-- Files are now .qwp format 1.17. Quill 0.36.0 to 0.39.0 warn before
-  opening them, and Quill 0.35.0 opens them without a warning, so update
-  before opening them there.
+- The first Linux build, for Ubuntu: a program folder or an AppImage, with
+  dialogs in the desktop's own theme.
+- The Mac corrects spelling mistakes as you type. Undo puts back what you
+  typed, and Settings > General turns it off.
+- Double-click above or below a page's text in Page Layout view to edit its
+  header or footer right on the page.
+- The Stylesheets button in the ribbon shows and hides the palette.
+- Sed works, with Replace Next and Replace All, as does Regex Search.
+- Files are still .qwp format 1.17, as in 0.40.0.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -99,7 +100,7 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
 | | |
 |---|---|
-| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.webp) | ![Quill showing a consolidated income statement as a formatted table, with the Stylesheet pane open beside it](docs/images/table-formatting.webp) |
+| ![Quill showing a table of contents with dotted leaders above a section break, then a title page with a moon illustration](docs/images/normal-view.webp) | ![Quill showing a consolidated income statement as a formatted table, with the Stylesheets pane open beside it](docs/images/table-formatting.webp) |
 | *Normal view: a table of contents with dot leaders and page numbers, a section break, and a title page with a picture and caption.* | *A financial table with a shaded header and total row, indented line items, right-aligned figures and heavier rules between groups. A chart follows below it.* |
 
 **Light and dark**
@@ -113,8 +114,8 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
 | | |
 |---|---|
-| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.webp) | ![Quill's Stylesheet pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.webp) |
-| *A table of contents built from chapter headings, with dot leaders and page numbers that update with the document.* | *The Stylesheet pane lists every paragraph and character style. Create, edit, copy or delete styles, and apply one to the current paragraph with a click.* |
+| ![Quill showing a Contents page with chapter titles, dotted leaders and page numbers](docs/images/table-of-contents.webp) | ![Quill's Stylesheets pane listing paragraph and character styles, with Normal selected](docs/images/stylesheets.webp) |
+| *A table of contents built from chapter headings, with dot leaders and page numbers that update with the document.* | *The Stylesheets pane lists every paragraph and character style. Create, edit, copy or delete styles, and apply one to the current paragraph with a click.* |
 
 **Pictures**
 
@@ -198,12 +199,10 @@ experimental and please report problems.
 1. Download the newest disk image from the
    [releases page](https://github.com/QuillWP/quill/releases), open it and drag
    Quill to Applications.
-2. Beta builds are ad hoc signed and are not notarized by Apple. The first time
-   you open Quill, macOS may say it cannot check it for malicious software. Click
-   Done (or Cancel), open System Settings > Privacy & Security, scroll down to
-   the message about Quill and click Open Anyway, then confirm. You do this once
-   for each new version. On macOS 14 or earlier you can instead Control-click
-   Quill in Applications and choose Open.
+2. The builds are not signed with an Apple developer certificate or notarized
+   yet, so macOS stops Quill the first time you open each new version. Apple
+   explains how to
+   [open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
 
 The first version that runs in the App Sandbox starts with fresh settings:
 earlier versions kept them in another place, and beta builds do not carry
@@ -211,16 +210,17 @@ settings over.
 
 ### Installing on Windows
 
-This is Quill's first Windows build: for 64-bit Intel and AMD PCs, tested on
+The Windows build is for 64-bit Intel and AMD PCs, tested on
 Windows 10. There is no build for ARM PCs yet.
 
 1. Download the Windows ZIP from the
    [releases page](https://github.com/QuillWP/quill/releases) and unzip it into
    a folder of its own. There is no installer: open `quill.exe` in that folder.
-2. The build is not signed, so Windows SmartScreen may say it protected your
-   PC. Choose More info, then Run anyway.
+2. The build is not signed yet, so Windows may say it protected your PC. Choose
+   More info, then Run anyway. Microsoft explains
+   [why the warning appears](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
-Known issues in the first Windows build:
+Known issues in the Windows build:
 
 - Quill does not register itself for `.qwp` and `.qwt` files yet. Use Open
   With to open them in Quill; they then show Quill's app icon, not a document
@@ -237,19 +237,45 @@ Known issues in the first Windows build:
 - Grammar checking and Read Aloud are on the Mac only. Printing has had little
   testing on Windows.
 
+### Installing on Ubuntu
+
+This is Quill's first Linux build: for 64-bit Intel and AMD PCs with GTK 3, on
+Ubuntu 22.04 or later. It has been tried by hand on Ubuntu 24.04 only, and
+checked to start on Debian, Fedora and Arch. The build is not signed yet, and
+there is none for ARM.
+
+1. Download one of the two Linux files from the
+   [releases page](https://github.com/QuillWP/quill/releases) and unpack it:
+   the one ending in `-AppImage.tar.gz` holds Quill as an AppImage, one file with
+   the whole program in it, and the other holds the program and its files in a
+   folder. They are the same Quill.
+2. Move the folder to where you want to keep it, open it, and double-click the
+   AppImage or `quill`.
+3. To put Quill in your applications and dock with its icon, choose Settings >
+   Advanced > Add Icon to App Menu. Until then the desktop shows a plain icon.
+   Running `./install-linux.sh` in the folder does the same. If you move the
+   folder later, do it again.
+
+If the AppImage does not start, it may need FUSE: `sudo apt install fuse3`.
+Grammar checking and Read Aloud are on the Mac only, and printing has had
+little testing on Linux.
+
 If you would rather build Quill yourself, follow the
-[build instructions for the Mac](BUILD_INSTRUCTIONS_MAC.md). An app built from
+[build instructions for the Mac](BUILD_INSTRUCTIONS_MAC.md) or
+[for Ubuntu](BUILD_INSTRUCTIONS_UBUNTU.md). A Mac app built from
 source runs without the App Sandbox, so it can open any file you can; the
 downloadable release is the sandboxed one.
 
 ## Building
 
 Step-by-step instructions, including installing the tools, are in
-[BUILD_INSTRUCTIONS_MAC.md](BUILD_INSTRUCTIONS_MAC.md). In short, you need the
-Xcode Command Line Tools, Rust and Python 3.11 or newer.
+[BUILD_INSTRUCTIONS_MAC.md](BUILD_INSTRUCTIONS_MAC.md) and
+[BUILD_INSTRUCTIONS_UBUNTU.md](BUILD_INSTRUCTIONS_UBUNTU.md). In short, you
+need Rust and Python 3.11 or newer, with the Xcode Command Line Tools on a Mac
+or a C compiler and the GTK 3 development files on Linux.
 
 ```sh
-python3 tools/package.py            # target/release/Quill.app on the Mac
+python3 tools/package.py            # target/release/Quill.app on the Mac, target/release/quill on Linux
 python3 tools/package.py --debug    # debug build
 python3 tools/package.py --check    # fmt, clippy and the full test suite first
 python3 tools/package.py --sandbox  # a separate App Sandbox test app beside it

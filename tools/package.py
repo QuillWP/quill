@@ -12,12 +12,17 @@ instead, Quill Sandbox.app or Quill Debug Sandbox.app in the same folder.
 --dist builds both Apple Silicon and Intel; everything else builds only for
 the Mac it runs on.
 
+On Linux, --appimage RUNTIME also makes an AppImage, one file that runs on
+most 64-bit desktops, and a tar.gz of it with a README and an install script.
+RUNTIME is the downloaded launcher that goes in front.
+
 Python 3.11+, standard library only. Run --help for options.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,7 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIRS = (".github", "assets", "crates", "data", "docs", "tests", "tools", "vendor")
 SOURCE_FILES = (
     "Cargo.toml", "Cargo.lock", ".gitignore", "README.md",
-    "BUILD_INSTRUCTIONS_MAC.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
+    "BUILD_INSTRUCTIONS_MAC.md", "BUILD_INSTRUCTIONS_UBUNTU.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
     "SECURITY.md", "VERSION-HISTORY.md",
     "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt",
 )
@@ -43,6 +48,13 @@ SOURCE_FILES = (
 # The THIRD-PARTY-NOTICES.txt in the source tree covers every platform.
 PACKAGE_NOTICES = ROOT / "target/notices/THIRD-PARTY-NOTICES.txt"
 EXCLUDED_DIRS = {"target", "dist", ".git", "__pycache__", "Quill.app", "drafts"}
+# The launcher an AppImage starts with, by architecture: runtime-<arch> from
+# https://github.com/AppImage/type2-runtime/releases/tag/20251108. A new release
+# needs its checksums here and its licenses in tools/appimage-licenses.txt.
+APPIMAGE_RUNTIMES = {
+    "x86_64": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+    "aarch64": "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444",
+}
 # Folders that hold this machine's results, not source: the overnight test's
 # reports name local paths and can hold copies of the documents that failed.
 EXCLUDED_PATHS = {Path("tests/overnight/runs")}
@@ -192,7 +204,8 @@ def copy_common(destination: Path, mac: bool = False) -> None:
 def unix_modes(info: tarfile.TarInfo) -> tarfile.TarInfo:
     """Set the permissions a tar.gz unpacks with, rather than taking them
     from the disk: a package built on Windows has no execute bits to copy."""
-    executable = info.name.rsplit("/", 1)[-1] in ("quill", "quill-debug", "install-linux.sh")
+    name = info.name.rsplit("/", 1)[-1]
+    executable = name in ("quill", "quill-debug", "install-linux.sh") or name.endswith(".AppImage")
     info.mode = 0o755 if info.isdir() or executable else 0o644
     return info
 
@@ -232,6 +245,78 @@ def portable_package(executable: Path, output: Path, version: str,
         else:
             with tarfile.open(archive, "w:gz") as bundle:
                 bundle.add(stage, arcname=name, filter=unix_modes)
+        archive.replace(destination)
+    return destination
+
+
+def appimage_runtime(runtime: Path, arch: str) -> bytes:
+    """The launcher in `runtime`, once it is known to be the one we expect."""
+    data = runtime.read_bytes()
+    if hashlib.sha256(data).hexdigest() != APPIMAGE_RUNTIMES.get(arch):
+        raise ValueError(f"{runtime} is not the AppImage runtime package.py expects for {arch}.")
+    return data
+
+
+def appimage_folder(executable: Path, folder: Path, debug: bool = False) -> None:
+    """Lay out what an AppImage holds. The program finds its data and license
+    files beside itself, so everything is at the top."""
+    folder.mkdir()
+    name = program_name("linux", debug)
+    shutil.copy2(executable, folder / name)
+    (folder / name).chmod(0o755)
+    (folder / "AppRun").symlink_to(name)
+    copy_common(folder)
+    shutil.copy2(ROOT / "tools/appimage-licenses.txt", folder / "APPIMAGE-LICENSES.txt")
+    shutil.copy2(ROOT / "assets/quill.png", folder / "quill.png")
+    (folder / ".DirIcon").symlink_to("quill.png")
+    entry = (ROOT / "tools/quill.desktop").read_text()
+    if debug:
+        # A separate program, which must not offer itself for documents.
+        entry = "".join(line for line in entry.splitlines(keepends=True)
+                        if not line.startswith("MimeType="))
+        entry = (entry.replace("Name=Quill\n", "Name=Quill Debug\n")
+                 .replace("Exec=quill ", f"Exec={name} ")
+                 .replace("StartupWMClass=quill\n", f"StartupWMClass={name}\n"))
+    (folder / f"{name}.desktop").write_text(entry)
+
+
+def appimage(executable: Path, output: Path, version: str, arch: str, runtime: Path,
+             label: str = "", debug: bool = False) -> Path:
+    """One runnable file: the launcher, then a compressed image of the folder.
+    GTK and the other desktop libraries come from the system."""
+    launcher = appimage_runtime(runtime, arch)
+    destination = output / f"Quill-{version}-linux-{arch}{label}.AppImage"
+    with tempfile.TemporaryDirectory(prefix=".qwp-package-", dir=output) as tmp:
+        folder = Path(tmp) / "Quill.AppDir"
+        appimage_folder(executable, folder, debug)
+        image = Path(tmp) / "image"
+        run("mksquashfs", str(folder), str(image), "-all-root", "-noappend",
+            "-no-progress", "-quiet", "-comp", "zstd")
+        staged = Path(tmp) / destination.name
+        staged.write_bytes(launcher + image.read_bytes())
+        staged.chmod(0o755)
+        staged.replace(destination)
+    return destination
+
+
+def appimage_bundle(image: Path, version: str) -> Path:
+    """The AppImage in a folder with a README and the script that adds it to
+    the application menu. The desktop shows no icon for an AppImage alone.
+    An archive also keeps the file marked as a program when downloaded."""
+    name = f"{image.stem}-AppImage"
+    destination = image.with_name(f"{name}.tar.gz")
+    with tempfile.TemporaryDirectory(prefix=".qwp-package-", dir=image.parent) as tmp:
+        stage = Path(tmp) / name
+        stage.mkdir()
+        shutil.copy2(image, stage / image.name)
+        shutil.copy2(ROOT / "assets/quill.png", stage / "quill.png")
+        for tool in ("quill.desktop", "install-linux.sh"):
+            shutil.copy2(ROOT / "tools" / tool, stage / tool)
+        text = (ROOT / "tools/appimage-readme.txt").read_text()
+        (stage / "README.txt").write_text(text.replace("VERSION", version, 1))
+        archive = Path(tmp) / destination.name
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(stage, arcname=name, filter=unix_modes)
         archive.replace(destination)
     return destination
 
@@ -401,7 +486,10 @@ def main() -> int:
     parser.add_argument("--dist", action="store_true", help="make the packages to publish (DMG, tar.gz, zip) in --output; on a Mac, for Apple Silicon and Intel")
     parser.add_argument("--sandbox", action="store_true", help="on a Mac, build Quill Sandbox.app (or Quill Debug Sandbox.app): the App Sandbox test build")
     parser.add_argument("--output", type=Path, default=ROOT / "dist", help="where --dist and --source write (default: dist)")
+    parser.add_argument("--appimage", type=Path, metavar="RUNTIME", help="on Linux with --dist, also make an AppImage with this launcher")
     args = parser.parse_args()
+    if args.appimage and (not args.dist or platform.system() != "Linux"):
+        parser.error("--appimage needs --dist, on Linux")
     if args.source and (args.with_source or args.check or args.debug or args.dist):
         parser.error("--source cannot be combined with --with-source, --check, --debug or --dist")
     if args.sandbox and (args.source or args.dist):
@@ -440,7 +528,15 @@ def main() -> int:
                                   publish_app=first)
         else:
             package = portable_package(executable, output, version, system, arch, label, args.debug)
-        print(f"Package: {package} ({package.stat().st_size / 1024**2:.2f} MiB)")
+        packages = [package]
+        if args.appimage:
+            image = appimage(executable, output, version, arch, args.appimage, label, args.debug)
+            packages.append(image)
+            # A debug build is not installed as Quill.
+            if not args.debug:
+                packages.append(appimage_bundle(image, version))
+        for package in packages:
+            print(f"Package: {package} ({package.stat().st_size / 1024**2:.2f} MiB)")
     if args.with_source:
         source_package(ROOT, output, version)
     return 0

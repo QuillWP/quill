@@ -119,6 +119,7 @@ static ENTRIES: &[Entry] = &[
     flag!("auto_links", auto_links),
     flag!("auto_lists", auto_lists),
     flag!("auto_capitalize", auto_capitalize),
+    flag!("auto_correct", auto_correct),
     flag!("formatted_clipboard", formatted_clipboard),
     heading!("View", Some("Settings > View")),
     flag!("show_hidden", show_hidden),
@@ -301,7 +302,7 @@ static ENTRIES: &[Entry] = &[
     ),
     heading!(
         "Ribbon",
-        Some("View > Ribbon, Settings > View and the Stylesheet palette")
+        Some("View > Ribbon, Settings > View and the Stylesheets palette")
     ),
     flag!("view_toolbar", view_toolbar),
     scalar!(

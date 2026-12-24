@@ -7,15 +7,6 @@ use crate::chrome::{BAR, ScrollPart};
 use crate::docview::DocView;
 use crate::menu;
 
-/// Whole rows from wheel movement, keeping the remainder in `rest` for the
-/// next turn of the wheel.
-fn wheel_rows(rest: &mut f32, dy: f32) -> i32 {
-    *rest += dy;
-    let rows = (*rest / 16.0).trunc();
-    *rest -= rows * 16.0;
-    rows as i32
-}
-
 /// Window > Split Window (⌘⌥S): two panes on the same text, each scrolled on its
 /// own. The active pane's scroll position is the view's; the other's
 /// waits here.
@@ -174,7 +165,7 @@ impl WinState {
         }
         let (x, y) = self.pointer;
         let amount = dx / self.view_zoom();
-        if self.pane.as_ref().is_some_and(|p| p.bounds.contains(x, y)) {
+        if self.pane_scrolls_at(x, y) {
             if let Some(v) = self.pane_view_mut() {
                 v.scroll_sideways(amount);
             }
@@ -186,7 +177,7 @@ impl WinState {
     pub fn wheel(&mut self, dy: f32) {
         let (cx, cy) = self.pointer;
         if let Some(t) = &mut self.menu {
-            let rows = wheel_rows(&mut self.wheel_rest, dy);
+            let rows = menu::wheel_rows(&mut self.wheel_rest, dy);
             let m = &t.menus[t.index()];
             if let Some((parent, child_open)) = &mut t.submenu
                 && let Some(child) = m.items[*parent].submenu.as_ref()
@@ -205,7 +196,7 @@ impl WinState {
         if let Some((_, d)) = self.dialogs.last_mut()
             && (d.contains(cx, cy) || d.popup_open())
         {
-            let rows = wheel_rows(&mut self.wheel_rest, dy);
+            let rows = menu::wheel_rows(&mut self.wheel_rest, dy);
             if d.wheel(cx, cy, rows) {
                 return;
             }
@@ -226,17 +217,21 @@ impl WinState {
             return;
         }
         let amount = dy / self.view_zoom();
-        if let Some(p) = &self.pane {
-            if p.bounds.contains(cx, cy) {
-                if let Some(v) = self.pane_view_mut() {
-                    v.scroll_by(amount);
-                }
-            } else {
-                self.main_view_mut().scroll_by(amount);
+        if self.pane_scrolls_at(cx, cy) {
+            if let Some(v) = self.pane_view_mut() {
+                v.scroll_by(amount);
             }
         } else {
-            self.view.scroll_by(amount);
+            self.main_view_mut().scroll_by(amount);
         }
+    }
+
+    /// Whether the wheel at a point scrolls the pane. A header edited in
+    /// place moves with its page.
+    fn pane_scrolls_at(&self, cx: f32, cy: f32) -> bool {
+        self.pane
+            .as_ref()
+            .is_some_and(|p| p.on_page.is_none() && p.bounds.contains(cx, cy))
     }
 
     /// Called on a timer while a scroll arrow or track is held. Returns true when

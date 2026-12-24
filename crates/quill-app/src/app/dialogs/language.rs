@@ -63,6 +63,7 @@ impl WinState {
                         families: self.font_families.clone(),
                         original: Box::new(crate::settings::get()),
                         draft: Box::new(crate::settings::get()),
+                        reset_ignored: false,
                     },
                     d,
                 ));

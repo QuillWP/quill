@@ -99,7 +99,7 @@ impl WinState {
             }
             Outcome::Button("mode") => {
                 *replace = !*replace;
-                crate::advanced_dialog::rx_switch(d, &self.view, *replace);
+                crate::advanced_dialog::rx_switch(d, *replace);
             }
             Outcome::Button("replace") if *replace => {
                 crate::advanced_dialog::rx_replace(d, &mut self.view);
@@ -115,17 +115,25 @@ impl WinState {
         }
     }
 
+    /// Sed; it holds the command of the script Replace Next is at.
     pub(super) fn sed_outcome(&mut self, o: &Outcome) {
-        let Some((_, d)) = self.dialogs.last_mut() else {
+        let Some((Which::Sed(index), d)) = self.dialogs.last_mut() else {
             return;
         };
         match *o {
-            Outcome::Ok | Outcome::Button("apply") => {
-                if d.is_enabled("apply") {
-                    let _ = crate::advanced_dialog::sed_apply(d, &mut self.view);
+            Outcome::Ok | Outcome::Button("replace") => {
+                if d.is_enabled("replace") {
+                    crate::advanced_dialog::sed_replace_next(d, &mut self.view, index);
                 }
             }
-            Outcome::Changed("script") => crate::advanced_dialog::sed_check(d),
+            Outcome::Button("replaceall") => {
+                *index = 0;
+                crate::advanced_dialog::sed_replace_all(d, &mut self.view);
+            }
+            Outcome::Changed("script") => {
+                *index = 0;
+                crate::advanced_dialog::sed_check(d);
+            }
             Outcome::Cancel => {
                 self.dialogs.pop();
             }

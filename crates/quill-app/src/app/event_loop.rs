@@ -4,7 +4,7 @@ use super::doc_windows::RECOVERED;
 use super::input::TextTarget;
 use super::sessions::reopen_last_session;
 use super::{App, UserEvent, alert, message_box};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::app_menus::Action;
 use crate::build_info::APP_NAME;
 use crate::chrome::ScrollPart;
@@ -87,6 +87,8 @@ fn crop_cursor(el: &ActiveEventLoop) -> Option<CustomCursor> {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         crate::ev!("event loop: resumed (window system is up)");
+        #[cfg(target_os = "linux")]
+        crate::linux_window::start_gtk(el);
         if self.crop_cursor.is_none() {
             self.crop_cursor = crop_cursor(el);
         }
@@ -122,7 +124,18 @@ impl ApplicationHandler<UserEvent> for App {
                     crate::recovery::retry_interrupted(&interrupted);
                 }
             }
-            for r in crate::recovery::load_all() {
+            for loaded in crate::recovery::load_all() {
+                let r = match loaded {
+                    Ok(r) => r,
+                    Err(failed) => {
+                        let message = format!(
+                            "{APP_NAME} could not recover \u{201c}{}\u{201d}.",
+                            failed.title
+                        );
+                        crate::app::alert(&message, &failed.detail);
+                        continue;
+                    }
+                };
                 let Some(i) = self.new_window(el, r.doc, Some(format!("{}{RECOVERED}", r.title)))
                 else {
                     // No document was drawn. Return the file to the queue
@@ -185,17 +198,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             #[cfg(target_os = "linux")]
-            UserEvent::LinuxMenu { window, action } => {
-                if self.is_startup_window(window) {
-                    self.menu_action(el, action);
-                } else if self.index(window).is_some() {
-                    self.front = Some(window);
-                    self.menu_action(el, action);
-                    if let Some(i) = self.index(window) {
-                        self.windows[i].1.window.focus_editor();
-                    }
-                }
-            }
+            UserEvent::LinuxMenu { window, action } => self.linux_menu(el, window, action),
             #[cfg(target_os = "linux")]
             UserEvent::LinuxClose(id) => self.window_event(el, id, WindowEvent::CloseRequested),
             #[cfg(windows)]
@@ -210,12 +213,9 @@ impl ApplicationHandler<UserEvent> for App {
             #[cfg(windows)]
             UserEvent::WindowsMenuRefresh => {}
             #[cfg(target_os = "linux")]
-            UserEvent::LinuxFocus(id) => {
-                if let Some(i) = self.index(id) {
-                    self.windows[i].1.window.focus_editor();
-                }
-                self.window_event(el, id, WindowEvent::Focused(true));
-            }
+            UserEvent::LinuxDialog { panel, id } => self.linux_dialog(el, panel, id),
+            #[cfg(target_os = "linux")]
+            UserEvent::LinuxFocus(id) => self.linux_focus(el, id),
             #[cfg(target_os = "macos")]
             UserEvent::Menu(id) => self.menu_choice(el, &id),
             #[cfg(target_os = "macos")]
@@ -359,6 +359,10 @@ impl ApplicationHandler<UserEvent> for App {
         };
         #[cfg(target_os = "macos")]
         if self.modal_swallows(i, &event) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.gtk_modal_swallows(i, &event) {
             return;
         }
         self.share_document(i, &event);
@@ -562,7 +566,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.editor_wake = Some(next);
         }
         #[cfg(target_os = "linux")]
-        let next = if self.windows.iter().any(|(_, w)| w.window.has_native_menu()) {
+        let next = if self.has_gtk_window() {
             next.min(Instant::now() + Duration::from_millis(16))
         } else {
             next
@@ -574,6 +578,45 @@ impl ApplicationHandler<UserEvent> for App {
 /// What `window_event` does for the longer kinds of event. `i` is the
 /// index of the window the event is for.
 impl App {
+    /// A choice from a window's GTK menu bar.
+    #[cfg(target_os = "linux")]
+    fn linux_menu(&mut self, el: &ActiveEventLoop, window: WindowId, action: Action) {
+        if self.is_startup_window(window) {
+            self.menu_action(el, action);
+        } else if self.index(window).is_some() {
+            self.front = Some(window);
+            self.menu_action(el, action);
+            // A shortcut used in Find leaves the keyboard there.
+            if let Some(i) = self.index(window)
+                && !self.windows[i].1.gtk_dialogs.iter().any(|d| d.is_active())
+            {
+                self.windows[i].1.window.focus_editor();
+            }
+        }
+    }
+
+    /// GTK's window got the keyboard: pass it on to the document inside,
+    /// unless a GTK dialog over it must be answered first.
+    #[cfg(target_os = "linux")]
+    fn linux_focus(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        if let Some(i) = self.index(id)
+            && !self.gtk_modal_open(i)
+        {
+            self.windows[i].1.window.focus_editor();
+        }
+        self.window_event(el, id, WindowEvent::Focused(true));
+    }
+
+    /// Whether GTK hosts an open window, the start window included. winit
+    /// does not wake for GTK's events, so the loop must look for them often:
+    /// a window that is not looked after stays blank, and the desktop says
+    /// it is not responding.
+    #[cfg(target_os = "linux")]
+    fn has_gtk_window(&self) -> bool {
+        self.startup.as_ref().is_some_and(|s| s.has_native_menu())
+            || self.windows.iter().any(|(_, w)| w.window.has_native_menu())
+    }
+
     /// Carry out a native dialog button and then its effect, as a click on
     /// a drawn dialog would.
     #[cfg(target_os = "macos")]
@@ -761,7 +804,7 @@ impl App {
     fn wheel(&mut self, i: usize, delta: MouseScrollDelta, phase: TouchPhase) {
         let w = &mut self.windows[i].1;
         let dy = match delta {
-            MouseScrollDelta::LineDelta(_, y) => -y * 16.0 * 3.0,
+            MouseScrollDelta::LineDelta(_, y) => -y * crate::menu::WHEEL_NOTCH,
             MouseScrollDelta::PixelDelta(p) => -(p.y / w.window.scale_factor()) as f32,
         };
         if w.mods.super_key() && w.st.dialogs.is_empty() && w.st.menu.is_none() {
@@ -769,10 +812,13 @@ impl App {
             // wheel scrolled up.
             let line = matches!(delta, MouseScrollDelta::LineDelta(..));
             let save = line || phase == TouchPhase::Ended;
-            w.st.zoom_by(1.1f64.powf(-dy as f64 / 48.0), save);
+            w.st.zoom_by(
+                1.1f64.powf(-dy as f64 / f64::from(crate::menu::WHEEL_NOTCH)),
+                save,
+            );
         } else {
             let dx = match delta {
-                MouseScrollDelta::LineDelta(x, _) => -x * 48.0,
+                MouseScrollDelta::LineDelta(x, _) => -x * crate::menu::WHEEL_NOTCH,
                 MouseScrollDelta::PixelDelta(p) => -(p.x / w.window.scale_factor()) as f32,
             };
             if w.mods.shift_key() && dx.abs() < 0.01 {

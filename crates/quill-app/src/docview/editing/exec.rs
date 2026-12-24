@@ -75,7 +75,6 @@ impl DocView {
             ZoomOut => Effect::Zoom(-1),
             Zoom100 => Effect::Zoom(0),
             StyleDialog => Effect::Dialog(DialogId::Style),
-            CharacterStylesDialog => Effect::Dialog(DialogId::CharacterStyles),
             Preferences => Effect::Dialog(DialogId::Preferences),
             // F1. Does nothing on Linux, whose Help menu has no page items
             // yet (see `is_it_available_for_this_os`).
@@ -201,7 +200,7 @@ impl DocView {
                 // Frame the selected paragraphs where they are. The view
                 // stays as it is: Normal view outlines a frame (see
                 // `draw_frame`) so it can be seen there.
-                self.format_paras("Insert Frame", |p| {
+                self.format_paras(Cmd::InsertFrame.full_name(), |p| {
                     if p.frame.is_none() && !p.in_table {
                         p.frame = Some(quill_core::Frame::default());
                     }
@@ -216,7 +215,6 @@ impl DocView {
                 let t = crate::clock::now().time();
                 self.type_text_raw(&t);
             }
-            RepaginateNow => self.invalidate_layout(),
             _ => return None,
         }
         Some(Effect::None)
@@ -232,11 +230,6 @@ impl DocView {
             ListToBulleted => self.convert_list_here(false),
             RestartNumbering => self.restart_numbering_here(None),
             ContinueNumbering => self.continue_numbering_here(),
-            Uppercase => self.change_case(quill_core::tools::Case::Upper),
-            Lowercase => self.change_case(quill_core::tools::Case::Lower),
-            TitleCase => self.change_case(quill_core::tools::Case::Title),
-            SentenceCase => self.change_case(quill_core::tools::Case::Sentence),
-            ToggleCase => self.change_case(quill_core::tools::Case::Toggle),
             CycleCase => self.cycle_case(),
             Sort | SortDescending => self.sort(cmd == SortDescending),
             Calculate => self.calculate(clip),
@@ -371,6 +364,9 @@ impl DocView {
     /// mark, keeping an Outline heading's style, and auto-linking the word
     /// before.
     fn new_paragraph_break(&mut self) {
+        if self.sel.is_empty() {
+            self.autocorrect(self.sel.focus);
+        }
         self.doc.begin_typing(self.sel);
         let at = self.delete_selection();
         let list_mark = self.list_mark_to_carry(at);
@@ -412,7 +408,7 @@ impl DocView {
                     && self.sel.focus == Position::new(0, 0)
                     && self.doc.main.paras[0].pap.in_table =>
             {
-                self.doc.begin("New Paragraph", self.sel);
+                self.doc.begin(Cmd::NewParagraph.title(), self.sel);
                 let normal = self.doc.styles.get(0);
                 let above = Fragment {
                     paras: vec![Paragraph::new(normal.pap.clone(), normal.chp)],
@@ -454,9 +450,9 @@ impl DocView {
                 // the insertion point lands on the new page and typing goes
                 // there.
                 let (name, ch) = if cmd == PageBreak {
-                    ("Page Break", chars::PAGE_BREAK)
+                    (Cmd::PageBreak.title(), chars::PAGE_BREAK)
                 } else {
-                    ("Column Break", chars::COLUMN_BREAK)
+                    (Cmd::ColumnBreak.title(), chars::COLUMN_BREAK)
                 };
                 self.doc.begin(name, self.sel);
                 let at = self.delete_selection();
@@ -496,7 +492,7 @@ impl DocView {
                     SectionBreakEvenPage => Some(SectionStart::EvenPage),
                     _ => None,
                 };
-                self.doc.begin("Section Break", self.sel);
+                self.doc.begin(Cmd::SectionBreak.title(), self.sel);
                 let at = self.delete_selection();
                 let at = self.doc.insert_section_break(at);
                 if let Some(start) = start {
@@ -547,6 +543,7 @@ impl DocView {
                     return Some(Effect::None);
                 }
                 self.editing.caret_formats.clear();
+                self.note_refused_correction();
                 if let Some(sel) = self.doc.undo() {
                     self.sel = sel;
                     self.editing.typing_chp = None;
@@ -557,6 +554,7 @@ impl DocView {
                 }
             }
             Redo => {
+                self.note_redone_correction();
                 if let Some(sel) = self.doc.redo() {
                     self.sel = sel;
                     self.status = None;
@@ -571,7 +569,7 @@ impl DocView {
                 let (s, e) = self.sel.range();
                 let block = self.copy_selection(clip);
                 if cmd == Cut {
-                    self.doc.begin("Cut", self.sel);
+                    self.doc.begin(Cmd::Cut.title(), self.sel);
                     let at = match &block {
                         Some(b) => self.clear_cells(b),
                         None => self.delete_range(s, e),
@@ -586,7 +584,7 @@ impl DocView {
             }
             Clear => {
                 if !self.sel.is_empty() {
-                    self.doc.begin("Clear", self.sel);
+                    self.doc.begin(Cmd::Clear.title(), self.sel);
                     let at = self.delete_selection();
                     self.finish_edit(Selection::caret(at));
                 }
@@ -647,7 +645,7 @@ impl DocView {
         {
             return Effect::None;
         }
-        self.doc.begin("Paste", self.sel);
+        self.doc.begin(Cmd::Paste.title(), self.sel);
         if let Some(block) = self
             .cell_block()
             .filter(|b| !b.whole_table(&self.doc.main.paras))
@@ -728,7 +726,6 @@ impl DocView {
                     .unwrap_or(1);
                 self.show_level(n);
             }
-            ShowAllHeadings if self.outline => self.show_level(9),
             ShowBodyText if self.outline => self.show_level(0),
             FirstLineOnly if self.outline => {
                 self.outline_state.first_line_only = !self.outline_state.first_line_only;

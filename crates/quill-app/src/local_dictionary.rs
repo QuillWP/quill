@@ -167,7 +167,10 @@ mod tests {
         std::fs::write(&invalid, [0xff]).unwrap();
         select_file(&first, false).unwrap();
         assert_eq!(path(), Some(first.clone()));
-        assert!(crate::language::word_ok("ZzxqLucasLexicon"));
+        assert!(crate::language::word_ok(
+            "ZzxqLucasLexicon",
+            &Default::default()
+        ));
         assert!(select_file(&invalid, false).is_err());
         assert!(select_file(&first, true).is_err());
         assert_eq!(path(), Some(first.clone()));

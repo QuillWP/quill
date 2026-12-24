@@ -12,8 +12,10 @@ a blank page, draws typed text, and opens and draws one small document in each
 of these formats: plain text, Markdown, HTML, RTF and DOCX. A panic anywhere
 shows up as a crash log in the scratch HOME and fails the run.
 
---launch also starts the real window for a few seconds (it appears on screen),
-then ends it. Leave it off when you do not want a window to open.
+--launch also starts the real windows for a few seconds (they appear on
+screen): the start window, then a document. On Linux each must answer the
+desktop's "are you responding" message. Leave it off when you do not want a
+window to open.
 
 A Mac app signed with the App Sandbox entitlement (package.py --sandbox) may
 only read inside its container, so for it the scratch folder goes in the
@@ -25,6 +27,7 @@ package.py does.
 """
 
 import argparse
+import ctypes
 import os
 import plistlib
 import shutil
@@ -204,6 +207,112 @@ def write_samples(folder):
     return paths
 
 
+class ClientMessage(ctypes.Structure):
+    """Xlib's XClientMessageEvent, padded to the size of an XEvent."""
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong),
+                ("message_type", ctypes.c_ulong), ("format", ctypes.c_int),
+                ("data", ctypes.c_long * 5), ("pad", ctypes.c_long * 24)]
+
+
+class Desktop:
+    """Asks an X11 window whether it is alive, as a desktop does before it
+    says a program is not responding (_NET_WM_PING)."""
+
+    CLIENT_MESSAGE = 33
+    SUBSTRUCTURE_NOTIFY = 1 << 19
+
+    def __init__(self):
+        x = self.x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XDefaultRootWindow.restype = x.XInternAtom.restype = ctypes.c_ulong
+        # A window may close while it is looked at, which is not an error.
+        self.ignore = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda *_: 0)
+        x.XSetErrorHandler(self.ignore)
+        self.display = ctypes.c_void_p(x.XOpenDisplay(None))
+        if not self.display:
+            raise OSError("cannot open the X display")
+        self.root = ctypes.c_ulong(x.XDefaultRootWindow(self.display))
+        self.protocols = x.XInternAtom(self.display, b"WM_PROTOCOLS", 0)
+        self.ping_atom = x.XInternAtom(self.display, b"_NET_WM_PING", 0)
+        x.XSelectInput(self.display, self.root, ctypes.c_long(self.SUBSTRUCTURE_NOTIFY))
+
+    def takes_pings(self, window):
+        atoms, count = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_int()
+        if not self.x.XGetWMProtocols(self.display, ctypes.c_ulong(window),
+                                      ctypes.byref(atoms), ctypes.byref(count)):
+            return False
+        found = self.ping_atom in atoms[:count.value]
+        self.x.XFree(atoms)
+        return found
+
+    def find_window(self, seconds):
+        """The top-level window that answers pings, once there is one. Only
+        windows straight under the root count (there is no window manager in
+        a test display), so not the editor inside Quill's window."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+            children, count = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
+            self.x.XQueryTree(self.display, self.root, ctypes.byref(root), ctypes.byref(parent),
+                              ctypes.byref(children), ctypes.byref(count))
+            windows = children[:count.value]
+            if windows:
+                self.x.XFree(children)
+            found = next((w for w in windows if self.takes_pings(w)), None)
+            if found:
+                return found
+            time.sleep(0.1)
+        return None
+
+    def ping(self, window, seconds):
+        """How long the window took to answer, or None."""
+        event = ClientMessage(type=self.CLIENT_MESSAGE, window=window,
+                              message_type=self.protocols, format=32)
+        event.data[0], event.data[2] = self.ping_atom, window
+        start = time.monotonic()
+        self.x.XSendEvent(self.display, ctypes.c_ulong(window), 0, ctypes.c_long(0), ctypes.byref(event))
+        self.x.XFlush(self.display)
+        got = ClientMessage()
+        while time.monotonic() - start < seconds:
+            while self.x.XPending(self.display):
+                self.x.XNextEvent(self.display, ctypes.byref(got))
+                if (got.type == self.CLIENT_MESSAGE and got.message_type == self.protocols
+                        and got.data[0] == self.ping_atom and got.data[2] == window):
+                    return time.monotonic() - start
+            time.sleep(0.01)
+        return None
+
+
+def check_window(r, name, command, env):
+    """Open the real window, see that it stays up and, on Linux, that it
+    answers the desktop while nothing is touching it."""
+    proc = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if sys.platform == "linux":
+            desktop = Desktop()
+            started = time.monotonic()
+            window = desktop.find_window(20)
+            r.check(f"{name} appears", window is not None)
+            print(f"        after {time.monotonic() - started:.1f} s")
+            time.sleep(3)
+            if window is not None:
+                took = desktop.ping(window, 3)
+                r.check(f"{name} answers the desktop", took is not None, "no answer in 3 seconds")
+        else:
+            time.sleep(4)
+        r.check(f"{name} stays up", proc.poll() is None, f"exit {proc.returncode}")
+    finally:
+        if proc.poll() is None:
+            # terminate() is SIGTERM where there are signals and
+            # TerminateProcess on Windows, which has no SIGTERM to send.
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--app", help="a Quill .app bundle or the bare quill program")
@@ -298,19 +407,10 @@ def main():
 
     if args.launch:
         print("Real window")
-        start = os.path.join(docs, "sample.txt")
-        proc = subprocess.Popen([binary, start], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        time.sleep(4)
-        alive = proc.poll() is None
-        r.check("window stays up for 4 seconds", alive, f"exit {proc.returncode}")
-        if alive:
-            # terminate() is SIGTERM where there are signals and
-            # TerminateProcess on Windows, which has no SIGTERM to send.
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        # The start window goes first, while there is no last session or
+        # recovery file to open in its place.
+        check_window(r, "start window", [binary], env)
+        check_window(r, "document window", [binary, os.path.join(docs, "sample.txt")], env)
 
     print("Crashes")
     crashes = crash_logs(home)

@@ -50,6 +50,9 @@ impl FileDialog {
     }
 
     pub fn pick_file(self) -> Option<PathBuf> {
+        if crate::system_reach::held_back() {
+            return None;
+        }
         #[cfg(target_os = "linux")]
         {
             gtk_dialogs::choose(&self, gtk_dialogs::Kind::Open, false)
@@ -65,6 +68,9 @@ impl FileDialog {
     // The Mac's Open uses mac_open_panel, for its Open as Copy checkbox.
     #[cfg(not(target_os = "macos"))]
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
+        if crate::system_reach::held_back() {
+            return None;
+        }
         #[cfg(target_os = "linux")]
         {
             let files = gtk_dialogs::choose(&self, gtk_dialogs::Kind::Open, true);
@@ -77,6 +83,9 @@ impl FileDialog {
     }
 
     pub fn save_file(self) -> Option<PathBuf> {
+        if crate::system_reach::held_back() {
+            return None;
+        }
         #[cfg(target_os = "linux")]
         {
             gtk_dialogs::choose(&self, gtk_dialogs::Kind::Save, false)
@@ -91,6 +100,9 @@ impl FileDialog {
 
     #[cfg(not(target_os = "macos"))]
     pub fn pick_folder(self) -> Option<PathBuf> {
+        if crate::system_reach::held_back() {
+            return None;
+        }
         #[cfg(target_os = "linux")]
         {
             gtk_dialogs::choose(&self, gtk_dialogs::Kind::Folder, false)
@@ -289,12 +301,15 @@ mod gtk_dialogs {
 
     /// Run a GTK file chooser on this (the main) thread. Empty when canceled.
     pub fn choose(d: &FileDialog, kind: Kind, multiple: bool) -> Vec<PathBuf> {
+        if !gtk::is_initialized_main_thread() {
+            return Vec::new();
+        }
         let (action, accept) = match kind {
             Kind::Open => (gtk::FileChooserAction::Open, "_Open"),
             Kind::Save => (gtk::FileChooserAction::Save, "_Save"),
             Kind::Folder => (gtk::FileChooserAction::SelectFolder, "_Select"),
         };
-        let dialog = gtk::FileChooserDialog::new(Some(&d.title), None::<&gtk::Window>, action);
+        let dialog = gtk::FileChooserDialog::new(Some(&d.title), active_window().as_ref(), action);
         dialog.add_button("_Cancel", gtk::ResponseType::Cancel);
         dialog.add_button(accept, gtk::ResponseType::Accept);
         dialog.set_default_response(gtk::ResponseType::Accept);
@@ -373,6 +388,14 @@ mod gtk_dialogs {
         files
     }
 
+    /// The window being used, which a dialog opens over and stays with.
+    fn active_window() -> Option<gtk::Window> {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.is_active() && w.is_visible())
+    }
+
     /// Take a finished dialog off the screen for good. Closing a window only
     /// asks GTK to; until the main loop runs it stays up and keeps its grab
     /// on the keyboard and mouse, so the document window would get no input
@@ -396,6 +419,11 @@ mod gtk_dialogs {
 
     /// Run a GTK message box on this thread and say which button was used.
     pub fn message(level: MessageLevel, title: &str, text: &str, buttons: B) -> R {
+        // GTK could not start. Say it where a terminal shows it.
+        if !gtk::is_initialized_main_thread() {
+            eprintln!("quill: {text}");
+            return R::Cancel;
+        }
         let kind = match level {
             MessageLevel::Info => gtk::MessageType::Info,
             MessageLevel::Warning => gtk::MessageType::Warning,
@@ -425,16 +453,26 @@ mod gtk_dialogs {
                 (yes.clone(), R::Custom(yes)),
             ],
         };
+        // The message, then after a blank line what more there is to say,
+        // which GTK shows smaller under it.
+        let (message, detail) = match text.split_once("\n\n") {
+            Some((message, detail)) => (message, Some(detail)),
+            None => (text, None),
+        };
         let dialog = gtk::MessageDialog::new(
-            None::<&gtk::Window>,
+            active_window().as_ref(),
             gtk::DialogFlags::MODAL,
             kind,
             gtk::ButtonsType::None,
-            text,
+            message,
         );
+        dialog.set_secondary_text(detail);
         dialog.set_title(title);
         for (i, (label, _)) in choices.iter().enumerate() {
-            dialog.add_button(label, gtk::ResponseType::Other(i as u16));
+            let button = dialog.add_button(label, gtk::ResponseType::Other(i as u16));
+            if i + 1 == choices.len() {
+                button.style_context().add_class("suggested-action");
+            }
         }
         dialog.set_default_response(gtk::ResponseType::Other(choices.len() as u16 - 1));
         let answer = dialog.run();

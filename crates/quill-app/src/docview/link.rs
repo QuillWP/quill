@@ -3,6 +3,7 @@
 
 use super::{DocView, MAIN};
 use crate::build_info::{APP_NAME, app_text};
+use crate::commands::Cmd;
 use quill_core::Link;
 use quill_core::para::chars;
 use quill_core::props::Rgb;
@@ -100,7 +101,7 @@ impl DocView {
     /// its own formatting apart from the link's color and underline.
     pub fn apply_link(&mut self, target: &LinkTarget, text: &str, link: Link, color: Rgb) {
         let id = quill_core::link::intern(link);
-        self.doc.begin("Hyperlink", self.sel);
+        self.doc.begin(Cmd::Hyperlink.title(), self.sel);
         let (start, mut end) = (target.start, target.end);
         if text != target.text || start == end {
             let at = if start == end {
@@ -125,7 +126,7 @@ impl DocView {
     /// Take the link off `start..end`: its text goes back to the
     /// paragraph's color with no underline.
     pub fn remove_link_from(&mut self, start: Position, end: Position) {
-        self.doc.begin("Remove Link", self.sel);
+        self.doc.begin(Cmd::RemoveHyperlink.title(), self.sel);
         self.doc.set_link(MAIN, start, end, 0, Rgb::BLACK);
         self.editing.typing_chp = None;
         let sel = self.sel;
@@ -258,6 +259,9 @@ pub fn follow(url: &str) -> bool {
     } else {
         return false;
     };
+    if crate::system_reach::held_back() {
+        return true;
+    }
     // NSWorkspace rather than running /usr/bin/open: it is the supported
     // way, and it works in the App Sandbox.
     #[cfg(target_os = "macos")]

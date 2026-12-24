@@ -7,6 +7,7 @@
 //! paragraphs become.
 
 use crate::canvas::Rect;
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, units};
 use crate::docview::DocView;
 use crate::styles_palette::{self as palette, Entry, Tab};
@@ -86,7 +87,7 @@ pub struct ListState {
 
 /// Format > Stylesheet: the list, on the current paragraph's style.
 pub fn list(view: &DocView) -> (Dialog, ListState) {
-    let mut d = Dialog::new("Stylesheet", 460.0, 380.0);
+    let mut d = Dialog::new(Cmd::StyleDialog.title(), 460.0, 380.0);
     let kinds = Tab::ALL.map(|tab| tab.name().to_string()).to_vec();
     let kinds = kinds.into_iter().enumerate().map(|(i, name)| {
         if i == 0 {
@@ -117,7 +118,14 @@ pub fn list(view: &DocView) -> (Dialog, ListState) {
     d.button("apply", "Apply", 282.0, 42.0, 166.0, false);
     d.button("remove", "Remove Style", 282.0, 72.0, 166.0, false);
     d.button("update", "Update to Selection", 282.0, 102.0, 166.0, false);
-    d.button("clear", "Clear Formatting", 282.0, 142.0, 166.0, false);
+    d.button(
+        "clear",
+        Cmd::ClearFormatting.name(),
+        282.0,
+        142.0,
+        166.0,
+        false,
+    );
     d.note("description", "", 12.0, 284.0, 436.0);
     d.note("description2", "", 12.0, 300.0, 436.0);
     d.note("status", "", 12.0, 320.0, 436.0);
@@ -394,7 +402,7 @@ pub fn editor(
     d.field("name", "", 14.0, 28.0, 320.0);
     d.button(
         "numbering",
-        "Bullets and Numbering…",
+        Cmd::BulletsAndNumbering.name(),
         350.0,
         118.0,
         150.0,
@@ -1370,10 +1378,13 @@ mod tests {
         select(&mut v, 11);
         v.format_chars("Italic", |c| c.italic = true);
         select(&mut v, 5);
-        // Character Styles: only the selected text loses what was set by
+        // On a character style, only the selected text loses what was set by
         // hand. It goes back to the paragraph's style, which is bold here.
-        let mut c = crate::character_style_dialog::dialog(&v);
-        crate::character_style_dialog::button(&mut c, &mut v, "clear");
+        let (mut c, mut on) = list(&v);
+        on.tab = Tab::Character;
+        refresh_list(&mut on, &mut c, &v, None);
+        assert!(matches!(list_selected(&on, &c), Some(Entry::Character(_))));
+        list_button(&mut on, &mut c, &mut v, "clear");
         assert!(!v.doc.main.paras[0].chp_of_char(0).italic);
         assert!(v.doc.main.paras[0].chp_of_char(0).bold);
         assert!(
@@ -1389,31 +1400,6 @@ mod tests {
         assert_eq!(v.current_pap().left, 0);
         assert!(!v.doc.main.paras[0].chp_of_char(8).bold);
         assert!(!v.doc.main.paras[0].chp_of_char(8).italic);
-    }
-
-    #[test]
-    fn the_list_has_the_same_buttons_as_character_styles() {
-        let v = view();
-        let (d, _) = list(&v);
-        let c = crate::character_style_dialog::dialog(&v);
-        for id in [
-            "list",
-            "new",
-            "delete",
-            "edit",
-            "duplicate",
-            "apply",
-            "remove",
-            "update",
-            "clear",
-            "ok",
-        ] {
-            let a = d.items.iter().find(|i| i.id == id).expect(id);
-            let b = c.items.iter().find(|i| i.id == id).expect(id);
-            assert_eq!(a.label, b.label, "{id}");
-            assert_eq!(a.rect.x, b.rect.x, "{id}");
-            assert_eq!(a.rect.w, b.rect.w, "{id}");
-        }
     }
 
     #[test]

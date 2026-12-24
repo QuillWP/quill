@@ -2,6 +2,7 @@
 //! session's Ignore All list. Spelling itself comes from the host system.
 
 use crate::build_info::app_text;
+use crate::spell_language::Languages;
 #[cfg(not(target_os = "macos"))]
 use quill_core::hyphen::Hyphenator;
 #[cfg(not(target_os = "macos"))]
@@ -110,21 +111,23 @@ pub fn prepare_dictionary() -> Result<(), String> {
     with_local(|dict| dict.as_ref().map(|_| ()).map_err(Clone::clone))
 }
 
-/// Whether `word` is accepted locally, by the host spelling service, or by Ignore All.
-/// With no system provider everything passes.
-pub fn word_ok(word: &str) -> bool {
+/// Whether `word` is accepted locally, by the host spelling service in one of
+/// `languages`, or by Ignore All. With no system provider everything passes.
+pub fn word_ok(word: &str, languages: &Languages) -> bool {
+    word_added(word) || crate::spellcheck::check_in(word, languages).unwrap_or(true)
+}
+
+/// Whether the person has accepted `word`: it is in Quill's dictionary or
+/// was passed with Ignore All.
+pub fn word_added(word: &str) -> bool {
     if with_local(|dict| dict.as_ref().is_ok_and(|dict| dict.contains(word))) {
         return true;
     }
-    if IGNORED
+    IGNORED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|w| w == word)
-    {
-        return true;
-    }
-    crate::spellcheck::check(word).unwrap_or(true)
 }
 
 /// Add in the Spelling window defaults to Quill's own persistent dictionary.
@@ -150,7 +153,21 @@ pub fn ignore_all(word: &str) {
     spelling_changed();
 }
 
-/// Preferences > Spelling > Reset "Ignore All" List.
+/// Whether Ignore All has passed over any word this session.
+pub fn has_ignored() -> bool {
+    !IGNORED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// Take back Ignore All for one word, so a test leaves the others' alone.
+#[cfg(test)]
+pub fn stop_ignoring(word: &str) {
+    IGNORED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|w| w != word);
+}
+
+/// Forget the words passed with Ignore All: Settings > Spelling > Reset List.
 pub fn reset_ignored() {
     IGNORED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     spelling_changed();

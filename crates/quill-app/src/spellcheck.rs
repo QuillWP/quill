@@ -6,8 +6,10 @@
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use crate::spell_language::Languages;
     use objc2_app_kit::NSSpellChecker;
-    use objc2_foundation::{NSRange, NSString};
+    use objc2_foundation::{NSRange, NSString, NSTextCheckingType};
+    use quill_core::spell::is_slip;
 
     pub fn available() -> bool {
         !unsafe { NSSpellChecker::sharedSpellChecker().availableLanguages() }.is_empty()
@@ -18,6 +20,60 @@ mod platform {
         let checker = unsafe { NSSpellChecker::sharedSpellChecker() };
         let bad = unsafe { checker.checkSpellingOfString_startingAt(&word, 0) };
         Some(bad.length == 0)
+    }
+
+    /// Whether `word` is right in one of `languages`, or in any language the
+    /// system checks when there are none.
+    pub fn check_in(word: &str, languages: &Languages) -> Option<bool> {
+        if languages.names().is_empty() {
+            return check(word);
+        }
+        let word = NSString::from_str(word);
+        let checker = unsafe { NSSpellChecker::sharedSpellChecker() };
+        Some(languages.names().iter().any(|language| {
+            let bad = unsafe {
+                checker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                    &word,
+                    0,
+                    Some(&NSString::from_str(language)),
+                    false,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            bad.length == 0
+        }))
+    }
+
+    /// The languages to check `text` in. None when the person picked one
+    /// language in System Settings, which the service then uses by itself.
+    pub fn languages_of(text: &str) -> Languages {
+        let checker = unsafe { NSSpellChecker::sharedSpellChecker() };
+        if !unsafe { checker.automaticallyIdentifiesLanguages() } {
+            return Languages::default();
+        }
+        let string = NSString::from_str(text);
+        let mut found = None;
+        unsafe {
+            checker.checkString_range_types_options_inSpellDocumentWithTag_orthography_wordCount(
+                &string,
+                NSRange::new(0, string.len_utf16()),
+                NSTextCheckingType::Orthography.0,
+                None,
+                0,
+                Some(&mut found),
+                std::ptr::null_mut(),
+            )
+        };
+        let Some(found) = found else {
+            return Languages::default();
+        };
+        let language = unsafe { found.dominantLanguage() }.to_string();
+        let preferred: Vec<String> = unsafe { checker.userPreferredLanguages() }
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        Languages::chosen(&language, &preferred, text)
     }
 
     pub fn suggest(word: &str, limit: usize) -> Vec<String> {
@@ -34,6 +90,31 @@ mod platform {
             return Vec::new();
         };
         words.iter().take(limit).map(ToString::to_string).collect()
+    }
+
+    /// What the system would autocorrect `word` to. It offers changes to
+    /// some words it accepts, "teh" but also "ect" to "eat"; of those only
+    /// typing slips are taken. A lone "i" is capitalized in English.
+    pub fn correction(word: &str) -> Option<String> {
+        let checker = unsafe { NSSpellChecker::sharedSpellChecker() };
+        let language = unsafe { checker.language() };
+        if word == "i" && language.to_string().starts_with("en") {
+            return Some("I".to_string());
+        }
+        if word.chars().count() < 2 {
+            return None;
+        }
+        let text = NSString::from_str(word);
+        let fix = unsafe {
+            checker.correctionForWordRange_inString_language_inSpellDocumentWithTag(
+                NSRange::new(0, text.len_utf16()),
+                &text,
+                &language,
+                0,
+            )
+        }?
+        .to_string();
+        (is_slip(word, &fix) || check(word) == Some(false)).then_some(fix)
     }
 
     /// Flagged sentence ranges, in UTF-16, with the system's explanations.
@@ -417,8 +498,33 @@ mod platform {
     }
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub use platform::correction;
 #[cfg(target_os = "macos")]
 pub use platform::grammar;
 #[cfg(windows)]
 pub use platform::release;
-pub use platform::{available, check, learn, suggest};
+pub use platform::{available, learn, suggest};
+#[cfg(target_os = "macos")]
+pub use platform::{check_in, languages_of};
+
+/// The other systems check in the one language they are set to.
+#[cfg(not(target_os = "macos"))]
+pub fn check_in(word: &str, _languages: &crate::spell_language::Languages) -> Option<bool> {
+    platform::check(word)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn languages_of(_text: &str) -> crate::spell_language::Languages {
+    Default::default()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    /// Calls the real service, whose word lists vary from Mac to Mac.
+    #[test]
+    fn the_system_corrects_neither_nonsense_nor_a_lone_letter() {
+        assert_eq!(super::platform::correction("zzqvxqword"), None);
+        assert_eq!(super::platform::correction("x"), None);
+    }
+}

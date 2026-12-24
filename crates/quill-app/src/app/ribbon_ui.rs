@@ -87,6 +87,7 @@ impl WinState {
             Cmd::ShowMarks => view.show_marks,
             Cmd::TrackChanges => view.doc.props.track_changes,
             Cmd::ShowChanges => view.show_changes,
+            Cmd::ShowStylesheets => crate::settings::with(|s| s.show_styles_palette),
             Cmd::ViewFootnotes => self.pane_shows(|s| s == StoryId::Notes),
             Cmd::ViewAnnotations => self.pane_shows(|s| s == StoryId::Annotations),
             Cmd::Header => {

@@ -268,6 +268,92 @@ impl Item {
     fn takes_focus(&self) -> bool {
         self.enabled && !self.hidden && matches!(self.kind, Kind::Field { .. })
     }
+
+    /// The menu of a pop-up and what each of its items chooses, by item id:
+    /// the font families' menu when it lists fonts, otherwise its options.
+    pub fn popup_menu(&self) -> (Menu, Vec<PopupChoice>) {
+        let Kind::Popup {
+            options,
+            selected,
+            font_families,
+        } = &self.kind
+        else {
+            return Default::default();
+        };
+        let mut choices = Vec::new();
+        let items = if let Some(families) = font_families {
+            families
+                .iter()
+                .enumerate()
+                .map(|(k, family)| {
+                    let normal = choices.len() as u32;
+                    choices.push(PopupChoice {
+                        option: k,
+                        face: Some(None),
+                    });
+                    let mut item = MenuItem::new(family.name.clone(), normal)
+                        .checked(k == *selected)
+                        .font(family.name.clone());
+                    // Each face by its own name, drawn in itself.
+                    if family.faces.len() > 1 {
+                        let children = family
+                            .faces
+                            .iter()
+                            .enumerate()
+                            .map(|(f, face)| {
+                                let id = choices.len() as u32;
+                                choices.push(PopupChoice {
+                                    option: k,
+                                    face: Some(Some(f)),
+                                });
+                                face_item(&face.label, id, face, &family.name)
+                            })
+                            .collect();
+                        item = item.submenu(Menu {
+                            title: family.name.clone(),
+                            items: children,
+                        });
+                    }
+                    item
+                })
+                .collect()
+        } else {
+            let offered = options.len().saturating_sub(usize::from(self.mixed_last));
+            options
+                .iter()
+                .take(offered)
+                .enumerate()
+                .map(|(k, o)| {
+                    choices.push(PopupChoice {
+                        option: k,
+                        face: None,
+                    });
+                    MenuItem::new(o.clone(), k as u32).checked(k == *selected)
+                })
+                .collect()
+        };
+        let menu = Menu {
+            title: String::new(),
+            items,
+        };
+        (menu, choices)
+    }
+
+    /// Turn a checkbox to its next state. Three-state boxes go gray,
+    /// checked, clear, gray.
+    pub fn turn_check(&mut self) {
+        let Kind::Check { on, tri, mixed, .. } = &mut self.kind else {
+            return;
+        };
+        if *tri && *mixed {
+            *mixed = false;
+            *on = true;
+        } else if *tri && !*on {
+            *mixed = true;
+        } else {
+            *on = !*on;
+        }
+    }
 }
 
 /// What a dialog event means to its owner.
@@ -434,8 +520,9 @@ pub struct Dialog {
     shown: Vec<(&'static str, String)>,
 }
 
+/// What an item of a pop-up's menu chooses.
 #[derive(Clone, Debug)]
-struct PopupChoice {
+pub struct PopupChoice {
     option: usize,
     /// In a font pop-up: the family itself (None) or one of its faces.
     face: Option<Option<usize>>,
@@ -1794,75 +1881,9 @@ impl Dialog {
         }
     }
 
-    /// Open the popup menu of the popup item `i`: the font families' menu
-    /// when it lists fonts, otherwise its options.
+    /// Open the popup menu of the popup item `i`.
     fn open_popup_item(&mut self, i: usize, label: &mut Label) {
-        let Kind::Popup {
-            options,
-            selected,
-            font_families,
-        } = &self.items[i].kind
-        else {
-            return;
-        };
-        let mut choices = Vec::new();
-        let items = if let Some(families) = font_families {
-            families
-                .iter()
-                .enumerate()
-                .map(|(k, family)| {
-                    let normal = choices.len() as u32;
-                    choices.push(PopupChoice {
-                        option: k,
-                        face: Some(None),
-                    });
-                    let mut item = MenuItem::new(family.name.clone(), normal)
-                        .checked(k == *selected)
-                        .font(family.name.clone());
-                    // Each face by its own name, drawn in itself.
-                    if family.faces.len() > 1 {
-                        let children = family
-                            .faces
-                            .iter()
-                            .enumerate()
-                            .map(|(f, face)| {
-                                let id = choices.len() as u32;
-                                choices.push(PopupChoice {
-                                    option: k,
-                                    face: Some(Some(f)),
-                                });
-                                face_item(&face.label, id, face, &family.name)
-                            })
-                            .collect();
-                        item = item.submenu(Menu {
-                            title: family.name.clone(),
-                            items: children,
-                        });
-                    }
-                    item
-                })
-                .collect()
-        } else {
-            let offered = options
-                .len()
-                .saturating_sub(usize::from(self.items[i].mixed_last));
-            options
-                .iter()
-                .take(offered)
-                .enumerate()
-                .map(|(k, o)| {
-                    choices.push(PopupChoice {
-                        option: k,
-                        face: None,
-                    });
-                    MenuItem::new(o.clone(), k as u32).checked(k == *selected)
-                })
-                .collect()
-        };
-        let m = Menu {
-            title: String::new(),
-            items,
-        };
+        let (m, choices) = self.items[i].popup_menu();
         let r = self.at(self.items[i].rect);
         let open = menu::place(label, &m, r, self.bounds, true);
         self.popup = Some(DialogPopup {
@@ -1995,15 +2016,8 @@ impl Dialog {
                 return Outcome::None;
             };
             let item = popup.item;
-            if let Kind::Popup { selected, .. } = &mut self.items[item].kind {
-                *selected = choice.option;
-            }
-            let id = self.items[item].id;
-            if let Some(face) = choice.face {
-                self.choose_font_face(id, choice.option, face);
-            }
             self.popup = None;
-            return Outcome::Changed(id);
+            return self.choose(item, &choice);
         }
         let Some(i) = self.pressed.take() else {
             return Outcome::None;
@@ -2014,19 +2028,23 @@ impl Dialog {
         self.activate(i)
     }
 
+    /// Take `choice` from the menu of the pop-up item `i`.
+    pub fn choose(&mut self, i: usize, choice: &PopupChoice) -> Outcome {
+        if let Kind::Popup { selected, .. } = &mut self.items[i].kind {
+            *selected = choice.option;
+        }
+        let id = self.items[i].id;
+        if let Some(face) = choice.face {
+            self.choose_font_face(id, choice.option, face);
+        }
+        Outcome::Changed(id)
+    }
+
     fn activate(&mut self, i: usize) -> Outcome {
         let id = self.items[i].id;
         match &mut self.items[i].kind {
-            Kind::Check { on, tri, mixed, .. } => {
-                // Three-state boxes go gray, checked, clear, gray.
-                if *tri && *mixed {
-                    *mixed = false;
-                    *on = true;
-                } else if *tri && !*on {
-                    *mixed = true;
-                } else {
-                    *on = !*on;
-                }
+            Kind::Check { .. } => {
+                self.items[i].turn_check();
                 Outcome::Changed(id)
             }
             Kind::Radio { group, .. } => {
@@ -2049,6 +2067,30 @@ impl Dialog {
             },
             _ => Outcome::None,
         }
+    }
+
+    /// Press the item `id` as a click on it would. On the Mac the window's
+    /// own control must report the same.
+    #[cfg(test)]
+    pub fn press(&mut self, id: &'static str) -> Outcome {
+        let popped = self.popout.iter().flat_map(|p| &p.items);
+        if popped.into_iter().any(|item| item.id == id) {
+            return Outcome::Button(id);
+        }
+        let i = self
+            .items
+            .iter()
+            .position(|item| item.id == id && !item.hidden)
+            .unwrap_or_else(|| panic!("{}: {id} is not showing", self.title));
+        let outcome = self.activate(i);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            crate::mac_dialog::NativeDialog::outcome(self, self.items[i].id),
+            outcome,
+            "{}: {id}",
+            self.title
+        );
+        outcome
     }
 
     /// A key press. `text` is what the key types, if anything.

@@ -3,6 +3,7 @@
 //! takes the format of the insertion point; Picture is an image another
 //! application copied (PNG, JPEG, TIFF, GIF, WebP or BMP; on the Mac for now).
 
+use crate::commands::Cmd;
 use crate::dialog::Dialog;
 
 /// A form the Clipboard can be pasted as.
@@ -34,7 +35,7 @@ const IDS: [&str; 3] = ["form0", "form1", "form2"];
 /// the Clipboard is empty and Paste is dimmed.
 pub fn dialog(forms: &[Form]) -> Dialog {
     let h = 100.0 + 22.0 * forms.len() as f32;
-    let mut d = Dialog::new("Paste Special", 300.0, h.max(96.0));
+    let mut d = Dialog::new(Cmd::PasteSpecial.title(), 300.0, h.max(96.0));
     d.text("Paste the Clipboard as:", 12.0, 12.0);
     for (k, f) in forms.iter().enumerate().take(IDS.len()) {
         d.radio(IDS[k], f.name(), 20.0, 36.0 + 22.0 * k as f32, 0, k == 0);

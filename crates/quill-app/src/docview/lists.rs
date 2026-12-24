@@ -6,6 +6,7 @@
 
 use super::cells::CellBlock;
 use super::{Clipboard, DocView, MAIN};
+use crate::commands::Cmd;
 use quill_core::tools::{
     can_change_list_level, change_list_level, convert_list, end_list, is_list_item, list_mark_len,
     next_list_mark, numbered_mark_len, renumber_list,
@@ -184,9 +185,9 @@ impl DocView {
         }
         self.doc.begin(
             if start.is_some() {
-                "Set Numbering Value"
+                Cmd::SetNumberingValue.title()
             } else {
-                "Restart Numbering"
+                Cmd::RestartNumbering.title()
             },
             self.sel,
         );
@@ -197,7 +198,7 @@ impl DocView {
     /// Bullets and Numbering's OK, for the selected paragraphs.
     pub fn apply_list_look(&mut self, choice: crate::list_dialog::ListChoice) {
         let (first, last) = self.selected_paras();
-        self.doc.begin("Bullets and Numbering", self.sel);
+        self.doc.begin(Cmd::BulletsAndNumbering.title(), self.sel);
         self.doc
             .apply_list_look(MAIN, first, last, choice.def, choice.whole);
         if choice.restart {
@@ -226,7 +227,7 @@ impl DocView {
         if self.real_list(para).is_none() {
             return;
         }
-        self.doc.begin("Continue Numbering", self.sel);
+        self.doc.begin(Cmd::ContinueNumbering.title(), self.sel);
         if !self.doc.continue_numbering(MAIN, para) {
             self.status = Some("There is no list above to continue.".into());
         }
@@ -251,9 +252,9 @@ impl DocView {
         if let Some(r) = self.real_list(para) {
             self.doc.begin(
                 if numbered {
-                    "Numbered List"
+                    Cmd::ListToNumbered.title()
                 } else {
-                    "Bulleted List"
+                    Cmd::ListToBulleted.title()
                 },
                 self.sel,
             );
@@ -264,9 +265,9 @@ impl DocView {
         let before = self.mark_lengths(self.sel);
         self.doc.begin(
             if numbered {
-                "Numbered List"
+                Cmd::ListToNumbered.title()
             } else {
-                "Bulleted List"
+                Cmd::ListToBulleted.title()
             },
             self.sel,
         );
@@ -397,7 +398,7 @@ impl DocView {
             self.finish_edit(self.sel);
             return;
         }
-        self.doc.begin("Bullet", self.sel);
+        self.doc.begin(Cmd::Bullet.title(), self.sel);
         let len = end_list(&mut self.doc, MAIN, at.para);
         self.editing.typing_chp = None;
         let offset = at.offset.saturating_sub(len);

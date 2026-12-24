@@ -311,6 +311,8 @@ pub struct Settings {
     /// The first letter of a paragraph and of a sentence is capitalized as
     /// it is typed (English).
     pub auto_capitalize: bool,
+    /// Fix typos as words are typed. The Mac only.
+    pub auto_correct: bool,
     // Spelling
     pub always_suggest: bool,
     pub spelling_as_you_type: bool,
@@ -464,6 +466,7 @@ impl Default for Settings {
             auto_links: true,
             auto_lists: true,
             auto_capitalize: true,
+            auto_correct: true,
             always_suggest: true,
             spelling_as_you_type: true,
             custom_dictionary: None,
@@ -830,6 +833,7 @@ mod tests {
             auto_links: false,
             auto_lists: false,
             auto_capitalize: false,
+            auto_correct: false,
             recent_count: 25,
             foreign_as_quill: false,
             custom_dictionary: Some(PathBuf::from("/Custom/100%\nwords.txt")),

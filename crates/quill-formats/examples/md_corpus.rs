@@ -26,8 +26,16 @@ fn main() {
     });
     let (mut n, mut unstable, mut lossy, mut bad) = (0, 0, 0, 0);
     for p in files {
-        let Ok(doc) = quill_formats::load(&p) else {
-            continue;
+        let doc = match quill_formats::load(&p) {
+            Ok(doc) => doc,
+            // A reader's panic comes back as an error; count it, do not
+            // skip the file.
+            Err(quill_formats::LoadError::ReaderFault(_)) => {
+                bad += 1;
+                println!("PANIC {}", p.display());
+                continue;
+            }
+            Err(_) => continue,
         };
         n += 1;
         let r = std::panic::catch_unwind(|| {

@@ -6,6 +6,7 @@
 use super::drawing::Painter;
 use super::{DocView, MAIN, TEXT_TOP};
 use crate::canvas::{PlacedGlyph, color};
+use crate::commands::Cmd;
 use quill_core::LineNumbering;
 use quill_core::contents::{IndexOptions, TocOptions};
 use quill_core::para::{Paragraph, chars};
@@ -52,7 +53,7 @@ impl DocView {
             return;
         }
         let paras = self.toc_paragraphs(&o);
-        self.doc.begin("Table of Contents", self.sel);
+        self.doc.begin(Cmd::InsertToc.title(), self.sel);
         let placed = self.doc.place_toc(paras, self.sel.start());
         self.doc.change_document_props(quill_core::DocumentProps {
             live_toc: Some(o),
@@ -101,7 +102,7 @@ impl DocView {
             return false;
         };
         let Some(range) = self.doc.existing_toc() else {
-            self.doc.continue_last("Table of Contents", self.sel);
+            self.doc.continue_last(Cmd::InsertToc.title(), self.sel);
             self.doc.change_document_props(quill_core::DocumentProps {
                 live_toc: None,
                 ..self.doc.props.clone()
@@ -131,7 +132,7 @@ impl DocView {
                     .into(),
             );
         }
-        self.doc.continue_last("Table of Contents", self.sel);
+        self.doc.continue_last(Cmd::InsertToc.title(), self.sel);
         let new = self.doc.place_toc(paras, Position::new(range.start, 0));
         // Keep the selection on the same text after the contents.
         let shift = |p: Position| {
@@ -174,7 +175,7 @@ impl DocView {
                 return;
             }
         }
-        self.doc.begin("Table of Contents", self.sel);
+        self.doc.begin(Cmd::InsertToc.title(), self.sel);
         let (o, told) = match self.doc.props.live_toc {
             Some(o) => (o, None),
             None => {
@@ -307,7 +308,7 @@ impl DocView {
             ..self.doc.props.clone()
         };
         self.doc
-            .set_document_props("Make Editable", props, self.sel);
+            .set_document_props(Cmd::MakeTocEditable.title(), props, self.sel);
         self.status = Some("The table of contents is now ordinary text.".into());
     }
 
@@ -325,7 +326,7 @@ impl DocView {
             .collect();
         let paras = self.doc.index_paragraphs(&entries, &o);
         let sel = self.sel;
-        self.doc.begin("Index", sel);
+        self.doc.begin(Cmd::InsertIndex.title(), sel);
         let start = self.doc.place_index(paras);
         self.finish_edit(Selection::caret(Position::new(start, 0)));
     }
@@ -349,9 +350,9 @@ impl DocView {
         let open = format!(".{kind}.");
         self.doc.begin(
             if kind == 'i' {
-                "Index Entry"
+                Cmd::IndexEntry.title()
             } else {
-                "Table of Contents Entry"
+                Cmd::TocEntry.title()
             },
             self.sel,
         );

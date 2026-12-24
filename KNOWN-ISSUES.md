@@ -21,10 +21,16 @@ what is missing or different today, so you do not have to find it yourself.
   has had little testing.
 - Windows: a few screens (Bullets and Numbering) are still drawn the Mac
   way, and font menus do not show names in their own fonts.
-- Beta builds are ad hoc signed and are not notarized. See the README for the one-time
-  steps to open one.
+- Linux: the first Linux build is for 64-bit Intel and AMD PCs with GTK 3. It
+  has been tried by hand on Ubuntu 24.04 only. Its files show a plain icon, and
+  so does the dock until you choose Settings > Advanced > Add Icon to App Menu.
+  Grammar checking and Read Aloud are Mac only, and printing has had little
+  testing.
+- No build is signed yet. The Mac builds have no Apple developer certificate
+  (they are ad hoc signed) and are not notarized. macOS and Windows warn the
+  first time you open one: see the README.
 - The regular Mac app runs in the App Sandbox (a build from source or the
-  debug package does not). It arrived in 0.30.0, so settings saved by
+  debug build does not). It arrived in 0.30.0, so settings saved by
   0.25.1 and earlier, which ran outside it, are not carried over. It asks once for the folder of a Mail Merge data
   document.
 

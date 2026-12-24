@@ -35,8 +35,11 @@ mod fonts;
 mod format_edit;
 mod format_preview;
 mod input;
+#[cfg(target_os = "linux")]
+mod linux_dialogs;
 mod menu_track;
 mod mouse;
+mod page_editor;
 mod paint;
 mod palette_window;
 mod panes;
@@ -414,6 +417,7 @@ impl WinState {
             Action::Cmd(Cmd::ZoomFillHorizontal) => {
                 self.choose_zoom(crate::app_menus::ZOOM_FILL_HORIZONTAL);
             }
+            Action::Cmd(Cmd::ShowStylesheets) => self.toggle_palette(),
             Action::Cmd(Cmd::Header) => self.open_pane(quill_core::StoryId::Header),
             Action::Cmd(Cmd::Footer) => self.open_pane(quill_core::StoryId::Footer),
             Action::Cmd(Cmd::ZoomFillVertical) => {
@@ -453,7 +457,6 @@ impl WinState {
                 self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
             }
             Action::ToggleRuler => self.toolbar.show_ruler = !self.toolbar.show_ruler,
-            Action::ToggleStylesPalette => self.toggle_palette(),
             Action::ToggleMissingFonts => crate::settings::update(|s| {
                 s.highlight_missing_fonts = !s.highlight_missing_fonts;
             }),
@@ -549,6 +552,12 @@ pub enum UserEvent {
     LinuxClose(WindowId),
     #[cfg(target_os = "linux")]
     LinuxFocus(WindowId),
+    /// A control in a GTK dialog changed or was pressed.
+    #[cfg(target_os = "linux")]
+    LinuxDialog {
+        panel: usize,
+        id: &'static str,
+    },
     /// A choice from the system menu bar, by item id.
     #[cfg(target_os = "macos")]
     Menu(String),
@@ -827,5 +836,7 @@ fn open_page(url: &str) {
     }
 }
 
+#[cfg(test)]
+mod dialog_tests;
 #[cfg(test)]
 mod tests;

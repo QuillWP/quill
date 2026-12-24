@@ -1,6 +1,7 @@
 //! Find and Replace are modeless windows, as in the original. They remember
 //! the last search for Find Again, Find Previous, and the next time they open.
 
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, Kind, units};
 use crate::docview::{Clipboard, DocView};
 use quill_core::find::{
@@ -51,6 +52,12 @@ thread_local! {
     static LAST: RefCell<Search> = RefCell::new(Search::default());
 }
 
+/// Forget the last search, so a test starts as a new Quill does.
+#[cfg(test)]
+pub fn forget_last() {
+    LAST.with(|l| *l.borrow_mut() = Search::default());
+}
+
 pub fn last() -> Search {
     LAST.with(|l| l.borrow().clone())
 }
@@ -80,7 +87,11 @@ pub fn dialog(view: &DocView, replace: bool) -> (Dialog, FindState) {
     }
     // One window for both: Replace... opens it with its Replace part showing,
     // and the title says which part shows.
-    let title = if replace { "Find and Replace" } else { "Find" };
+    let title = if replace {
+        "Find and Replace"
+    } else {
+        Cmd::Find.title()
+    };
     let h = if replace { 238.0 } else { 142.0 };
     let mut d = Dialog::new(title, 465.0, h);
     d.find_window = true;
@@ -491,9 +502,9 @@ pub fn read_character_spec(d: &Dialog, view: &mut DocView) -> Option<CharSpec> {
 
 pub fn go_to(view: &DocView) -> Dialog {
     let mut d = Dialog::new("", 262.0, 100.0);
-    d.native_title = Some("Go To".to_string());
+    d.native_title = Some(Cmd::GoTo.title().to_string());
     d.plain = true;
-    d.text("Go To", 13.0, 6.0);
+    d.text(Cmd::GoTo.title(), 13.0, 6.0);
     d.text("Page Number:", 13.0, 31.0);
     let page = (view.caret_page() + 1).to_string();
     d.field("page", &page, 107.0, 28.0, 76.0);

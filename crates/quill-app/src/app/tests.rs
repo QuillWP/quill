@@ -13,6 +13,7 @@ use crate::docview::Port;
 use crate::format_dialogs;
 use crate::pane;
 use crate::pane::PaneHit;
+use crate::styles_palette::{Entry, Tab};
 use quill_core::Document;
 use winit::dpi::LogicalSize;
 use winit::window::CursorIcon;
@@ -218,7 +219,7 @@ fn the_style_dialogs_character_style_menu_makes_a_new_style_and_comes_back_to_it
 }
 
 #[test]
-fn character_styles_window_edits_and_adds_styles_through_its_editor() {
+fn the_stylesheet_list_edits_and_adds_character_styles_through_its_editor() {
     let mut doc = quill_core::text::from_plain_text("Body text");
     doc.add_character_style(
         "Callout",
@@ -228,9 +229,10 @@ fn character_styles_window_edits_and_adds_styles_through_its_editor() {
     doc.forget_history();
     let original = quill_formats::native::write(&doc, 0);
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
-    let mut d = crate::character_style_dialog::dialog(&state.view);
-    crate::character_style_dialog::refresh(&mut d, &state.view, 2);
-    state.dialogs.push((Which::CharacterStyles, d));
+    let (mut d, mut st) = crate::style_dialog::list(&state.view);
+    (st.tab, st.all) = (Tab::Character, true);
+    crate::style_dialog::refresh_list(&mut st, &mut d, &state.view, Some(Entry::Character(2)));
+    state.dialogs.push((Which::ParagraphStyles(st), d));
     let mut clip = Clipboard::new();
 
     // Cancel leaves the style and the document alone.
@@ -250,7 +252,7 @@ fn character_styles_window_edits_and_adds_styles_through_its_editor() {
     editor.set_field("size", "18");
     editor.set_on("bold", true);
     state.dialog_outcome(Outcome::Ok, &mut clip);
-    assert_eq!(state.dialogs.len(), 1, "back in Character Styles");
+    assert_eq!(state.dialogs.len(), 1, "back in the list");
     let format = state.view.doc.styles.character(2).unwrap().format;
     assert_eq!(format.mask, (1 << 1) | (1 << 2));
     assert_eq!(format.props.size, 36);
@@ -277,10 +279,11 @@ fn character_styles_window_edits_and_adds_styles_through_its_editor() {
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
     assert_eq!(state.view.doc.styles.find_character("Aside"), Some(3));
-    assert_eq!(
-        crate::character_style_dialog::selected_style(&state.dialogs[0].1),
-        3
-    );
+    let (Which::ParagraphStyles(st), d) = &state.dialogs[0] else {
+        panic!("the Stylesheet list");
+    };
+    let chosen = crate::style_dialog::list_selected(st, d);
+    assert_eq!(chosen, Some(Entry::Character(3)));
     state.view.doc.undo();
     state.view.doc.undo();
     assert_eq!(quill_formats::native::write(&state.view.doc, 0), original);
@@ -365,6 +368,59 @@ fn character_editor_defines_manual_defaults_and_apply_applies_the_defined_style(
     let bytes = quill_formats::native::write(&state.view.doc, 0);
     let saved = quill_formats::native::read(&bytes).unwrap();
     assert_eq!(saved.styles.get(id).chp, state.view.doc.styles.get(id).chp);
+}
+
+#[test]
+fn the_sed_windows_keys_and_buttons_run_the_script() {
+    let doc = quill_core::text::from_plain_text("sed and sed");
+    let mut state = WinState::new(DocView::new(doc, "Sed".into()));
+    let mut clip = Clipboard::new();
+    let d = crate::advanced_dialog::sed();
+    state.dialogs.push((Which::Sed(0), d));
+    state.dialog_key(DKey::SelectAll, None, &mut clip);
+    state.dialog_key(DKey::Char, Some("s/sed/find/g"), &mut clip);
+    // Return is Replace Next: it selects the first change, then makes it.
+    state.dialog_key(DKey::Return, None, &mut clip);
+    assert_eq!(state.view.doc.main.paras[0].text, "sed and sed");
+    state.dialog_key(DKey::Return, None, &mut clip);
+    assert_eq!(state.view.doc.main.paras[0].text, "find and sed");
+    state.dialog_outcome(Outcome::Button("replaceall"), &mut clip);
+    assert_eq!(state.view.doc.main.paras[0].text, "find and find");
+    assert_eq!(state.dialogs.len(), 1, "Sed stays open");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn regex_search_and_sed_use_the_systems_controls() {
+    for d in [
+        crate::advanced_dialog::sed(),
+        crate::advanced_dialog::regex_search(false),
+        crate::advanced_dialog::regex_search(true),
+    ] {
+        assert!(crate::mac_dialog::supported(&d), "{}", d.title);
+    }
+}
+
+#[test]
+fn grep_counts_one_paragraph_in_the_singular() {
+    let doc = quill_core::text::from_plain_text("one\ntwo\nthree");
+    let view = DocView::new(doc, "Grep".into());
+    let (mut d, mut st) = crate::advanced_dialog::grep(&view);
+    let mut said = |pattern: &str, invert: bool| {
+        d.set_field("pattern", pattern);
+        d.set_on("invert", invert);
+        crate::advanced_dialog::grep_search(&mut st, &mut d, &view);
+        d.items
+            .iter()
+            .find(|i| i.id == "status1")
+            .unwrap()
+            .label
+            .clone()
+    };
+    assert_eq!(said("one", false), "1 paragraph matches.");
+    assert_eq!(said("o", false), "2 paragraphs match.");
+    assert_eq!(said("o", true), "1 paragraph does not match.");
+    assert_eq!(said("one", true), "2 paragraphs do not match.");
 }
 
 #[test]
@@ -1979,6 +2035,7 @@ fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
             families: Vec::new(),
             original: Box::new(crate::settings::get()),
             draft: Box::new(crate::settings::get()),
+            reset_ignored: false,
         },
         d,
     ));
@@ -2070,6 +2127,7 @@ fn font_sources_are_staged_until_preferences_save_and_cancel_discards_edits() {
             families: Vec::new(),
             original: Box::new(before.clone()),
             draft: Box::new(draft.clone()),
+            reset_ignored: false,
         },
         crate::prefs_dialog::preferences_with(panel, &[], &draft),
     ));
@@ -2115,6 +2173,7 @@ fn settings_over_blue_words() -> WinState {
             families: Vec::new(),
             original: Box::new(crate::settings::get()),
             draft: Box::new(crate::settings::get()),
+            reset_ignored: false,
         },
         d,
     ));
@@ -2278,6 +2337,50 @@ fn a_color_renamed_or_changed_in_settings_shows_that_way_in_the_palette() {
 }
 
 #[test]
+fn reset_list_waits_for_save_and_cancel_keeps_the_ignored_words() {
+    let word = "zzquillreset";
+    let panel = crate::prefs_dialog::SPELLING_PANEL;
+    let open = || {
+        let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
+        let which = Which::Preferences {
+            panel,
+            families: Vec::new(),
+            original: Box::new(crate::settings::get()),
+            draft: Box::new(crate::settings::get()),
+            reset_ignored: false,
+        };
+        let d = crate::prefs_dialog::preferences(panel, &[]);
+        state.dialogs.push((which, d));
+        state
+    };
+    let mut clip = Clipboard::without_system();
+    assert!(!open().dialogs[0].1.is_enabled("reset"), "an empty list");
+    crate::language::ignore_all(word);
+
+    let mut state = open();
+    assert!(state.dialogs[0].1.is_enabled("reset"));
+    state.dialog_outcome(Outcome::Button("reset"), &mut clip);
+    assert!(!state.dialogs[0].1.is_enabled("reset"));
+    assert!(crate::language::word_added(word), "nothing happens yet");
+    // Another panel and back: the button still shows it was chosen.
+    for row in [0, panel] {
+        state.dialogs[0].1.set_selected("panel", row);
+        state.dialog_outcome(Outcome::Changed("panel"), &mut clip);
+    }
+    assert!(!state.dialogs[0].1.is_enabled("reset"));
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert!(state.dialogs.is_empty());
+    assert!(crate::language::word_added(word), "Cancel keeps the list");
+
+    let mut state = open();
+    assert!(state.dialogs[0].1.is_enabled("reset"), "offered again");
+    state.dialog_outcome(Outcome::Button("reset"), &mut clip);
+    state.dialog_outcome(Outcome::Button("save"), &mut clip);
+    assert!(!crate::language::word_added(word));
+    assert!(!state.dialogs[0].1.is_enabled("reset"));
+}
+
+#[test]
 fn preferences_colors_add_edit_and_remove_in_the_draft() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
     let before = crate::settings::get();
@@ -2293,6 +2396,7 @@ fn preferences_colors_add_edit_and_remove_in_the_draft() {
             families: Vec::new(),
             original: Box::new(before.clone()),
             draft: Box::new(draft),
+            reset_ignored: false,
         },
         d,
     ));
@@ -3906,71 +4010,9 @@ fn insert_page_number_goes_in_at_the_insertion_point() {
 
 /// Every dialog a command opens, and every Settings panel, uses only
 /// controls the Mac draws natively, so none falls back to the canvas.
-/// The match makes a new DialogId fail to build until it is listed here.
 #[cfg(target_os = "macos")]
 #[test]
 fn every_dialog_a_command_opens_is_native_on_the_mac() {
-    macro_rules! dialog_ids {
-        ($($id:ident),* $(,)?) => {
-            fn listed(id: DialogId) -> DialogId {
-                use DialogId as D;
-                match id {
-                    $(D::$id => id,)*
-                }
-            }
-            const IDS: &[DialogId] = &[$(DialogId::$id),*];
-        };
-    }
-    dialog_ids!(
-        InsertTable,
-        PasteSpecial,
-        PrintMerge,
-        MergeHelper,
-        Spelling,
-        Hyphenation,
-        Grammar,
-        Footnote,
-        Toc,
-        Index,
-        Citation,
-        CitationSource,
-        Sources,
-        Bibliography,
-        TableProperties,
-        TableLayout,
-        PageSetup,
-        Print,
-        Character,
-        Paragraph,
-        SummaryInfo,
-        Section,
-        Columns,
-        PageBorders,
-        Document,
-        Border,
-        BorderCells,
-        BorderTable,
-        Style,
-        CharacterStyles,
-        Preferences,
-        Find,
-        Replace,
-        GoTo,
-        Grep,
-        RegexSearch,
-        Sed,
-        ChangeCase,
-        Renumber,
-        ShowClipboard,
-        Frame,
-        DropCap,
-        Hyperlink,
-        Picture,
-        PictureMetadata,
-        ReviewChanges,
-        SetNumberingValue,
-        BulletsAndNumbering,
-    );
     let env = Env {
         font_names: &[],
         font_families: &[],
@@ -4013,7 +4055,7 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
         state
     };
     let mut opened = 0;
-    for id in IDS.iter().map(|&id| listed(id)) {
+    for &id in super::dialog_tests::IDS {
         for mut state in [text(), table(), picture()] {
             state.open_dialog_with_clipboard(id, &env, &mut Clipboard::new());
             for (_, d) in &state.dialogs {

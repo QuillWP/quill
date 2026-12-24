@@ -7,6 +7,7 @@
 
 use crate::border_dialog::{self, BorderState};
 use crate::canvas::{Canvas, Label, Rect};
+use crate::commands::Cmd;
 use crate::dialog::{Dialog, Heading, units};
 use crate::docview::DocView;
 use crate::page_dialogs;
@@ -65,7 +66,6 @@ pub enum Which {
         id: quill_core::props::StyleId,
         choices: Vec<quill_core::props::StyleId>,
     },
-    CharacterStyles,
     /// Redefine or reapply a style chosen for a reformatted paragraph.
     Reapply(quill_core::props::StyleId),
     /// The panel showing, and the fonts for the Default Font panel.
@@ -74,13 +74,17 @@ pub enum Which {
         families: Vec<quill_layout::FontFamilyInfo>,
         original: Box<crate::settings::Settings>,
         draft: Box<crate::settings::Settings>,
+        /// Reset List was chosen: Save forgets the Ignore All words, which
+        /// are the session's and not a setting.
+        reset_ignored: bool,
     },
     Find(crate::find_dialog::FindState),
     GoTo,
     Grep(crate::advanced_dialog::GrepState),
     /// Regex Search; true while the Replace part is showing.
     RegexSearch(bool),
-    Sed,
+    /// The command of the script Replace Next is at.
+    Sed(usize),
     ChangeCase,
     ReviewChanges,
     Footnote,
@@ -200,7 +204,6 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
     match which {
         Which::Lists(st) => crate::list_dialog::tab_changed(d, st, id),
         Which::CustomizeList(st) => crate::list_dialog::customize_changed(d, st, id),
-        Which::CharacterStyles if id == "list" => crate::character_style_dialog::changed(d, view),
         Which::Style(st) => crate::style_dialog::changed(st, d, view, id),
         Which::ParagraphStyles(st) => crate::style_dialog::list_changed(st, d, view, id),
         Which::Character(_) => character_changed(d, id),
@@ -238,6 +241,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
             panel,
             families,
             draft,
+            reset_ignored,
             ..
         } => {
             if crate::prefs_dialog::is_source_item(id) {
@@ -249,9 +253,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
                 let selected = d.list_selected("panel").unwrap_or(*panel);
                 if selected != *panel {
                     *panel = selected;
-                    let origin = d.origin;
-                    *d = crate::prefs_dialog::preferences_with(selected, families, draft);
-                    d.origin = origin;
+                    crate::prefs_dialog::rebuild(d, selected, families, draft, *reset_ignored);
                 }
             } else if id == "style" {
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
@@ -260,9 +262,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
                 // The Style pop-up lists the new family's faces.
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
                 crate::prefs_dialog::font_changed(families, draft);
-                let origin = d.origin;
-                *d = crate::prefs_dialog::preferences_with(*panel, families, draft);
-                d.origin = origin;
+                crate::prefs_dialog::rebuild(d, *panel, families, draft, *reset_ignored);
             } else {
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
             }
@@ -658,7 +658,7 @@ fn build_character(
     font_families: &[quill_layout::FontFamilyInfo],
 ) -> (Dialog, Which) {
     let c = view.current_chp();
-    let mut d = Dialog::new("Character", 384.0, 298.0);
+    let mut d = Dialog::new(Cmd::CharacterDialog.title(), 384.0, 298.0);
     add_character_controls(&mut d, view, font_families, 0.0, 0.0);
     d.action_buttons(&[
         ("cancel", "Cancel", 68.0, false),
@@ -800,7 +800,7 @@ const PARA_ALIGNMENTS: [(Align, &str); 4] = [
 ];
 
 pub fn paragraph_properties(p: &ParaProps) -> Dialog {
-    let mut d = Dialog::new("Paragraph", 438.0, 278.0);
+    let mut d = Dialog::new(Cmd::ParagraphDialog.title(), 438.0, 278.0);
     d.group("Spacing", 10.0, 4.0, 334.0, 70.0);
     d.text("Before:", 18.0, 24.0);
     d.field("before", &units::length(p.before), 84.0, 22.0, 66.0);
@@ -842,10 +842,10 @@ pub fn paragraph_properties(p: &ParaProps) -> Dialog {
     );
     d.check("widow", "Widow Control", 166.0, 152.0, p.widow_control);
 
-    d.button("dropcap", "Drop Cap…", 358.0, 80.0, 68.0, false);
+    d.button("dropcap", Cmd::DropCap.name(), 358.0, 80.0, 68.0, false);
     d.button("tabs", "Tabs…", 358.0, 108.0, 68.0, false);
     d.button("border", "Borders…", 358.0, 136.0, 68.0, false);
-    d.button("frame", "Frame…", 358.0, 164.0, 68.0, false);
+    d.button("frame", Cmd::FrameDialog.name(), 358.0, 164.0, 68.0, false);
     d.text("Alignment:", 18.0, 207.0);
     d.popup(
         "alignment",
@@ -892,7 +892,7 @@ pub fn read_paragraph(d: &Dialog, base: &ParaProps) -> Option<ParaProps> {
 /// File > Properties.
 pub fn summary_info(view: &DocView) -> (Dialog, Which) {
     let s = &view.doc.summary;
-    let mut d = Dialog::new("Properties", 380.0, 186.0);
+    let mut d = Dialog::new(Cmd::SummaryInfo.title(), 380.0, 186.0);
     let rows = [
         ("title", "Title:", &s.title),
         ("subject", "Subject:", &s.subject),
@@ -965,7 +965,6 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
     match which {
         #[cfg(any(test, target_os = "linux"))]
         Which::Print => false,
-        Which::CharacterStyles => true,
         // OK saves the style; Apply, handled by the window, also applies it.
         Which::Style(st) => crate::style_dialog::save(st, d, view),
         Which::ParagraphStyles(_) => true,
@@ -1013,7 +1012,7 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         | Which::GoTo
         | Which::Grep(_)
         | Which::RegexSearch(_)
-        | Which::Sed
+        | Which::Sed(_)
         | Which::ChangeCase
         | Which::ReviewChanges
         | Which::Footnote

@@ -116,11 +116,34 @@ pub struct Job {
 /// Each job's recovery path and whether it was written.
 pub type Outcome = Vec<(PathBuf, Result<(), String>)>;
 
-/// The writer thread, while it has work or an answer nobody has taken.
-static WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<Outcome>>> =
-    std::sync::Mutex::new(None);
+/// The writer thread, and the recovery paths it was given to write.
+struct Batch {
+    paths: Vec<PathBuf>,
+    thread: std::thread::JoinHandle<Outcome>,
+}
 
-fn writer() -> std::sync::MutexGuard<'static, Option<std::thread::JoinHandle<Outcome>>> {
+impl Batch {
+    /// Wait for the thread. One that panicked wrote no answer, so every
+    /// path is reported as failed rather than left looking unfinished.
+    fn outcome(self) -> Outcome {
+        let paths = self.paths;
+        self.thread.join().unwrap_or_else(|_| {
+            let why = app_text!(
+                "",
+                " hit a fault while writing the recovery copy. The details are in its crash log."
+            );
+            paths
+                .into_iter()
+                .map(|path| (path, Err(why.to_string())))
+                .collect()
+        })
+    }
+}
+
+/// The writer's batch, while it has work or an answer nobody has taken.
+static WRITER: std::sync::Mutex<Option<Batch>> = std::sync::Mutex::new(None);
+
+fn writer() -> std::sync::MutexGuard<'static, Option<Batch>> {
     WRITER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -136,31 +159,33 @@ pub fn start(jobs: Vec<Job>) -> bool {
     if slot.is_some() {
         return false;
     }
-    *slot = Some(std::thread::spawn(move || {
+    let paths = jobs.iter().map(|job| job.path.clone()).collect();
+    let thread = std::thread::spawn(move || {
         jobs.into_iter()
             .map(|job| {
                 let done = write_document(&job.path, job.doc);
                 (job.path, done)
             })
             .collect()
-    }));
+    });
+    *slot = Some(Batch { paths, thread });
     true
 }
 
 /// The last batch's outcome, once it has finished.
 pub fn finished() -> Option<Outcome> {
     let mut slot = writer();
-    if !slot.as_ref()?.is_finished() {
+    if !slot.as_ref()?.thread.is_finished() {
         return None;
     }
-    slot.take()?.join().ok()
+    slot.take().map(Batch::outcome)
 }
 
 /// Wait for any batch in flight, so a late write cannot bring back a
 /// recovery file that was just removed.
 fn wait() -> Option<Outcome> {
-    let handle = writer().take()?;
-    handle.join().ok()
+    let batch = writer().take()?;
+    Some(batch.outcome())
 }
 
 /// A document left by an earlier process.
@@ -227,18 +252,31 @@ pub fn retry_interrupted(paths: &[PathBuf]) {
     }
 }
 
-fn load_one(path: PathBuf) -> Option<Recovered> {
+/// A recovery file that could not be opened, for telling the person.
+#[derive(Debug)]
+pub struct Unrecovered {
+    pub title: String,
+    pub detail: String,
+}
+
+fn unrecovered(path: &Path, kept: &Path, why: &dyn std::fmt::Display) -> Unrecovered {
+    eprintln!("quill: could not recover {}: {why}", path.display());
+    Unrecovered {
+        title: title_from_path(path),
+        detail: format!("{why}\n\nThe recovery file was kept: {}", kept.display()),
+    }
+}
+
+fn load_one(path: PathBuf) -> Result<Recovered, Unrecovered> {
     let opening = opening_path(&path);
     if let Err(e) = std::fs::rename(&path, &opening) {
-        eprintln!("quill: could not guard recovery {}: {e}", path.display());
-        return None;
+        return Err(unrecovered(&path, &path, &e));
     }
-    let loaded = quill_formats::load(&opening);
-    match loaded {
+    match quill_formats::load(&opening) {
         Ok(mut doc) => {
             doc.touch();
             let title = title_from_path(&path);
-            Some(Recovered {
+            Ok(Recovered {
                 opening: Opening {
                     marker: opening.clone(),
                     path: path.clone(),
@@ -247,16 +285,13 @@ fn load_one(path: PathBuf) -> Option<Recovered> {
                 doc,
             })
         }
-        Err(e) => {
-            eprintln!("quill: could not recover {}: {e}", path.display());
-            None
-        }
+        Err(e) => Err(unrecovered(&path, &opening, &e)),
     }
 }
 
 /// Recovery files left by an earlier process. Damaged files remain on disk
 /// for manual salvage; valid ones retain their slot until saved or closed.
-pub fn load_all() -> Vec<Recovered> {
+pub fn load_all() -> Vec<Result<Recovered, Unrecovered>> {
     let Some(dir) = directory() else {
         return Vec::new();
     };
@@ -269,7 +304,7 @@ pub fn load_all() -> Vec<Recovered> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(EXTENSION) && !is_opening(p))
         .collect();
     paths.sort();
-    paths.into_iter().filter_map(load_one).collect()
+    paths.into_iter().map(load_one).collect()
 }
 
 fn delete_copy(path: &Path) {
@@ -359,6 +394,38 @@ mod tests {
         assert!(is_idle());
         assert!(!good.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_writer_that_panics_fails_every_path_it_had() {
+        let paths = vec![PathBuf::from("a.wrec"), PathBuf::from("b.wrec")];
+        let thread = std::thread::spawn(|| -> Outcome { panic!("a writer bug") });
+        let outcome = Batch {
+            paths: paths.clone(),
+            thread,
+        }
+        .outcome();
+        assert!(outcome.iter().map(|(path, _)| path).eq(&paths));
+        assert!(outcome.iter().all(|(_, done)| done.is_err()));
+    }
+
+    #[test]
+    fn an_unreadable_recovery_file_is_reported_and_kept() {
+        let dir = std::env::temp_dir().join(format!("quill-recovery-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("7-1-Draft.wrec");
+        // A zip's first bytes with nothing behind them.
+        std::fs::write(&path, b"PK\x03\x04").unwrap();
+
+        let Err(failed) = load_one(path.clone()) else {
+            panic!("a damaged recovery file opened");
+        };
+        let kept = opening_path(&path);
+        assert_eq!(failed.title, "Draft");
+        assert!(failed.detail.contains(&kept.display().to_string()));
+        assert!(kept.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

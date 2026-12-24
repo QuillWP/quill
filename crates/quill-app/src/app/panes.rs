@@ -72,10 +72,8 @@ impl WinState {
         }
     }
 
-    /// Open a header or footer in the pane (View > Header, or a click in a
-    /// page's header in Page Layout view).
-    /// Open a pane on `story`; a header or footer is the insertion point's
-    /// section's.
+    /// Open a pane on `story` (View > Header); a header or footer is the
+    /// insertion point's section's.
     pub fn open_pane(&mut self, story: quill_core::StoryId) {
         let main = self.main_view();
         let section = main.doc.section_at(main.sel.focus.para);
@@ -84,6 +82,13 @@ impl WinState {
 
     /// Open a pane on header or footer `story` of `section`.
     pub fn open_pane_in(&mut self, story: quill_core::StoryId, section: usize) {
+        let page = self.main_view().caret_page();
+        self.open_pane_on(story, section, page);
+    }
+
+    /// Open a pane on `story`. In Page Layout view a header or footer is
+    /// edited in place on `page` (see `page_editor`).
+    pub(super) fn open_pane_on(&mut self, story: quill_core::StoryId, section: usize, page: usize) {
         if story == quill_core::StoryId::Annotations {
             self.review.closed = false;
             if self.review.filter == revisions::Filter::Changes {
@@ -95,9 +100,17 @@ impl WinState {
             .as_ref()
             .is_some_and(|p| p.story == story && p.section == section)
         {
+            if let Some(p) = &mut self.pane {
+                p.page = page;
+                p.shown_caret = None;
+            }
             self.focus_pane();
             return;
         }
+        let over_review = self
+            .pane
+            .as_ref()
+            .is_some_and(|p| p.over_review || p.story == quill_core::StoryId::Annotations);
         self.close_pane();
         if story == quill_core::StoryId::Annotations {
             self.review.closed = false;
@@ -122,6 +135,11 @@ impl WinState {
             other: v,
             focused: false,
             bounds: Rect::default(),
+            page,
+            on_page: None,
+            click: None,
+            shown_caret: None,
+            over_review,
         });
         self.focus_pane();
     }
@@ -212,7 +230,13 @@ impl WinState {
         }
         self.focus_main();
         self.sync_pane();
-        self.pane = None;
+        // A header edited in place gives the comments pane back.
+        if let Some(p) = self.pane.take()
+            && p.on_page.is_some()
+            && p.over_review
+        {
+            self.review.closed = false;
+        }
     }
 
     /// Give the pane the keyboard: swap its view into `view`.

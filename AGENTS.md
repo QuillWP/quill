@@ -80,6 +80,12 @@ without asking. macOS is the primary target; Windows and Linux come second.
   a table row, and use the system Colors panel or a color button for colors.
   The canvas controls exist only for Windows and Linux fallbacks. New or
   changed dialogs need a test that `mac_dialog::supported` is true for them.
+- `app/dialog_tests.rs` opens every dialog, presses every button and fails if
+  one does nothing, or if Cancel leaves a change behind. Keep it reaching new
+  dialogs. Its lists of exceptions are for behavior that is right, each with
+  its reason, never for a button that does not work yet. Anything that opens
+  a system panel or changes something outside Quill asks
+  `system_reach::held_back` first, so the tests can press it safely.
 - A dialog's title bar is the name of the menu command that opens it,
   without the "...". Format > Borders and Shading... opens "Borders and
   Shading", Check Grammar... opens "Check Grammar". Change the menu label,

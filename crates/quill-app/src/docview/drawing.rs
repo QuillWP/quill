@@ -2,6 +2,7 @@
 
 use super::{BLINK, Block, DocView, RowGeom, SECTION_PAD, TEXT_TOP};
 use crate::canvas::{Canvas, PlacedGlyph, Rect, Surface, color};
+use crate::commands::Cmd;
 use quill_core::Position;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{BorderLine, BorderStyle, CharProps};
@@ -1440,7 +1441,10 @@ impl DocView {
         } else {
             // The comments view is the Review list's text field for the
             // open annotation: plain text on white, the list draws the rest.
-            c.fill(area, color::WHITE);
+            // A header edited in place is drawn over its page.
+            if self.on_page.is_none() {
+                c.fill(area, color::WHITE);
+            }
             let oy = area.y + TEXT_TOP - self.scroll_y;
             let top = self.scroll_y - TEXT_TOP;
             self.draw_text(
@@ -2176,7 +2180,7 @@ impl DocView {
                     self.area.x + 2.0,
                     self.area.right(),
                     y,
-                    "Page Break",
+                    Cmd::PageBreak.title(),
                     true,
                 );
             }

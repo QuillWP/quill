@@ -59,7 +59,6 @@ impl Cmd {
             UpdateToc => "Update Table of Contents",
             MakeTocEditable => "Make Editable",
             StyleDialog => "Stylesheet…",
-            CharacterStylesDialog => "Character Styles…",
             Preferences => "Settings…",
             Quit => "Quit",
             Undo => "Undo",
@@ -109,12 +108,7 @@ impl Cmd {
             AcceptAllChanges => "Accept All Changes",
             RejectAllChanges => "Reject All Changes",
             ChangeCase => "Change Case…",
-            Uppercase => "Uppercase",
-            Lowercase => "Lowercase",
-            TitleCase => "Title Case",
-            SentenceCase => "Sentence Case",
             CycleCase => "Cycle Case",
-            ToggleCase => "Toggle Case",
             Sort => "Sort",
             SortDescending => "Sort Descending",
             Calculate => "Calculate",
@@ -124,9 +118,10 @@ impl Cmd {
             ZoomFillHorizontal => "Fill Horizontally",
             ZoomFillVertical => "Fill Vertically",
             Renumber => "Renumber…",
-            RepaginateNow => "Repaginate Now",
             ShowMarks => "Show/Hide ¶",
             ShowChanges => "Show Changes",
+            // Also the palette's title.
+            ShowStylesheets => "Stylesheets",
             NormalView => "Normal",
             PageLayoutView => "Page Layout",
             OutlineView => "Outline",
@@ -146,7 +141,6 @@ impl Cmd {
             ShowHeading7 => "Show Heading 7",
             ShowHeading8 => "Show Heading 8",
             ShowHeading9 => "Show Heading 9",
-            ShowAllHeadings => "Show All Headings",
             ShowBodyText => "Show Body Text",
             FirstLineOnly => "Show First Line Only",
             ShowFormatting => "Show Formatting",
@@ -163,7 +157,6 @@ impl Cmd {
             Hidden => "Hidden Text",
             Superscript => "Superscript",
             Subscript => "Subscript",
-            PlainText => "Plain Text",
             FontSizeUp => "Increase Font Size",
             FontSizeDown => "Decrease Font Size",
             LargerFontSize => "Larger Font Size",
@@ -183,7 +176,6 @@ impl Cmd {
             ApplyHeading3 => "Apply Heading 3",
             RevertToStyle => "Revert to Style",
             ClearFormatting => "Clear Formatting",
-            FirstLineIndent => "First Line Indent",
             HangingIndent => "Hanging Indent",
             Nest => "Increase Indent",
             Unnest => "Decrease Indent",
@@ -260,6 +252,12 @@ impl Cmd {
         }
     }
 
+    /// `name` without the "…": the title of the dialog the command opens, and
+    /// what Undo calls the change it makes.
+    pub fn title(self) -> &'static str {
+        self.name().trim_end_matches('…')
+    }
+
     /// The command named on its own, for a tooltip, the shortcut list or a
     /// command search: its menu label without "…", unless that label needs
     /// its menu to make sense.
@@ -299,7 +297,7 @@ impl Cmd {
             ViewFootnotes => "View Footnotes",
             ViewAnnotations => "View Comments",
             PictureProperties => "Picture Properties",
-            other => other.name().trim_end_matches('…'),
+            other => other.title(),
         }
     }
 
@@ -346,7 +344,7 @@ impl Cmd {
             PasteText => "Paste Text",
             InsertPicture => "Picture",
             Thesaurus => "Thesaurus",
-            other => other.name().trim_end_matches('…'),
+            other => other.title(),
         }
     }
 
@@ -358,6 +356,13 @@ impl Cmd {
             Cmd::InsertCitation => Some("Edit Citation…"),
             _ => None,
         }
+    }
+
+    /// `edit_name` without the "…", for the dialog's title and for Undo.
+    pub fn edit_title(self) -> &'static str {
+        self.edit_name()
+            .unwrap_or(self.name())
+            .trim_end_matches('…')
     }
 }
 
@@ -382,6 +387,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn undo_calls_a_list_command_what_its_menu_does() {
+        use crate::docview::{Clipboard, DocView};
+        let mut clip = Clipboard::without_system();
+        for cmd in [Cmd::Bullet, Cmd::NumberedList] {
+            let mut view = DocView::new(quill_core::Document::new(), "t".into());
+            view.exec(cmd, false, &mut clip);
+            assert_eq!(view.undo_label(), format!("Undo {}", cmd.name()));
+        }
+        assert_eq!(Cmd::Hyperlink.title(), "Hyperlink");
+        assert_eq!(Cmd::Hyperlink.edit_title(), "Edit Hyperlink");
     }
 
     #[test]
