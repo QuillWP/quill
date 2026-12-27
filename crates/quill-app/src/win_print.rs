@@ -1,7 +1,7 @@
 //! Windows common Print dialog and direct GDI spooler output.
-use crate::canvas::Canvas;
-use crate::docview::DocView;
+use quill_base::canvas::Canvas;
 use quill_layout::{Fonts, GlyphCache};
+use quill_view::docview::DocView;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::*;
@@ -132,7 +132,7 @@ impl Job {
                 let mut canvas = Canvas::new(&mut pixels, width, height, scale);
                 canvas.printing = true;
                 view.draw_page(
-                    &mut crate::docview::Painter {
+                    &mut quill_view::docview::Painter {
                         c: &mut canvas,
                         fonts,
                         cache,

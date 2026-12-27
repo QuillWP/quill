@@ -1,8 +1,8 @@
 //! Tools > Renumber, Format > Change Case, and Window > Show Clipboard. Layouts from the original.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, wrap};
+use quill_base::commands::Cmd;
 use quill_core::tools::{Case, Numbers, Renumber};
+use quill_widgets::dialog::{Dialog, wrap};
 
 // ----- Change Case -----
 
@@ -82,7 +82,7 @@ pub fn renumber() -> Dialog {
 
 /// Set Numbering Value: start a new list at a value, or continue the list
 /// above, for the item at the caret. Opens on the item's own number.
-pub fn numbering_value(view: &crate::docview::DocView) -> Dialog {
+pub fn numbering_value(view: &quill_view::docview::DocView) -> Dialog {
     let now = view.list_number_here().unwrap_or(1);
     let mut d = Dialog::new(Cmd::SetNumberingValue.title(), 300.0, 104.0);
     d.radio("new", "Start New List", 14.0, 8.0, 1, true);
@@ -194,7 +194,7 @@ pub fn update_clipboard(d: &mut Dialog, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialog::Kind;
+    use quill_widgets::dialog::Kind;
 
     #[test]
     fn renumber_refuses_an_unbounded_start() {

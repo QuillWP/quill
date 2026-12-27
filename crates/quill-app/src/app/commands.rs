@@ -1,20 +1,21 @@
 //! Native menu construction and command dispatch for the application shell.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
 use super::Env;
 #[cfg(windows)]
 use super::WinState;
 use super::{App, about, licenses};
 #[cfg(target_os = "macos")]
 use super::{UserEvent, preferences};
+#[cfg(not(target_os = "wasi"))]
 use crate::app_menus;
-use crate::app_menus::Action;
 #[cfg(target_os = "macos")]
 use crate::app_menus::MenuContext;
-use crate::commands::{Cmd, Mods};
-use crate::docview::{Clipboard, DialogId, Effect};
+use quill_base::action::Action;
+use quill_base::commands::{Cmd, Mods};
+use quill_view::docview::{Clipboard, DialogId, Effect};
 #[cfg(any(target_os = "macos", windows))]
-use crate::menu::Menu;
+use quill_widgets::menu::Menu;
 use winit::event_loop::ActiveEventLoop;
 #[cfg(windows)]
 use winit::window::WindowId;
@@ -35,23 +36,25 @@ impl App {
             Some(i) => self.window_list(self.windows[i].0),
             None => Vec::new(),
         };
-        let (view, main, ruler, full_screen) = match front {
+        let (view, main, ruler, pane, full_screen) = match front {
             Some(i) => {
                 let st = &self.windows[i].1.st;
                 (
                     &st.view,
                     st.main_view(),
                     st.toolbar.show_ruler,
+                    st.pane.as_ref().map(|p| p.story),
                     st.native.full_screen,
                 )
             }
-            None => (&self.blank, &self.blank, true, false),
+            None => (&self.blank, &self.blank, true, None, false),
         };
         let cx = MenuContext {
             view,
             main,
             font_families: &self.font_families,
             show_ruler: ruler,
+            pane,
             full_screen,
             recent: &self.recent,
             windows: &list,
@@ -61,7 +64,7 @@ impl App {
 
     /// Bring the system menu bar up to date.
     pub(super) fn sync_menus(&mut self) {
-        crate::ev_all!("sync menus");
+        quill_base::ev_all!("sync menus");
         if let Some(i) = self.front.and_then(|id| self.index(id)) {
             self.take_doc(i);
         }
@@ -99,10 +102,13 @@ impl App {
                 Some(n) => n.sync(&menus, actions),
                 None => {
                     let proxy = self.proxy.clone();
-                    self.native =
-                        crate::native_menu::NativeMenu::install(&menus, actions, move |id| {
+                    self.native = quill_widgets::native_menu::NativeMenu::install(
+                        &menus,
+                        actions,
+                        move |id| {
                             let _ = proxy.send_event(UserEvent::Menu(id.0));
-                        });
+                        },
+                    );
                 }
             }
         }
@@ -147,10 +153,10 @@ impl App {
     pub(super) fn menu_choice(&mut self, el: &ActiveEventLoop, id: &str) {
         #[cfg(target_os = "macos")]
         let action = {
-            match crate::native_menu::context_index(id) {
+            match quill_widgets::native_menu::context_index(id) {
                 Some(i) => self.context_actions.get(i).cloned(),
                 None => {
-                    let index = crate::native_menu::action_index(&muda::MenuId::new(id));
+                    let index = quill_widgets::native_menu::action_index(&muda::MenuId::new(id));
                     index.and_then(|i| self.native.as_ref().and_then(|n| n.actions.get(i).cloned()))
                 }
             }
@@ -168,7 +174,6 @@ impl App {
 
     /// Run a menu action for window `id`, after taking its document and
     /// updating its layout.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn menu_action_window(
         &mut self,
         el: &ActiveEventLoop,
@@ -192,7 +197,8 @@ impl App {
             action,
             Action::Cmd(Cmd::ZoomFillHorizontal | Cmd::ZoomFillVertical)
                 | Action::Zoom(
-                    crate::app_menus::ZOOM_FILL_HORIZONTAL | crate::app_menus::ZOOM_FILL_VERTICAL
+                    quill_base::action::ZOOM_FILL_HORIZONTAL
+                        | quill_base::action::ZOOM_FILL_VERTICAL
                 )
         );
         let effect = w.st.act(action, clip);
@@ -207,13 +213,12 @@ impl App {
     }
 
     /// Do what a menu item chose, for the window in front.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) fn menu_action(&mut self, el: &ActiveEventLoop, action: Action) {
         // While a text field in a dialog is being edited (Find, Replace and
         // the like), Cut, Copy, Paste, Select All, Undo and Redo are the field's.
         #[cfg(target_os = "macos")]
         if let Action::Cmd(cmd) = &action
-            && crate::mac_dialog::edit_in_field(*cmd)
+            && quill_widgets::mac_dialog::edit_in_field(*cmd)
         {
             return;
         }
@@ -265,13 +270,13 @@ impl App {
             #[cfg(target_os = "macos")]
             (Action::SizeWindow, Some(id)) => {
                 if let Some(i) = self.index(id) {
-                    crate::mac_window_geometry::size_to(&self.windows[i].1.window);
+                    quill_widgets::mac_window_geometry::size_to(&self.windows[i].1.window);
                 }
             }
             #[cfg(target_os = "macos")]
             (Action::MoveWindow, Some(id)) => {
                 if let Some(i) = self.index(id) {
-                    crate::mac_window_geometry::move_to(&self.windows[i].1.window);
+                    quill_widgets::mac_window_geometry::move_to(&self.windows[i].1.window);
                 }
             }
             (Action::Recent(index), _) => self.open_recent(el, index),
@@ -291,13 +296,13 @@ impl App {
                 }
             }
             (Action::Cmd(Cmd::New), None) => {
-                self.new_window(el, crate::settings::get().new_document(), None);
+                self.new_window(el, quill_base::settings::get().new_document(), None);
             }
             (Action::Cmd(Cmd::Open), None) => self.open_dialog(el, None, false),
             (Action::Cmd(Cmd::OpenAsTemplate), None) => self.open_dialog(el, None, true),
             (Action::Cmd(Cmd::Close), None) if self.startup.is_some() => self.close_startup(el),
             (Action::Cmd(Cmd::Quit), None) => {
-                crate::settings::update(|s| {
+                quill_base::settings::update(|s| {
                     s.last_session.clear();
                     s.quit_cleanly = true;
                 });

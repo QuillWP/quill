@@ -2,10 +2,10 @@
 
 use super::doc_windows::DocWindow;
 use super::{App, UserEvent};
-use crate::canvas::Label;
-use crate::docview::{Clipboard, Effect};
 use crate::format_dialogs;
-use crate::linux_dialog::{NativeDialog, POPOUT_CLOSED};
+use quill_base::canvas::Label;
+use quill_view::docview::{Clipboard, Effect};
+use quill_widgets::linux_dialog::{NativeDialog, POPOUT_CLOSED};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
@@ -33,7 +33,7 @@ pub(super) fn sync(w: &mut DocWindow, proxy: &EventLoopProxy<UserEvent>, label: 
     }
     for (_, d) in &dialogs[keep..] {
         let parent = w.gtk_dialogs.last().map_or(host, |under| under.window());
-        let native = NativeDialog::show(parent, d, proxy.clone());
+        let native = NativeDialog::show(parent, d, super::widget_events(proxy));
         w.gtk_dialogs.push(native);
     }
     for (native, (which, _)) in w.gtk_dialogs.iter().zip(dialogs) {
@@ -84,7 +84,7 @@ impl App {
         let popped = dialog
             .popout
             .as_ref()
-            .and_then(|_| crate::palette::pop_outcome(id, native.palette_double()));
+            .and_then(|_| quill_widgets::palette::pop_outcome(id, native.palette_double()));
         let outcome = if popped.is_some() {
             native.change_arrived();
             popped

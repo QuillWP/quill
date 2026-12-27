@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// Quill remembers up to 100 documents however many the menu shows, so
 /// removing one from the menu brings the next in line into view.
-const REMEMBERED: usize = crate::settings::MAX_RECENT_DOCUMENTS;
+const REMEMBERED: usize = quill_base::settings::MAX_RECENT_DOCUMENTS;
 
 fn move_to_front(paths: &mut Vec<PathBuf>, path: &Path) {
     paths.retain(|old| old != path);
@@ -20,7 +20,7 @@ fn controller() -> Option<objc2_06::rc::Retained<objc2_app_kit_03::NSDocumentCon
 }
 
 pub fn load() -> Vec<PathBuf> {
-    let mut paths = crate::settings::with(|s| s.recent_documents.clone());
+    let mut paths = quill_base::settings::with(|s| s.recent_documents.clone());
     #[cfg(target_os = "macos")]
     if paths.is_empty()
         && let Some(controller) = controller()
@@ -43,7 +43,7 @@ pub fn note(paths: &mut Vec<PathBuf>, path: &Path) {
         let path = NSString::from_str(&path.to_string_lossy());
         controller.noteNewRecentDocumentURL(&NSURL::fileURLWithPath(&path));
     }
-    crate::settings::update(|settings| settings.recent_documents = paths.clone());
+    quill_base::settings::update(|settings| settings.recent_documents = paths.clone());
     crate::bookmarks::remember(path);
 }
 
@@ -52,7 +52,7 @@ pub fn note(paths: &mut Vec<PathBuf>, path: &Path) {
 pub fn remove(paths: &mut Vec<PathBuf>, index: usize) {
     if index < paths.len() {
         paths.remove(index);
-        crate::settings::update(|settings| settings.recent_documents = paths.clone());
+        quill_base::settings::update(|settings| settings.recent_documents = paths.clone());
     }
 }
 
@@ -63,14 +63,14 @@ pub fn clear(paths: &mut Vec<PathBuf>) {
         // SAFETY: nil is the documented sender for a programmatic clear.
         unsafe { controller.clearRecentDocuments(None) };
     }
-    crate::settings::update(|settings| settings.recent_documents.clear());
+    quill_base::settings::update(|settings| settings.recent_documents.clear());
 }
 
 /// The documents the Open Recent menu and the start window list: the
 /// newest, as many as Settings > Advanced asks for, or none when Open
 /// Recent is turned off. Quill remembers more than it shows.
 pub fn shown(paths: &[PathBuf]) -> &[PathBuf] {
-    let (on, count) = crate::settings::with(|s| (s.recent_files, s.recent_count.clamp(1, 50)));
+    let (on, count) = quill_base::settings::with(|s| (s.recent_files, s.recent_count.clamp(1, 50)));
     if on {
         &paths[..paths.len().min(count)]
     } else {
@@ -174,6 +174,6 @@ mod tests {
         assert_eq!(paths[1], Path::new("f2"));
         remove(&mut paths, 99);
         assert_eq!(paths.len(), 29);
-        crate::settings::update(|s| *s = crate::settings::Settings::default());
+        quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
     }
 }

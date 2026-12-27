@@ -6,9 +6,9 @@
 //! `icon`): a button that is on has a darker rounded backing, the one under
 //! the pointer a lighter one.
 
-use crate::canvas::{self, Canvas, Label, LabelFont, Rect, color};
-use crate::commands::Cmd;
-use crate::icon;
+use quill_base::canvas::{self, Canvas, Label, LabelFont, Rect, color};
+use quill_base::commands::Cmd;
+use quill_base::icon;
 use quill_core::CharProps;
 use quill_core::props::{Align, ParaProps, TabAlign, TabStop, Twips};
 
@@ -87,12 +87,14 @@ pub enum Hit {
     Columns(u8),
     StylePopup,
     Align(Align),
+    /// The arrow beside Paste: the other ways to paste.
+    PasteMenu,
 }
 
 /// A ribbon control's tooltip, with its shortcut if it has one.
 pub fn tip(hit: Hit) -> Option<String> {
     let (name, cmd) = control(hit);
-    Some(crate::commands::tip(name, cmd))
+    Some(quill_base::commands::tip(name, cmd))
 }
 
 /// What a ribbon control is called and the command it runs, if one does.
@@ -106,6 +108,7 @@ pub fn control(hit: Hit) -> (&'static str, Option<Cmd>) {
         Hit::SizePopup => return ("Font Size", None),
         Hit::ColorPopup => return ("Font Color", None),
         Hit::StylePopup => return ("Style", None),
+        Hit::PasteMenu => return ("Paste Options", None),
         Hit::Columns(1) => return ("One Column", None),
         Hit::Columns(2) => return ("Two Columns", None),
         Hit::Columns(_) => return ("Three Columns", None),
@@ -178,17 +181,15 @@ fn popup_field_font(
     }
     label.draw(c, font, r.x + 5.0, base, text, icon::INK);
     c.restore_clip(clip);
-    let n = c.scale;
-    let im = icon::cached(CHEVRON, 9, 6, n);
-    icon::paint(
-        c,
-        label,
-        &im,
-        r.right() - 13.0,
-        r.y + (r.h - 6.0) / 2.0,
-        255,
-        color::WHITE,
-    );
+    let at = (r.right() - 13.0, r.y + (r.h - 6.0) / 2.0);
+    chevron(c, label, at, color::WHITE);
+}
+
+/// The arrow of a control that opens a menu, 9 by 6 points with its corner
+/// at (`x`, `y`), on a background of `behind`.
+pub fn chevron(c: &mut Canvas, label: &mut Label, (x, y): (f32, f32), behind: u32) {
+    let im = icon::cached(CHEVRON, 9, 6, c.scale);
+    icon::paint(c, label, &im, x, y, 255, behind);
 }
 
 /// A flat button showing `spec`: `on` gets a darker backing, `hot` (under
@@ -352,7 +353,7 @@ pub(crate) fn paragraph_button(
 /// tab stops.
 pub fn draw_ruler(c: &mut Canvas, label: &mut Label, top: f32, width: f32, s: &RulerState) {
     let r = Rect::new(0.0, top, width, SCALE_HEIGHT);
-    let (paper, ink) = crate::settings::with(|s| (s.ruler_background, s.ruler_foreground));
+    let (paper, ink) = quill_base::settings::with(|s| (s.ruler_background, s.ruler_foreground));
     let (left, right) = s.paper_edges.unwrap_or((0.0, width));
     let left = left.clamp(0.0, width);
     let right = right.clamp(left, width);

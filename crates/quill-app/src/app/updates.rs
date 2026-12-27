@@ -2,6 +2,7 @@
 
 use super::{App, UserEvent, message_box};
 use crate::build_info::APP_NAME;
+use quill_base::background;
 use std::io::ErrorKind;
 use std::process::Command;
 
@@ -14,12 +15,23 @@ impl App {
         if self.checking_for_updates {
             return;
         }
+        // The page is always the version its site has.
+        if cfg!(target_os = "wasi") {
+            message_box(
+                rfd::MessageLevel::Info,
+                APP_NAME,
+                format!(
+                    "You are running version {CURRENT}.\n\n\
+                     Reload the page to get the newest version this site has."
+                ),
+                rfd::MessageButtons::Ok,
+            );
+            return;
+        }
         let proxy = self.proxy.clone();
-        let started = std::thread::Builder::new()
-            .name("quill-update-check".into())
-            .spawn(move || {
-                let _ = proxy.send_event(UserEvent::UpdateChecked(check_latest()));
-            });
+        let started = background::spawn("quill-update-check", move || {
+            let _ = proxy.send_event(UserEvent::UpdateChecked(check_latest()));
+        });
         match started {
             Ok(_) => self.checking_for_updates = true,
             Err(_) => update_error(format!("{APP_NAME} could not start the update check.")),
@@ -30,7 +42,7 @@ impl App {
         self.checking_for_updates = false;
         match result {
             Ok(Some(version)) => {
-                if !crate::docview::follow_link(RELEASES) {
+                if !quill_view::docview::follow_link(RELEASES) {
                     update_error(format!(
                         "Could not open the Releases page. Version {version} is available at {RELEASES}."
                     ));
@@ -63,7 +75,7 @@ fn update_error(message: String) {
 fn check_latest() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("/usr/bin/curl");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let mut command = Command::new("curl");
     #[cfg(windows)]
     let mut command = {

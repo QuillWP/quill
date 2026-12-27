@@ -4,15 +4,15 @@
 use super::doc_windows::DocWindow;
 use super::doc_windows::WindowContext;
 use super::{App, ui_scale};
-use crate::canvas::Canvas;
+use quill_base::canvas::Canvas;
 #[cfg(target_os = "macos")]
-use crate::chrome::BAR;
+use quill_widgets::chrome::BAR;
 use std::num::NonZeroU32;
 use winit::window::WindowId;
 
 impl App {
     pub(super) fn redraw(&mut self, id: WindowId) {
-        crate::ev_all!("redraw");
+        quill_base::ev_all!("redraw");
         self.sync_appearance();
         let mut titles = Vec::new();
         let Some(WindowContext {
@@ -39,7 +39,7 @@ impl App {
         super::linux_dialogs::sync(
             w,
             proxy,
-            &mut crate::canvas::Label {
+            &mut quill_base::canvas::Label {
                 fonts: &mut *fonts,
                 cache: &mut *cache,
             },
@@ -130,7 +130,8 @@ fn sync_native_dialog(w: &mut DocWindow) {
         };
         w.dialog = None;
         if let Some(dialog) = top {
-            w.dialog = crate::mac_dialog::NativeDialog::show(&w.window, depth, dialog, top_left);
+            w.dialog =
+                quill_widgets::mac_dialog::NativeDialog::show(&w.window, depth, dialog, top_left);
         }
     }
     if let (Some(native), Some(dialog)) = (&mut w.dialog, top) {
@@ -162,7 +163,7 @@ fn sync_native_dialog(
     // until the one above is closed.
     if let (Some(native), Some(dialog)) = (&w.dialog, top)
         && depth > native.depth()
-        && crate::win_dialog::supported(dialog)
+        && quill_widgets::win_dialog::supported(dialog)
         && let Some(lower) = w.dialog.take()
     {
         lower.hold();
@@ -189,7 +190,7 @@ fn sync_native_dialog(
         // keeps its window and swaps the controls in it.
         let reused = match (&mut w.dialog, top) {
             (Some(native), Some(dialog))
-                if native.same_level(depth) && crate::win_dialog::supported(dialog) =>
+                if native.same_level(depth) && quill_widgets::win_dialog::supported(dialog) =>
             {
                 native.rebuild(depth, dialog)
             }
@@ -202,11 +203,11 @@ fn sync_native_dialog(
     if w.dialog.is_none()
         && let Some(dialog) = top
     {
-        w.dialog = crate::win_dialog::NativeDialog::show(
+        w.dialog = quill_widgets::win_dialog::NativeDialog::show(
             &w.window,
             depth,
             dialog,
-            proxy.clone(),
+            super::widget_events(proxy),
             w.dialog_below.last().map(|b| b.hwnd()),
         );
     }
@@ -223,12 +224,11 @@ fn sync_scrollbars(w: &mut DocWindow) {
     if let Some(scrollbars) = &w.scrollbars {
         // The scroll bars are AppKit views above everything Quill draws,
         // so they must be hidden while a drawn dialog covers the document.
-        let hidden =
-            w.st.dialogs
-                .iter()
-                .any(|(_, dialog)| !w.st.native.dialogs || !crate::mac_dialog::supported(dialog));
+        let hidden = w.st.dialogs.iter().any(|(_, dialog)| {
+            !w.st.native.dialogs || !quill_widgets::mac_dialog::supported(dialog)
+        });
         let max = w.st.main_view().max_scroll();
-        let state = crate::mac_widgets::ScrollbarState {
+        let state = quill_widgets::mac_widgets::ScrollbarState {
             frame: w.st.vscroll,
             value: if max > 0.0 {
                 w.st.main_view().scroll_y / max
@@ -245,7 +245,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
         };
         let other = if let Some(v) = w.st.pane_view() {
             let max = v.max_scroll();
-            Some(crate::mac_widgets::ScrollbarState {
+            Some(quill_widgets::mac_widgets::ScrollbarState {
                 frame: w.st.split.other_scrollbar,
                 value: if max > 0.0 { v.scroll_y / max } else { 0.0 },
                 proportion: v.area.h / (v.area.h + max).max(1.0),
@@ -256,7 +256,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
             w.st.split
                 .panes
                 .as_ref()
-                .map(|split| crate::mac_widgets::ScrollbarState {
+                .map(|split| quill_widgets::mac_widgets::ScrollbarState {
                     frame: w.st.split.other_scrollbar,
                     value: if max > 0.0 {
                         split.other_scroll / max
@@ -270,7 +270,7 @@ fn sync_scrollbars(w: &mut DocWindow) {
         };
         let v = w.st.main_view();
         let max = v.max_scroll_x();
-        let horizontal = crate::mac_widgets::ScrollbarState {
+        let horizontal = quill_widgets::mac_widgets::ScrollbarState {
             frame: w.st.horizontal_bar(),
             value: if max > 0.0 { v.scroll_x / max } else { 0.0 },
             proportion: v.area.w / (v.area.w + max).max(1.0),

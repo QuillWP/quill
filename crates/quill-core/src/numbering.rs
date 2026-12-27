@@ -397,6 +397,7 @@ pub fn labels(numbering: &Numbering, paras: &[Paragraph]) -> Vec<Option<ListLabe
                 link: 0,
                 rev: 0,
                 comment: 0,
+                zotero: 0,
                 ..p.mark_chp
             };
             CharacterFormat::copy_fields(&mut chp, lvl.chp.props, lvl.chp.mask);

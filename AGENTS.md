@@ -9,7 +9,20 @@ docs/user-guide.md for how it behaves and docs/release.md for releases.
 - `crates/quill-formats`: readers and writers (.qwp, .docx, RTF, ODT, HTML,
   Markdown, plain text).
 - `crates/quill-layout`: fonts and text layout.
-- `crates/quill-app`: window, menus, dialogs and drawing.
+- `crates/quill-base`: drawing surface, icons, commands, settings, event log.
+- `crates/quill-widgets`: dialog and menu models, palettes, message boxes and
+  file panels, and the native controls that show them on each platform.
+- `crates/quill-view`: the document view: layout of a whole document, drawing,
+  editing, searching, PDF, the clipboard and spelling.
+- `crates/quill-app`: window, ribbon, and what each dialog and menu is for.
+
+  `quill-widgets` and `quill-view` both build on `quill-base` and not on each
+  other; the app joins them. A control posts a `WidgetEvent` and the app
+  decides what it means. A command in the view that needs a dialog or the
+  window returns an `Effect`, and a question part-way through a change goes
+  through `quill_view::questions`.
+- `web/`: the browser version: stand-ins for the desktop's window libraries,
+  the page and its fonts. See "The desktop and web versions" below.
 - `tools/`: packaging and helper scripts.
 - `docs/`: guides and notes.
 
@@ -17,6 +30,7 @@ docs/user-guide.md for how it behaves and docs/release.md for releases.
 
 ```sh
 python3 tools/package.py --debug   # builds target/debug/Quill Debug.app
+python3 tools/package.py --web     # builds the browser version, target/release/web
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -36,10 +50,108 @@ without asking. macOS is the primary target; Windows and Linux come second.
   `cargo check --target x86_64-pc-windows-msvc -p quill-app`. Verify layout,
   display scaling and interaction in a Windows build.
 
+## The desktop and web versions
+
+Quill runs on macOS, Windows, Linux and in a web browser from one set of
+crates on one branch. The browser version is a build target (`wasm32-wasip1`,
+which Rust calls `target_os = "wasi"`), not a copy, so a change to shared code
+reaches it with no porting. The two drift apart where code is written for one
+platform only, so a UI change is finished when it works in both, in the same
+change. `docs/web.md` says how the browser version works.
+
+### Every UI change
+
+1. **Write it in shared code.** The ribbon, menus, commands, what a dialog
+   does and how the document draws are shared. Do not make a second version of
+   any of them for the browser.
+2. **Ask what the browser shows instead** of each piece that is for one system:
+
+   | You add or change | The browser needs |
+   | --- | --- |
+   | A dialog, or a control in one | The same `Dialog` model drawn on the canvas (`dialog.rs`). A new `Kind` of control needs its drawing, mouse and keys there, not only in `mac_dialog.rs`, `win_dialog.rs` or `linux_dialog.rs` |
+   | A window or panel in a `mac_*`, `win_*` or `linux_*` file | A canvas dialog, or the command left out (next row) |
+   | A command that needs a system service | `"wasi"` in its list in `Cmd::is_it_available_for_this_os()` if a page cannot do it, and a line under "What is missing" in `docs/web.md` |
+   | A question, alert or file panel | `quill_widgets::file_dialog` or `alerts`. Never call `rfd` directly |
+   | Something to drag, such as a handle or divider | A pointer shape of its own in `cursor_icon`, or a place in `touch_role` (`app/touch.rs`). Otherwise a finger scrolls there |
+   | Something that scrolls | To work through `wheel`, which a dragged finger calls |
+   | A place to type | The text pointer in `cursor_icon`, or a dialog `Kind::Field`. Otherwise the on-screen keyboard stays away (`types_at`) |
+   | Something shown only on hover, by right-click or with a key held | Another way to reach it, since fingers have none of these. A long press opens the right-click menu |
+   | A data file, font or license read at run time | To be added in `web_site` in `tools/package.py`, and its folder in `data_dirs` or `dirs` |
+   | A default font, or a font named in code | One that is in `web/fonts` |
+
+3. **Think about each `cfg`.** `not(target_os = "macos")` and `not(windows)`
+   include the browser. For Windows and Linux only, write
+   `not(any(target_os = "macos", target_os = "wasi"))`. Never use
+   `not(target_os = "wasi")` just to make the build pass: that hides the feature
+   from the browser without a word.
+4. **Use the shared helper** for what a page cannot do. These compile for the
+   browser and then fail when they run, so no compiler will tell you:
+
+   | Instead of | Use |
+   | --- | --- |
+   | `std::thread::spawn` or `thread::Builder` | `quill_base::background::spawn`. In the browser the work is done before it returns, so never wait for a message from later in the same function |
+   | `std::process::id()` | `quill_core::process::id()` |
+   | `Path::canonicalize` | `quill_core::real_path` |
+   | `std::env::consts::OS`, which is empty in the browser | `cfg!(target_os = "wasi")` |
+   | `std::process::Command`, `current_exe`, a network call | A path for `wasi` that does without |
+
+   Tests may use the standard ones.
+5. **Do not wait for an answer** in shared code except through `file_dialog`.
+   The browser cannot draw while Quill is inside a call.
+
+### Changing how Quill and the page talk
+
+- `web/crates/{winit,softbuffer,rfd,arboard}` copy only the parts of those
+  libraries that Quill uses. When shared code uses something new from one, or
+  one is upgraded, add it to the stand-in with the same name and shape. Do not
+  put a `cfg` around the call.
+- A new call to the page goes in `web/crates/host/src/lib.rs` and in `imports()`
+  in `web/shell/quill.js`. A new event goes in `kind` in
+  `web/crates/winit/src/runner.rs` and in `KIND` in `web/shell/input.js`.
+  `tools/test_web.py` fails if the two sides differ.
+- The desktop builds never compile `web/crates`, but Cargo reads their
+  manifests on every system. No desktop version builds if `web/` is left out of
+  the source ZIP or of the copy made for a release.
+- A library only the desktop needs goes under `cfg(not(target_os = "wasi"))` in
+  `Cargo.toml`. Check that a change made for the browser leaves the desktop's
+  libraries alone: `cargo tree -p quill-app -e normal,build,features --target T`
+  gives the same list before and after for each desktop target `T`.
+
+### Checks
+
+Run these as well as the ones in "Build and check":
+
+```sh
+rustup target add wasm32-wasip1 x86_64-pc-windows-msvc   # once
+cargo clippy --target wasm32-wasip1 -p quill-app -- -D warnings
+cargo clippy --target x86_64-pc-windows-msvc -p quill-app -- -D warnings
+python3 tools/package.py --web       # builds target/release/web
+python3 tools/serve_web.py           # then open http://localhost:8017
+```
+
+Build the browser version only with `tools/package.py --web`, which takes
+`--debug`, `--dist` and `--check` as the desktop builds do. `serve_web.py` only
+serves what it made.
+
+A clean compile does not show that a UI change works in the browser. Open the
+page, use what you changed with the mouse, then by touch: a tablet with
+`--lan`, or Safari in Xcode's iPad simulator. Try it with the on-screen
+keyboard up and in both orientations. For a change made for the browser, try
+the desktop the same way. Linux cannot be built on a Mac, so say so when it was
+not checked.
+
+If a feature is on one side only and that is right, write it under "What is
+missing" in `docs/web.md`. If it is not written there, it is a bug.
+
 ## Rules
 
 - `vendor/winit` is a patched copy. Read `vendor/README.md` before touching
   it or upgrading winit.
+- On Linux, GTK owns the window and winit draws inside it, so waking, focus
+  and dialogs there break in ways no Mac test shows. Read
+  `docs/linux-windows.md` before changing `about_to_wait`, window opening or
+  focus in shared code, the `linux_*.rs` files, winit or GTK, and go through
+  its checks on Ubuntu.
 - Match the code around you. Comments say what the code does and why, plainly.
 - Use `quill_core::APP_NAME` for the running app's name in user-facing
   text, including menus, window titles, dialogs, warnings, and command-line
@@ -78,7 +190,8 @@ without asking. macOS is the primary target; Windows and Linux come second.
   false for them and the whole dialog falls back to Quill's canvas, which
   looks out of place. Replace a clickable preview with checkboxes, a popup or
   a table row, and use the system Colors panel or a color button for colors.
-  The canvas controls exist only for Windows and Linux fallbacks. New or
+  The canvas controls are for the web version, which shows every dialog with
+  them, and for Windows and Linux fallbacks. New or
   changed dialogs need a test that `mac_dialog::supported` is true for them.
 - `app/dialog_tests.rs` opens every dialog, presses every button and fails if
   one does nothing, or if Cancel leaves a change behind. Keep it reaching new

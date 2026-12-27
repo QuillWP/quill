@@ -36,6 +36,8 @@ enum Dest {
     Header(usize),
     Skip,
     FontTable,
+    /// `\\falt`: the font to show a font of the table in where it is missing.
+    FontAlternate,
     ColorTable,
     StyleSheet,
     Info(InfoField),
@@ -180,6 +182,7 @@ struct Reader {
     charset: Charset,
     fonts: HashMap<i32, u16>,
     font_name: String,
+    font_alternate: String,
     font_num: i32,
     /// Each font's code page, from its \\fcharset, or SYMBOL_CHARSET.
     font_pages: HashMap<i32, u16>,
@@ -426,6 +429,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
         charset: Charset::Ansi,
         fonts: HashMap::new(),
         font_name: String::new(),
+        font_alternate: String::new(),
         font_num: 0,
         font_pages: HashMap::new(),
         codepage: 1252,
@@ -880,6 +884,7 @@ impl Reader {
             Dest::Text
                 | Dest::Header(_)
                 | Dest::FontTable
+                | Dest::FontAlternate
                 | Dest::StyleSheet
                 | Dest::Info(_)
                 | Dest::AtnId
@@ -926,6 +931,7 @@ impl Reader {
                     self.font_name.push(c);
                 }
             }
+            Dest::FontAlternate => self.font_alternate.push(c),
             Dest::StyleSheet => {
                 if c != ';' {
                     self.style_name.push(c);
@@ -1376,11 +1382,14 @@ impl Reader {
     fn register_font(&mut self) {
         let name = self.font_name.trim().to_string();
         self.font_name.clear();
+        let alternate = std::mem::take(&mut self.font_alternate);
+        let alternate = alternate.trim();
         if !name.is_empty() {
             if self.fonts.len() >= MAX_TABLE_ENTRIES {
                 self.error = Some("The RTF font table has too many entries.");
                 return;
             }
+            self.doc.set_font_alternate(&name, alternate);
             let id = self.doc.font_id(&name);
             self.fonts.insert(self.font_num, id);
         }
@@ -1936,7 +1945,8 @@ fn rtf_character_mask(word: &str) -> u16 {
 fn known_destination(word: &str) -> bool {
     matches!(
         word,
-        "cs" | "listtable"
+        "cs" | "falt"
+            | "listtable"
             | "listoverridetable"
             | "footnote"
             | "atrfstart"
@@ -2650,6 +2660,21 @@ Section four\par}",
         assert_eq!(doc.main.paras[0].text, "\u{2022}\u{95}J");
         let chp = doc.main.paras[0].chp_of_char('\u{2022}'.len_utf8());
         assert_eq!(doc.font_name(chp.font), "Wingdings");
+    }
+
+    #[test]
+    fn a_font_table_names_stand_ins() {
+        // As Word writes them, beside a font without one.
+        let doc = read(br"{\rtf1\ansi{\fonttbl{\f0\fnil{\*\panose 02}My Mono{\*\falt Courier New};}{\f1 Arial;}{\f2 Caf\'e9{\*\falt \u26126?};}}{\f0 x}{\f1 y}\par}").unwrap();
+        let name = |at| doc.font_name(doc.main.paras[0].chp_of_char(at).font);
+        assert_eq!((name(0), name(1)), ("My Mono", "Arial"));
+        assert_eq!(
+            doc.font_alternates.into_iter().collect::<Vec<_>>(),
+            [
+                ("caf\u{e9}".to_string(), "\u{660e}".to_string()),
+                ("my mono".to_string(), "Courier New".to_string())
+            ]
+        );
     }
 
     #[test]

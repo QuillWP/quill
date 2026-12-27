@@ -1,15 +1,21 @@
 //! Carrying out what a window asks the app to do.
 
 use super::{App, Env, WinState, about, licenses, open_page};
-use crate::commands::Cmd;
-use crate::docview::{Clipboard, DialogId, Effect};
+use quill_base::commands::Cmd;
+use quill_view::docview::{Clipboard, DialogId, Effect};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 impl App {
     pub(super) fn handle_effect(&mut self, el: &ActiveEventLoop, id: WindowId, effect: Effect) {
+        // A browser dialog stops everything while it waits, so the menu that
+        // asked for it has to be gone from the page before.
+        #[cfg(target_os = "wasi")]
         if effect != Effect::None {
-            crate::ev!("effect: {effect:?}");
+            self.redraw(id);
+        }
+        if effect != Effect::None {
+            quill_base::ev!("effect: {effect:?}");
         }
         self.effect(el, id, effect);
         if let Some(i) = self.index(id)
@@ -59,7 +65,7 @@ impl App {
                 self.sync_menus();
             }
             Effect::NewWindow => {
-                self.new_window(el, crate::settings::get().new_document(), None);
+                self.new_window(el, quill_base::settings::get().new_document(), None);
             }
             Effect::Dialog(d) => self.dialog_effect(id, d),
             Effect::Open => self.open_dialog(el, Some(id), false),
@@ -71,8 +77,10 @@ impl App {
             Effect::MainView(cmd) => self.on_window(id, |st| st.main_view_mut().set_view(cmd)),
             Effect::FullScreen => self.toggle_full_screen(id),
             Effect::LookUp => self.look_up(id),
+            #[cfg(not(target_os = "wasi"))]
+            Effect::Zotero(command) => self.ask_zotero(id, command),
             Effect::Zoom(step) => self.on_window(id, |st| st.zoom_step(step)),
-            Effect::ChooseMergeData => self.choose_merge_data(id),
+            Effect::MergeHelper => self.merge_helper(id),
             Effect::Pane(story) => self.on_window(id, |st| st.open_pane(story)),
             Effect::OpenNote(story, note) => {
                 self.on_window(id, |st| st.open_note_in(story, note));
@@ -120,9 +128,10 @@ impl App {
     }
 
     /// Opens a dialog. Print and Page Setup go to the system on Windows and
-    /// the Mac.
+    /// the Mac, and Print to the browser on the web.
     fn dialog_effect(&mut self, id: WindowId, d: DialogId) {
-        #[cfg(windows)]
+        // The browser has its own Print panel too.
+        #[cfg(any(windows, target_os = "wasi"))]
         if d == DialogId::Print {
             if let Some(i) = self.index(id) {
                 self.print(
@@ -220,13 +229,25 @@ impl App {
     #[cfg(not(target_os = "macos"))]
     fn look_up(&mut self, _id: WindowId) {}
 
+    /// Opens the merge helper, once the document has data to merge.
+    fn merge_helper(&mut self, id: WindowId) {
+        let Some(i) = self.index(id) else {
+            return;
+        };
+        if crate::merge_dialogs::data_needs_picker(&self.windows[i].1.st.view) {
+            self.choose_merge_data(id);
+        } else {
+            self.dialog_effect(id, DialogId::MergeHelper);
+        }
+    }
+
     /// Asks for a data document, attaches it to the window's mail merge and
     /// opens the merge helper.
     fn choose_merge_data(&mut self, id: WindowId) {
-        let dialog = crate::file_dialog::FileDialog::new()
+        let dialog = quill_widgets::file_dialog::FileDialog::new()
             .set_title("Open Data Document")
             .add_filter("Documents", quill_formats::READABLE);
-        let file = crate::events::timed("Open Data Document dialog", || dialog.pick_file());
+        let file = quill_base::events::timed("Open Data Document dialog", || dialog.pick_file());
         let list = self.window_list(id);
         if let (Some(path), Some(i)) = (file, self.index(id)) {
             let env = Env {
@@ -244,7 +265,7 @@ impl App {
 
     /// Asks for a picture, starting in the document's folder, and inserts it.
     fn choose_picture(&mut self, id: WindowId) {
-        let mut dialog = crate::file_dialog::FileDialog::new()
+        let mut dialog = quill_widgets::file_dialog::FileDialog::new()
             .set_title(Cmd::InsertPicture.title())
             .add_filter(
                 "Pictures",
@@ -257,7 +278,7 @@ impl App {
         {
             dialog = dialog.set_directory(dir);
         }
-        let picked = crate::events::timed("Insert Picture dialog", || dialog.pick_file());
+        let picked = quill_base::events::timed("Insert Picture dialog", || dialog.pick_file());
         if let Some(path) = picked {
             self.insert_picture_file(id, &path);
         }
@@ -269,7 +290,7 @@ impl App {
         let session = self.open_paths();
         if self.close_window(id) && self.windows.is_empty() && !cfg!(target_os = "macos") {
             self.remember_palette_position();
-            crate::settings::update(|s| {
+            quill_base::settings::update(|s| {
                 s.last_session = session;
                 s.quit_cleanly = true;
             });
@@ -286,7 +307,7 @@ impl App {
             }
         }
         self.remember_palette_position();
-        crate::settings::update(|s| {
+        quill_base::settings::update(|s| {
             s.last_session = session;
             s.quit_cleanly = true;
         });
@@ -304,7 +325,7 @@ impl App {
         {
             // `about_to_wait` ends the loop, with its own `el`.
             let _ = el;
-            crate::ev!("quitting: leaving the event loop once the windows are gone");
+            quill_base::ev!("quitting: leaving the event loop once the windows are gone");
             self.palette_window = None;
             self.startup = None;
             self.leaving = true;

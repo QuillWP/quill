@@ -28,6 +28,9 @@ pub struct LayoutOptions {
     /// text as it would be with every change accepted: deleted text
     /// collapses like hidden text.
     pub show_changes: bool,
+    /// Show comments' marks and shade the text they are about (View > Show
+    /// Comments). Off collapses the marks like hidden text.
+    pub show_comments: bool,
     /// What the page number, date and time fields show.
     pub page_number: u32,
     /// What the page count field shows: the pages in the document.
@@ -84,6 +87,7 @@ impl Default for LayoutOptions {
             show_hidden: false,
             show_marks: false,
             show_changes: true,
+            show_comments: true,
             page_number: 1,
             page_count: 1,
             page_format: quill_core::PageNumberFormat::Arabic,
@@ -1343,8 +1347,9 @@ fn measure(
         let shown_chp = shown(*chp, opts.show_changes);
         let face = fonts.resolve(&font_name(shown_chp.font), shown_chp.bold, shown_chp.italic);
         let mut shown = fonts.script_sizes(face).shown_by(shown_chp);
-        // Text about an annotation that is gone isn't shaded.
-        if shown.comment != 0 && !opts.annotation_labels.contains_key(&shown.comment) {
+        // Text about an annotation that is gone, or not shown, isn't shaded.
+        let shaded = opts.show_comments && opts.annotation_labels.contains_key(&shown.comment);
+        if !shaded {
             shown.comment = 0;
         }
         let chp = &shown;
@@ -1373,7 +1378,8 @@ fn measure(
                 current = starts;
             }
             let inside = current.filter(|_| starts.is_none());
-            let mut kind = kind_of(c, hidden);
+            let no_mark = c == chars::ANNOTATION && !opts.show_comments;
+            let mut kind = kind_of(c, hidden || no_mark);
             let (mut shown, glyph_size) = drawn_char(c, kind, chp, size);
             // With marks shown, an optional hyphen is Word's "¬" with
             // room of its own, as Word shows it; a line can still end
@@ -1450,6 +1456,7 @@ fn measure(
     for k in 1..items.len() {
         if (items[k - 1].break_after || items[k - 1].advance == 0.0)
             && items[k - 1].ch == chars::ANNOTATION
+            && items[k - 1].kind == Kind::Field
             && items[k].kind == Kind::Space
         {
             items[k].advance = 0.0;

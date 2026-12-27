@@ -36,10 +36,7 @@ fn description(doc: &quill_core::Document) -> String {
 #[test]
 fn files_from_released_versions_open_as_they_were() {
     let files = baseline();
-    assert!(
-        files.len() >= 5,
-        "the 1.14 or 1.15 baseline files are missing"
-    );
+    assert!(files.len() >= 9, "some of the baseline files are missing");
     let bless = std::env::var_os("QUILL_BLESS_BASELINE").is_some();
     let mut failed = Vec::new();
     for path in files {
@@ -54,8 +51,10 @@ fn files_from_released_versions_open_as_they_were() {
             std::fs::write(&expected, &text).unwrap();
             continue;
         }
+        // Git may check text files out with Windows' line ends.
         let want = std::fs::read_to_string(&expected)
-            .unwrap_or_else(|_| panic!("{name} has no description"));
+            .unwrap_or_else(|_| panic!("{name} has no description"))
+            .replace("\r\n", "\n");
         if text != want {
             let line = text
                 .lines()

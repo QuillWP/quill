@@ -4,13 +4,13 @@
 //! text with Accept and Reject, or an annotation's text to edit. The other
 //! rows stay one-line summaries.
 use super::WinState;
-use crate::canvas::{Canvas, Label, Rect, color};
-use crate::canvas::{LabelFont, round_rect};
-use crate::chrome::BAR;
-use crate::docview::{DocView, Effect};
 use crate::pane;
+use quill_base::canvas::{Canvas, Label, Rect, color};
+use quill_base::canvas::{LabelFont, round_rect};
 use quill_core::Selection;
 use quill_core::{Position, StoryId};
+use quill_view::docview::{DocView, Effect};
+use quill_widgets::chrome::BAR;
 
 pub(super) const BADGE_LANE: f32 = 44.0;
 /// Keep the grab strip outside native scroll views, including when their
@@ -34,7 +34,7 @@ const MOST_LINES: usize = 6;
 // The Mac's light system colors, made opaque over the sidebar: window
 // background, separator, label, secondary label, accent and the
 // selected row.
-const PANEL: u32 = crate::docview::PANE_BACKGROUND;
+const PANEL: u32 = quill_view::docview::PANE_BACKGROUND;
 const EDGE: u32 = 0xD9D9D9;
 const TEXT: u32 = 0x1D1D1F;
 const MUTED: u32 = 0x7A7A7A;
@@ -848,7 +848,7 @@ impl WinState {
                 )
             }
             Item::Comment(id, _) => {
-                crate::docview::draw_comment_icon(c, icon.x, icon.y + 2.0, 1.5);
+                quill_view::docview::draw_comment_icon(c, icon.x, icon.y + 2.0, 1.5);
                 let info = main.doc.annotation_info.get(&id);
                 let kind = if info.is_some_and(|i| i.parent.is_some()) {
                     "Reply"
@@ -927,7 +927,7 @@ impl WinState {
             Item::Change(_, _, id) => attribution(id)
                 .last()
                 .map_or(MUTED, |(_, author, _)| tint(author_color(author), 0.35)),
-            Item::Comment(..) => crate::docview::LINK,
+            Item::Comment(..) => quill_view::docview::LINK,
         };
         let top = (main.area.y * f).min(r.y + HEADER);
         let clip = c.set_clip(Rect::new(
@@ -936,7 +936,7 @@ impl WinState {
             x + 1.0 - main.area.x * f,
             (main.area.bottom() * f).max(r.bottom()) - top,
         ));
-        crate::docview::dotted_line(c, ax * f, ay * f, x, y, color);
+        quill_view::docview::dotted_line(c, ax * f, ay * f, x, y, color);
         c.restore_clip(clip);
     }
 

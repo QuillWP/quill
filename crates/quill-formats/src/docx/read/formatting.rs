@@ -255,12 +255,16 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn apply_rpr(&mut self, e: &Element, c: &mut CharProps) {
-        if self.rpr_depth >= 20 {
+        // A character style's own properties do not name another style: Word
+        // builds styles with basedOn. A file that does it anyway could have
+        // each layer apply all the others again, without end.
+        let in_style = self.rpr_depth > 0;
+        if in_style && e.child("rStyle").is_some() {
             self.report.note(notes::CHARACTER_STYLES);
-            return;
         }
         self.rpr_depth += 1;
-        if let Some(st) = e.child("rStyle").and_then(|s| s.attr("val"))
+        if !in_style
+            && let Some(st) = e.child("rStyle").and_then(|s| s.attr("val"))
             && !(self.in_contents && self.link_styles.contains(st))
             && let Some(layers) = self.char_styles.get(st).cloned()
         {

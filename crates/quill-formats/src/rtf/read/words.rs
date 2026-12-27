@@ -77,7 +77,7 @@ impl Reader {
                 }
                 return;
             }
-            Dest::FontTable => return self.font_table_word(w, v),
+            Dest::FontTable | Dest::FontAlternate => return self.font_table_word(w, v),
             _ => {}
         }
         for words in PROPERTIES {
@@ -549,12 +549,17 @@ impl Reader {
     fn font_table_word(&mut self, w: &str, v: i32) {
         if w == "f" {
             self.font_num = v;
+        } else if w == "falt" {
+            self.st.dest = Dest::FontAlternate;
         } else if w == "u" {
             // A name's other characters, and its semicolons: only a
             // plain one ends it.
             let c = if v < 0 { (v + 65536) as u32 } else { v as u32 };
             if let Some(c) = char::from_u32(c) {
-                self.font_name.push(c);
+                match self.st.dest {
+                    Dest::FontAlternate => self.font_alternate.push(c),
+                    _ => self.font_name.push(c),
+                }
             }
             self.skip = self.st.uc;
         } else if w == "uc" {

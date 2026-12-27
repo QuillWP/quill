@@ -6,21 +6,22 @@
 //! keeps its mix in every property the dialog was not asked to touch.
 
 use crate::border_dialog::{self, BorderState};
-use crate::canvas::{Canvas, Label, Rect};
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, Heading, units};
-use crate::docview::DocView;
 use crate::page_dialogs;
+use quill_base::canvas::{Canvas, Label, Rect};
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::props::{
     Align, CharProps, LineSpacing, ParaProps, Rgb, Script, TabAlign, TabLeader, TabStop, Twips,
     Underline,
 };
+use quill_view::docview::DocView;
+use quill_widgets::dialog::{Dialog, Heading};
 
 /// Which dialog is open, and what it started from.
 #[derive(Clone, Debug)]
 pub enum Which {
     /// Its editor, for one color.
-    EditColor(crate::palette::EditState),
+    EditColor(quill_widgets::palette::EditState),
     /// Pick a replacement for a document color before deleting it.
     ReplaceColor {
         old: Rgb,
@@ -29,7 +30,7 @@ pub enum Which {
     /// Edit a Settings color by its index, or add one when None.
     SavedColor(Option<usize>),
     /// Paste Special, and the forms it offers.
-    PasteSpecial(Vec<crate::paste_special::Form>),
+    PasteSpecial(Vec<quill_view::docview::Form>),
     Character(CharProps),
     Paragraph(ParaProps),
     /// Paragraph formatting staged inside the Style dialog.
@@ -72,8 +73,8 @@ pub enum Which {
     Preferences {
         panel: usize,
         families: Vec<quill_layout::FontFamilyInfo>,
-        original: Box<crate::settings::Settings>,
-        draft: Box<crate::settings::Settings>,
+        original: Box<quill_base::settings::Settings>,
+        draft: Box<quill_base::settings::Settings>,
         /// Reset List was chosen: Save forgets the Ignore All words, which
         /// are the session's and not a setting.
         reset_ignored: bool,
@@ -115,6 +116,9 @@ pub enum Which {
     ManageSources,
     SourceEditor(crate::source_dialogs::SourceEdit),
     Bibliography,
+    /// Waiting for Zotero, which has its own windows open.
+    #[cfg(not(target_os = "wasi"))]
+    Zotero,
     Index,
     LineNumbers,
     Spelling(crate::lang_dialogs::SpellState),
@@ -137,13 +141,16 @@ pub enum Alert {
     /// Just a message with OK.
     Info,
     /// Find reached the end: OK goes on from the other end.
-    ContinueSearch(Box<crate::find_dialog::Search>),
+    ContinueSearch(Box<quill_view::docview::search::Search>),
     /// Delete a color text uses: OK keeps that text's color, Replace…
     /// asks for another.
     DeleteColor(quill_core::props::Rgb, &'static str),
     /// Picture Metadata's OK would take a description away (Decorative):
     /// OK puts the picture at this position as it was edited.
     DropDescription(quill_core::Position, Box<quill_core::Picture>),
+    /// A command needs Zotero, which is closed: OK opens it.
+    #[cfg(not(target_os = "wasi"))]
+    OpenZotero(crate::zotero_launch::Installed),
 }
 
 /// Use as Default in the Document or Section dialog: make the dialog's
@@ -160,13 +167,13 @@ pub fn use_as_default(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> 
             p.view = None;
             p.window = None;
             p.template = false;
-            crate::settings::update(|s| s.document = p);
+            quill_base::settings::update(|s| s.document = p);
         }
         Which::Section => {
             let Some(p) = page_dialogs::section_defaults(d, view) else {
                 return false;
             };
-            crate::settings::update(|s| s.section = p);
+            quill_base::settings::update(|s| s.section = p);
         }
         _ => return false,
     }
@@ -189,7 +196,7 @@ pub fn draw_custom(which: &Which, id: &str, r: Rect, c: &mut Canvas, label: &mut
 
 /// The note icon of an alert: a page with lines of text, as the original's.
 fn draw_note_icon(r: Rect, c: &mut Canvas) {
-    use crate::canvas::color;
+    use quill_base::canvas::color;
     let page = Rect::new(r.x + 4.0, r.y, 24.0, 30.0);
     c.fill(page, color::WHITE);
     c.frame(page, color::BLACK);
@@ -213,7 +220,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
         Which::Document if id == "mirror" => page_dialogs::mirror_toggled(d, &view.doc.props),
         Which::Document if matches!(id, "paper" | "paper_w" | "paper_h") => {
             let wide = view.doc.props.page_width > view.doc.props.page_height;
-            page_dialogs::paper_changed(d, id, wide, crate::settings::with(|s| s.unit))
+            page_dialogs::paper_changed(d, id, wide, quill_base::settings::with(|s| s.unit))
         }
         Which::PageSetup if matches!(id, "paper" | "paper_w" | "paper_h" | "tall" | "wide") => {
             let id = if matches!(id, "tall" | "wide") {
@@ -223,7 +230,7 @@ pub fn changed(which: &mut Which, d: &mut Dialog, view: &DocView, id: &str) {
             };
             {
                 let wide = d.is_on("wide");
-                page_dialogs::paper_changed(d, id, wide, crate::settings::with(|s| s.unit))
+                page_dialogs::paper_changed(d, id, wide, quill_base::settings::with(|s| s.unit))
             }
         }
         Which::Columns => page_dialogs::columns_changed(d, id),
@@ -586,7 +593,7 @@ pub fn add_character_controls(
     );
     d.text("Color:", 146.0, 56.0);
     d.swatch_button("color", 146.0, 74.0, 44.0, 22.0, c.color.0);
-    d.text_as("color_hex", &crate::palette::hex(c.color), 198.0, 78.0);
+    d.text_as("color_hex", &quill_base::units::hex(c.color), 198.0, 78.0);
 
     d.group("Style", 12.0, 104.0, 128.0, 152.0);
     let styles = [
@@ -667,7 +674,7 @@ fn build_character(
     ]);
     d.focus("size");
     // Left over if a window closed under its dialog.
-    crate::palette::drop_edits();
+    quill_widgets::palette::drop_edits();
     (d, Which::Character(c))
 }
 
@@ -916,7 +923,7 @@ fn apply_character(d: &Dialog, base: &mut CharProps, view: &mut DocView) -> bool
         return false;
     };
     let base = *base;
-    crate::palette::drop_edits();
+    quill_widgets::palette::drop_edits();
     view.format_chars("Formatting", move |c| {
         macro_rules! changed {
             ($($f:ident),*) => { $( if target.$f != base.$f { c.$f = target.$f; } )* };
@@ -1046,6 +1053,8 @@ pub fn apply(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> bool {
         Which::PageBorders(st) => crate::page_border_dialog::apply(st, d, view),
         Which::LineNumbers => crate::contents_dialogs::apply_line_numbers(d, view),
         Which::ManageSources => true,
+        #[cfg(not(target_os = "wasi"))]
+        Which::Zotero => true,
         Which::SourceEditor(st) => crate::source_dialogs::save_source(st, d, view).is_ok(),
         Which::Citation(st) => crate::source_dialogs::apply_citation(st, d, view),
         Which::Bibliography => {
@@ -1125,7 +1134,7 @@ mod tests {
         v.format_paras("Tabs", |p| p.set_tab(own));
         let (mut d, mut which) = tabs(&v, Some(2880));
         #[cfg(target_os = "macos")]
-        assert!(crate::mac_dialog::supported(&d));
+        assert!(quill_widgets::mac_dialog::supported(&d));
         assert_eq!(d.field_text("fill"), ">");
         assert!(d.is_on("f_char") && d.is_enabled("fill"));
         assert_eq!(d.field_text("dec"), ",");
@@ -1210,7 +1219,7 @@ mod tests {
         v.doc.props.margin_left = 1000;
         let mut d = crate::page_dialogs::document(&v);
         assert!(use_as_default(&mut Which::Document, &mut d, &mut v));
-        let defaults = crate::settings::get().document;
+        let defaults = quill_base::settings::get().document;
         assert_eq!(defaults.margin_left, 1000);
         assert!(!defaults.template);
         assert_eq!(defaults.view, None);

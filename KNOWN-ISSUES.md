@@ -60,6 +60,15 @@ what is missing or different today, so you do not have to find it yourself.
   When Word updates Quill's citation fields it may show them in its own APA
   style rather than the style the file names. Citations in headers and
   footers are not supported.
+- Zotero: commands work only in the main text, endnote styles use footnotes,
+  and a bibliography that Zotero updates is not recorded as a tracked change.
+  Documents moved from Google Docs through Zotero's transfer are not read.
+  Zotero's citation window can grow past the bottom of the screen when you
+  switch it from the list to the library. Zotero sizes that window, not Quill:
+  drag it up first, or make it shorter, which Zotero remembers.
+- Style names that differ only in capitals are one name in Quill. When a DOCX
+  has two such styles, the second is shown with a number ("normal 2"), and
+  keeps that name when the document is saved.
 - Text shaping: letters are placed one at a time with kerning. Standard
   ligatures (fi, fl, ff) are an experimental option in Settings.
   Right-to-left and complex scripts (Arabic, Hebrew, Indic) do not display
@@ -91,9 +100,13 @@ what is missing or different today, so you do not have to find it yourself.
   Quill 0.35.0 on keep opening in every later version, but Quill 0.35.0
   opens a file from a newer version without warning and drops what it
   does not know when saving it. Later versions warn.
-- A table of contents, table of figures or index made in Word is kept as
-  Word's field and shows its last result. Quill does not update it, and
-  its page numbers are as Word last put them. Update it in Word.
+- An index made in Word is kept as Word's field and shows its last result.
+  Quill does not update it, and its page numbers are as Word last put them.
+  Update it in Word. The same goes for a table of contents that is locked,
+  is inside a table, or uses a bookmark or chapter numbers.
+- A table of contents from Word can list paragraphs by an outline level set
+  on the paragraph. Quill does not keep that level, and asks before an
+  update leaves those lines out.
 
 ## Different from other Mac apps
 

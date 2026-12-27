@@ -283,7 +283,7 @@ extern "C" fn clicked(
     // SAFETY: AppKit supplies an NSURL or NSString as the live link object.
     unsafe {
         let description: *mut AnyObject = msg_send![link, description];
-        if crate::mac_string::ns_string(description).as_deref() == Some("quill://licenses") {
+        if quill_base::mac_string::ns_string(description).as_deref() == Some("quill://licenses") {
             show();
             return true;
         }

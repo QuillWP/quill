@@ -3,13 +3,14 @@
 
 use super::menu_track::MenuSource;
 use super::{Env, SPLIT_BOX, WinState, format_edit};
-use crate::app_menus::Action;
+use crate::bars;
 use crate::bars::{Hit, SCALE_HEIGHT, ScaleGrab};
-use crate::canvas::{Label, Rect};
-use crate::chrome::{BAR, ScrollPart};
-use crate::docview::{BorderKind, Clipboard, DialogId, Effect, Handle};
-use crate::{bars, menu};
+use quill_base::action::Action;
+use quill_base::canvas::{Label, Rect};
 use quill_core::props::{ParaProps, TabAlign};
+use quill_view::docview::{BorderKind, Clipboard, DialogId, Effect, Handle};
+use quill_widgets::chrome::{BAR, ScrollPart};
+use quill_widgets::menu;
 use std::time::Duration;
 use winit::window::CursorIcon;
 
@@ -59,6 +60,10 @@ impl WinState {
             }
             Hit::ColorPopup | Hit::StylePopup => {
                 self.open_popup(hit, label, env);
+                Effect::None
+            }
+            Hit::PasteMenu => {
+                self.open_paste_menu(label, clip);
                 Effect::None
             }
             _ => self.apply_bar_hit(hit, clip),
@@ -314,6 +319,11 @@ impl WinState {
             return (self.act(action, clip), None);
         }
         if let Some(i) = menu::item_at(t.menu(), &t.open, x, y) {
+            if t.menu().items[i].submenu.is_some() {
+                // The submenu is beside it, waiting for a choice.
+                t.held = false;
+                return (Effect::None, None);
+            }
             let id = t.menu().items[i].id as usize;
             let action = t.actions.get(id).cloned().unwrap_or(Action::None);
             self.menu = None;

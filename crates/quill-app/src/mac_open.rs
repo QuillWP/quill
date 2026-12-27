@@ -62,7 +62,7 @@ extern "C" fn open_urls(
                 continue;
             }
             let path: *mut AnyObject = msg_send![url, path];
-            if let Some(path) = crate::mac_string::ns_string(path) {
+            if let Some(path) = quill_base::mac_string::ns_string(path) {
                 paths.push(PathBuf::from(path));
             }
         }
@@ -89,7 +89,7 @@ extern "C" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyO
     const NOW: usize = 1;
     const CANCEL: usize = 0;
     if !UNSAVED.load(Ordering::Relaxed) {
-        crate::settings::update(|s| s.quit_cleanly = true);
+        quill_base::settings::update(|s| s.quit_cleanly = true);
         return NOW;
     }
     if let Some(p) = PROXY.get()

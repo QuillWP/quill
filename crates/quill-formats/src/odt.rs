@@ -1,12 +1,12 @@
 //! OpenDocument Text 1.3 export. Native ODF content with metadata for uncited sources.
 
-use crate::export::{Block, blocks_at, escape, escape_attr, points};
+use crate::export::{Block, blocks_at, border_shape, escape, escape_attr, points};
 use crate::zip;
 use quill_core::Document;
 use quill_core::para::{Paragraph, Run, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, CellProps, CharProps, LineSpacing, ParaProps, RowHeight,
-    RowProps, TabAlign, Twips, Underline, VAlign,
+    Align, BorderLine, CellProps, CharProps, LineSpacing, ParaProps, RowHeight, RowProps, TabAlign,
+    Twips, Underline, VAlign,
 };
 use quill_core::table::{Merged, Row};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -300,15 +300,10 @@ fn filler(out: &mut String, span: usize) {
 /// A border as `fo:border` writes it. The widths are chosen so the reader
 /// maps each back to the same line style.
 fn border_value(line: &BorderLine) -> String {
-    let kind = match line.style {
-        BorderStyle::None => return "none".to_string(),
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
-        _ => "double",
-    };
-    let points = (line.points() * 100.0).round() / 100.0;
-    format!("{points}pt {kind} #{:06x}", line.color.0 & 0xFF_FFFF)
+    border_shape(line).map_or_else(
+        || "none".to_string(),
+        |kind| format!("{kind} #{:06x}", line.color.0 & 0xFF_FFFF),
+    )
 }
 
 /// `style:border-line-width` for a line of two strokes: the inner stroke,
@@ -1258,11 +1253,20 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     let mut fonts = String::new();
     for (id, name) in doc.fonts.iter().enumerate() {
         // CSS-style font-family strings need quoting inside this XML attribute.
-        let name = name.replace('\\', "\\\\").replace('\'', "\\'");
+        let quoted = |name: &str| {
+            let name = name.replace('\\', "\\\\").replace('\'', "\\'");
+            format!("'{name}'")
+        };
+        let mut family = quoted(name);
+        // The font to show it in where it is missing comes after it.
+        if let Some(alternate) = doc.font_alternates.get(&name.to_lowercase()) {
+            family.push_str(", ");
+            family.push_str(&quoted(alternate));
+        }
         let _ = write!(
             fonts,
             r#"<style:font-face style:name="f{id}" svg:font-family="{}"/>"#,
-            escape(&format!("'{name}'"))
+            escape(&family)
         );
     }
     let mut named = String::new();

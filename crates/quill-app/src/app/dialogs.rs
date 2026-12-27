@@ -2,10 +2,10 @@
 //! dialog to its handler.
 
 use super::{Env, WinState};
-use crate::dialog::{DKey, Dialog, Outcome};
-use crate::docview::{Clipboard, DialogId};
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_view::docview::{Clipboard, DialogId};
+use quill_widgets::dialog::{DKey, Dialog, Outcome};
 
 mod colors;
 mod forms;
@@ -269,8 +269,9 @@ impl WinState {
     fn table_dialog(&mut self, id: DialogId) -> Option<(Dialog, Which)> {
         Some(match id {
             DialogId::Border => {
-                let target =
-                    usize::from(crate::table_dialogs::table_selection(&self.view).is_some());
+                let target = usize::from(
+                    quill_view::docview::table_edit::table_selection(&self.view).is_some(),
+                );
                 let (d, st) = crate::border_dialog::border_at(&self.view, target);
                 (d, Which::Border(st))
             }
@@ -359,7 +360,7 @@ impl WinState {
         if let Outcome::Changed(id) = o
             && let Some((Which::EditColor(st), d)) = self.dialogs.last_mut()
         {
-            crate::palette::edit_changed(st, d, id);
+            quill_widgets::palette::edit_changed(st, d, id);
         }
     }
 
@@ -375,6 +376,8 @@ impl WinState {
     pub(super) fn alert(&mut self, message: &str, alert: format_dialogs::Alert) {
         let buttons: &[(&'static str, &str)] = match alert {
             format_dialogs::Alert::Info => &[("ok", "OK")],
+            #[cfg(not(target_os = "wasi"))]
+            format_dialogs::Alert::OpenZotero(_) => &[("ok", "Open Zotero"), ("cancel", "Cancel")],
             _ => &[("ok", "OK"), ("cancel", "Cancel")],
         };
         let d = Dialog::alert(message, buttons);
@@ -384,10 +387,10 @@ impl WinState {
     /// After a search: alert if it ran out, and remember the match.
     pub(super) fn after_search(
         &mut self,
-        r: crate::find_dialog::Hit,
-        search: &crate::find_dialog::Search,
+        r: quill_view::docview::search::Hit,
+        search: &quill_view::docview::search::Search,
     ) {
-        use crate::find_dialog::{Hit, UP};
+        use quill_view::docview::search::{Hit, UP};
         let found = (r == Hit::Match).then(|| self.view.sel.range());
         if let Some((Which::Find(st), d)) = self.dialogs.last_mut() {
             st.found = found;
@@ -428,7 +431,7 @@ impl WinState {
         }
     }
 
-    pub fn open_paste_special(&mut self, forms: Vec<crate::paste_special::Form>) {
+    pub fn open_paste_special(&mut self, forms: Vec<quill_view::docview::Form>) {
         self.menu = None;
         let d = crate::paste_special::dialog(&forms);
         self.dialogs.push((Which::PasteSpecial(forms), d));
@@ -443,14 +446,14 @@ impl WinState {
 
     /// Search for what Find last looked for, using the shortcut's direction.
     pub fn find_again(&mut self, previous: bool) {
-        use crate::find_dialog::{DOWN, UP};
+        use quill_view::docview::search::{DOWN, UP};
         let mut s = crate::find_dialog::last();
         if previous {
             s.dir = UP;
         } else if cfg!(any(target_os = "macos", target_os = "windows")) {
             s.dir = DOWN;
         }
-        let r = crate::find_dialog::find_next(&mut self.view, &s);
+        let r = quill_view::docview::search::find_next(&mut self.view, &s);
         self.after_search(r, &s);
     }
 
@@ -458,9 +461,9 @@ impl WinState {
     /// its own handler, in the files under `dialogs/`; those that only read
     /// their values and apply them share `form_outcome`.
     pub(super) fn dialog_outcome(&mut self, o: Outcome, clip: &mut Clipboard) {
-        if crate::events::enabled() {
+        if quill_base::events::enabled() {
             let title = self.dialogs.last().map(|(_, d)| d.title.clone());
-            crate::ev!("dialog {title:?}: {o:?}");
+            quill_base::ev!("dialog {title:?}: {o:?}");
         }
         let Some((which, _)) = self.dialogs.last() else {
             return;
@@ -468,6 +471,10 @@ impl WinState {
         let o = &o;
         match which {
             Which::Alert(_) => self.alert_outcome(o),
+            #[cfg(not(target_os = "wasi"))]
+            Which::Zotero if matches!(o, Outcome::Cancel) => self.cancel_zotero(),
+            #[cfg(not(target_os = "wasi"))]
+            Which::Zotero => {}
             // colors.rs
             Which::EditColor(_) => self.edit_color_outcome(o),
             Which::ReplaceColor { .. } => self.replacement_color_outcome(o),
@@ -545,7 +552,7 @@ impl WinState {
 
     /// An alert's OK, Cancel, or its other button.
     fn alert_outcome(&mut self, o: &Outcome) {
-        use crate::find_dialog as fd;
+        use quill_view::docview::search::{Hit, find_wrapped};
         let Some((Which::Alert(alert), _)) = self.dialogs.last() else {
             return;
         };
@@ -555,10 +562,10 @@ impl WinState {
                 self.dialogs.pop();
                 match alert {
                     format_dialogs::Alert::ContinueSearch(s) => {
-                        let r = if fd::find_wrapped(&mut self.view, &s) {
-                            fd::Hit::Match
+                        let r = if find_wrapped(&mut self.view, &s) {
+                            Hit::Match
                         } else {
-                            fd::Hit::NotFound
+                            Hit::NotFound
                         };
                         self.after_search(r, &s);
                     }
@@ -572,6 +579,8 @@ impl WinState {
                         }
                         self.view.apply_picture(at, *new);
                     }
+                    #[cfg(not(target_os = "wasi"))]
+                    format_dialogs::Alert::OpenZotero(app) => self.open_zotero(&app),
                     format_dialogs::Alert::Info => {}
                 }
             }
@@ -655,8 +664,8 @@ fn preferences_dialog(panel: usize, env: &Env) -> (Dialog, Which) {
         Which::Preferences {
             panel,
             families: env.font_families.to_vec(),
-            original: Box::new(crate::settings::get()),
-            draft: Box::new(crate::settings::get()),
+            original: Box::new(quill_base::settings::get()),
+            draft: Box::new(quill_base::settings::get()),
             reset_ignored: false,
         },
     )

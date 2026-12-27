@@ -1,11 +1,11 @@
 //! Document editors: comments on the right, headers, footers and notes
 //! below the document. Flat panel headings replace the classic window bars.
 
-use crate::canvas::{Canvas, Label, LabelFont, Rect, color};
-use crate::docview::DocView;
-use crate::icon;
+use quill_base::canvas::{Canvas, Label, LabelFont, Rect, color};
+use quill_base::icon;
 use quill_core::para::chars;
 use quill_core::{Position, StoryId};
+use quill_view::docview::DocView;
 
 /// Heights of the title strip and the icon row, in interface units.
 pub const TITLE: f32 = 32.0;

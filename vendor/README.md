@@ -4,7 +4,8 @@ Quill builds these crates from the copies here instead of crates.io, through
 `[patch.crates-io]` in `Cargo.toml` and `fuzz/Cargo.toml`. Each copy is the
 published crate with only the changes listed below. Read this before
 upgrading one, and carry the change forward or confirm the new release
-makes it unnecessary.
+makes it unnecessary. After a winit upgrade, also go through the checks in
+`docs/linux-windows.md` on Ubuntu.
 
 ## winit 0.30.13
 

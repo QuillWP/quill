@@ -3,82 +3,14 @@
 //! A blank control in the editor means the style leaves that property to the
 //! paragraph, so what a style sets is always in view.
 use crate::build_info::app_text;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
 use quill_core::character_styles::CharacterFormat;
 use quill_core::find::CharSpec;
-use quill_core::{CharProps, Document, Underline};
+use quill_core::{CharProps, Document};
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 /// The on/off properties, as the Character dialog names its check boxes.
 const SWITCHES: [&str; 6] = ["bold", "italic", "strike", "smallcaps", "allcaps", "hidden"];
-
-/// What a style sets, in plain words: "Sets: Georgia, 12 pt, Bold, Red".
-/// Bold and the other on/off properties switch the paragraph's own value,
-/// so they are named only when the style turns them over.
-pub fn summary(doc: &Document, f: CharacterFormat) -> String {
-    let has = |bit: u16| f.mask & (1 << bit) != 0;
-    let p = f.props;
-    let points = |twips: i32| {
-        let s = format!("{:.1}", twips.unsigned_abs() as f32 / 20.0);
-        s.trim_end_matches(".0").to_string()
-    };
-    let mut parts: Vec<String> = Vec::new();
-    if has(0) {
-        parts.push(doc.font_name(p.font).to_string());
-    }
-    if has(1) {
-        parts.push(format!("{} pt", points(p.size as i32 * 10)));
-    }
-    for (bit, on, name) in [
-        (2, p.bold, "Bold"),
-        (3, p.italic, "Italic"),
-        (5, p.strike, "Strikethrough"),
-        (8, p.small_caps, "Small Caps"),
-        (9, p.all_caps, "All Caps"),
-        (10, p.hidden, "Hidden"),
-    ] {
-        if has(bit) && on {
-            parts.push(name.into());
-        }
-    }
-    if has(4) {
-        parts.push(if p.underline == Underline::None {
-            "No Underline".into()
-        } else {
-            "Underline".into()
-        });
-    }
-    if has(11) {
-        parts.push(format!("Color {}", crate::palette::hex(p.color)));
-    }
-    if has(14) && p.script != quill_core::Script::None {
-        parts.push(
-            if p.script == quill_core::Script::Super {
-                "Superscript"
-            } else {
-                "Subscript"
-            }
-            .to_string(),
-        );
-    }
-    if has(12) && p.position != 0 {
-        let way = if p.position > 0 { "Raised" } else { "Lowered" };
-        parts.push(format!("{way} {} pt", points(p.position)));
-    }
-    if has(13) && p.spacing != 0 {
-        let way = if p.spacing > 0 {
-            "Expanded"
-        } else {
-            "Condensed"
-        };
-        parts.push(format!("{way} {} pt", points(p.spacing)));
-    }
-    if parts.is_empty() {
-        "Sets nothing yet: text keeps its paragraph's formatting.".into()
-    } else {
-        format!("Sets: {}", parts.join(", "))
-    }
-}
 
 macro_rules! fields {
     ($apply:ident) => {
@@ -305,6 +237,7 @@ pub fn update(view: &mut DocView, id: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quill_core::Underline;
     use quill_core::{Position, Selection};
 
     fn bold_format() -> CharacterFormat {
@@ -359,7 +292,10 @@ mod tests {
         let id = finish_editor(&ed, &mut view, None).unwrap();
         let format = view.doc.styles.character(id).unwrap().format;
         assert_eq!(format, bold_format());
-        assert_eq!(summary(&view.doc, format), "Sets: 18 pt, Bold");
+        assert_eq!(
+            quill_view::format_words::character_style_summary(&view.doc, format),
+            "Sets: 18 pt, Bold"
+        );
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
 
         let mut ed = editor(&view, &[], Some(id));

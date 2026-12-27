@@ -7,9 +7,10 @@ use quill_core::FrameRel;
 use quill_core::props::{CellPad, MAX_CELL_SPACING, Padding, TableFloat, Twips};
 
 use super::{CELL_TAB, PropsState, Refused, cells_in, shared};
-use crate::dialog::{Dialog, Heading, StepSize, units};
 use crate::frame_dialog::{position_groups, read_position};
 use crate::table_dialogs::{field_len, pad_side, selected_padding};
+use quill_base::units::{self, StepSize};
+use quill_widgets::dialog::{Dialog, Heading};
 
 const WIDTH: f32 = 330.0;
 /// The spacing Word gives when its box is checked: 0.02 in.
@@ -340,8 +341,8 @@ fn finish(d: &mut Dialog, first: &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use crate::docview::DocView;
     use quill_core::{Document, Position, StoryId};
+    use quill_view::docview::DocView;
 
     #[test]
     fn positioning_reports_each_invalid_offset() {

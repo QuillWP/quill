@@ -2,10 +2,10 @@
 //! Native Wayland windows keep the shared renderer's menu bar.
 
 use crate::app::UserEvent;
-use crate::app_menus::Action;
-use crate::linux_menu;
-use crate::menu::{Item, Menu};
 use gtk::prelude::*;
+use quill_base::action::Action;
+use quill_widgets::linux_menu;
+use quill_widgets::menu::{Item, Menu};
 use std::cell::Cell;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -57,7 +57,8 @@ impl Drop for Host {
 /// top-level window, which is GTK's.
 fn icons() -> Vec<gtk::gdk_pixbuf::Pixbuf> {
     let png = include_bytes!("../../../assets/quill-64.png");
-    let Some((w, h, rgba)) = crate::image::decode_rgba(png, quill_core::ImageFormat::Png) else {
+    let Some((w, h, rgba)) = quill_base::image::decode_rgba(png, quill_core::ImageFormat::Png)
+    else {
         return Vec::new();
     };
     let bytes = gtk::glib::Bytes::from_owned(rgba);
@@ -548,7 +549,7 @@ pub fn poll() {
         handled += 1;
     }
     if handled > 0 {
-        crate::ev_all!("GTK: handled {handled} pending events");
+        quill_base::ev_all!("GTK: handled {handled} pending events");
     }
 }
 

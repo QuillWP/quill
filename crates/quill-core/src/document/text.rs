@@ -16,6 +16,7 @@ pub(super) fn keep_content(base: CharProps, old: &CharProps) -> CharProps {
         link: old.link,
         rev: old.rev,
         comment: old.comment,
+        zotero: old.zotero,
         ..base
     }
 }
@@ -213,6 +214,7 @@ impl Document {
                     link: own.link,
                     rev: own.rev,
                     comment: own.comment,
+                    zotero: 0,
                     ..chp
                 };
             }
@@ -266,10 +268,15 @@ impl Document {
         frag.notes = self.notes_for(&frag.paras);
         // Pictures in the copied notes' text come along too.
         let note_paras = frag.notes.iter().flat_map(|n| &n.paras);
+        // So do those in the headers a section break brings.
+        let header_paras = (frag.paras.iter())
+            .filter_map(|p| p.section.as_ref()?.headers.as_ref())
+            .flat_map(|stories| stories.iter().flat_map(|s| &s.paras));
         let mut ids: Vec<u32> = frag
             .paras
             .iter()
             .chain(note_paras)
+            .chain(header_paras)
             .flat_map(|p| {
                 p.run_bounds()
                     .filter(|(s, e, _)| p.text[*s..*e].contains(chars::OBJECT))
@@ -325,9 +332,13 @@ impl Document {
     }
 
     /// Pictures join this document's objects, under new ids if need be,
-    /// and pasted footnotes become new notes. Returns the changed fragment,
-    /// or None when it has none of those.
-    fn remap_fragment(&mut self, story: StoryId, frag: &Fragment) -> Option<Fragment> {
+    /// and pasted footnotes become new notes. Returns the changed fragment
+    /// and the new id of each note, or None when it has none of those.
+    pub(crate) fn remap_fragment(
+        &mut self,
+        story: StoryId,
+        frag: &Fragment,
+    ) -> Option<(Fragment, std::collections::HashMap<u32, u32>)> {
         if frag.objects.is_empty()
             && frag.notes.is_empty()
             && !frag.paras.iter().any(|p| p.text.contains(chars::CITATION))
@@ -336,8 +347,7 @@ impl Document {
         }
         let map = self.paste_objects(&frag.objects);
         let mut f = frag.clone();
-        let note_paras = f.notes.iter_mut().flat_map(|n| &mut n.paras);
-        for p in f.paras.iter_mut().chain(note_paras) {
+        crate::adopt::each_para(&mut f, &mut |p| {
             let mut start = 0;
             for run in &mut p.runs {
                 let end = start + run.len;
@@ -349,19 +359,20 @@ impl Document {
                 start = end;
             }
             p.normalize();
-        }
+        });
         // Citations first: their marks are in the notes' text too.
         let (citations, sources) = (
             std::mem::take(&mut f.citations),
             std::mem::take(&mut f.sources),
         );
         self.adopt_citations(story, &mut f.paras, &mut f.notes, &citations, &sources);
+        let mut note_ids = Default::default();
         if story == StoryId::Main {
             let notes = std::mem::take(&mut f.notes);
-            self.adopt_notes(&mut f.paras, &notes);
+            note_ids = self.adopt_notes(&mut f.paras, &notes);
         }
         f.objects.clear();
-        Some(f)
+        Some((f, note_ids))
     }
 
     /// Paste a fragment at `at`. Returns the position after it.
@@ -388,7 +399,7 @@ impl Document {
             None => frag,
         };
         let remapped = self.remap_fragment(story, frag);
-        let frag = remapped.as_ref().unwrap_or(frag);
+        let frag = remapped.as_ref().map_or(frag, |(f, _)| f);
         let mut target = self.story(story).paras[at.para].clone();
         // Tables arrive whole or as text, never as broken rows. Inside a
         // cell, a whole table arrives as a table in that cell.

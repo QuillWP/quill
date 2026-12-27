@@ -13,6 +13,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Styles<'a> {
     pub(super) fonts: HashMap<&'a str, String>,
+    /// Fonts and the one to show each in where it is missing.
+    pub(super) font_alternates: Vec<(String, String)>,
     named: HashMap<(&'a str, &'a str), &'a Element>,
     defaults: HashMap<&'a str, &'a Element>,
     /// Automatic styles of the body (content.xml) and of the master pages
@@ -33,7 +35,12 @@ impl<'a> Styles<'a> {
         for decls in root.children_named("font-face-decls") {
             for f in decls.children_named("font-face") {
                 if let (Some(name), Some(family)) = (f.attr("name"), f.attr("font-family")) {
-                    self.fonts.insert(name, first_family(family));
+                    let mut families = families(family);
+                    let first = families.next().unwrap_or_default();
+                    if let Some(next) = families.next().filter(|f| !is_generic_family(f)) {
+                        self.font_alternates.push((first.clone(), next));
+                    }
+                    self.fonts.insert(name, first);
                 }
             }
         }
@@ -160,13 +167,49 @@ pub(super) fn script_of(v: &str) -> (f64, quill_core::Script) {
     }
 }
 
+/// The families in a CSS font-family list, without their quotes. A comma
+/// inside quotes is part of the name, and a backslash there keeps the
+/// character after it.
+fn families(v: &str) -> impl Iterator<Item = String> + '_ {
+    let mut rest = Some(v);
+    std::iter::from_fn(move || {
+        let list = rest.take()?;
+        let mut name = String::new();
+        let mut quote = None;
+        let mut chars = list.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match (c, quote) {
+                ('\\', Some(_)) => name.extend(chars.next().map(|(_, c)| c)),
+                (_, Some(q)) if c == q => quote = None,
+                ('\'' | '"', None) => quote = Some(c),
+                (',', None) => {
+                    rest = Some(&list[i + 1..]);
+                    break;
+                }
+                _ => name.push(c),
+            }
+        }
+        Some(name.trim().to_string())
+    })
+}
+
 /// The first family in a font-family list, without its quotes.
 pub(super) fn first_family(v: &str) -> String {
-    let first = v.split(',').next().unwrap_or(v).trim();
-    first
-        .trim_matches(|c| c == '\'' || c == '"')
-        .trim()
-        .to_string()
+    families(v).next().unwrap_or_default()
+}
+
+/// Whether a family is a kind of font, not the name of one.
+fn is_generic_family(name: &str) -> bool {
+    [
+        "serif",
+        "sans-serif",
+        "monospace",
+        "cursive",
+        "fantasy",
+        "system-ui",
+    ]
+    .iter()
+    .any(|kind| name.eq_ignore_ascii_case(kind))
 }
 
 /// A paragraph style, resolved through its parents.

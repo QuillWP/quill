@@ -8,14 +8,12 @@ pub use loss::losses;
 pub use read::{read, read_trusting};
 pub use write::{PictureFile, write, write_with_pictures};
 
-/// The font code is set in.
-pub const MONO: &str = "Courier New";
-
 /// Whether a font is a fixed-width one, by its name.
 pub fn is_mono(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
         "courier",
+        "cousine",
         "mono",
         "consolas",
         "menlo",
@@ -93,17 +91,39 @@ mod tests {
                 "2.|d"
             ]
         );
-        // Saved and opened again, each list keeps its kind and numbers
-        // (Quill writes numbers with "." unless a list must be told from
-        // the one before it), and saving again changes nothing.
+        // Saved and opened again, each list keeps its kind and numbers, and
+        // saving again changes nothing.
         let once = write(&doc);
         let back = read(&once, None).0;
-        let expected: Vec<String> = labelled(&doc)
-            .into_iter()
-            .map(|l| l.replace("1)|", "1.|"))
-            .collect();
-        assert_eq!(labelled(&back), expected);
+        assert_eq!(labelled(&back), labelled(&doc));
         assert_eq!(write(&back), once);
+    }
+
+    #[test]
+    fn a_number_keeps_the_mark_after_it() {
+        // "1)" stays "1)", at the top and inside, and one list right after
+        // another starts with its own mark.
+        for src in [
+            "1) a\n2) b\n    1) c\n    2) d\n3) e\n",
+            "1. a\n    1) b\n2. c\n",
+            "1. a\n2. b\n1) c\n2) d\n",
+            "1. a\n2) b\n3) c\n",
+        ] {
+            let (doc, _) = read(src, None);
+            assert_eq!(write(&doc), src);
+            let paper = quill_core::DocumentProps::default();
+            assert!(losses(&doc, &paper).is_empty(), "{src:?}");
+        }
+        // Two lists marked alike with nothing between them would be one, so
+        // the second takes the other mark, and its next items stay in it.
+        let mut doc = Document::new();
+        let pap = doc.main.paras[0].pap.clone();
+        let chp = doc.styles.get(0).chp;
+        doc.main.paras = ["1)\ta", "2)\tb", "1)\tc", "2)\td"]
+            .iter()
+            .map(|text| quill_core::para::Paragraph::with_text(text, chp, pap.clone()))
+            .collect();
+        assert_eq!(write(&doc), "1) a\n2) b\n1. c\n2. d\n");
     }
 
     #[test]
@@ -165,15 +185,243 @@ mod tests {
     }
 
     #[test]
+    fn code_from_the_browser_version_is_code_here() {
+        // There it is in Cousine, the fixed-width font that comes with the
+        // page, so a document made there still saves its code as code.
+        let mut doc = read("`a` b\n\n```\nc\n```\n", None).0;
+        let cousine = doc.web_code_font_id();
+        for p in &mut doc.main.paras {
+            for run in &mut p.runs {
+                if run.chp.font != doc.styles.styles[0].chp.font {
+                    run.chp.font = cousine;
+                }
+            }
+        }
+        assert_eq!(write(&doc), "`a` b\n\n```\nc\n```\n");
+        // Every format with room for it says what to show it in elsewhere.
+        let dir = std::env::temp_dir().join(format!("quill-code-font-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, format) in [
+            ("a.qwp", crate::Format::Quill),
+            ("a.docx", crate::Format::Docx),
+            ("a.rtf", crate::Format::Rtf),
+            ("a.odt", crate::Format::Odt),
+        ] {
+            crate::save(&doc, &dir.join(name), format).unwrap();
+            let back = crate::load(&dir.join(name)).unwrap();
+            assert_eq!(
+                back.font_alternates.get("cousine").map(String::as_str),
+                Some("Courier New")
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn code_blocks_stay_in_their_list_items() {
+        // After an item's text, first in an item, in a list or a quote
+        // inside one, and with blank and spaced lines in it. The list goes
+        // on after it, and code after the list is not in it.
+        for (src, written) in [
+            (
+                "1. a\n\n   ```\n   x\n\n     y\n   ```\n2. b\n",
+                "1. a\n\n    ```\n    x\n\n      y\n    ```\n\n2. b\n",
+            ),
+            (
+                "- ```\n  x\n    y\n  ```\n- b\n",
+                "-   ```\n    x\n      y\n    ```\n\n- b\n",
+            ),
+            (
+                "- a\n  - b\n\n    ```\n    x\n    ```\n\n  ```\n  y\n  ```\n",
+                "- a\n    - b\n\n        ```\n        x\n        ```\n\n    ```\n    y\n    ```\n",
+            ),
+            (
+                "- a\n\n  > ```\n  > x\n  > ```\n",
+                "- a\n\n    > ```\n    > x\n    > ```\n",
+            ),
+            (
+                "100. a\n\n     ```\n     x\n     ```\n",
+                "100. a\n\n     ```\n     x\n     ```\n",
+            ),
+            (
+                "- a\n\n  ```\n  x\n     \n  y\n  ```\n\n```\nz\n```\n",
+                "- a\n\n    ```\n    x\n       \n    y\n    ```\n\n```\nz\n```\n",
+            ),
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once, written, "{src:?}");
+            let back = read(&once, None).0;
+            assert_eq!(labelled(&back), labelled(&doc), "{src:?}");
+            let left =
+                |d: &Document| -> Vec<i32> { d.main.paras.iter().map(|p| p.pap.left).collect() };
+            assert_eq!(left(&back), left(&doc), "{src:?}");
+            assert_eq!(write(&back), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn headings_and_rules_stay_in_their_list_items() {
+        // After an item's text, first in an item, in an inner list and in
+        // quotes. A heading in a quote right after a list is in the quote,
+        // not the list, and one after the list is in neither.
+        for (src, written) in [
+            (
+                "1. a\n\n   # H\n\n   ---\n\n   p\n2. b\n",
+                "1. a\n\n    # H\n\n    ---\n\n    p\n\n2. b\n",
+            ),
+            ("- # H\n- b\n", "- # H\n- b\n"),
+            ("- ***\n- b\n", "- ***\n- b\n"),
+            (
+                "- a\n  - b\n\n    ## H\n\n  ---\n\n# T\n\n---\n",
+                "- a\n    - b\n\n        ## H\n\n    ---\n\n# T\n\n---\n",
+            ),
+            (
+                "- a\n\n  > # H\n  >\n  > ---\n",
+                "- a\n\n    > # H\n    >\n    > ---\n",
+            ),
+            ("- a\n  - b\n\n> # H\n", "- a\n    - b\n\n> # H\n"),
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once, written, "{src:?}");
+            let back = read(&once, None).0;
+            assert_eq!(labelled(&back), labelled(&doc), "{src:?}");
+            let left =
+                |d: &Document| -> Vec<i32> { d.main.paras.iter().map(|p| p.pap.left).collect() };
+            assert_eq!(left(&back), left(&doc), "{src:?}");
+            assert_eq!(write(&back), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_whose_style_is_set_in_is_not_in_the_list_before_it() {
+        let mut doc = read("- a\n\n# H\n", None).0;
+        let id = doc.main.paras[1].pap.style;
+        doc.styles.styles[id as usize].pap.left = 360;
+        doc.main.paras[1].pap.left = 360;
+        assert_eq!(write(&doc), "- a\n\n# H\n");
+    }
+
+    #[test]
+    fn tables_stay_in_their_list_items_and_quotes() {
+        // After an item's text, first in an item, in an inner list, in a
+        // quote, first in a quote, and in each inside the other. Every one
+        // opens set in as the text beside it is.
+        let t = |at: &str, first: &str| format!("{first}| t |\n{at}| --- |\n{at}| x |\n");
+        for (src, written, indent) in [
+            (
+                format!("1. a\n\n{}\n   p\n2. b\n", t("   ", "   ")),
+                format!("1. a\n\n{}\n    p\n\n2. b\n", t("    ", "    ")),
+                360,
+            ),
+            (
+                format!("- {}- b\n", t("  ", "")),
+                format!("-   {}\n- b\n", t("    ", "")),
+                360,
+            ),
+            (
+                format!("- a\n  - b\n\n{}", t("    ", "    ")),
+                format!("- a\n    - b\n\n{}", t("        ", "        ")),
+                720,
+            ),
+            (
+                format!("> q\n>\n{}", t("> ", "> ")),
+                format!("> q\n>\n{}", t("> ", "> ")),
+                720,
+            ),
+            (t("> ", "> "), t("> ", "> "), 720),
+            // As far in as the list before the quote.
+            (
+                format!("- a\n  - b\n\n{}", t("> ", "> ")),
+                format!("- a\n    - b\n\n{}", t("> ", "> ")),
+                720,
+            ),
+            (
+                format!("- a\n\n{}", t("  > ", "  > ")),
+                format!("- a\n\n{}", t("    > ", "    > ")),
+                1080,
+            ),
+            (
+                format!("> - a\n>\n{}", t(">   ", ">   ")),
+                format!("> - a\n>\n{}", t(">     ", ">     ")),
+                1080,
+            ),
+            // Two in a quote, and one after the list.
+            (
+                format!("{}>\n{}", t("> ", "> "), t("> ", "> ")),
+                format!("{}>\n{}", t("> ", "> "), t("> ", "> ")),
+                720,
+            ),
+            (
+                format!("- a\n\n{}", t("", "")),
+                format!("- a\n\n{}", t("", "")),
+                0,
+            ),
+        ] {
+            let (doc, _) = read(&src, None);
+            let indents = |d: &Document| -> Vec<i32> {
+                let rows = d.main.paras.iter().filter_map(|p| p.row.as_ref());
+                rows.map(|row| row.indent).collect()
+            };
+            assert!(indents(&doc).iter().all(|&i| i == indent), "{src:?}");
+            let once = write(&doc);
+            assert_eq!(once, written, "{src:?}");
+            let back = read(&once, None).0;
+            assert_eq!(labelled(&back), labelled(&doc), "{src:?}");
+            assert_eq!(indents(&back), indents(&doc), "{src:?}");
+            assert_eq!(write(&back), once, "{src:?}");
+            let paper = quill_core::DocumentProps::default();
+            assert!(losses(&doc, &paper).is_empty(), "{src:?}");
+        }
+        // One set in by hand, with no list or quote before it, is in none.
+        let mut doc = read(&format!("a\n\n{}", t("", "")), None).0;
+        for p in &mut doc.main.paras {
+            if let Some(row) = &mut p.row {
+                row.indent = 720;
+            }
+        }
+        assert_eq!(write(&doc), format!("a\n\n{}", t("", "")));
+        assert!(!losses(&doc, &quill_core::DocumentProps::default()).is_empty());
+    }
+
+    #[test]
+    fn a_second_list_in_an_item_starts_again() {
+        for (src, labels) in [
+            (
+                "- x\n    1. b\n\n    p\n\n    1. c\n    2. d\n- y\n    1. e\n",
+                ["\u{2022}", "1.", "", "1.", "2.", "\u{2022}", "1."],
+            ),
+            // The outer list goes on past the lists that start again.
+            (
+                "1. x\n    1. b\n\n    p\n\n    1. c\n2. y\n    1. e\n    2. f\n",
+                ["1.", "1.", "", "1.", "2.", "1.", "2."],
+            ),
+        ] {
+            let (doc, _) = read(src, None);
+            let shown = |d: &Document| -> Vec<String> {
+                quill_core::numbering::labels(&d.styles.numbering, &d.main.paras)
+                    .into_iter()
+                    .map(|l| l.map(|l| l.text).unwrap_or_default())
+                    .collect()
+            };
+            assert_eq!(shown(&doc), labels, "{src:?}");
+            let once = write(&doc);
+            assert_eq!(shown(&read(&once, None).0), labels, "{once:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
     fn control_characters_change_nothing_around_them() {
-        // They are not written, so what is beside them reads as it will
-        // without them: a "*" before a letter after "." does not close,
-        // and a mark and tab start a list item.
+        // They are not read, so what is beside them reads as it will
+        // without them: a "*" before a letter after "." does not close. An
+        // escaped mark before a tab stays text.
         for (src, written) in [
             ("*.\u{1}*B\n", "\\*.\\*B\n"),
             ("a *x\u{1}* b\n", "a *x* b\n"),
-            ("\\-\u{1}\tX\n", "- X\n"),
-            ("4\\.\u{13}\tX\n", "4. X\n"),
+            ("\\-\u{1}\tX\n", "\\- X\n"),
+            ("4\\.\u{13}\tX\n", "4\\. X\n"),
         ] {
             let once = write(&read(src, None).0);
             assert_eq!(once, written, "{src:?}");
@@ -584,6 +832,132 @@ fn main() {}
         let (doc, _) = read(text, None);
         assert_eq!(doc.main.paras[0].text, "---");
         assert_eq!(write(&doc), text);
+    }
+
+    #[test]
+    fn quotes_and_items_inside_each_other_stay_there() {
+        for (src, written) in [
+            ("- >- >a\n", "-   > - > a\n"),
+            ("- >1. - a\n", "-   > 1.  - a\n"),
+            ("* >1. 2. a\n", "-   > 1.  2. a\n"),
+            (
+                "1. >- a\n   >\n   >   > b\n",
+                "1.  > - a\n    >\n    >     > b\n",
+            ),
+            // A paragraph in the outer item, after a list inside it.
+            (
+                "1. a\n    - b\n\n    c\n2. d\n",
+                "1. a\n\n    - b\n\n    c\n\n2. d\n",
+            ),
+            // An item that the quote before it does not reach.
+            ("> - a\n\n1. b\n", "> - a\n\n1. b\n"),
+        ] {
+            let (doc, _) = read(src, None);
+            let once = write(&doc);
+            assert_eq!(once, written, "{src:?}");
+            let (back, _) = read(&once, None);
+            assert_eq!(texts(&back), texts(&doc), "{src:?}");
+            let place = |d: &quill_core::Document| -> Vec<(i32, i32, i32)> {
+                let paras = d.main.paras.iter().filter(|p| !p.text.is_empty());
+                paras
+                    .map(|p| (p.pap.left, p.pap.first, p.pap.borders.left.space))
+                    .collect()
+            };
+            assert_eq!(place(&back), place(&doc), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn rare_marks_and_addresses_write_the_same_twice() {
+        for (src, written) in [
+            // Marks in a picture's description, and one in a table.
+            ("![`*a*`](://)", "![\\*a\\*](://)\n"),
+            ("![<br>](://)", "![](://)\n"),
+            // An address ends at a link, and at a space written as an entity.
+            ("http://<@>", "http://[@](mailto:@)\n"),
+            ("http://`[a](a)", "http://\\`[a](a)\n"),
+            ("www.\u{a0}a", "www.&nbsp;a\n"),
+            // An address is a link when it is opened, so it is not underlined.
+            ("<u>[http://]()a</u>", "http://a\n"),
+            (
+                "<u>see http://a now</u>",
+                "<u>see</u> http://a <u>now</u>\n",
+            ),
+            ("[http://a<br>](http://a)", "http://a\n"),
+            // Entities: only digits count, and one can come together from two
+            // pieces of text.
+            ("&#+9;", "&#+9;\n"),
+            ("&<sup></sup>#a;", "\\&#a;\n"),
+            // Bold and underlined inside a word: after a letter, "**" does
+            // not open before a tag.
+            ("a<strong><u>b</u></strong>", "a<strong><u>b</u></strong>\n"),
+            ("a <strong><u>b</u></strong>", "a **<u>b</u>**\n"),
+            (
+                "b<strong><em>www.a</em>c</strong>",
+                "b<strong><em>www.a</em>c</strong>\n",
+            ),
+            // An address in code is code, and a tab there is a space.
+            ("<u>`http://a\tb`</u>", "<u>`http://a b`</u>\n"),
+            // Text that looks like an item, with a tab.
+            ("1\\.\ta", "1\\. a\n"),
+            ("# 1\\.\ta", "# 1\\.\ta\n"),
+            // Text that ends in what looks like a line break.
+            ("|\\<br>|\n|-|", "| \\<br> |\n| --- |\n"),
+            ("---\t\na\n---", "---\t\na\n---\n"),
+            ("a\u{c}b", "a b\n"),
+        ] {
+            let once = write(&read(src, None).0);
+            assert_eq!(once, written, "{src:?}");
+            assert_eq!(write(&read(&once, None).0), once, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn many_links_in_a_paragraph_open_quickly() {
+        let text: String = (0..40_000)
+            .map(|i| format!("[l{i}](https://e.com/) "))
+            .collect();
+        let started = std::time::Instant::now();
+        let (doc, _) = read(&text, None);
+        assert_eq!(doc.main.paras.len(), 1);
+        // The time grew with the square of their number: 20,000 took two
+        // seconds in a release build.
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_rule_at_the_start_is_not_front_matter() {
+        const PIXEL: &str = "![Cat](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==)";
+        for inside in [
+            "Hello".to_string(),
+            "# Title".to_string(),
+            "- a\n- b".to_string(),
+            "```\na\n---\nb\n```".to_string(),
+            "...".to_string(),
+            format!("Hello\n\n{PIXEL}"),
+        ] {
+            // Both the "***" written now and the "---" written before.
+            for rule in ["***", "---"] {
+                let text = format!("{rule}\n\n{inside}\n\n---\n\nBye\n");
+                let (doc, _) = read(&text, None);
+                assert_eq!(doc.main.paras[0].text, "", "{text}");
+                assert_eq!(doc.main.paras.last().unwrap().text, "Bye", "{text}");
+                let first = write(&doc);
+                assert!(first.starts_with("***\n\n"), "{first}");
+                let (again, _) = read(&first, None);
+                assert_eq!(texts(&doc), texts(&again), "{text}");
+                assert_eq!(write(&again), first);
+                assert_eq!(first.contains("[img1]: data:"), inside.contains(PIXEL));
+            }
+        }
+        // With no other rule, the first one is written as it was.
+        let (doc, _) = read("---\n\nHello\n", None);
+        assert_eq!(write(&doc), "---\n\nHello\n");
+        // A block of code that only looks like a header keeps its fence.
+        let code = "```\n---\n\na\n---\n```\n";
+        let (doc, _) = read(code, None);
+        let (again, _) = read(&write(&doc), None);
+        assert_eq!(texts(&doc), texts(&again));
     }
 
     #[test]
@@ -1110,5 +1484,90 @@ fn main() {}
         );
         let (doc, _) = read(&wide, None);
         assert!(doc.main.paras.len() < 2000);
+    }
+
+    /// Found by the `markdown` fuzz target: Markdown that Quill
+    /// wrote changed when it was opened and saved again.
+    #[test]
+    fn marks_beside_punctuation_and_addresses_write_the_same_twice() {
+        for src in [
+            // A "*" before punctuation right after a letter cannot open.
+            "t\u{c}*\u{fffd}*",
+            "*:*2\u{c}",
+            // A mark beside a web address would run into it.
+            "http://\u{c}*a*",
+            "(http://\u{c}*a*",
+            "*http://i*n",
+            // A code span ends an address.
+            "http://o`]`",
+            // A control character hides nothing from the rules.
+            "http://&9;\u{0}",
+            "1\u{e}_6",
+            // Text that is not a mark keeps the look around it.
+            "*x_2*",
+            // Two tables apart stay two tables; a pipe starts no table.
+            "| L |\n| --- |\n\n| - |\n| --- |\n",
+            "|\u{b}|-",
+            // A quote inside an item, and an item inside that quote.
+            "1. >9\n        1. _",
+            // Leaving out an empty item changes the marks and depths after it.
+            "2. a\n-\n1. a",
+            "2)\n1. a",
+            "2.\n2) a",
+            "1. 7.\n   7. a",
+            "- x\n\n1. x\n0.\n1. x",
+            // So does leaving out an empty heading.
+            "1. a\n#\n1. a",
+            // An item's text after an empty quote is the item's own.
+            "1. >\na\n2. a",
+            // What is in an item starts past its mark, however wide.
+            "221. a\n\t- a",
+            "1. a\n    1000. b\n          > c\n          - d",
+            // A heading is one line, and may end in "#".
+            "*a*\\\n*a*\n-",
+            "aa *\u{5}*#\n-",
+        ] {
+            let (doc, _) = read(src, None);
+            let first = write(&doc);
+            let (back, _) = read(&first, None);
+            assert_eq!(write(&back), first, "from {src:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_after_an_empty_item_keeps_its_numbers() {
+        let (doc, _) = read("1. a\n2. b\n-\n1. c\n2. d", None);
+        let saved = write(&doc);
+        assert_eq!(saved, "1. a\n2. b\n1) c\n2) d\n");
+    }
+
+    #[test]
+    fn a_heading_keeps_the_hash_it_ends_in() {
+        let heading = |src| {
+            let (doc, _) = read(src, None);
+            let (back, _) = read(&write(&doc), None);
+            back.main.paras[0].text.clone()
+        };
+        assert_eq!(heading("Sales in C #\n-"), "Sales in C #");
+        assert_eq!(heading("Sales in C ##\n-"), "Sales in C ##");
+        assert_eq!(heading("C#\n-"), "C#");
+    }
+
+    #[test]
+    fn a_list_inside_an_item_with_a_long_number_stays_a_list() {
+        let src = "99. a\n\n    - b\n\n100. c\n\n     - d\n\n        more\n\n\
+                   text\n\n123456789. e\n\n           - f\n";
+        let (doc, _) = read(src, None);
+        let saved = write(&doc);
+        assert!(saved.contains("\n    - b\n"), "{saved}");
+        assert!(saved.contains("\n     - d\n"), "{saved}");
+        assert!(saved.contains("\n           - f\n"), "{saved}");
+        let (back, _) = read(&saved, None);
+        let texts = |doc: &quill_core::Document| -> Vec<(String, i32)> {
+            let paras = doc.main.paras.iter();
+            paras.map(|p| (p.text.clone(), p.pap.left)).collect()
+        };
+        assert_eq!(texts(&back), texts(&doc));
+        assert_eq!(write(&back), saved);
     }
 }

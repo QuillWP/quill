@@ -1,0 +1,10 @@
+[package]
+name = "quill-web-arboard"
+description = "The part of arboard's interface Quill uses, on the browser's clipboard"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+quill-web-host = { path = "../host" }

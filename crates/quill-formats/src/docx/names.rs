@@ -3,6 +3,7 @@
 //! styles, so they map one to one.
 
 use quill_core::Document;
+use std::collections::{HashMap, HashSet};
 
 /// The .docx style id Word uses for a built-in style name.
 pub fn builtin_id(name: &str) -> Option<String> {
@@ -63,6 +64,57 @@ pub fn style_ids(doc: &Document) -> Vec<String> {
     ids
 }
 
+/// The name to write for every style, indexed by style id. Styles are known
+/// by their names, but XML drops control characters, so "\0Normal" would be a
+/// second style called Normal. A name already written gets a number.
+pub fn style_names(doc: &Document) -> Vec<String> {
+    // What `export::escape` leaves out.
+    let dropped = |c: char| {
+        (c < ' ' && !matches!(c, '\n' | '\t' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
+    };
+    let written = |name: &str| name.replace(dropped, "");
+    let mut taken: HashSet<String> = doc
+        .styles
+        .styles
+        .iter()
+        .map(|s| s.name.to_ascii_lowercase())
+        .collect();
+    let mut numbers = HashMap::new();
+    doc.styles
+        .styles
+        .iter()
+        .map(|s| {
+            let name = written(&s.name);
+            if name == s.name {
+                return name;
+            }
+            if !name.is_empty() && taken.insert(name.to_ascii_lowercase()) {
+                return name;
+            }
+            let name = if name.is_empty() { "Style" } else { &name };
+            free_name(name, &mut taken, &mut numbers)
+        })
+        .collect()
+}
+
+/// `name` with the first number after it that makes a name not in `taken`
+/// (lower case), which it joins. `numbers` holds the next number to try for
+/// each name, so that many copies of one do not each start from 2.
+pub fn free_name(
+    name: &str,
+    taken: &mut HashSet<String>,
+    numbers: &mut HashMap<String, u32>,
+) -> String {
+    let number = numbers.entry(name.to_ascii_lowercase()).or_insert(2);
+    loop {
+        let numbered = format!("{name} {number}");
+        *number += 1;
+        if taken.insert(numbered.to_ascii_lowercase()) {
+            return numbered;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +125,22 @@ mod tests {
         assert_eq!(builtin_id("Normal").as_deref(), Some("Normal"));
         assert_eq!(builtin_id("toc 9").as_deref(), Some("TOC9"));
         assert_eq!(builtin_id("My Style"), None);
+    }
+
+    #[test]
+    fn names_stay_apart_without_their_control_characters() {
+        let mut doc = Document::new();
+        let pap = doc.styles.get(0).pap.clone();
+        let chp = doc.styles.get(0).chp;
+        for name in ["\0Normal", "\u{1}normal", "Normal 2", "\0", "\0Own"] {
+            doc.styles.add(name, 0, pap.clone(), chp);
+        }
+        let names = style_names(&doc);
+        assert_eq!(names[0], "Normal");
+        assert_eq!(
+            names[names.len() - 5..],
+            ["Normal 3", "normal 4", "Normal 2", "Style 2", "Own"]
+        );
     }
 
     #[test]

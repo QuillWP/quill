@@ -363,6 +363,9 @@ pub struct DocumentProps {
     /// The bibliography at the end is live: Update Bibliography makes it
     /// again with these settings. None when there is none.
     pub bibliography: Option<crate::sources::BibliographyOptions>,
+    /// Zotero's own settings for the document (its citation style and
+    /// preferences), kept for it as it gave them. Empty when there are none.
+    pub zotero_data: String,
     /// The view the document was saved in, to open it in again. None for
     /// a new document, or a file that does not say.
     pub view: Option<SavedView>,
@@ -452,6 +455,7 @@ impl Default for DocumentProps {
             live_toc: None,
             citation_style: Default::default(),
             bibliography: None,
+            zotero_data: String::new(),
             view: None,
             template: false,
             window: None,
@@ -576,8 +580,8 @@ pub struct Document {
     pub main: Story,
     /// Font names; `CharProps::font` indexes this.
     pub fonts: Vec<String>,
-    /// Display-only alternatives from a Word font table, keyed by the
-    /// original font name in lowercase. Character runs still use fonts.
+    /// Display-only alternatives from a Word font table or for code (see
+    /// `code_font_id`), keyed by the original font name in lowercase. Character runs still use fonts.
     pub font_alternates: std::collections::BTreeMap<String, String>,
     pub styles: StyleSheet,
     pub props: DocumentProps,
@@ -662,6 +666,9 @@ pub fn default_font() -> &'static str {
         "Helvetica"
     } else if cfg!(windows) {
         "Arial"
+    } else if cfg!(target_os = "wasi") {
+        // It comes with the browser page (docs/web.md).
+        "Arimo"
     } else {
         "Liberation Sans"
     }

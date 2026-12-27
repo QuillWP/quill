@@ -8,12 +8,13 @@ use crate::props::CharProps;
 use crate::revision::{self, Revision, Stamp};
 use crate::story::Position;
 
-/// A format without its tracked change or comment range, for comparing
-/// formats.
+/// A format without its tracked change, comment range or Zotero code, for
+/// comparing formats.
 fn plain(c: &CharProps) -> CharProps {
     CharProps {
         rev: 0,
         comment: 0,
+        zotero: 0,
         ..*c
     }
 }
@@ -22,6 +23,24 @@ fn plain(c: &CharProps) -> CharProps {
 /// plain text, word counts and other programs see.
 pub fn accepted(paras: &[Paragraph]) -> Vec<Paragraph> {
     Document::fresh_paste(paras, 0)
+}
+
+/// A copied fragment with every tracked change accepted, in the text of the
+/// notes and comments it brings as well as its own.
+pub fn accepted_fragment(mut frag: crate::Fragment) -> crate::Fragment {
+    frag.paras = accepted(&frag.paras);
+    for note in &mut frag.notes {
+        // The note's own mark stays even when all its text was deleted: it
+        // is what ties the text to its reference.
+        let mark = note.kind.mark();
+        if let Some(first) = note.paras.first_mut()
+            && first.text.starts_with(mark)
+        {
+            first.format_range(0, mark.len_utf8(), &mut |c| c.rev = 0);
+        }
+        note.paras = accepted(&note.paras);
+    }
+    frag
 }
 
 /// Whether any paragraph holds a tracked change.
@@ -193,6 +212,7 @@ impl Document {
                     object: c.object,
                     link: c.link,
                     comment: c.comment,
+                    zotero: c.zotero,
                     ..plain(old)
                 },
                 None => CharProps { rev: 0, ..*c },

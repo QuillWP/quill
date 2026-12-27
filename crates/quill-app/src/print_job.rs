@@ -1,9 +1,10 @@
 //! Saving generated PDFs, and handing them to `lp` for Linux printing.
 
 use crate::build_info::APP_NAME;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
 use crate::build_info::app_text;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "wasi"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub enum Target {
@@ -19,19 +20,35 @@ pub fn finish(target: Target, bytes: &[u8]) -> Result<(), String> {
                 file_name(&path)
             )
         }),
+        #[cfg(target_os = "wasi")]
+        Target::Print { copies } => {
+            // The browser's own Print asks for the copies.
+            let _ = copies;
+            quill_web_host::show_pdf(bytes, true);
+            Ok(())
+        }
+        #[cfg(not(target_os = "wasi"))]
         Target::Print { copies } => write_and_submit(bytes, copies, send_to_printer),
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub fn temporary_path() -> PathBuf {
     static NUMBER: AtomicU64 = AtomicU64::new(0);
     let n = NUMBER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("quill-print-{}-{n}.pdf", std::process::id()))
 }
 
+/// Show the PDF in the browser's own viewer.
+#[cfg(target_os = "wasi")]
+pub fn preview_pdf(bytes: &[u8]) -> Result<(), String> {
+    quill_web_host::show_pdf(bytes, false);
+    Ok(())
+}
+
 /// The viewer may read asynchronously, so retain the PDF in the OS temporary
 /// directory. A private directory prevents other users from reading its contents.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
 pub fn preview_pdf(bytes: &[u8]) -> Result<(), String> {
     let directory = temporary_path().with_extension("preview");
     let builder = std::fs::DirBuilder::new();
@@ -74,6 +91,7 @@ pub fn preview_pdf(bytes: &[u8]) -> Result<(), String> {
 /// a counter. It is created with `mkdir` and mode 0700, which fails if
 /// anything already has the name (a symlink included), so another user
 /// cannot plant a path for Quill to write through.
+#[cfg(not(target_os = "wasi"))]
 fn private_directory() -> std::io::Result<PathBuf> {
     let mut last = None;
     for _ in 0..100 {
@@ -97,6 +115,7 @@ fn private_directory() -> std::io::Result<PathBuf> {
 
 /// Create `path` as a new file only this user can read. It fails rather
 /// than open anything that is already there, and never follows a symlink.
+#[cfg(not(target_os = "wasi"))]
 fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -112,6 +131,7 @@ fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// When the print service accepts the job nothing is left behind. When it
 /// rejects the job, the directory stays so the PDF can be inspected or
 /// printed by hand; a PDF that could not be written is removed.
+#[cfg(not(target_os = "wasi"))]
 fn write_and_submit(
     bytes: &[u8],
     copies: u32,
@@ -138,6 +158,7 @@ fn write_and_submit(
 
 /// Hand a PDF to CUPS. Only Linux prints this way: macOS and Windows use
 /// their native print panels and never reach here.
+#[cfg(not(target_os = "wasi"))]
 fn send_to_printer(path: &Path, copies: u32) -> Result<(), String> {
     let output = std::process::Command::new("lp")
         .arg("-n")

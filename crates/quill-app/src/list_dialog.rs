@@ -4,11 +4,11 @@
 //! Each look is a list definition (ECMA-376 Part 1, 17.9), so it saves to
 //! .docx as Word would write it.
 
-use crate::canvas::{Canvas, Label, LabelFont, Rect, color};
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
+use quill_base::canvas::{Canvas, Label, LabelFont, Rect, color};
+use quill_base::commands::Cmd;
 use quill_core::numbering::{LEVELS, ListDefinition, ListKind, ListLevel};
+use quill_view::docview::{DocView, ListChoice};
+use quill_widgets::dialog::Dialog;
 
 /// Which gallery shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,16 +23,6 @@ pub enum Tab {
 pub struct ListDialogState {
     pub tab: Tab,
     pub chosen: usize,
-}
-
-/// What OK does.
-pub struct ListChoice {
-    /// The look, or None to take the paragraphs out of their list.
-    pub def: Option<ListDefinition>,
-    /// Whether the look sets every level (Outline) or the first.
-    pub whole: bool,
-    /// Restart Numbering rather than continue the list above.
-    pub restart: bool,
 }
 
 const COLS: usize = 4;
@@ -335,13 +325,13 @@ pub fn draw(st: &ListDialogState, id: &str, r: Rect, c: &mut Canvas, label: &mut
             TILE_H,
         );
         let chosen = i == st.chosen;
-        crate::canvas::round_rect(
+        quill_base::canvas::round_rect(
             c,
             t.inset(-if chosen { 3.0 } else { 0.5 }),
             7.0,
             if chosen { 0x007AFF } else { 0xC8C8C8 },
         );
-        crate::canvas::round_rect(c, t, 6.0, color::WHITE);
+        quill_base::canvas::round_rect(c, t, 6.0, color::WHITE);
         if i == 0 {
             let w = label.width(font, 14.0, false, "None");
             label.draw(
@@ -372,7 +362,7 @@ pub fn draw(st: &ListDialogState, id: &str, r: Rect, c: &mut Canvas, label: &mut
                 (t.right() - 10.0 - (x + w.max(16.0) + 6.0)).max(8.0),
                 4.0,
             );
-            crate::canvas::round_rect(c, bar, 2.0, 0xD0D0D0);
+            quill_base::canvas::round_rect(c, bar, 2.0, 0xD0D0D0);
         }
     }
 }
@@ -668,8 +658,8 @@ fn load(d: &mut Dialog, st: &mut CustomizeState) {
             LevelAlign::End => 2,
         },
     );
-    d.set_field("at", &crate::dialog::units::length(l.left - l.hanging));
-    d.set_field("indent", &crate::dialog::units::length(l.left));
+    d.set_field("at", &quill_base::units::length(l.left - l.hanging));
+    d.set_field("indent", &quill_base::units::length(l.left));
     d.set_selected(
         "suffix",
         match l.suffix {
@@ -679,10 +669,7 @@ fn load(d: &mut Dialog, st: &mut CustomizeState) {
         },
     );
     d.set_on("tab_on", l.tab.is_some());
-    d.set_field(
-        "tab",
-        &crate::dialog::units::length(l.tab.unwrap_or(l.left)),
-    );
+    d.set_field("tab", &quill_base::units::length(l.tab.unwrap_or(l.left)));
     let link = l
         .style
         .and_then(|s| st.styles.iter().position(|&id| id == s))
@@ -697,7 +684,7 @@ fn load(d: &mut Dialog, st: &mut CustomizeState) {
 /// Take what the controls say into level `st.level`, each value only when
 /// it differs from what was shown, as every Quill dialog reads them.
 fn store(d: &Dialog, st: &mut CustomizeState) {
-    use crate::dialog::units::parse_length_from;
+    use quill_base::units::parse_length_from;
     use quill_core::numbering::{LevelAlign, LevelSuffix, MAX_LEVEL_TEXT};
     let l = &mut st.def.levels[st.level];
     l.text = d.field_text("text").chars().take(MAX_LEVEL_TEXT).collect();
@@ -861,8 +848,8 @@ pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, la
         return;
     }
     c.fill(r, color::WHITE);
-    crate::canvas::round_rect(c, r.inset(-0.5), 6.0, 0xC8C8C8);
-    crate::canvas::round_rect(c, r, 6.0, color::WHITE);
+    quill_base::canvas::round_rect(c, r.inset(-0.5), 6.0, 0xC8C8C8);
+    quill_base::canvas::round_rect(c, r, 6.0, color::WHITE);
     let font = quill_layout::fonts::UI_FONT;
     // About 0.6 of the page's width across the preview.
     let scale = r.w / (6.5 * 1440.0);
@@ -902,7 +889,7 @@ pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, la
         let w = label.draw(c, label_font, x, y, text, ink);
         let text_x = (r.x + 10.0 + def.left as f32 * scale).max(x + w + 6.0);
         let bar = Rect::new(text_x, y - 5.0, (r.right() - 10.0 - text_x).max(8.0), 4.0);
-        crate::canvas::round_rect(c, bar, 2.0, 0xD0D0D0);
+        quill_base::canvas::round_rect(c, bar, 2.0, 0xD0D0D0);
     }
     c.restore_clip(clip);
 }
@@ -914,13 +901,13 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn list_window_and_customize_use_native_controls() {
-        use crate::commands::Cmd;
-        use crate::docview::Clipboard;
+        use quill_base::commands::Cmd;
+        use quill_view::docview::Clipboard;
 
         let mut view = DocView::new(quill_core::text::from_plain_text("Item"), "L".into());
         view.exec(Cmd::NumberedList, false, &mut Clipboard::without_system());
         let (mut gallery, mut state) = dialog(&view);
-        assert!(crate::mac_dialog::supported(&gallery));
+        assert!(quill_widgets::mac_dialog::supported(&gallery));
         gallery.select_row("gallery", 2);
         tab_changed(&mut gallery, &mut state, "gallery");
         assert_eq!(state.chosen, 2);
@@ -933,7 +920,7 @@ mod tests {
         assert!(read(&gallery, &state).whole);
 
         let (mut editor, mut state) = customize(&view).unwrap();
-        assert!(crate::mac_dialog::supported(&editor));
+        assert!(quill_widgets::mac_dialog::supported(&editor));
         editor.set_field("start", "8");
         customize_changed(&mut editor, &mut state, "start");
         assert!(editor.item("preview_1").unwrap().label.starts_with("8."));
@@ -984,9 +971,9 @@ mod tests {
 
     #[test]
     fn customize_changes_only_what_was_changed() {
-        use crate::commands::Cmd;
-        use crate::docview::Clipboard;
+        use quill_base::commands::Cmd;
         use quill_core::{Position, Selection};
+        use quill_view::docview::Clipboard;
         let mut clip = Clipboard::without_system();
         let mut v = DocView::new(
             quill_core::text::from_plain_text("One\nTwo\nThree"),

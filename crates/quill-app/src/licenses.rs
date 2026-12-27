@@ -31,13 +31,18 @@ pub fn notices_path() -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join("THIRD-PARTY-NOTICES.txt"))
         .find(|p| p.is_file())
-        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| quill_core::real_path(&p).ok())
 }
 
 /// Where a license file may be: beside the program, in a macOS bundle's
-/// Resources, or (when run from a build) in the source tree.
+/// Resources, or (when run from a build) in the source tree. The browser
+/// page puts them with the data files.
 fn dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    if cfg!(target_os = "wasi") {
+        out.push(PathBuf::from("/usr/share/quill"));
+        return out;
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -125,9 +130,21 @@ pub fn web_addresses(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// The page shows the text, with the notices it leads to.
+#[cfg(target_os = "wasi")]
+pub fn open_text_file() -> bool {
+    let mut all = text();
+    if let Some(notices) = read("THIRD-PARTY-NOTICES.txt") {
+        heading(&mut all, NOTICES_LINK);
+        all.push_str(&notices);
+    }
+    quill_web_host::show_text("Quill Licenses", &all);
+    true
+}
+
 /// A stand-in for systems without a Licenses window yet: write the text to a
 /// file and open it in the program the system uses for text.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
 pub fn open_text_file() -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
 

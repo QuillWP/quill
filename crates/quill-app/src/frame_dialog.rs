@@ -1,11 +1,12 @@
 //! Format > Frame and Insert > Drop Cap. Drop Cap is also available from
 //! Format > Paragraph, beside the other paragraph-related dialogs.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::limits::MAX_LENGTH;
 use quill_core::props::{Frame, FrameH, FrameRel, FrameV};
+use quill_view::docview::{DocView, DropCap};
+use quill_widgets::dialog::Dialog;
 
 const H_NAMES: [&str; 5] = ["Left", "Center", "Right", "Inside", "Outside"];
 const V_NAMES: [&str; 4] = ["In line", "Top", "Center", "Bottom"];
@@ -247,16 +248,6 @@ pub fn drop_cap_changed(d: &mut Dialog, id: &str) {
     }
 }
 
-/// What the Drop Cap dialog asks for.
-pub struct DropCap {
-    pub font: String,
-    pub lines: u8,
-    pub in_margin: bool,
-    pub small_caps: bool,
-    /// 0 first character, 1 first word, 2 the selection.
-    pub apply_to: u8,
-}
-
 pub fn read_drop_cap(d: &Dialog) -> Option<DropCap> {
     let h = d.field_text("height");
     let lines: u8 = h
@@ -282,8 +273,8 @@ pub fn read_drop_cap(d: &Dialog) -> Option<DropCap> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialog::Kind;
     use quill_core::Document;
+    use quill_widgets::dialog::Kind;
 
     #[test]
     fn drop_cap_uses_only_standard_controls() {

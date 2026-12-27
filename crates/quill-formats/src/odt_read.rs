@@ -305,10 +305,14 @@ fn build<'a>(
         .child("body")
         .and_then(|b| b.child("text").or_else(|| b.elements().next()))
         .ok_or("the document has no text body")?;
+    let mut doc = Document::for_import();
+    for (name, alternate) in std::mem::take(&mut st.font_alternates) {
+        doc.set_font_alternate(&name, &alternate);
+    }
     let mut r = Reader {
         budget: crate::ReadBudget::default(),
         repeated_spaces: 0,
-        doc: Document::for_import(),
+        doc,
         st,
         pictures,
         picture_size,
@@ -470,6 +474,22 @@ mod tests {
     fn read_content(body: &str, auto: &str) -> Document {
         let c = xml::parse(content(body, auto).as_bytes()).unwrap();
         build(&c, None, None, None, &|_| None, &|_| None).unwrap().0
+    }
+
+    #[test]
+    fn a_font_list_names_the_font_and_its_stand_in() {
+        let first = super::styles::first_family;
+        assert_eq!(first("'Foo, Bar', Arial"), "Foo, Bar");
+        assert_eq!(first(r"'It\'s', serif"), "It's");
+        assert_eq!(first("Liberation Sans"), "Liberation Sans");
+        let fonts = r#"<office:font-face-decls><style:font-face style:name="a" svg:font-family="'My Mono', 'Courier New', monospace"/><style:font-face style:name="b" svg:font-family="Plain, serif"/></office:font-face-decls><office:automatic-styles>"#;
+        let text = content(r#"<text:p>x</text:p>"#, "").replace("<office:automatic-styles>", fonts);
+        let c = xml::parse(text.as_bytes()).unwrap();
+        let doc = build(&c, None, None, None, &|_| None, &|_| None).unwrap().0;
+        assert_eq!(
+            doc.font_alternates.into_iter().collect::<Vec<_>>(),
+            [("my mono".to_string(), "Courier New".to_string())]
+        );
     }
 
     #[test]
@@ -967,5 +987,46 @@ mod tests {
         assert_eq!(picture.format, quill_core::ImageFormat::Png);
         assert_eq!(doc.main.paras[0].runs[0].chp.object, 1);
         assert_eq!(doc.main.paras[1].runs[0].chp.object, 1);
+    }
+
+    #[test]
+    fn rows_repeated_inside_repeated_rows_are_refused() {
+        // A thousand rows of a thousand rows, 20 deep, with nothing in them.
+        let open =
+            r#"<table:table><table:table-row table:number-rows-repeated="1000"><table:table-cell>"#;
+        let close = "</table:table-cell></table:table-row></table:table>";
+        let body = format!("{}{}", open.repeat(20), close.repeat(20));
+        let c = xml::parse(content(&body, "").as_bytes()).unwrap();
+        let err = build(&c, None, None, None, &|_| None, &|_| None)
+            .err()
+            .unwrap();
+        assert!(err.contains("table cells"), "{err}");
+    }
+
+    #[test]
+    fn a_picture_in_repeated_rows_is_decoded_once() {
+        let table = |image: &str| {
+            format!(
+                r#"<table:table><table:table-row table:number-rows-repeated="50"><table:table-cell><text:p><draw:frame svg:width="1in" svg:height="1in">{image}</draw:frame></text:p></table:table-cell></table:table-row></table:table>"#
+            )
+        };
+        // Written in the document itself.
+        let inline = "<draw:image><office:binary-data>bm90IGEgcGljdHVyZQ==</office:binary-data></draw:image>";
+        let c = xml::parse(content(&table(inline), "").as_bytes()).unwrap();
+        let before = super::frames::INLINE_DECODES.get();
+        build(&c, None, None, None, &|_| None, &|_| None).unwrap();
+        assert_eq!(super::frames::INLINE_DECODES.get() - before, 1);
+        // In the package, under several spellings of its name.
+        let body: String = ["Pictures/a.png", "./Pictures/a.png", "PICTURES/A.PNG"]
+            .map(|h| table(&format!(r#"<draw:image xlink:href="{h}"/>"#)))
+            .concat();
+        let c = xml::parse(content(&body, "").as_bytes()).unwrap();
+        let reads = std::cell::Cell::new(0);
+        let picture = |_: &str| {
+            reads.set(reads.get() + 1);
+            Some(crate::tests::png().into())
+        };
+        build(&c, None, None, None, &picture, &|_| Some(50)).unwrap();
+        assert_eq!(reads.get(), 1);
     }
 }

@@ -2,9 +2,9 @@
 //! Color palette and the Borders and Shading dialog.
 
 use super::WinState;
-use crate::docview::{DocView, Draft};
 use crate::format_dialogs::Which;
 use quill_layout::fonts::Fonts;
+use quill_view::docview::{DocView, Draft};
 
 /// What a draft was made from. It is made again when any of this changes.
 #[derive(PartialEq)]

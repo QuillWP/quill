@@ -9,7 +9,7 @@
 
 mod options;
 
-use crate::commands::Cmd;
+use quill_base::commands::Cmd;
 use std::ops::RangeInclusive;
 
 use quill_core::limits::{MAX_LENGTH, MAX_NAME, MAX_PICTURE_TEXT, MAX_TABLE_INDENT};
@@ -19,12 +19,14 @@ use quill_core::props::{
 use quill_core::table::{self, Row};
 use quill_core::{Document, Selection, StoryId};
 
-use crate::dialog::{Dialog, Heading, StepSize, units};
-use crate::docview::DocView;
-use crate::settings::Unit;
-use crate::table_dialogs::{
-    confirm_wider, padding_too_wide, room_for_table, table_selection, too_narrow, widest_after,
+use crate::table_dialogs::{padding_too_wide, too_narrow};
+use quill_base::settings::Unit;
+use quill_base::units::{self, StepSize};
+use quill_view::docview::DocView;
+use quill_view::docview::table_edit::{
+    confirm_wider, room_for_table, table_selection, widest_after,
 };
+use quill_widgets::dialog::{Dialog, Heading};
 
 pub use options::{OptionsFor, options_changed};
 
@@ -380,7 +382,7 @@ impl PropsState {
     }
 
     fn width_row(&self, d: &mut Dialog, width: Option<Twips>, on: bool, y: f32) {
-        let unit = match crate::settings::with(|s| s.unit) {
+        let unit = match quill_base::settings::with(|s| s.unit) {
             Unit::Inch => "Inches",
             Unit::Cm => "Centimeters",
             Unit::Mm => "Millimeters",
@@ -977,10 +979,10 @@ fn size_row(d: &mut Dialog, row: SizeRow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialog::Outcome;
-    use crate::table_dialogs::WIDER_ANSWER;
     use quill_core::props::Padding;
     use quill_core::{Document, FrameH, FrameV, Position, Selection};
+    use quill_view::questions;
+    use quill_widgets::dialog::Outcome;
 
     /// A table of two rows of three 2000-twip cells, the cursor in the
     /// first.
@@ -1019,7 +1021,7 @@ mod tests {
             assert_eq!(d.title, "Table Properties");
             assert!(!d.needs_canvas(), "tab {tab}");
             #[cfg(target_os = "macos")]
-            assert!(crate::mac_dialog::supported(&d), "tab {tab}");
+            assert!(quill_widgets::mac_dialog::supported(&d), "tab {tab}");
             for item in &d.items {
                 let r = item.rect;
                 assert!(r.x >= 0.0 && r.right() <= WIDTH, "tab {tab} {}", item.id);
@@ -1075,8 +1077,8 @@ mod tests {
         assert!(!after[1].repeat_header);
         assert_eq!(after[0].cells[0].valign, VAlign::Bottom);
         assert_eq!(after[1].cells[0].valign, VAlign::Top);
-        let mut clip = crate::docview::Clipboard::new();
-        v.exec(crate::commands::Cmd::Undo, false, &mut clip);
+        let mut clip = quill_view::docview::Clipboard::new();
+        v.exec(quill_base::commands::Cmd::Undo, false, &mut clip);
         assert_eq!(rows(&v), before);
     }
 
@@ -1167,9 +1169,9 @@ mod tests {
         let (mut d, mut st) = table_properties(&v).unwrap();
         show_tab(&mut st, &mut d, COLUMN_TAB);
         d.set_field("width", "20 in");
-        WIDER_ANSWER.with(|a| a.set(false));
+        questions::set_test_answer(false);
         assert!(!st.apply(&d, &mut v));
-        WIDER_ANSWER.with(|a| a.set(true));
+        questions::set_test_answer(true);
         assert_eq!(rows(&v), before);
     }
 
@@ -1220,7 +1222,7 @@ mod tests {
         assert_eq!(sub.title, "Table Positioning");
         assert!(!sub.needs_canvas());
         #[cfg(target_os = "macos")]
-        assert!(crate::mac_dialog::supported(&sub));
+        assert!(quill_widgets::mac_dialog::supported(&sub));
         assert_eq!(sub.field_text("h"), "Left");
         sub.set_field("h", "Right");
         sub.set_field("v", &units::length(720));
@@ -1348,7 +1350,7 @@ mod tests {
         let (sub, which) = st.options(d, "options").unwrap();
         assert!(!sub.needs_canvas());
         #[cfg(target_os = "macos")]
-        assert!(crate::mac_dialog::supported(&sub));
+        assert!(quill_widgets::mac_dialog::supported(&sub));
         (sub, which)
     }
 
@@ -1466,8 +1468,8 @@ mod tests {
         let paras = &v.doc.main.paras;
         assert_eq!(paras[0].pap.align, Align::Center, "the selected cell");
         assert_eq!(paras[1].pap.align, Align::Left, "and no other");
-        let mut clip = crate::docview::Clipboard::new();
-        v.exec(crate::commands::Cmd::Undo, false, &mut clip);
+        let mut clip = quill_view::docview::Clipboard::new();
+        v.exec(quill_base::commands::Cmd::Undo, false, &mut clip);
         assert_eq!(v.doc.main.paras, before, "one undo step");
         // Another alignment and back again changes nothing.
         show_tab(&mut st, &mut d, CELL_TAB);
@@ -1545,7 +1547,7 @@ mod tests {
                         st.changed(&mut d, "height_on");
                     }
                     d.set_field(id, text);
-                    WIDER_ANSWER.with(|a| a.set(true));
+                    questions::set_test_answer(true);
                     let ok = st.apply(&d, &mut v);
                     let after = rows(&v);
                     if !ok {

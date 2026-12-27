@@ -13,12 +13,12 @@
 //! uses VoiceOver to try it.
 
 use crate::app::UserEvent;
-use crate::canvas::Rect;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id, mutability};
 use objc2_app_kit::{NSButton, NSView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
+use quill_base::canvas::Rect;
 use std::cell::Cell;
 use std::sync::{Mutex, OnceLock};
 use winit::event_loop::EventLoopProxy;

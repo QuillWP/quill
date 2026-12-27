@@ -208,6 +208,13 @@ impl Reader<'_, '_> {
             }
             None if child
                 .attr("instr")
+                .is_some_and(|i| self.zotero_field(i) != 0) =>
+            {
+                let zotero = self.zotero_field(child.attr("instr").unwrap_or_default());
+                self.read_runs(child, p, CharProps { zotero, ..base }, field)
+            }
+            None if child
+                .attr("instr")
                 .and_then(crate::docx::write::marked_entry)
                 .is_some() =>
             {
@@ -391,6 +398,9 @@ impl Reader<'_, '_> {
         };
         if field.link != 0 {
             chp.link = field.link;
+        }
+        if self.zotero_open != 0 {
+            chp.zotero = self.zotero_open;
         }
         let mut text = String::new();
         for x in r.elements() {

@@ -5,10 +5,10 @@
 
 use crate::app::WinState;
 use crate::build_info::app_text;
-use crate::dialog::Outcome;
-use crate::docview::{Clipboard, DialogId, Effect};
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_view::docview::{Clipboard, DialogId, Effect};
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     /// OK, Apply, Cancel and changed values in a dialog that applies what
@@ -61,7 +61,7 @@ impl WinState {
                 }
             }
             Outcome::Cancel => {
-                crate::palette::drop_edits();
+                quill_widgets::palette::drop_edits();
                 match which {
                     Which::Style(st) => crate::style_dialog::discard_preview(st, &mut self.view),
                     Which::TableProperties(st) => st.discard_insert(&mut self.view),
@@ -379,7 +379,7 @@ impl WinState {
                 }
                 crate::prefs_dialog::save(original, draft);
                 if std::mem::take(reset_ignored) {
-                    crate::language::reset_ignored();
+                    quill_view::language::reset_ignored();
                 }
                 if *o == Outcome::Ok {
                     self.dialogs.pop();
@@ -390,7 +390,7 @@ impl WinState {
                 crate::prefs_dialog::font_sources_event(id, d, draft);
             }
             Outcome::Button("saved_color_add") => {
-                if draft.named_colors.len() < crate::settings::MAX_NAMED_COLORS {
+                if draft.named_colors.len() < quill_base::settings::MAX_NAMED_COLORS {
                     let editor = crate::prefs_dialog::saved_color_editor(None);
                     self.dialogs.push((Which::SavedColor(None), editor));
                 }
@@ -420,7 +420,7 @@ impl WinState {
             Outcome::Button("reset_warnings") => crate::prefs_dialog::reset_warnings(d, draft),
             Outcome::Button(id @ ("dictionary_new" | "dictionary_choose")) => {
                 crate::prefs_dialog::changed_in(*panel, d, id, draft);
-                match crate::local_dictionary::choose_file(id == "dictionary_new") {
+                match crate::prefs_dialog::choose_dictionary(id == "dictionary_new") {
                     Ok(Some(path)) => {
                         draft.custom_dictionary = Some(path);
                         draft.words_to_system = false;
@@ -455,7 +455,7 @@ impl WinState {
 }
 
 /// Take the reason a table dialog gave for doing nothing.
-fn refusal_of(which: &mut Which, d: &crate::dialog::Dialog) -> Option<String> {
+fn refusal_of(which: &mut Which, d: &quill_widgets::dialog::Dialog) -> Option<String> {
     match which {
         Which::TableProperties(st) => st.refusal.take(),
         Which::Border(st) => crate::border_dialog::refusal(st, d),

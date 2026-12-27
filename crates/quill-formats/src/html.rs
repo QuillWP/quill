@@ -1,7 +1,7 @@
 //! Basic self-contained HTML5: named paragraph styles become CSS classes,
 //! direct formatting becomes inline CSS, and pictures use data URLs.
 
-use crate::export::{Block, base64, blocks_at, escape, points};
+use crate::export::{Block, base64, blocks_at, border_shape, escape, points};
 use quill_core::Document;
 use quill_core::numbering::{LevelSuffix, ListLabel, ListLevel, ListRef};
 use std::fmt::Write as _;
@@ -229,17 +229,9 @@ fn word_line_css(edge: &str, line: &BorderLine) -> Option<String> {
 }
 
 fn border_css(line: &BorderLine) -> String {
-    let style = match line.style {
-        BorderStyle::None => return "none".to_string(),
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
-        _ => "double",
+    let Some(kind) = border_shape(line) else {
+        return "none".to_string();
     };
-    // As thick as Quill draws it: its own width, or its style's. A double
-    // line's is the whole of it, two strokes and the gap.
-    let points = (line.points() * 100.0).round() / 100.0;
-    let kind = format!("{points}pt {style}");
     if line.color == Rgb::BLACK {
         kind
     } else {

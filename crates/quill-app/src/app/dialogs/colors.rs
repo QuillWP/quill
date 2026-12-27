@@ -3,9 +3,9 @@
 
 use super::Deleted;
 use crate::app::WinState;
-use crate::dialog::{Dialog, Outcome};
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_widgets::dialog::{Dialog, Outcome};
 
 impl WinState {
     /// Open or close the color palette beside color box `anchor`, for
@@ -29,8 +29,8 @@ impl WinState {
             };
             Some(quill_core::props::Rgb(rgb))
         };
-        let st = crate::palette::PaletteState::new(start, &self.view.doc);
-        d.popout = Some(crate::palette::popout(&st, anchor));
+        let st = quill_widgets::palette::PaletteState::new(start, &self.view.doc);
+        d.popout = Some(quill_widgets::palette::popout(&st, anchor));
         self.color_pop = Some((anchor, st));
     }
 
@@ -39,7 +39,7 @@ impl WinState {
         let (Some((_, d)), Some((anchor, st))) = (self.dialogs.last_mut(), &self.color_pop) else {
             return;
         };
-        d.popout = Some(crate::palette::popout(st, anchor));
+        d.popout = Some(quill_widgets::palette::popout(st, anchor));
     }
 
     /// Show color `c` in the box `anchor` and the HTML code beside it.
@@ -52,7 +52,7 @@ impl WinState {
             Some((Which::Border(st), d)) => crate::border_dialog::set_color(st, d, anchor, Some(c)),
             Some((_, d)) => {
                 d.set_swatch(anchor, c.0);
-                d.set_label(&format!("{anchor}_hex"), &crate::palette::hex(c));
+                d.set_label(&format!("{anchor}_hex"), &quill_base::units::hex(c));
             }
             None => {}
         }
@@ -65,16 +65,16 @@ impl WinState {
             return;
         };
         let anchor = *anchor;
-        let Some(pick) = crate::palette::pop_swatch(st, id, double) else {
+        let Some(pick) = quill_widgets::palette::pop_swatch(st, id, double) else {
             return;
         };
         match pick {
-            crate::palette::Pick::Chose(c) => {
+            quill_widgets::palette::Pick::Chose(c) => {
                 self.show_chosen_color(anchor, c);
                 self.refresh_color_popout();
             }
-            crate::palette::Pick::Edit(slot) => {
-                let (start, target) = crate::palette::edit_of(st, Some(slot));
+            quill_widgets::palette::Pick::Edit(slot) => {
+                let (start, target) = quill_widgets::palette::edit_of(st, Some(slot));
                 self.open_color_editor(start, target);
             }
         }
@@ -85,7 +85,7 @@ impl WinState {
         let Some((_, st)) = &self.color_pop else {
             return;
         };
-        let (start, target) = crate::palette::edit_of(st, None);
+        let (start, target) = quill_widgets::palette::edit_of(st, None);
         self.open_color_editor(start, target);
     }
 
@@ -97,7 +97,7 @@ impl WinState {
         c: quill_core::props::Rgb,
         anchor: &'static str,
     ) -> Deleted {
-        if !crate::palette::uses(&self.view.doc, c) {
+        if !quill_widgets::palette::uses(&self.view.doc, c) {
             unsave_color(c);
             return Deleted::Gone;
         }
@@ -108,7 +108,7 @@ impl WinState {
         let message = format!(
             "Some text in this document is in color {}. Keep that text as it is, or \
              replace its color?",
-            crate::palette::hex(c)
+            quill_base::units::hex(c)
         );
         let d = Dialog::alert(
             &message,
@@ -127,7 +127,7 @@ impl WinState {
             return;
         };
         let anchor = *anchor;
-        let Some(c) = crate::palette::deletable(st) else {
+        let Some(c) = quill_widgets::palette::deletable(st) else {
             return;
         };
         if self.delete_palette_color(c, anchor) == Deleted::Asked {
@@ -136,7 +136,7 @@ impl WinState {
         let Some((_, st)) = &mut self.color_pop else {
             return;
         };
-        crate::palette::forget(st, c, &self.view.doc);
+        quill_widgets::palette::forget(st, c, &self.view.doc);
         let now = st.current;
         self.refresh_color_popout();
         // The box showed the color just deleted: it shows the one chosen now.
@@ -152,7 +152,7 @@ impl WinState {
     /// Delete color `c` from the palette; the text in it keeps it.
     pub(super) fn keep_color(&mut self, c: quill_core::props::Rgb, anchor: &'static str) {
         unsave_color(c);
-        crate::palette::drop_edits_of(c);
+        quill_widgets::palette::drop_edits_of(c);
         if !self.view.doc.palette_hidden.contains(&c) {
             self.view.doc.palette_hidden.push(c);
         }
@@ -193,7 +193,7 @@ impl WinState {
     }
 
     pub(super) fn open_replacement_color(&mut self, old: quill_core::Rgb, anchor: &'static str) {
-        let d = crate::palette::replacement_dialog(&self.view.doc, old);
+        let d = quill_widgets::palette::replacement_dialog(&self.view.doc, old);
         self.dialogs.push((Which::ReplaceColor { old, anchor }, d));
         self.show_replacement_color(quill_core::Rgb::BLACK);
     }
@@ -201,7 +201,7 @@ impl WinState {
     fn show_replacement_color(&mut self, color: quill_core::Rgb) {
         if let Some((Which::ReplaceColor { old, .. }, d)) = self.dialogs.last_mut() {
             d.set_swatch("replacement", color.0);
-            d.set_label("replacement_hex", &crate::palette::hex(color));
+            d.set_label("replacement_hex", &quill_base::units::hex(color));
             d.enable("ok", *old != color);
         }
     }
@@ -213,7 +213,7 @@ impl WinState {
         let current = quill_core::Rgb(d.swatch_rgb("replacement").unwrap_or(0));
         match *o {
             Outcome::Button("new_color" | "replacement") => {
-                self.edit_color(current, crate::palette::Target::Replacement);
+                self.edit_color(current, quill_widgets::palette::Target::Replacement);
             }
             Outcome::Button(id) => {
                 if let Some(rgb) = d.swatch_rgb(id) {
@@ -239,7 +239,7 @@ impl WinState {
         old: quill_core::props::Rgb,
         new: quill_core::props::Rgb,
     ) {
-        crate::palette::drop_edits_of(old);
+        quill_widgets::palette::drop_edits_of(old);
         let Some((which, d)) = self.dialogs.last_mut() else {
             return;
         };
@@ -251,7 +251,7 @@ impl WinState {
         for anchor in ["color", "hover", "visited"] {
             if d.swatch_rgb(anchor) == Some(old.0) {
                 d.set_swatch(anchor, new.0);
-                d.set_label(&format!("{anchor}_hex"), &crate::palette::hex(new));
+                d.set_label(&format!("{anchor}_hex"), &quill_base::units::hex(new));
             }
         }
     }
@@ -259,21 +259,25 @@ impl WinState {
     /// Modify color `old` into `new` wherever it is used: in Preferences'
     /// saved colors, which belong to every document, or in this document.
     fn modify_color(&mut self, old: quill_core::props::Rgb, new: quill_core::props::Rgb) {
-        if crate::palette::is_saved(old) {
-            crate::settings::update(|s| {
+        if quill_widgets::palette::is_saved(old) {
+            quill_base::settings::update(|s| {
                 for (rgb, _) in &mut s.named_colors {
                     if *rgb == old.0 {
                         *rgb = new.0;
                     }
                 }
             });
-        } else if crate::palette::uses(&self.view.doc, old) {
+        } else if quill_widgets::palette::uses(&self.view.doc, old) {
             self.view.replace_color(old, new, "Change Color");
             self.color_changed_everywhere(old, new);
         }
     }
 
-    fn open_color_editor(&mut self, start: quill_core::props::Rgb, target: crate::palette::Target) {
+    fn open_color_editor(
+        &mut self,
+        start: quill_core::props::Rgb,
+        target: quill_widgets::palette::Target,
+    ) {
         if let Some((_, d)) = self.dialogs.last_mut() {
             d.popout = None;
         }
@@ -285,11 +289,11 @@ impl WinState {
     pub(in crate::app) fn edit_color(
         &mut self,
         start: quill_core::props::Rgb,
-        target: crate::palette::Target,
+        target: quill_widgets::palette::Target,
     ) {
         #[cfg(all(target_os = "macos", not(test)))]
         if self.native.on_screen {
-            match crate::mac_color_panel::pick(start) {
+            match quill_widgets::mac_color_panel::pick(start) {
                 Some(color) => self.color_edited(target, color),
                 // Cancelled: the palette that asked comes back as it was.
                 None if std::mem::take(&mut self.toolbar.return_to_color) => {
@@ -299,14 +303,14 @@ impl WinState {
             }
             return;
         }
-        let (editor, es) = crate::palette::editor(start, target);
+        let (editor, es) = quill_widgets::palette::editor(start, target);
         self.dialogs.push((Which::EditColor(es), editor));
     }
 
     /// Edit Color's OK: the color goes back to whatever asked for it.
     pub(in crate::app) fn color_edited(
         &mut self,
-        target: crate::palette::Target,
+        target: quill_widgets::palette::Target,
         color: quill_core::props::Rgb,
     ) {
         let back = std::mem::take(&mut self.toolbar.return_to_color);
@@ -317,11 +321,15 @@ impl WinState {
         }
     }
 
-    fn color_edited_to(&mut self, target: crate::palette::Target, color: quill_core::props::Rgb) {
-        if target == crate::palette::Target::Text {
+    fn color_edited_to(
+        &mut self,
+        target: quill_widgets::palette::Target,
+        color: quill_core::props::Rgb,
+    ) {
+        if target == quill_widgets::palette::Target::Text {
             // A new color joins the saved ones, so it stays in the palette.
-            crate::settings::update(|s| {
-                if s.named_colors.len() < crate::settings::MAX_NAMED_COLORS
+            quill_base::settings::update(|s| {
+                if s.named_colors.len() < quill_base::settings::MAX_NAMED_COLORS
                     && !s.named_colors.iter().any(|(rgb, _)| *rgb == color.0)
                 {
                     s.named_colors.push((color.0, String::new()));
@@ -329,17 +337,17 @@ impl WinState {
             });
             return;
         }
-        if target == crate::palette::Target::Replacement {
+        if target == quill_widgets::palette::Target::Replacement {
             self.show_replacement_color(color);
             return;
         }
         // Modify: the color changes wherever it is used.
         let mut changed_in_text = false;
-        if let crate::palette::Target::Replace(_, old) = target
+        if let quill_widgets::palette::Target::Replace(_, old) = target
             && old != color
         {
-            changed_in_text =
-                crate::palette::is_saved(old) || crate::palette::uses(&self.view.doc, old);
+            changed_in_text = quill_widgets::palette::is_saved(old)
+                || quill_widgets::palette::uses(&self.view.doc, old);
             self.modify_color(old, color);
         }
         let anchor = self.color_pop.take().map(|(a, _)| a);
@@ -353,10 +361,10 @@ impl WinState {
             // dialog's, and is remembered if the dialog's OK is.
             Some((_, cd)) if cd.swatch_rgb("color").is_some() => {
                 if !changed_in_text {
-                    crate::palette::hold_edit(target, color);
+                    quill_widgets::palette::hold_edit(target, color);
                 }
                 cd.set_swatch("color", color.0);
-                cd.set_label("color_hex", &crate::palette::hex(color));
+                cd.set_label("color_hex", &quill_base::units::hex(color));
             }
             _ => {}
         }
@@ -377,7 +385,7 @@ impl WinState {
     /// Close the front dialog, which has a color box: its pop-out closes
     /// and the colors edited from it are forgotten.
     pub(super) fn close_color_dialog(&mut self) {
-        crate::palette::drop_edits();
+        quill_widgets::palette::drop_edits();
         self.color_pop = None;
         self.dialogs.pop();
     }
@@ -388,9 +396,9 @@ impl WinState {
             return;
         };
         match *o {
-            Outcome::Changed(id) => crate::palette::edit_changed(st, d, id),
+            Outcome::Changed(id) => quill_widgets::palette::edit_changed(st, d, id),
             Outcome::Ok => {
-                let (target, color) = (st.target, crate::palette::edit_color(d));
+                let (target, color) = (st.target, quill_widgets::palette::edit_color(d));
                 self.dialogs.pop();
                 self.color_edited(target, color);
             }
@@ -415,13 +423,13 @@ impl WinState {
             #[cfg(all(target_os = "macos", not(test)))]
             Outcome::Button("pick_color") if self.native.on_screen => {
                 let rgb = quill_core::props::Rgb(d.swatch_rgb("pick_color").unwrap_or(0));
-                if let Some(color) = crate::mac_color_panel::pick(rgb) {
-                    d.set_field("hex", &crate::palette::hex(color));
+                if let Some(color) = quill_widgets::mac_color_panel::pick(rgb) {
+                    d.set_field("hex", &quill_base::units::hex(color));
                     crate::prefs_dialog::update_saved_color_editor(d);
                 }
             }
             Outcome::Ok => {
-                let Some(color) = crate::palette::parse_hex(&d.field_text("hex")) else {
+                let Some(color) = quill_widgets::palette::parse_hex(&d.field_text("hex")) else {
                     return;
                 };
                 let index = *index;
@@ -434,7 +442,7 @@ impl WinState {
                             *color = entry;
                             crate::prefs_dialog::sync_colors(parent, draft, row);
                         }
-                    } else if draft.named_colors.len() < crate::settings::MAX_NAMED_COLORS {
+                    } else if draft.named_colors.len() < quill_base::settings::MAX_NAMED_COLORS {
                         draft.named_colors.push(entry);
                         crate::prefs_dialog::sync_colors(
                             parent,
@@ -454,7 +462,7 @@ impl WinState {
 
 /// Take `c` out of the colors Preferences saves for every document.
 fn unsave_color(c: quill_core::props::Rgb) {
-    if crate::palette::is_saved(c) {
-        crate::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0));
+    if quill_widgets::palette::is_saved(c) {
+        quill_base::settings::update(|s| s.named_colors.retain(|(rgb, _)| *rgb != c.0));
     }
 }

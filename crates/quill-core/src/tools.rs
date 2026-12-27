@@ -301,9 +301,14 @@ fn tokenize(text: &str, style: &mut Style) -> Vec<Tok> {
     out
 }
 
+/// How deep parentheses and powers may nest in a calculation. The parser
+/// calls itself for each, so text full of "(" would run out of stack.
+const MAX_NESTING: usize = 200;
+
 struct Parser {
     toks: Vec<Tok>,
     at: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -351,7 +356,19 @@ impl Parser {
         }
     }
 
+    /// A number, sign or parenthesis with its powers. Every way the parser
+    /// calls itself comes through here, so this is where depth is counted.
     fn power(&mut self) -> Option<f64> {
+        if self.depth >= MAX_NESTING {
+            return None;
+        }
+        self.depth += 1;
+        let v = self.raised();
+        self.depth -= 1;
+        v
+    }
+
+    fn raised(&mut self) -> Option<f64> {
         let base = self.unary()?;
         if self.peek() == Some(Tok::Op('^')) {
             self.at += 1;
@@ -362,15 +379,17 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Option<f64> {
+        let mut negative = false;
+        while let Some(Tok::Op(sign @ ('-' | '+'))) = self.peek() {
+            negative ^= sign == '-';
+            self.at += 1;
+        }
+        let v = self.operand()?;
+        Some(if negative { -v } else { v })
+    }
+
+    fn operand(&mut self) -> Option<f64> {
         match self.peek()? {
-            Tok::Op('-') => {
-                self.at += 1;
-                Some(-self.unary()?)
-            }
-            Tok::Op('+') => {
-                self.at += 1;
-                self.unary()
-            }
             Tok::Num(v) => {
                 self.at += 1;
                 Some(v)
@@ -414,7 +433,11 @@ pub fn calculate(text: &str) -> Option<String> {
     if !toks.iter().any(|t| matches!(t, Tok::Num(_))) {
         return None;
     }
-    let mut p = Parser { toks, at: 0 };
+    let mut p = Parser {
+        toks,
+        at: 0,
+        depth: 0,
+    };
     let v = p.sum()?;
     if !v.is_finite() {
         return None;
@@ -1897,5 +1920,21 @@ mod tests {
                 small_caps: false,
             }
         ));
+    }
+
+    #[test]
+    fn a_calculation_nested_without_end_has_no_answer() {
+        for text in ["(", "2^", "-(", "(1+"] {
+            assert_eq!(calculate(&format!("{}1", text.repeat(100_000))), None);
+        }
+        let nested = format!("{}2+3{}", "(".repeat(50), ")".repeat(50));
+        assert_eq!(calculate(&nested).as_deref(), Some("5"));
+        // Signs do not nest, however many there are.
+        assert_eq!(
+            calculate(&format!("1{}2", "-".repeat(99_999))).as_deref(),
+            Some("-1")
+        );
+        assert_eq!(calculate("2.00^-1").as_deref(), Some("0.50"));
+        assert_eq!(calculate("--3").as_deref(), Some("3"));
     }
 }

@@ -495,6 +495,19 @@ impl Document {
         Some(sel)
     }
 
+    /// Forget the step Redo would do next. For a change that was taken back
+    /// because it was given up partway, which must not come back.
+    pub fn drop_redo_step(&mut self) {
+        let Some(step) = self.history.redo.pop() else {
+            return;
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        visit_step_object_ids(&step, &mut ids);
+        if !ids.is_empty() {
+            self.reclaim_unreachable_objects();
+        }
+    }
+
     /// Take back everything in the open step and drop it, leaving Undo
     /// and Redo as they were before `begin`. For a change that turns out
     /// not to be allowed partway through. A typing step that joined the
@@ -629,7 +642,9 @@ impl Document {
         self.saved_state = self.state_id();
     }
 
-    fn state_id(&self) -> u64 {
+    /// Which state of its history the document is in. An open step counts
+    /// as another state once it has changed something.
+    pub fn state_id(&self) -> u64 {
         let open = self
             .history
             .open

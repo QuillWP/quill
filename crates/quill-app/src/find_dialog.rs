@@ -1,52 +1,14 @@
 //! Find and Replace are modeless windows, as in the original. They remember
 //! the last search for Find Again, Find Previous, and the next time they open.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, Kind, units};
-use crate::docview::{Clipboard, DocView};
-use quill_core::find::{
-    self, CharSpec, Direction, FIND_SPECIALS, Pattern, REPLACE_SPECIALS, Replacement,
-};
+use quill_base::commands::Cmd;
+use quill_base::units;
+use quill_core::find::{self, CharSpec, FIND_SPECIALS, REPLACE_SPECIALS};
 use quill_core::{Position, Selection};
+use quill_view::docview::search::{DOWN, Hit, SELECTION, Search, UP, find_next};
+use quill_view::docview::{Clipboard, DocView};
+use quill_widgets::dialog::{Dialog, Kind};
 use std::cell::RefCell;
-
-/// Search popup choices. Selection is offered only with text selected.
-pub const DOWN: usize = 0;
-pub const UP: usize = 1;
-pub const ALL: usize = 2;
-pub const SELECTION: usize = 3;
-
-/// Everything Find and Replace remember.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Search {
-    pub find: String,
-    pub replace: String,
-    pub match_case: bool,
-    pub whole_word: bool,
-    pub dir: usize,
-}
-
-impl Search {
-    pub fn pattern(&self) -> Pattern {
-        Pattern::new(
-            &self.find,
-            self.match_case,
-            self.whole_word && !find::has_specials(&self.find),
-        )
-    }
-
-    /// The pattern as `view` shows the text: while deleted text is hidden,
-    /// Find looks past it, as the reader does.
-    pub fn pattern_in(&self, view: &DocView) -> Pattern {
-        let mut pat = self.pattern();
-        pat.skip_deleted = !view.show_changes;
-        pat
-    }
-
-    pub fn replacement(&self) -> Replacement {
-        Replacement::new(&self.replace)
-    }
-}
 
 thread_local! {
     static LAST: RefCell<Search> = RefCell::new(Search::default());
@@ -221,69 +183,6 @@ pub fn changed(st: &mut FindState, d: &mut Dialog, view: &DocView, id: &str) {
     update(st, d, view);
 }
 
-/// How a search went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hit {
-    Match,
-    NotFound,
-    /// Reached the end (or start) of the document partway through: ask
-    /// whether to go on from the other end.
-    ReachedEnd,
-}
-
-/// Find the next match from the selection and select it.
-pub fn find_next(view: &mut DocView, s: &Search) -> Hit {
-    let pat = s.pattern_in(view);
-    if pat.is_empty() {
-        return Hit::NotFound;
-    }
-    let story = &view.doc.main;
-    let up = s.dir == UP;
-    let (from, dir) = if up {
-        (view.sel.start(), Direction::Up)
-    } else {
-        (view.sel.end(), Direction::Down)
-    };
-    if let Some((a, b)) = find::find(story, &pat, from, dir) {
-        view.select_found(a, b);
-        return Hit::Match;
-    }
-    match s.dir {
-        ALL => {
-            // All goes round to the top without asking.
-            match find::find(story, &pat, story.start(), Direction::Down) {
-                Some((a, b)) if a < from || view.sel.is_empty() => {
-                    view.select_found(a, b);
-                    Hit::Match
-                }
-                _ => Hit::NotFound,
-            }
-        }
-        UP if from == story.end() => Hit::NotFound,
-        DOWN if from == story.start() => Hit::NotFound,
-        UP | DOWN => Hit::ReachedEnd,
-        _ => Hit::NotFound,
-    }
-}
-
-/// Go on from the other end of the document after `ReachedEnd`.
-pub fn find_wrapped(view: &mut DocView, s: &Search) -> bool {
-    let pat = s.pattern_in(view);
-    let story = &view.doc.main;
-    let found = if s.dir == UP {
-        find::find(story, &pat, story.end(), Direction::Up)
-    } else {
-        find::find(story, &pat, story.start(), Direction::Down)
-    };
-    match found {
-        Some((a, b)) => {
-            view.select_found(a, b);
-            true
-        }
-        None => false,
-    }
-}
-
 /// Replace: replace the match that is selected, then find the next one.
 pub fn replace(st: &mut FindState, view: &mut DocView, clip: &mut Clipboard) -> Hit {
     if !st.replace {
@@ -401,7 +300,7 @@ pub fn character_spec(
     );
     d.text_as(
         "color_hex",
-        &spec.color.map_or(String::new(), crate::palette::hex),
+        &spec.color.map_or(String::new(), quill_base::units::hex),
         198.0,
         78.0,
     );
@@ -533,6 +432,7 @@ pub fn go_to_page(d: &Dialog, view: &DocView) -> Option<usize> {
 mod tests {
     use super::*;
     use quill_core::Document;
+    use quill_view::docview::search::ALL;
 
     fn view(text: &str) -> DocView {
         let mut v = DocView::new(Document::new(), "t".into());
@@ -587,34 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_down_then_asks_to_wrap() {
-        let mut v = view("one two one two");
-        let s = search("two", DOWN);
-        assert_eq!(find_next(&mut v, &s), Hit::Match);
-        assert_eq!(v.sel.range(), (Position::new(0, 4), Position::new(0, 7)));
-        assert_eq!(find_next(&mut v, &s), Hit::Match);
-        assert_eq!(v.sel.start(), Position::new(0, 12));
-        assert_eq!(find_next(&mut v, &s), Hit::ReachedEnd);
-        assert!(find_wrapped(&mut v, &s));
-        assert_eq!(v.sel.start(), Position::new(0, 4));
-        // From the middle, Word asks before going round, even for text
-        // that is nowhere.
-        let none = search("zzz", DOWN);
-        assert_eq!(find_next(&mut v, &none), Hit::ReachedEnd);
-        assert!(!find_wrapped(&mut v, &none));
-        v.set_selection(Selection::caret(Position::new(0, 0)));
-        assert_eq!(find_next(&mut v, &none), Hit::NotFound);
-    }
-
-    #[test]
-    fn all_wraps_without_asking() {
-        let mut v = view("one two one");
-        v.set_selection(Selection::caret(Position::new(0, 9)));
-        assert_eq!(find_next(&mut v, &search("one", ALL)), Hit::Match);
-        assert_eq!(v.sel.start(), Position::new(0, 0));
-    }
-
-    #[test]
     fn replace_then_find_next_and_undo_all() {
         let mut v = view("cat cat cat");
         let mut clip = Clipboard::new();
@@ -634,7 +506,7 @@ mod tests {
         let (n, _) = replace_all(&mut st, &mut v, &mut clip);
         assert_eq!(n, 2);
         assert_eq!(v.doc.main.paras[0].text, "dog dog dog");
-        v.exec(crate::commands::Cmd::Undo, false, &mut clip);
+        v.exec(quill_base::commands::Cmd::Undo, false, &mut clip);
         assert_eq!(v.doc.main.paras[0].text, "dog cat cat");
     }
     #[test]

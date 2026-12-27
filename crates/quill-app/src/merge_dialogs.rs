@@ -3,14 +3,14 @@
 //! a bar under the formatting toolbar in the original, is a small window here.
 
 use crate::build_info::APP_NAME;
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
 use quill_core::Document;
 use quill_core::merge::{
     AskKey, AskRequest, CLOSE, Data, MergeError, OPEN, data_instruction, merge_interactive,
     merge_with_includes,
 };
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -111,10 +111,10 @@ fn reach(path: &Path, purpose: &str) {
 }
 
 fn named_path(base: Option<&Path>, path: &Path) -> Result<(PathBuf, bool), std::io::Error> {
-    let real = path.canonicalize()?;
+    let real = quill_core::real_path(path)?;
     let inside = base
         .and_then(|folder| quill_formats::local_document_reference(None, folder))
-        .and_then(|folder| folder.canonicalize().ok())
+        .and_then(|folder| quill_core::real_path(&folder).ok())
         .is_some_and(|folder| real.starts_with(folder));
     Ok((real, !inside))
 }
@@ -524,7 +524,7 @@ mod tests {
             prompt
                 .items
                 .iter()
-                .all(|item| !matches!(item.kind, crate::dialog::Kind::Custom))
+                .all(|item| !matches!(item.kind, quill_widgets::dialog::Kind::Custom))
         );
         answer(&mut session, &first, "Hello".into());
 

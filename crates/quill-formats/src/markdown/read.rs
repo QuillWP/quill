@@ -6,9 +6,9 @@
 //! Quill has no list objects, so a list item is a paragraph that starts with
 //! its bullet or number and a tab, with a hanging indent, the same as
 //! Insert > Bullet makes. A quote is a paragraph with a rule down its left
-//! edge, and a code block is a run of shaded Courier paragraphs.
+//! edge, and a code block is a run of shaded fixed-width paragraphs.
 
-use super::MONO;
+use super::write::list_label;
 use crate::report::{self as notes, ImportReport};
 use quill_core::limits::MAX_PICTURE_DATA_BYTES;
 use quill_core::para::{Mark, Paragraph, chars};
@@ -485,19 +485,20 @@ fn list_block(lines: &[String], i: usize, depth: usize, first: Marker) -> (Block
     while let Some(mk) = list_marker(&lines[j]) {
         let mut item = vec![mk.first.clone()];
         j += 1;
-        let mut blanks = 0;
+        // Blank lines, which are in the item if more of it comes after
+        // them. Spaces past the item's indent count in a block of code.
+        let mut blanks = Vec::new();
         while j < n {
             let l = &lines[j];
             if is_blank(l) {
-                blanks += 1;
+                blanks.push(strip_indent(l, mk.content));
                 j += 1;
                 continue;
             }
             if indent_of(l).0 >= mk.content {
-                item.extend(std::iter::repeat_n(String::new(), blanks));
-                blanks = 0;
+                item.append(&mut blanks);
                 item.push(strip_indent(l, mk.content));
-            } else if blanks == 0
+            } else if blanks.is_empty()
                 && item
                     .last()
                     .is_some_and(|p| !is_blank(p) && fence_open(p).is_none() && indent_of(p).0 < 4)
@@ -668,6 +669,8 @@ enum Tok {
         n: usize,
         open: bool,
         close: bool,
+        /// The look the emphasis around it gives, which it keeps as text.
+        f: Flags,
     },
     Tag {
         tag: Tag,
@@ -676,8 +679,59 @@ enum Tok {
     },
 }
 
-fn is_punct(c: char) -> bool {
+pub(super) fn is_punct(c: char) -> bool {
     c.is_ascii_punctuation() || (!c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())
+}
+
+/// Characters Markdown text cannot hold: control characters, and those
+/// Quill uses for fields, notes and pictures. The writer leaves them out, so
+/// the reader does too, or what is on either side would read differently the
+/// next time.
+fn not_text(c: char) -> bool {
+    (c.is_control() && !c.is_whitespace())
+        || matches!(
+            c,
+            chars::OBJECT
+                | chars::FIELD_PAGE
+                | chars::FIELD_PAGES
+                | chars::FIELD_DATE
+                | chars::FIELD_TIME
+                | chars::FOOTNOTE
+                | chars::ANNOTATION
+        )
+}
+
+/// `text` with those characters left out and page breaks, which Markdown has
+/// none of, as spaces. In a link's address they are written as %XX.
+fn only_text(text: &str) -> String {
+    let plain = |s: &str| s.replace(not_text, "").replace(chars::PAGE_BREAK, " ");
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices("](") {
+        if at < from {
+            continue;
+        }
+        if let Some((_, end)) = inline_destination(text, at + 2) {
+            out.push_str(&plain(&text[from..at]));
+            for c in text[at..end].chars() {
+                if not_text(c) || c == chars::PAGE_BREAK {
+                    percent_encode(c, &mut out);
+                } else {
+                    out.push(c);
+                }
+            }
+            from = end;
+        }
+    }
+    out.push_str(&plain(&text[from..]));
+    out
+}
+
+/// Add `c` to `out` as the %XX of each of its bytes.
+pub(super) fn percent_encode(c: char, out: &mut String) {
+    for b in c.encode_utf8(&mut [0; 4]).bytes() {
+        out.push_str(&format!("%{b:02X}"));
+    }
 }
 
 fn entity(text: &str) -> Option<(char, usize)> {
@@ -685,11 +739,20 @@ fn entity(text: &str) -> Option<(char, usize)> {
     let end = body.find(';').filter(|&e| e <= 10)?;
     let name = &body[..end];
     let c = if let Some(num) = name.strip_prefix('#') {
-        let code = match num.strip_prefix(['x', 'X']) {
-            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-            None => num.parse().ok()?,
+        // Digits alone: Rust would take a "+" before them too.
+        let (digits, radix) = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 16),
+            None => (num, 10),
         };
-        char::from_u32(code).filter(|&c| c != '\0')?
+        if !digits.chars().all(|c| c.is_digit(radix)) {
+            return None;
+        }
+        match char::from_u32(u32::from_str_radix(digits, radix).ok()?)? {
+            '\n' | '\r' => ' ',
+            '\t' => '\t',
+            c if c.is_control() || not_text(c) => return None,
+            c => c,
+        }
     } else {
         match name {
             "amp" => '&',
@@ -912,9 +975,17 @@ fn inline_destination(s: &str, at: usize) -> Option<(String, usize)> {
 }
 
 /// Whether a picture's address is on the web or another server, not a file.
-fn is_remote(src: &str) -> bool {
+pub(super) fn is_remote(src: &str) -> bool {
     let src = src.trim();
     src.contains("://") && !src.starts_with("file://")
+}
+
+/// A picture's description as one line, with tabs and line breaks in it as
+/// spaces, as the writer writes it.
+pub(super) fn one_line(alt: &str) -> String {
+    alt.replace(['\t', '\n', chars::LINE_BREAK, chars::PAGE_BREAK], " ")
+        .trim_matches(' ')
+        .to_string()
 }
 
 /// What a picture linked from the web shows in the text: `[image: alt]`.
@@ -934,8 +1005,40 @@ pub(super) fn linked_picture_alt(text: &str) -> Option<&str> {
     text.strip_prefix("[image: ")?.strip_suffix(']')
 }
 
+/// Whether `c`, which the writer may write as an entity, ends an address.
+fn ends_address(c: char) -> bool {
+    c.is_whitespace() || matches!(c, chars::OPTIONAL_HYPHEN | chars::NONBREAKING_HYPHEN)
+}
+
+/// How far to look for the end of a link that may follow an address.
+const MAX_LINK_AFTER_ADDRESS: usize = 2000;
+
+/// Whether a link's or picture's `[...](` or `[...][` starts `text`.
+fn starts_link(text: &str) -> bool {
+    let mut end = text.len().min(MAX_LINK_AFTER_ADDRESS);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = &text[..end];
+    closing_bracket(text, 0).is_some_and(|close| text[close + 1..].starts_with(['(', '[']))
+}
+
+/// Whether a web address can start after `prev`, the character before it.
+pub(super) fn can_come_before_address(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| !p.is_alphanumeric() && p != '/' && p != '.')
+}
+
+/// Whether `text` starts with what a web address starts with.
+pub(super) fn starts_address(text: &str) -> bool {
+    ["www.", "http://", "https://"].iter().any(|scheme| {
+        text.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 /// A web address that starts `text`, as GitHub finds them: `http://`,
-/// `https://` or `www.`, up to a space or `<`, without the punctuation or
+/// `https://` or `www.`, up to a space, `<`, a backtick that starts a code
+/// span, a link or a space written as an entity, without the punctuation or
 /// closing bracket that ends the sentence. Returns how many bytes of `text`
 /// it takes, what to show and where it points. A backslash before
 /// punctuation is an escape, as the writer puts in front of "_" or "~".
@@ -947,16 +1050,39 @@ pub(super) fn bare_address(text: &str) -> Option<(usize, String, String)> {
     if !www && !http && !https {
         return None;
     }
-    let mut end = text
-        .find(|c: char| c.is_whitespace() || c == '<')
-        .unwrap_or(text.len());
+    // A backtick that is not escaped starts a code span, which binds
+    // tighter than the address, so the address ends before it.
+    let mut end = text.len();
+    let mut escaped = false;
+    let mut bracketed = false;
+    for (i, c) in text.char_indices() {
+        let ends = match c {
+            '<' => true,
+            '`' => !escaped,
+            '&' if !escaped => entity(&text[i..]).is_some_and(|(e, _)| ends_address(e)),
+            // Only the first bracket is looked at, so that many of them
+            // take no longer.
+            '[' if !escaped && !bracketed => {
+                bracketed = true;
+                starts_link(&text[i..])
+            }
+            c => ends_address(c),
+        };
+        if ends {
+            end = i;
+            break;
+        }
+        escaped = c == '\\' && !escaped;
+    }
     loop {
         let shown = &text[..end];
         let last = shown.chars().next_back()?;
         let unbalanced = last == ')' && shown.matches(')').count() > shown.matches('(').count();
         // A backslash at the end escapes what comes after the address
         // ("\<", "\*", or a line break), so it is not part of it.
-        if "?!.,:;*_~'\"\\".contains(last) || unbalanced {
+        // Control characters are not saved, so they do not shield the
+        // punctuation before them.
+        if "?!.,:;*_~'\"\\".contains(last) || last.is_control() || unbalanced {
             end -= last.len_utf8();
         } else {
             break;
@@ -1039,10 +1165,10 @@ pub(super) struct Reader {
     /// The list the outermost list being read became, on a definition of
     /// its own, and which of its levels the lists inside it have set.
     list: Option<(u32, u32, [bool; quill_core::numbering::LEVELS])>,
-    /// The depth at which a list of another kind has just ended: a list
-    /// that comes next at that depth is a new one in Markdown, so it
+    /// The depths that already have a list in the item being read. Another
+    /// list that deep in the same item is a new one in Markdown, so it
     /// starts again rather than going on from the one before it.
-    interrupted: Option<usize>,
+    begun: [bool; quill_core::numbering::LEVELS],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1086,13 +1212,21 @@ impl Reader {
             trust_outside: false,
             picture_bytes: 0,
             list: None,
-            interrupted: None,
+            begun: Default::default(),
         }
     }
 
     // ---- inline text ----
 
     fn inline(&mut self, text: &str, depth: usize) -> Vec<Seg> {
+        let kept: String;
+        let text = text.trim();
+        let text = if depth == 0 && text.contains(|c| not_text(c) || c == chars::PAGE_BREAK) {
+            kept = only_text(text);
+            &kept
+        } else {
+            text
+        };
         let mut toks = self.tokens(text.trim(), depth);
         emphasis(&mut toks);
         let mut open: Vec<(usize, Tag)> = Vec::new();
@@ -1106,8 +1240,10 @@ impl Reader {
             } else if let Some(at) = open.iter().rposition(|&(_, t)| t == tag) {
                 let (from, _) = open.remove(at);
                 for tok in &mut toks[from + 1..i] {
-                    if let Tok::Seg(s) = tok {
-                        set_tag(&mut s.f, tag);
+                    match tok {
+                        Tok::Seg(s) => set_tag(&mut s.f, tag),
+                        Tok::Delim { f, .. } => set_tag(f, tag),
+                        Tok::Tag { .. } => {}
                     }
                 }
                 toks[from] = Tok::Seg(Seg::plain(String::new()));
@@ -1118,7 +1254,11 @@ impl Reader {
         for tok in toks {
             let seg = match tok {
                 Tok::Seg(s) => s,
-                Tok::Delim { ch, n, .. } => Seg::plain(ch.to_string().repeat(n)),
+                Tok::Delim { ch, n, f, .. } => Seg {
+                    text: ch.to_string().repeat(n),
+                    f,
+                    object: 0,
+                },
                 Tok::Tag { raw, .. } => Seg::plain(raw),
             };
             match out.last_mut() {
@@ -1257,10 +1397,7 @@ impl Reader {
         let rest = &s[i..];
         if (c == 'h' || c == 'H' || c == 'w' || c == 'W')
             && self.in_link == 0
-            && s[..i]
-                .chars()
-                .next_back()
-                .is_none_or(|p| !p.is_alphanumeric() && p != '/' && p != '.')
+            && can_come_before_address(s[..i].chars().next_back())
             && let Some((taken, shown, url)) = bare_address(rest)
         {
             sc.flush();
@@ -1326,6 +1463,24 @@ impl Reader {
                     f: Flags::default(),
                     object: id,
                 }],
+                None if !is_remote(&dest) => {
+                    // Only the description is left, as text.
+                    let mut segs = self.inline(label, depth + 1);
+                    for seg in &mut segs {
+                        seg.f = Flags {
+                            link: seg.f.link,
+                            code: seg.f.code,
+                            ..Flags::default()
+                        };
+                        if seg.object != 0 {
+                            (seg.text, seg.object) = (String::new(), 0);
+                        }
+                    }
+                    if segs.iter().all(|s| s.text.is_empty()) {
+                        segs = vec![Seg::plain("[image]".into())];
+                    }
+                    segs
+                }
                 None => {
                     self.in_link += 1;
                     let alt: String = self
@@ -1333,25 +1488,18 @@ impl Reader {
                         .into_iter()
                         .map(|s| s.text)
                         .collect();
+                    let alt = one_line(&alt);
                     self.in_link -= 1;
-                    if is_remote(&dest) {
-                        // A picture on the web stays a link to it, which the
-                        // writer turns back into the same picture reference.
-                        vec![Seg {
-                            text: linked_picture_text(&alt),
-                            f: Flags {
-                                link: link_id(dest.trim()),
-                                ..Flags::default()
-                            },
-                            object: 0,
-                        }]
-                    } else {
-                        vec![Seg::plain(if alt.is_empty() {
-                            "[image]".into()
-                        } else {
-                            alt
-                        })]
-                    }
+                    // A picture on the web stays a link to it, which the
+                    // writer turns back into the same picture reference.
+                    vec![Seg {
+                        text: linked_picture_text(&alt),
+                        f: Flags {
+                            link: link_id(dest.trim()),
+                            ..Flags::default()
+                        },
+                        object: 0,
+                    }]
                 }
             };
             return Some((segs, end));
@@ -1397,11 +1545,11 @@ impl Reader {
                 return None;
             };
             // Resolve the path before checking whether it is inside the folder.
-            let Ok(real) = path.canonicalize() else {
+            let Ok(real) = quill_core::real_path(&path) else {
                 self.report.note(notes::MARKDOWN_PICTURES);
                 return None;
             };
-            let inside = base.canonicalize().is_ok_and(|base| real.starts_with(base));
+            let inside = quill_core::real_path(base).is_ok_and(|base| real.starts_with(base));
             if !inside && !self.trust_outside {
                 self.report.note(notes::MARKDOWN_OUTSIDE_PICTURES);
                 let listed = &mut self.report.outside_pictures;
@@ -1463,7 +1611,7 @@ impl Reader {
     }
 
     fn mono_chp(&mut self, mut chp: CharProps) -> CharProps {
-        chp.font = self.doc.font_id(MONO);
+        chp.font = self.doc.code_font_id();
         chp
     }
 
@@ -1503,8 +1651,7 @@ impl Reader {
             if seg.f.code {
                 chp = self.mono_chp(chp);
             }
-            let at = p.len();
-            p.insert(at, &seg.text, chp);
+            p.push(&seg.text, chp);
         }
         p
     }
@@ -1515,7 +1662,9 @@ impl Reader {
             match block {
                 Block::Para(text) => {
                     let pap = self.pap(cx, false);
-                    out.push(self.text_paragraph(text, pap, normal, None));
+                    let mut p = self.text_paragraph(text, pap, normal, None);
+                    keep_from_listing(&mut p);
+                    out.push(p);
                 }
                 Block::Heading(level, text) => {
                     let id = self
@@ -1525,7 +1674,11 @@ impl Reader {
                         .unwrap_or(0);
                     let style = self.doc.styles.get(id);
                     let (mut pap, chp) = (style.pap.clone(), style.chp);
-                    pap.left += cx.quote as i32 * QUOTE_INDENT + cx.list as i32 * LIST_INDENT;
+                    let place = self.pap(cx, false);
+                    pap.left += place.left;
+                    if cx.quote > 0 {
+                        pap.borders.left = place.borders.left;
+                    }
                     out.push(self.text_paragraph(text, pap, chp, None));
                 }
                 Block::Code(lines) => {
@@ -1549,6 +1702,12 @@ impl Reader {
                         quote: cx.quote.saturating_add(1),
                         ..cx
                     };
+                    // A table has no line down its left, so one that starts
+                    // a quote has an empty paragraph that does before it.
+                    if matches!(inner.first(), Some(Block::Table { .. })) {
+                        let pap = self.pap(cx, false);
+                        out.push(Paragraph::with_text("", normal, pap));
+                    }
                     self.emit(inner, cx, out);
                 }
                 Block::List {
@@ -1575,6 +1734,10 @@ impl Reader {
                                 list,
                                 level: depth.min(quill_core::numbering::LEVELS - 1) as u8,
                             });
+                        // The lists inside the item before ended with it.
+                        for (d, begun) in self.begun.iter_mut().enumerate().skip(depth) {
+                            *begun = d == depth;
+                        }
                         // The bullet paragraph hangs from the outer level.
                         self.emit_item(item, cx, inner, label, r, out);
                     }
@@ -1583,7 +1746,6 @@ impl Reader {
                     } else if outer.is_some() {
                         // The items after this list go on in their own.
                         self.list = outer;
-                        self.interrupted = Some(depth);
                     }
                 }
                 Block::Rule => {
@@ -1595,12 +1757,24 @@ impl Reader {
                     };
                     out.push(Paragraph::new(pap, normal));
                 }
-                Block::Table { align, head, rows } => self.table(align, head, rows, out),
+                Block::Table { align, head, rows } => {
+                    // Two tables side by side in a document are one table,
+                    // so an empty paragraph keeps them apart.
+                    if out.last().is_some_and(|p| p.mark == Mark::RowEnd) {
+                        let pap = self.pap(cx, false);
+                        out.push(Paragraph::with_text("", normal, pap));
+                    }
+                    self.table(align, head, rows, cx, out)
+                }
                 Block::Html(lines) => {
                     self.report.note(notes::MARKDOWN_HTML);
                     for line in lines {
                         let pap = self.pap(cx, false);
-                        out.push(Paragraph::with_text(line, normal, pap));
+                        out.push(Paragraph::with_text(
+                            &line.replace(not_text, ""),
+                            normal,
+                            pap,
+                        ));
                     }
                 }
             }
@@ -1628,6 +1802,7 @@ impl Reader {
         let numbering = &mut self.doc.styles.numbering;
         if depth == 0 {
             self.list = None;
+            self.begun = Default::default();
             let mut def = ListDefinition::standard(!ordered);
             // Markdown's lists step in by its own indent.
             for (k, l) in def.levels.iter_mut().enumerate() {
@@ -1639,7 +1814,6 @@ impl Reader {
                 self.list = Some((list, def, [false; LEVELS]));
             }
         }
-        let interrupted = self.interrupted.take() == Some(depth);
         let Some((list, def, set)) = &mut self.list else {
             return None;
         };
@@ -1678,7 +1852,7 @@ impl Reader {
                 return Some(outer);
             }
         } else if ordered
-            && (interrupted
+            && (self.begun[depth]
                 || numbering
                     .levels(*list)
                     .is_some_and(|l| l[depth].start != start))
@@ -1733,11 +1907,14 @@ impl Reader {
         align: &[Align],
         head: &[String],
         rows: &[Vec<String>],
+        cx: Ctx,
         out: &mut Vec<Paragraph>,
     ) {
         let normal = self.doc.styles.get(0).chp;
         let columns = head.len().clamp(1, MAX_COLUMNS);
-        let width = (self.doc.props.text_width() / columns as i32).max(144);
+        // Set in as the text of its list item or quote is.
+        let indent = self.pap(cx, false).left;
+        let width = ((self.doc.props.text_width() - indent) / columns as i32).max(144);
         let line = BorderLine {
             style: BorderStyle::Single,
             space: 0,
@@ -1786,7 +1963,7 @@ impl Reader {
                     columns
                 ],
                 gap: TABLE_GAP,
-                indent: 0,
+                indent,
                 height: RowHeight::Auto,
                 align: Align::Left,
                 spacing: Default::default(),
@@ -1798,6 +1975,23 @@ impl Reader {
             }));
             out.push(end);
         }
+    }
+}
+
+/// Text that only looks like an item ("1\\." and a tab) would become one,
+/// since a mark and a tab are how a typed list starts. A tab is the same as a
+/// space in Markdown, so it is made one.
+fn keep_from_listing(p: &mut Paragraph) {
+    if list_label(p.text.trim_start()).is_some()
+        && let Some(tab) = p
+            .text
+            .trim_start()
+            .find('\t')
+            .map(|t| p.text.len() - p.text.trim_start().len() + t)
+    {
+        let chp = p.chp_at(tab);
+        p.remove(tab, tab + 1);
+        p.insert(tab, " ", chp);
     }
 }
 
@@ -1826,6 +2020,7 @@ fn emphasis(toks: &mut [Tok]) {
                 n,
                 open,
                 close: true,
+                ..
             } if *n > 0 => (*ch, *n, *open),
             _ => {
                 i += 1;
@@ -1839,6 +2034,7 @@ fn emphasis(toks: &mut [Tok]) {
                 n,
                 open: true,
                 close,
+                ..
             } = &toks[j]
                 && *c == ch
                 && *n > 0
@@ -1878,9 +2074,14 @@ fn emphasis(toks: &mut [Tok]) {
                     (_, 2) => s.f.bold = true,
                     _ => s.f.italic = true,
                 },
-                Tok::Delim { open, close, .. } => {
+                Tok::Delim { open, close, f, .. } => {
                     *open = false;
                     *close = false;
+                    match (ch, used) {
+                        ('~', _) => f.strike = true,
+                        (_, 2) => f.bold = true,
+                        _ => f.italic = true,
+                    }
                 }
                 Tok::Tag { .. } => {}
             }
@@ -1913,13 +2114,17 @@ pub fn read_trusting(
 ) -> (Document, ImportReport) {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    // The character Quill has for a line break is only a space in a file.
+    let text = text.replace(chars::LINE_BREAK, " ");
     let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
     let mut r = Reader::new(base);
     r.trust_outside = trust_outside;
 
-    // YAML front matter at the very top is kept as a block of code.
+    // YAML front matter at the very top is kept as a block of code. A "---"
+    // with a blank line after it is a rule, not the start of a header.
     let mut front = Vec::new();
     if lines.first().is_some_and(|l| l.trim_end() == "---")
+        && lines.get(1).is_some_and(|l| !l.trim().is_empty())
         && let Some(end) = lines
             .iter()
             .skip(1)
@@ -2079,6 +2284,7 @@ fn delimiter(s: &str, i: usize, c: char, sc: &mut Scan) -> usize {
         n: run,
         open,
         close,
+        f: Flags::default(),
     });
     i + run
 }

@@ -1,14 +1,15 @@
 //! The ribbon's zoom box and one-shot fitting of the visible page.
 use super::WinState;
+use super::line_edit::LineEdit;
 use super::menu_track::{MenuSource, MenuTrack};
-use crate::app_menus::Action;
-use crate::app_menus::{ZOOM_FILL_HORIZONTAL, ZOOM_FILL_VERTICAL};
-use crate::canvas::LabelFont;
-use crate::canvas::{Canvas, Label, Rect, color};
-use crate::commands::Cmd;
-use crate::dialog::DKey;
-use crate::menu;
-use crate::menu::Menu;
+use quill_base::action::Action;
+use quill_base::action::{ZOOM_FILL_HORIZONTAL, ZOOM_FILL_VERTICAL};
+use quill_base::canvas::LabelFont;
+use quill_base::canvas::{Canvas, Label, Rect, color};
+use quill_base::commands::Cmd;
+use quill_widgets::dialog::DKey;
+use quill_widgets::menu;
+use quill_widgets::menu::Menu;
 use std::time::Instant;
 
 const WIDTH: f32 = 112.0;
@@ -25,12 +26,6 @@ pub(super) fn saved_zoom(doc: &quill_core::Document) -> Option<f32> {
     Some((percent.clamp(MIN, MAX) / 100.0) as f32)
 }
 
-pub(super) struct Edit {
-    text: String,
-    anchor: usize,
-    caret: usize,
-}
-
 pub(super) fn percent_text(percent: f64) -> String {
     format!("{percent:.2}")
         .trim_end_matches('0')
@@ -45,21 +40,8 @@ fn parse(text: &str) -> Option<f64> {
     (n.is_finite() && (MIN..=MAX).contains(&n)).then_some((n * 100.0).round() / 100.0)
 }
 
-impl Edit {
-    fn replace(&mut self, text: &str) {
-        let (a, b) = (self.anchor.min(self.caret), self.anchor.max(self.caret));
-        let value: String = text
-            .chars()
-            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '%' | ' '))
-            .collect();
-        if self.text.len() - (b - a) + value.len() > 12 {
-            return;
-        }
-        self.text.replace_range(a..b, &value);
-        self.caret = a + value.len();
-        self.anchor = self.caret;
-    }
-}
+/// The most characters the zoom box takes.
+const LIMIT: usize = 12;
 
 impl WinState {
     /// The zoom box at the right end of the ribbon's tab strip, while the
@@ -75,12 +57,7 @@ impl WinState {
 
     pub(super) fn begin_zoom_edit(&mut self) {
         let text = percent_text(self.zoom.scale as f64 * 100.0);
-        let end = text.len();
-        self.zoom.edit = Some(Edit {
-            text,
-            anchor: 0,
-            caret: end,
-        });
+        self.zoom.edit = Some(LineEdit::new(text, LIMIT));
         for (_, d) in &mut self.dialogs {
             if d.modeless {
                 d.inactive = true;
@@ -160,15 +137,17 @@ impl WinState {
     }
 
     pub(super) fn zoom_text(&mut self, text: &str) {
+        let value: String = text
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '%' | ' '))
+            .collect();
         if let Some(edit) = &mut self.zoom.edit {
-            edit.replace(text);
+            edit.replace(&value);
         }
     }
 
     pub(super) fn zoom_selection(&self) -> Option<String> {
-        let e = self.zoom.edit.as_ref()?;
-        let (a, b) = (e.anchor.min(e.caret), e.anchor.max(e.caret));
-        (a != b).then(|| e.text[a..b].to_string())
+        self.zoom.edit.as_ref()?.selected()
     }
 
     pub(super) fn zoom_key(&mut self, key: DKey, text: Option<&str>) {
@@ -176,51 +155,15 @@ impl WinState {
             DKey::Return | DKey::Tab { .. } => {
                 self.commit_zoom();
             }
-            DKey::Escape => {
-                self.zoom.edit = None;
+            DKey::Escape => self.zoom.edit = None,
+            DKey::Char => {
+                if let Some(text) = text {
+                    self.zoom_text(text);
+                }
             }
             _ => {
-                if let Some(e) = &mut self.zoom.edit {
-                    match key {
-                        DKey::SelectAll => {
-                            e.anchor = 0;
-                            e.caret = e.text.len();
-                        }
-                        DKey::Backspace => {
-                            if e.anchor == e.caret {
-                                e.anchor = e.caret.saturating_sub(1);
-                            }
-                            e.replace("");
-                        }
-                        DKey::Delete => {
-                            if e.anchor == e.caret {
-                                e.anchor = (e.caret + 1).min(e.text.len());
-                            }
-                            e.replace("");
-                        }
-                        DKey::Left => {
-                            e.caret = if e.anchor != e.caret {
-                                e.anchor.min(e.caret)
-                            } else {
-                                e.caret.saturating_sub(1)
-                            };
-                            e.anchor = e.caret;
-                        }
-                        DKey::Right => {
-                            e.caret = if e.anchor != e.caret {
-                                e.anchor.max(e.caret)
-                            } else {
-                                (e.caret + 1).min(e.text.len())
-                            };
-                            e.anchor = e.caret;
-                        }
-                        DKey::Char => {
-                            if let Some(text) = text {
-                                e.replace(text);
-                            }
-                        }
-                        _ => {}
-                    }
+                if let Some(edit) = &mut self.zoom.edit {
+                    edit.key(key);
                 }
             }
         }
@@ -254,7 +197,7 @@ impl WinState {
         } else {
             ph
         } as f64;
-        let n = space / (page + 2.0 * crate::docview::PAGE_GAP as f64) * 100.0;
+        let n = space / (page + 2.0 * quill_view::docview::PAGE_GAP as f64) * 100.0;
         self.apply_zoom(n);
         let v = self.main_view_mut();
         v.page_view = true;
@@ -370,7 +313,7 @@ impl WinState {
             |e| e.text.clone(),
         );
         if let Some(e) = &self.zoom.edit {
-            let (a, b) = (e.anchor.min(e.caret), e.anchor.max(e.caret));
+            let (a, b) = e.range();
             let start = label.width(font, size, false, &text[..a]);
             let end = label.width(font, size, false, &text[..b]);
             c.fill(
@@ -396,11 +339,11 @@ impl WinState {
 mod tests {
     use super::*;
     use crate::app::Env;
-    use crate::commands as command_map;
-    use crate::commands::{Cmd, Mods};
-    use crate::docview::{Clipboard, DocView, Effect};
+    use quill_base::commands as command_map;
+    use quill_base::commands::{Cmd, Mods};
     use quill_core::Document;
     use quill_layout::GlyphCache;
+    use quill_view::docview::{Clipboard, DocView, Effect};
     use winit::keyboard::Key;
     #[test]
     fn percentage_input_rejects_invalid_and_rounds_to_display_precision() {
@@ -472,7 +415,7 @@ mod tests {
 
     #[test]
     fn fit_uses_visible_page_not_caret_or_total_document_height() {
-        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        let Some(mut fonts) = quill_view::test_support::test_fonts() else {
             return;
         };
         let doc =
@@ -487,7 +430,8 @@ mod tests {
         assert_eq!(state.view.caret_page(), 0);
         assert_eq!(state.view.visible_page(), 3);
         let (_, height) = state.view.page_size();
-        let expected = (550.0 / (height as f64 + 2.0 * crate::docview::PAGE_GAP as f64) * 10000.0)
+        let expected = (550.0 / (height as f64 + 2.0 * quill_view::docview::PAGE_GAP as f64)
+            * 10000.0)
             .round()
             / 100.0;
         state.act(Action::Zoom(ZOOM_FILL_VERTICAL), &mut Clipboard::new());
@@ -500,9 +444,9 @@ mod tests {
         state.zoom.scale = 1.25;
         state.view.area.w = 400.0;
         let (width, _) = state.view.page_size();
-        let expected = (500.0 / (width as f64 + 2.0 * crate::docview::PAGE_GAP as f64) * 10000.0)
-            .round()
-            / 100.0;
+        let expected =
+            (500.0 / (width as f64 + 2.0 * quill_view::docview::PAGE_GAP as f64) * 10000.0).round()
+                / 100.0;
         state.act(Action::Zoom(ZOOM_FILL_HORIZONTAL), &mut Clipboard::new());
         assert!((state.zoom.scale as f64 * 100.0 - expected).abs() < 0.0001);
         assert_eq!(state.view.visible_page(), 3);
@@ -510,7 +454,7 @@ mod tests {
 
     #[test]
     fn clicking_the_zoom_dropdown_applies_the_clicked_preset() {
-        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        let Some(mut fonts) = quill_view::test_support::test_fonts() else {
             return;
         };
         let mut cache = GlyphCache::new();
@@ -544,7 +488,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_zoom_dropdown_is_handed_to_the_system_menu_on_the_mac() {
-        let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+        let Some(mut fonts) = quill_view::test_support::test_fonts() else {
             return;
         };
         let mut cache = GlyphCache::new();
@@ -590,7 +534,7 @@ mod tests {
     }
     #[test]
     fn zoom_keys_step_to_the_next_ten_percent() {
-        crate::settings::update(|s| *s = crate::settings::Settings::default());
+        quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
         let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
         let mut clip = Clipboard::new();
         let key = |c: char, shift: bool| {
@@ -628,7 +572,7 @@ mod tests {
         state.zoom.scale = 0.1;
         state.zoom_step(-1);
         assert_eq!(pct(&state), 10);
-        crate::settings::update(|s| *s = crate::settings::Settings::default());
+        quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
     }
 
     #[test]
@@ -667,6 +611,6 @@ mod tests {
         let z = state.zoom.scale;
         state.view.area = Rect::new(0.0, 40.0 / z, 800.0 / z, 600.0 / z);
         assert!((state.view.scroll_y + state.view.area.h / 2.0 - before).abs() < 1e-2);
-        crate::settings::update(|s| *s = crate::settings::Settings::default());
+        quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
     }
 }

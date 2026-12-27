@@ -184,6 +184,9 @@ struct Reader<'a, 'data> {
     /// A table of contents, index or sequence number made elsewhere is open:
     /// its start is marked and its end is not yet.
     foreign_depth: usize,
+    /// The Zotero field open where a paragraph starts or ends: a
+    /// bibliography, which runs on over its entries.
+    zotero_open: u32,
     /// The file has sources Quill took (APA), so its CITATION fields are
     /// citations and its BIBLIOGRAPHY field is a bibliography.
     citing: bool,
@@ -280,6 +283,7 @@ impl<'a, 'data> Reader<'a, 'data> {
             defaults: (ParaProps::default(), CharProps::default()),
             cell_layers: Vec::new(),
             foreign_depth: 0,
+            zotero_open: 0,
             citing: false,
             saw_bibliography: false,
             budget: crate::ReadBudget::default(),
@@ -433,6 +437,39 @@ mod tests {
     use quill_core::document::FootnotePosition;
     use quill_core::para::Mark;
     use quill_core::props::{BorderStyle, LineSpacing, Rgb};
+
+    /// Another program's file may name two styles alike. Each keeps its own
+    /// formatting; the second used to replace the first, Normal included.
+    #[test]
+    fn styles_of_one_name_stay_two_styles() {
+        let style = |id: &str, name: &str, color: &str| {
+            format!(
+                r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/><w:rPr><w:color w:val="{color}"/></w:rPr></w:style>"#
+            )
+        };
+        let styles = format!(
+            r#"<w:styles xmlns:w="w">{}{}{}{}{}</w:styles>"#,
+            style("Normal", "Normal", "FF0000"),
+            style("Other", "normal", "00FF00"),
+            style("Own", "Own", "0000FF"),
+            style("Own", "Own", "0000FF"),
+            style("Third", "Normal 2", "112233"),
+        );
+        let mut z = crate::zip::Writer::new(0);
+        z.add(
+            "word/document.xml",
+            br#"<w:document xmlns:w="w"><w:body><w:p><w:pPr><w:pStyle w:val="Other"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p></w:body></w:document>"#,
+        );
+        z.add("word/styles.xml", styles.as_bytes());
+        let doc = crate::docx::read(&z.finish()).unwrap();
+        let color = |name: &str| doc.styles.get(doc.styles.find(name).unwrap()).chp.color;
+        assert_eq!(color("Normal"), Rgb(0xFF0000));
+        assert_eq!(color("normal 3"), Rgb(0x00FF00));
+        assert_eq!(color("Normal 2"), Rgb(0x112233));
+        assert_eq!(color("Own"), Rgb(0x0000FF));
+        assert!(doc.styles.find("Own 2").is_none());
+        assert_eq!(doc.styles.get(doc.main.paras[0].pap.style).name, "normal 3");
+    }
 
     #[test]
     fn xml_parts_are_parsed_once_by_path() {
@@ -825,6 +862,40 @@ mod tests {
         }
     }
 
+    /// Quill's own index stays its own when a blank paragraph, not the last
+    /// entry, ends the section, so opening the file has nothing to report.
+    #[test]
+    fn an_index_closed_by_a_blank_paragraph_is_still_quills() {
+        let mut doc = read_body(
+            r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>.i.cat;</w:t></w:r><w:r><w:t>Text</w:t></w:r></w:p>"#,
+        )
+        .0;
+        let pages: Vec<_> = doc
+            .index_entries()
+            .into_iter()
+            .map(|e| (e, 1, "1".to_string()))
+            .collect();
+        let rows = doc.index_paragraphs(&pages, &Default::default());
+        doc.place_index(rows);
+        let last = doc.existing_index().unwrap().end - 1;
+        let mut blank = doc.main.paras[last].clone();
+        blank.remove(0, blank.len());
+        blank.pap.style = 0;
+        doc.main.paras[last].mark = quill_core::para::Mark::Paragraph;
+        doc.main.paras.insert(last + 1, blank);
+        let range = doc.existing_index();
+        assert_eq!(range.as_ref().map(|r| r.end), Some(last + 2));
+        for _ in 0..2 {
+            let bytes = crate::docx::write(&doc, 0);
+            assert_eq!(part_xml(&bytes).matches(" INDEX ").count(), 1);
+            let (back, report) = read_reported(&bytes).unwrap();
+            assert!(report.notes().is_empty(), "{:?}", report.notes());
+            assert_eq!(back.existing_index(), range);
+            assert!(quill_core::contents::field_pairs(&back.main.paras).is_empty());
+            doc = back;
+        }
+    }
+
     #[test]
     fn a_contents_index_and_sequence_number_from_word_stay_fields() {
         let field = |instr: &str, result: &str| {
@@ -886,7 +957,8 @@ mod tests {
         let (doc, report) = super::read_reported(&zip.finish()).unwrap();
         assert_eq!(doc.existing_toc(), Some(0..1));
         assert!(doc.props.live_toc.is_none());
-        assert_eq!(report.notes(), [crate::report::CONTENTS_FOR_WORD]);
+        // Quill can update it, so there is nothing to report.
+        assert!(report.notes().is_empty());
         let xml = part_xml(&crate::docx::write(&doc, 0));
         assert!(xml.contains(r#" TOC \o &quot;1-3&quot; \t &quot;Custom,1&quot; \h "#));
     }
@@ -1375,10 +1447,10 @@ mod tests {
     }
 
     #[test]
-    fn styles_one_in_quill_take_the_last_one_s_list_every_time() {
-        // LibreOffice's tdf169413: "Indent 2" and "indent 2" are one style
-        // in Quill, and each names a list. The later one's list is kept,
-        // however the reader's maps happen to be ordered.
+    fn styles_one_in_quill_each_keep_their_list_every_time() {
+        // LibreOffice's tdf169413: "Indent 2" and "indent 2" are one name
+        // in Quill, and each names a list. The later one gets a number and
+        // each keeps its list, however the reader's maps are ordered.
         let ns = r#"xmlns:w="w""#;
         let styles = format!(
             r#"<w:styles {ns}><w:style w:type="paragraph" w:styleId="Indent20"><w:name w:val="Indent 2"/><w:pPr><w:numPr><w:numId w:val="7"/></w:numPr></w:pPr></w:style><w:style w:type="paragraph" w:styleId="indent2"><w:name w:val="indent 2"/><w:pPr><w:numPr><w:numId w:val="14"/></w:numPr></w:pPr></w:style></w:styles>"#
@@ -1397,15 +1469,14 @@ mod tests {
         let file = zip.finish();
         for _ in 0..20 {
             let doc = read(&file).unwrap();
-            let style = doc
-                .styles
-                .styles
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case("indent 2"))
-                .unwrap();
+            let list = |name| {
+                let style = doc.styles.get(doc.styles.find(name).unwrap());
+                style.pap.list.map(|l| l.list)
+            };
             // Lists are numbered from 1 in the order of numbering.xml, so
-            // numId 14 is list 2.
-            assert_eq!(style.pap.list.map(|l| l.list), Some(2));
+            // numId 7 is list 1 and numId 14 is list 2.
+            assert_eq!(list("Indent 2"), Some(1));
+            assert_eq!(list("indent 2 2"), Some(2));
         }
     }
 
@@ -2126,5 +2197,64 @@ mod tests {
         let parts = Archive::open(&bytes).unwrap();
         let written = String::from_utf8(parts.read("word/document.xml").unwrap().unwrap()).unwrap();
         assert!(written.contains(r#"w:beforeAutospacing="0""#), "{written}");
+    }
+
+    #[test]
+    fn character_styles_that_name_each_other_are_read_once() {
+        // Twenty styles in a ring, each naming the next as its own style:
+        // followed, that is 20 to the power 20 steps.
+        let styles: String = (0..20)
+            .map(|i| {
+                let next = (i + 1) % 20;
+                format!(
+                    r#"<w:style w:type="character" w:styleId="S{i}"><w:name w:val="Style {i}"/><w:basedOn w:val="S{next}"/><w:rPr><w:rStyle w:val="S{next}"/><w:b/></w:rPr></w:style>"#
+                )
+            })
+            .collect();
+        let mut zip = crate::zip::Writer::new(0);
+        zip.add("word/document.xml", br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:rPr><w:rStyle w:val="S0"/></w:rPr><w:t>Text</w:t></w:r></w:p></w:body></w:document>"#);
+        zip.add(
+            "word/styles.xml",
+            format!(r#"<w:styles xmlns:w="w">{styles}</w:styles>"#).as_bytes(),
+        );
+        let doc = read(&zip.finish()).unwrap();
+        let chp = doc.main.paras[0].chp_of_char(0);
+        assert!(chp.bold);
+        assert_eq!(
+            doc.styles.character(chp.character_style).unwrap().name,
+            "Style 0"
+        );
+    }
+
+    #[test]
+    fn a_picture_named_in_other_letter_cases_is_decoded_once() {
+        let names = ["image1.png", "IMAGE1.PNG", "Image1.Png"];
+        let (mut body, mut rels) = (String::new(), String::new());
+        for (i, name) in names.iter().enumerate() {
+            let size = 914_400 * (i + 1);
+            body += &format!(
+                r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="{size}" cy="{size}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="r{i}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            );
+            rels += &format!(
+                r#"<Relationship Id="r{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{name}"/>"#
+            );
+        }
+        let mut zip = crate::zip::Writer::new(0);
+        zip.add("word/document.xml", format!(r#"<w:document xmlns:w="w" xmlns:wp="p" xmlns:a="a" xmlns:pic="i" xmlns:r="r"><w:body>{body}</w:body></w:document>"#).as_bytes());
+        zip.add(
+            "word/_rels/document.xml.rels",
+            format!("<Relationships>{rels}</Relationships>").as_bytes(),
+        );
+        zip.add("word/media/image1.png", &crate::tests::png());
+        let doc = read(&zip.finish()).unwrap();
+        let data: Vec<_> = (doc.objects.iter())
+            .filter_map(|o| match o {
+                quill_core::Object::Picture(p) => Some(p.data.clone()),
+                quill_core::Object::Vacant => None,
+            })
+            .collect();
+        // Three sizes, one copy of the file.
+        assert_eq!(data.len(), 3);
+        assert!(data.iter().all(|d| std::sync::Arc::ptr_eq(d, &data[0])));
     }
 }

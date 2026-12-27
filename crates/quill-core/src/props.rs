@@ -107,6 +107,9 @@ pub struct CharProps {
     /// comment) is about: the annotation's id. Where comments overlap,
     /// the innermost one.
     pub comment: u32,
+    /// Non-zero when the run is part of a citation or bibliography Zotero
+    /// made: its number in `crate::zotero`.
+    pub zotero: u32,
 }
 
 impl Default for CharProps {
@@ -132,6 +135,7 @@ impl Default for CharProps {
             link: 0,
             rev: 0,
             comment: 0,
+            zotero: 0,
         }
     }
 }

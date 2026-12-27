@@ -209,3 +209,46 @@ fn a_font_named_with_control_characters_saves_to_docx_in_the_normal_font() {
     let table = zip.read("word/fontTable.xml").unwrap().unwrap();
     assert!(!String::from_utf8_lossy(&table).contains(r#"w:name="""#));
 }
+
+/// The rtf target found the same font over a Normal style set in Symbol: the
+/// Normal font was named in its place, and letters became symbols.
+#[test]
+fn a_font_named_with_control_characters_never_becomes_a_symbol_font() {
+    let mut doc = quill_core::Document::new();
+    let symbol = doc.font_id("Symbol");
+    let unnamed = doc.font_id("\0");
+    doc.styles.styles[0].chp.font = symbol;
+    let mut para = quill_core::Paragraph::default();
+    let chp = quill_core::props::CharProps {
+        font: unnamed,
+        ..doc.styles.get(0).chp
+    };
+    para.insert(0, "letters", chp);
+    doc.main.paras = vec![para];
+    round_trip::check_imported(&doc);
+    let back = quill_formats::docx::read(&quill_formats::docx::write(&doc, 0)).unwrap();
+    let (_, _, c) = back.main.paras[0].run_bounds().next().unwrap();
+    assert_eq!(back.font_name(c.font), "Times New Roman");
+}
+
+/// The rtf target found a style named "\u{1}\0Normal". XML cannot carry the
+/// control characters, so .docx held two styles called Normal, and the
+/// second one's font and color took the place of the real one's.
+#[test]
+fn a_second_style_called_normal_does_not_replace_normal_in_docx() {
+    let mut doc = quill_core::Document::new();
+    let plain = doc.styles.get(0).clone();
+    let red = quill_core::props::Rgb(0xFF0000);
+    let symbol = doc.font_id("Symbol");
+    doc.styles.styles[0].chp.color = red;
+    doc.styles.styles[0].chp.font = symbol;
+    doc.styles
+        .add("\u{1}\0Normal", 0, plain.pap.clone(), plain.chp);
+    let back = quill_formats::docx::read(&quill_formats::docx::write(&doc, 0)).unwrap();
+    let normal = back.styles.get(0);
+    assert_eq!(normal.name, "Normal");
+    assert_eq!(normal.chp.color, red);
+    assert_eq!(back.font_name(normal.chp.font), "Symbol");
+    let second = back.styles.get(back.styles.find("Normal 2").unwrap());
+    assert_eq!(second.chp.color, plain.chp.color);
+}

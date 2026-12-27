@@ -4,6 +4,7 @@ pub mod names;
 pub mod read;
 pub(crate) mod sources;
 pub mod write;
+mod zotero;
 
 pub use read::read;
 pub use write::write;

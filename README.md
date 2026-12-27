@@ -13,18 +13,20 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: beta · version 0.41.0.** Beta testers wanted.
+**Status: version 0.42.0.** Testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
-**Windows.** Quill comes for 64-bit Windows as well as the Mac. The Windows
-build has had far less use than the Mac app and has a few known issues (see
-[Installing on Windows](#installing-on-windows)). Windows users, please
-[open an issue](https://github.com/QuillWP/quill/issues) for anything that goes
-wrong.
+**Windows.** Quill has a 64-bit Windows build. The Windows build has had far less
+use than the Mac app and has a few known issues (see [Installing on Windows](#installing-on-windows)).
 
-**Ubuntu.** There is now a beta for Ubuntu and other 64-bit Linux desktops, as
+**Ubuntu.** There is a beta for Ubuntu and other 64-bit Linux desktops, as
 a program folder or an AppImage. See
-[Installing on Ubuntu](#installing-on-ubuntu).
+[Installing on Ubuntu](#installing-on-ubuntu). As with Windows, I've done a lot less
+testing with Ubuntu, except to see that it passes all tests.
+
+**In a browser.** You can try an experimental version at
+[quillwp.com/app](https://quillwp.com/app/), with nothing to install.
+[docs/web.md](docs/web.md) lists what it lacks.
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
 the goal is for documents to go to Word and back with nothing lost. It is not
@@ -49,17 +51,18 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.41.0
+## New in 0.42.0
 
-- The first Linux build, for Ubuntu: a program folder or an AppImage, with
-  dialogs in the desktop's own theme.
-- The Mac corrects spelling mistakes as you type. Undo puts back what you
-  typed, and Settings > General turns it off.
-- Double-click above or below a page's text in Page Layout view to edit its
-  header or footer right on the page.
-- The Stylesheets button in the ribbon shows and hides the palette.
-- Sed works, with Replace Next and Replace All, as does Regex Search.
-- Files are still .qwp format 1.17, as in 0.40.0.
+- Cite from Zotero: add citations and a bibliography from your Zotero library,
+  and take the document to Word and back with them still live.
+- Update tables of contents and tables of figures made in Word or LibreOffice.
+- A tidier ribbon, with Zotero on a tab of its own when you use it.
+- Show Comments hides comments in the text, and Print and Save as PDF show
+  changes and comments as the window does.
+- Markdown files come back the same in far more cases.
+- Fourteen fixes from a security review.
+- Files are now .qwp format 1.18. Update every copy of Quill you use before
+  opening them there: earlier versions drop the link to Zotero.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 
@@ -78,7 +81,8 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 - **Review.** Comments with replies and resolution, and tracked changes with
   accept and reject in one Review pane.
 - **Lists and citations.** Lists that number themselves, as Word's do, and
-  sources, citations and a bibliography in four styles.
+  sources, citations and a bibliography in four styles, or citations from
+  Zotero in any of its styles.
 - **Writing tools.** Live spelling, custom dictionaries, thesaurus, hyphenation,
   Find and Replace, a live word count in the status bar, sorting and mail merge.
 - **Fonts without installing them.** Load fonts from files, folders and Mac apps
@@ -90,9 +94,9 @@ The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
   warns when a format cannot keep everything.
 - **Indexes and contents that Word can update.** A table of contents or index
   made in Quill saves in DOCX as Word's own field, and its entries as TC and
-  XE fields. One made in Word is kept as it is, with its field and
-  switches, and shows its last result in Quill. Quill does not update it, but
-  Word does when you update fields.
+  XE fields. One made in Word keeps its field and switches, so Word can still
+  update it. Quill can update most tables of contents and tables of figures from
+  Word too, but not an index.
 
 ## See Quill at work
 
@@ -139,7 +143,8 @@ Links open only for web and mail addresses.
 On the Mac, the regular build runs in the App Sandbox, Apple's way of limiting
 an app to what you give it. It opens and saves only the documents you choose,
 uses the network only when you choose Help > Check for Updates (one request to
-GitHub, with no document data), and remembers what you opened so Open Recent
+GitHub, with no document data) or a Zotero command (which talks to Zotero on
+your own computer), and remembers what you opened so Open Recent
 works after a restart. (The debug build, and an app you build from source with
 `tools/package.py`, do not run in the sandbox; see Building.)
 
@@ -158,13 +163,13 @@ useful writing tools, in an app measured in megabytes.
 
 ## Help test the beta
 
-Quill is a good fit if you use a Mac with a recent macOS or a 64-bit Windows
-PC, write real documents
+Quill is a good fit if you use a Mac with a recent macOS, a 64-bit Windows PC,
+or Ubuntu or another 64-bit Linux desktop, write real documents
 (letters, reports, manuscripts, notes), have DOCX, RTF or OpenDocument files to
 try, and are willing to report what breaks. Please
 [open an issue](https://github.com/QuillWP/quill/issues) for anything that breaks, changes or looks wrong.
-Say whether you are on the Mac or Windows, which version, and attach a document
-that shows the problem if you can.
+Say whether you are on the Mac, Windows or Linux, which version (and which
+desktop on Linux), and attach a document that shows the problem if you can.
 
 Screen reader support is new: VoiceOver can read the main document text, but
 it is experimental. See
@@ -239,7 +244,7 @@ Known issues in the Windows build:
 
 ### Installing on Ubuntu
 
-This is Quill's first Linux build: for 64-bit Intel and AMD PCs with GTK 3, on
+The Linux build is a beta for 64-bit Intel and AMD PCs with GTK 3, on
 Ubuntu 22.04 or later. It has been tried by hand on Ubuntu 24.04 only, and
 checked to start on Debian, Fedora and Arch. The build is not signed yet, and
 there is none for ARM.
@@ -280,6 +285,7 @@ python3 tools/package.py --debug    # debug build
 python3 tools/package.py --check    # fmt, clippy and the full test suite first
 python3 tools/package.py --sandbox  # a separate App Sandbox test app beside it
 python3 tools/package.py --dist     # the packages: release in the sandbox, debug without
+python3 tools/package.py --web      # the version for a web browser (docs/web.md)
 cargo test --workspace
 python3 tools/overnight.py --until 06:00   # the overnight tests (see the user guide)
 ```

@@ -1,10 +1,11 @@
 //! Format > Document and Format > Section. Layouts measured from the original.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::document::FootnotePosition;
 use quill_core::{DocumentProps, PageNumberFormat, SectionProps, SectionStart};
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 const FOOTNOTE_POSITIONS: [(&str, FootnotePosition); 4] = [
     ("Bottom of Page", FootnotePosition::BottomOfPage),
@@ -353,7 +354,12 @@ pub(crate) fn custom_size_fields(d: &mut Dialog, x: f32, y: f32, p: &DocumentPro
 /// The paper pop-up or a size field (`id`) changed. A new paper fills the
 /// fields with its size, turned to `wide` if the page is wide. Typing a size
 /// picks the listed paper of that size, or Custom.
-pub(crate) fn paper_changed(d: &mut Dialog, id: &str, wide: bool, unit: crate::settings::Unit) {
+pub(crate) fn paper_changed(
+    d: &mut Dialog,
+    id: &str,
+    wide: bool,
+    unit: quill_base::settings::Unit,
+) {
     let list = paper_choices(false);
     let custom = list.len() - 1;
     let oriented = |x: &(String, i32, i32)| if wide { (x.2, x.1) } else { (x.1, x.2) };
@@ -906,9 +912,9 @@ pub fn section_defaults(d: &Dialog, view: &DocView) -> Option<SectionProps> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::Cmd;
-    use crate::docview::Clipboard;
+    use quill_base::commands::Cmd;
     use quill_core::{Document, Position, Selection};
+    use quill_view::docview::Clipboard;
 
     fn view() -> DocView {
         DocView::new(Document::new(), "Test".into())
@@ -984,7 +990,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn document_dialog_uses_native_controls() {
-        assert!(crate::mac_dialog::supported(&document(&view())));
+        assert!(quill_widgets::mac_dialog::supported(&document(&view())));
     }
 
     #[test]
@@ -1106,10 +1112,10 @@ mod tests {
         let mut d = document(&v);
         // The fields follow the paper picked, and typing in them picks Custom.
         d.set_selected("paper", 2);
-        paper_changed(&mut d, "paper", false, crate::settings::get().unit);
+        paper_changed(&mut d, "paper", false, quill_base::settings::get().unit);
         assert_eq!(d.field_text("paper_w"), units::length(11906));
         d.set_field("paper_w", "5 in");
-        paper_changed(&mut d, "paper_w", false, crate::settings::get().unit);
+        paper_changed(&mut d, "paper_w", false, quill_base::settings::get().unit);
         assert_eq!(d.selected_text("paper"), "Custom");
         d.set_field("paper_w", "5 in");
         d.set_field("paper_h", "8 in");
@@ -1187,11 +1193,15 @@ mod tests {
     #[test]
     fn columns_dialog_is_native_and_offers_this_section_only_with_a_break() {
         let one = columns(&view());
-        assert!(crate::mac_dialog::supported(&one));
+        assert!(!one.needs_canvas());
+        #[cfg(target_os = "macos")]
+        assert!(quill_widgets::mac_dialog::supported(&one));
         assert!(!one.is_enabled("section"));
         assert_eq!(one.radio_on(2), "whole");
         let two = columns(&two_sections());
-        assert!(crate::mac_dialog::supported(&two));
+        assert!(!two.needs_canvas());
+        #[cfg(target_os = "macos")]
+        assert!(quill_widgets::mac_dialog::supported(&two));
         assert!(two.is_enabled("section"));
         assert_eq!(two.radio_on(2), "section");
     }

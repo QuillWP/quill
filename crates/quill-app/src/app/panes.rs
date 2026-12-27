@@ -1,10 +1,11 @@
 //! Document editing panes for a window.
 
 use super::{WinState, revisions};
-use crate::canvas::Rect;
-use crate::docview::DocView;
 use crate::pane::Pane;
+use quill_base::canvas::Rect;
+use quill_base::commands::Cmd;
 use quill_core::Selection;
+use quill_view::docview::DocView;
 
 impl WinState {
     pub(super) fn view_zoom(&self) -> f32 {
@@ -30,6 +31,21 @@ impl WinState {
         match &mut self.pane {
             Some(p) if p.focused => &mut p.other,
             _ => &mut self.view,
+        }
+    }
+
+    /// View > Show Changes or Show Comments: turned on or off for the main
+    /// text whichever text has the keyboard, and for an open pane with it.
+    pub(super) fn toggle_markup(&mut self, cmd: Cmd) {
+        let main = self.main_view();
+        let (mut changes, mut comments) = (main.show_changes, main.show_comments);
+        match cmd {
+            Cmd::ShowChanges => changes = !changes,
+            _ => comments = !comments,
+        }
+        self.view.show_markup(changes, comments);
+        if let Some(pane) = &mut self.pane {
+            pane.other.show_markup(changes, comments);
         }
     }
 
@@ -80,6 +96,15 @@ impl WinState {
         self.open_pane_in(story, section);
     }
 
+    /// A menu's or button's pane: open it, or close it if it is the one open.
+    pub(super) fn toggle_pane(&mut self, story: quill_core::StoryId) {
+        if self.pane.as_ref().is_some_and(|p| p.story == story) {
+            self.close_pane();
+        } else {
+            self.open_pane(story);
+        }
+    }
+
     /// Open a pane on header or footer `story` of `section`.
     pub fn open_pane_in(&mut self, story: quill_core::StoryId, section: usize) {
         let page = self.main_view().caret_page();
@@ -127,6 +152,7 @@ impl WinState {
         let mut v = DocView::new(doc, format!("{}:{name}", main.title));
         v.show_marks = main.show_marks;
         v.show_changes = main.show_changes;
+        v.show_comments = main.show_comments;
         v.captions = story == quill_core::StoryId::Annotations;
         v.in_pane = true;
         self.pane = Some(Pane {

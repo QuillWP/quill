@@ -1,11 +1,11 @@
 //! The Finder's icon for a kind of file, as pixels Quill's canvas can draw.
 //! The start window shows one beside each recent document.
 
-use crate::image::Decoded;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use quill_base::image::Decoded;
 
 /// The icon the system shows for files ending in `extension` (the app that
 /// opens them chooses it, so .docx shows Word's icon when Word is

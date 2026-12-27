@@ -260,12 +260,16 @@ fn chicago(n: i32) -> String {
         .repeat(((n as usize - 1) / 4 + 1).min(MAX_REPEAT))
 }
 
+/// The most digits a custom format pads a number to. A file can give a
+/// pattern of any length, and `format!` panics past 65,535.
+const MAX_PADDING: usize = 64;
+
 /// A custom format's pattern: "001, 002, 003, ..." pads to its first
 /// number's width; anything else is written as a plain number.
 fn custom_pattern(n: i32, pattern: &str) -> String {
     let first = pattern.split(',').next().unwrap_or_default().trim();
     if !first.is_empty() && first.chars().all(|c| c.is_ascii_digit()) && first.ends_with('1') {
-        format!("{n:0width$}", width = first.len())
+        format!("{n:0width$}", width = first.len().min(MAX_PADDING))
     } else {
         n.to_string()
     }
@@ -505,5 +509,14 @@ mod tests {
             "007"
         );
         assert_eq!(f(7, "somethingNew"), "7");
+    }
+
+    #[test]
+    fn a_custom_pattern_of_any_length_is_formatted() {
+        let f = |pattern: &str| format_number(7, "custom", Some(pattern));
+        assert_eq!(f("001, 002, 003, ..."), "007");
+        assert_eq!(f("0000000001"), "0000000007");
+        // Longer than `format!` can pad.
+        assert_eq!(f(&format!("{}1", "0".repeat(70_000))).len(), MAX_PADDING);
     }
 }

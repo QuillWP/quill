@@ -429,7 +429,9 @@ impl Reader<'_, '_> {
     /// The picture in a VML shape (`v:imagedata`), at the size its style
     /// gives.
     fn picture_for(&mut self, id: &str) -> Option<quill_core::Picture> {
-        let path = self.images.get(id)?.clone();
+        // The archive finds a file whatever the case of its name, so the
+        // cache must too, or one picture named many ways is decoded for each.
+        let path = self.images.get(id)?.to_ascii_lowercase();
         if let Some(cached) = self.picture_cache.get(&path) {
             return cached.clone();
         }

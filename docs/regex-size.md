@@ -13,7 +13,7 @@ the crate:
 | `std`, `unicode-perl`, `unicode-case` (what Quill uses) | about 430 KB |
 
 In Quill itself the release binary went from 4,916,000 to 5,362,736 bytes
-(+446,736, about 9%). The features are trimmed in `crates/quill-app/Cargo.toml`,
+(+446,736, about 9%). The features are trimmed in `crates/quill-view/Cargo.toml`,
 and that is the reason for each one: `unicode-perl` for `\w`, `\d`, `\s` and
 `\b` on non-English text, and `unicode-case` for case-insensitive matching.
 Without `unicode-perl`, `\w` would miss accented letters, so it stays (its

@@ -2,9 +2,9 @@
 //! Insert > Bibliography.
 
 use crate::app::WinState;
-use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     /// Any of the citation dialogs. The source editor's OK saves the source
@@ -72,10 +72,11 @@ impl WinState {
                 }
             }
             Which::ManageSources if id == "import" => {
-                let dialog = crate::file_dialog::FileDialog::new()
+                let dialog = quill_widgets::file_dialog::FileDialog::new()
                     .set_title("Import Sources")
                     .add_filter("References", &["bib", "bibtex", "ris", "enw", "txt"]);
-                let file = crate::events::timed("Import Sources dialog", || dialog.pick_file());
+                let file =
+                    quill_base::events::timed("Import Sources dialog", || dialog.pick_file());
                 let Some(path) = file else {
                     return;
                 };
@@ -94,11 +95,12 @@ impl WinState {
                 if self.view.doc.sources.is_empty() {
                     return;
                 }
-                let dialog = crate::file_dialog::FileDialog::new()
+                let dialog = quill_widgets::file_dialog::FileDialog::new()
                     .set_title("Export Sources")
                     .add_filter("BibTeX", &["bib"])
                     .set_file_name("sources.bib");
-                let file = crate::events::timed("Export Sources dialog", || dialog.save_file());
+                let file =
+                    quill_base::events::timed("Export Sources dialog", || dialog.save_file());
                 let Some(path) = file else {
                     return;
                 };

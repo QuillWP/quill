@@ -2,11 +2,12 @@
 //! Their controls are the original's; the layouts are
 //! Quill's own, as these dialogs were not measured.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::LineNumbering;
 use quill_core::contents::{IndexOptions, TocOptions};
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 // Contents and index share the same range controls and actions. Keep their
 // layout together so spacing and keyboard order cannot drift apart.

@@ -1668,46 +1668,65 @@ dependencies = [
 
 [[package]]
 name = "quill-app"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
- "ab_glyph_rasterizer",
- "arboard",
- "block2 0.6.2",
  "cc",
  "gtk",
  "libc",
- "miniz_oxide 0.9.1",
  "muda",
  "objc2 0.5.3",
  "objc2 0.6.5",
  "objc2-app-kit 0.2.2",
  "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
  "objc2-foundation 0.2.2",
  "objc2-foundation 0.3.2",
+ "quill-base",
  "quill-core",
  "quill-formats",
  "quill-layout",
- "regex",
+ "quill-view",
+ "quill-web-host",
+ "quill-web-rfd",
+ "quill-web-softbuffer",
+ "quill-web-winit",
+ "quill-widgets",
  "rfd",
  "softbuffer",
  "windows",
  "winit",
  "x11-dl",
+]
+
+[[package]]
+name = "quill-base"
+version = "0.42.0"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "libc",
+ "miniz_oxide 0.9.1",
+ "objc2 0.5.3",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "quill-core",
+ "quill-formats",
+ "quill-layout",
+ "quill-web-host",
+ "quill-web-winit",
+ "windows",
+ "winit",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "quill-core"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "quill-formats"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "gif",
  "image-webp",
@@ -1720,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "quill-layout"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
@@ -1729,6 +1748,85 @@ dependencies = [
  "quill-core",
  "ttf-parser",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "quill-view"
+version = "0.42.0"
+dependencies = [
+ "arboard",
+ "libc",
+ "miniz_oxide 0.9.1",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+ "quill-base",
+ "quill-core",
+ "quill-formats",
+ "quill-layout",
+ "quill-web-arboard",
+ "quill-web-host",
+ "regex",
+ "windows",
+]
+
+[[package]]
+name = "quill-web-arboard"
+version = "0.1.0"
+dependencies = [
+ "quill-web-host",
+]
+
+[[package]]
+name = "quill-web-host"
+version = "0.1.0"
+
+[[package]]
+name = "quill-web-rfd"
+version = "0.1.0"
+
+[[package]]
+name = "quill-web-softbuffer"
+version = "0.1.0"
+dependencies = [
+ "quill-web-host",
+ "quill-web-winit",
+]
+
+[[package]]
+name = "quill-web-winit"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "cursor-icon",
+ "dpi",
+ "quill-web-host",
+ "smol_str",
+]
+
+[[package]]
+name = "quill-widgets"
+version = "0.42.0"
+dependencies = [
+ "block2 0.6.2",
+ "gtk",
+ "muda",
+ "objc2 0.5.3",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.2.2",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.2.2",
+ "objc2-foundation 0.3.2",
+ "quill-base",
+ "quill-core",
+ "quill-formats",
+ "quill-layout",
+ "quill-web-host",
+ "quill-web-rfd",
+ "quill-web-winit",
+ "rfd",
+ "windows",
+ "winit",
 ]
 
 [[package]]

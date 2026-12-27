@@ -1298,7 +1298,7 @@ impl<'a> Reader<'a> {
             "small" => f.chp.size = (size * 5 / 6).max(2),
             "big" => f.chp.size = (u32::from(size) * 6 / 5).min(3276) as u16,
             "code" | "tt" | "kbd" | "samp" | "pre" => {
-                f.chp.font = self.doc.font_id("Courier New");
+                f.chp.font = self.doc.code_font_id();
                 f.pre |= e.name == "pre";
             }
             "center" => f.pap.align = Align::Center,

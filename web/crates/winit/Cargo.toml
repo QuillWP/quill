@@ -1,0 +1,15 @@
+[package]
+name = "quill-web-winit"
+description = "The part of winit's interface Quill uses, for a browser page"
+version = "0.1.0"
+# winit's own edition, since its key names are compiled here.
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+quill-web-host = { path = "../host" }
+bitflags = "2"
+cursor-icon = "1.1.0"
+dpi = "0.1.1"
+smol_str = "0.2.0"

@@ -1,26 +1,18 @@
 //! Format > Borders and Shading: the sides to draw, a line style and color, presets,
 //! distance from text and a background color, for a paragraph, cells or a whole table.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::props::{BorderLine, BorderStyle, Borders, Rgb, Twips};
 use quill_core::table;
-use std::collections::BTreeSet;
+use quill_view::docview::DocView;
+use quill_view::docview::cell_borders::{
+    self, BETWEEN, BOTTOM, BOX, CellBorders, DOWN, INNER, INNER_H, INNER_V, LEFT, RIGHT, TOP, UP,
+    side, target_cells,
+};
+use quill_view::docview::table_edit::{TableSel, table_selection};
+use quill_widgets::dialog::Dialog;
 
-/// Lines selected in the dialog, as bits of `BorderState::sel`.
-const TOP: u16 = 1;
-const BOTTOM: u16 = 2;
-const LEFT: u16 = 4;
-const RIGHT: u16 = 8;
-const BETWEEN: u16 = 16;
-const DOWN: u16 = 32;
-const UP: u16 = 64;
-/// The lines inside a block of cells: across it and down it.
-const INNER_H: u16 = 128;
-const INNER_V: u16 = 256;
-const BOX: u16 = TOP | BOTTOM | LEFT | RIGHT;
-const INNER: u16 = INNER_H | INNER_V;
 const EDGES: [u16; 5] = [TOP, BOTTOM, LEFT, RIGHT, BETWEEN];
 const LINES_IDS: [(&str, u16); 9] = [
     ("top", TOP),
@@ -153,16 +145,6 @@ pub struct BorderState {
     pub width: u8,
     /// The line color chosen.
     pub color: Rgb,
-}
-
-fn side(b: &mut Borders, bit: u16) -> &mut BorderLine {
-    match bit {
-        TOP => &mut b.top,
-        BOTTOM => &mut b.bottom,
-        LEFT => &mut b.left,
-        RIGHT => &mut b.right,
-        _ => &mut b.between,
-    }
 }
 
 impl BorderState {
@@ -344,7 +326,7 @@ impl BorderState {
 /// code beside the line color.
 fn show_colors(st: &BorderState, d: &mut Dialog) {
     d.set_swatch("line_color", st.color.0);
-    d.set_label("line_color_hex", &crate::palette::hex(st.color));
+    d.set_label("line_color_hex", &quill_base::units::hex(st.color));
     d.set_swatch("shading_color", st.shading_color.map_or(0xFFFFFF, |c| c.0));
     d.set_swatch_unset("shading_color", st.shading_color.is_none());
 }
@@ -465,7 +447,7 @@ pub fn target_changed(st: &mut BorderState, d: &mut Dialog, view: &DocView) {
 /// The dialog opened on Apply To `target` (1 cells, 2 table) when in a table.
 pub fn border_at(view: &DocView, target: usize) -> (Dialog, BorderState) {
     let (mut d, st) = border(view);
-    if crate::table_dialogs::table_selection(view).is_none() {
+    if table_selection(view).is_none() {
         return (d, st);
     }
     d.set_selected("applyto", target);
@@ -487,7 +469,7 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
         .max()
         .unwrap_or(0);
     // In a table the cell's own lines say which color to start from.
-    let cell = crate::table_dialogs::table_selection(view).map(|ts| {
+    let cell = table_selection(view).map(|ts| {
         let paras = &view.doc.main.paras;
         let row = quill_core::table::row_props(paras, &ts.rows[0], view.doc.props.text_width());
         row.cells[ts.from.min(row.cells.len() - 1)].borders
@@ -547,7 +529,12 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
     d.set_hidden("width_custom", width_index(width) != CUSTOM);
     d.text("Color", 214.0, 126.0);
     d.swatch_button("line_color", 214.0, 143.0, 44.0, 22.0, color.0);
-    d.text_as("line_color_hex", &crate::palette::hex(color), 264.0, 146.0);
+    d.text_as(
+        "line_color_hex",
+        &quill_base::units::hex(color),
+        264.0,
+        146.0,
+    );
     d.text("From Text", 214.0, 181.0);
     d.field("space", &units::points(space), 290.0, 178.0, 71.0);
     d.text("Background", 204.0, 214.0);
@@ -562,7 +549,7 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
     d.set_swatch_unset("shading_color", p.shading_color.is_none());
     d.button("shading_clear", "No Color", 254.0, 232.0, 76.0, false);
     // Apply To: Cells and Table only mean something in a table.
-    if crate::table_dialogs::table_selection(view).is_none() {
+    if table_selection(view).is_none() {
         d.disable("applyto_label");
         d.disable("applyto");
     }
@@ -589,21 +576,6 @@ pub fn border(view: &DocView) -> (Dialog, BorderState) {
     };
     refresh_lines(&st, &mut d);
     (d, st)
-}
-
-/// The cells `target` (1 cells, 2 table) puts borders on: the selected
-/// cells, or every cell of the table the insertion point is in.
-fn target_cells(view: &DocView, target: usize) -> Option<crate::table_dialogs::TableSel> {
-    let mut ts = crate::table_dialogs::table_selection(view)?;
-    if target == 2 {
-        let paras = &view.doc.main.paras;
-        // A selected table ends at the start of the paragraph after it, so
-        // the table is found from where the selection starts.
-        ts.rows = quill_core::table::table_rows(paras, view.sel.start().para);
-        ts.from = 0;
-        ts.to = usize::MAX;
-    }
-    (!ts.rows.is_empty()).then_some(ts)
 }
 
 /// The borders and shading `target` has now, as the dialog's starting point.
@@ -678,7 +650,7 @@ struct Edges {
 
 /// Read the lines of the cells of `ts`. A line along several cells takes
 /// the first cell's; when the others differ it is marked mixed.
-fn read_edges(view: &DocView, ts: &crate::table_dialogs::TableSel) -> Edges {
+fn read_edges(view: &DocView, ts: &TableSel) -> Edges {
     let paras = &view.doc.main.paras;
     let tw = view.doc.props.text_width();
     let grid: Vec<Vec<quill_core::props::CellProps>> = ts
@@ -789,196 +761,6 @@ fn apply_border_changes(to: &mut Borders, mut next: Borders, mut base: Borders) 
     }
     if next.shadow != base.shadow {
         to.shadow = next.shadow;
-    }
-}
-
-/// Put borders and shading on the selected cells. The block's outer lines
-/// go on the cells along its edge, and the lines across and down it between
-/// the cells; only lines that were edited are written.
-fn apply_to_cells(b: Borders, st: &BorderState, view: &mut DocView) {
-    let Some(ts) = target_cells(view, st.target) else {
-        return;
-    };
-    let tw = view.doc.props.text_width();
-    let base = st.base.0;
-    // The line to write for each of the block's lines, if it was edited.
-    let want = |bit: u16| -> Option<BorderLine> {
-        st.edited(bit, &base).then(|| match bit {
-            INNER_H => st.inner[0],
-            INNER_V => st.inner[1],
-            _ => *side(&mut b.clone(), bit),
-        })
-    };
-    let last_row = ts.rows.len() - 1;
-    for (r, row) in ts.rows.iter().enumerate() {
-        let mut p = quill_core::table::row_props(&view.doc.main.paras, row, tw);
-        let n = p.cells.len();
-        let (from, to) = (ts.from.min(n - 1), ts.to.min(n - 1));
-        for (c, cell) in p.cells[from..=to].iter_mut().enumerate() {
-            let edges = [
-                (&mut cell.borders.top, if r == 0 { TOP } else { INNER_H }),
-                (
-                    &mut cell.borders.bottom,
-                    if r == last_row { BOTTOM } else { INNER_H },
-                ),
-                (&mut cell.borders.left, if c == 0 { LEFT } else { INNER_V }),
-                (
-                    &mut cell.borders.right,
-                    if c == to - from { RIGHT } else { INNER_V },
-                ),
-            ];
-            for (line, bit) in edges {
-                if let Some(new) = want(bit) {
-                    *line = new;
-                }
-            }
-            if b.shadow != base.shadow {
-                cell.borders.shadow = b.shadow;
-            }
-            if st.shading_color != st.base.1 {
-                cell.shading_color = st.shading_color;
-            }
-        }
-        view.doc.set_row(quill_core::StoryId::Main, row.end, p);
-    }
-    if st.target == 1 && st.diagonal_edits != 0 {
-        apply_diagonals(view, &ts, st);
-    }
-    if st.lines_edited() {
-        match_neighbors(view, &ts, st, &b);
-    }
-}
-
-/// A vertical merge draws its diagonals from the top cell. Clear the
-/// edited directions on continuation cells so removed lines cannot reappear.
-fn apply_diagonals(
-    view: &mut DocView,
-    selection: &crate::table_dialogs::TableSel,
-    st: &BorderState,
-) {
-    let tw = view.doc.props.text_width();
-    let paras = &view.doc.main.paras;
-    let rows = table::rows_around(paras, &selection.rows[0]);
-    let mut cells = BTreeSet::new();
-    for row in &selection.rows {
-        let Some(r) = rows.iter().position(|candidate| candidate.end == row.end) else {
-            continue;
-        };
-        let n = row.cells.len();
-        for k in selection.from.min(n - 1)..=selection.to.min(n - 1) {
-            cells.insert(table::merge_top(paras, &rows, r, k, tw).unwrap_or((r, k)));
-        }
-    }
-    for (r, k) in cells {
-        let mut previous = Some(k);
-        for (i, row) in rows.iter().enumerate().skip(r) {
-            let Some(k) = previous else { break };
-            let paras = &view.doc.main.paras;
-            previous = table::merged_below(paras, &rows, i, k, tw);
-            let mut props = table::row_props(paras, row, tw);
-            let cell = &mut props.cells[k];
-            let line = |direction| {
-                if i == r {
-                    st.diagonals[direction]
-                } else {
-                    BorderLine::default()
-                }
-            };
-            if st.diagonal_edits & DOWN != 0 {
-                cell.diagonal_down = line(0);
-            }
-            if st.diagonal_edits & UP != 0 {
-                cell.diagonal_up = line(1);
-            }
-            view.doc.set_row(quill_core::StoryId::Main, row.end, props);
-        }
-    }
-}
-
-/// Two cells that touch both draw their own line on the shared edge, and the
-/// one drawn last wins. So a side that changed is also set on the cell
-/// across it, outside the cells being changed, to keep the edge one color.
-fn match_neighbors(
-    view: &mut DocView,
-    ts: &crate::table_dialogs::TableSel,
-    st: &BorderState,
-    b: &Borders,
-) {
-    let base = &st.base.0;
-    use quill_core::StoryId;
-    let tw = view.doc.props.text_width();
-    let all = quill_core::table::table_rows(&view.doc.main.paras, ts.rows[0].first);
-    let copy = |to: &mut BorderLine, from: BorderLine| {
-        to.style = from.style;
-        to.color = from.color;
-        to.width = from.width;
-    };
-    // Where each cell of a row starts and ends across the table.
-    let spans = |p: &quill_core::props::RowProps| -> Vec<(i32, i32)> {
-        let mut x = 0;
-        p.cells
-            .iter()
-            .map(|c| {
-                let span = (x, x + c.width);
-                x = span.1;
-                span
-            })
-            .collect()
-    };
-    let first = all.iter().position(|r| r.first == ts.rows[0].first);
-    let last = all
-        .iter()
-        .position(|r| r.first == ts.rows[ts.rows.len() - 1].first);
-    let (Some(first), Some(last)) = (first, last) else {
-        return;
-    };
-    // Left and right of each row's block.
-    for row in &ts.rows {
-        let mut p = quill_core::table::row_props(&view.doc.main.paras, row, tw);
-        let n = p.cells.len();
-        let (from, to) = (ts.from.min(n - 1), ts.to.min(n - 1));
-        let mut edited = false;
-        if from > 0 && st.edited(LEFT, base) {
-            copy(&mut p.cells[from - 1].borders.right, b.left);
-            edited = true;
-        }
-        if to + 1 < n && st.edited(RIGHT, base) {
-            copy(&mut p.cells[to + 1].borders.left, b.right);
-            edited = true;
-        }
-        if edited {
-            view.doc.set_row(StoryId::Main, row.end, p);
-        }
-    }
-    // Top of the first row and bottom of the last: the cells across them
-    // that share any of the block's width.
-    let own = quill_core::table::row_props(&view.doc.main.paras, &all[first], tw);
-    let n = own.cells.len();
-    let spans_own = spans(&own);
-    let (x0, x1) = (
-        spans_own[ts.from.min(n - 1)].0,
-        spans_own[ts.to.min(n - 1)].1,
-    );
-    for (edge, row, line) in [
-        (0, first.checked_sub(1), b.top),
-        (1, Some(last + 1).filter(|&r| r < all.len()), b.bottom),
-    ] {
-        let unchanged = !st.edited(if edge == 0 { TOP } else { BOTTOM }, base);
-        let Some(r) = row.filter(|_| !unchanged) else {
-            continue;
-        };
-        let mut p = quill_core::table::row_props(&view.doc.main.paras, &all[r], tw);
-        for (k, (a, z)) in spans(&p).into_iter().enumerate() {
-            if a < x1 && z > x0 {
-                let side = if edge == 0 {
-                    &mut p.cells[k].borders.bottom
-                } else {
-                    &mut p.cells[k].borders.top
-                };
-                copy(side, line);
-            }
-        }
-        view.doc.set_row(StoryId::Main, all[r].end, p);
     }
 }
 
@@ -1208,10 +990,33 @@ impl BorderEdit {
             return;
         }
         if self.cells {
-            apply_to_cells(self.borders, &self.state, view);
+            self.apply_to_cells(view);
         } else {
             view.format_selected_paras(|p| self.format_paragraph(p));
         }
+    }
+
+    fn apply_to_cells(&self, view: &mut DocView) {
+        let st = &self.state;
+        let Some(ts) = target_cells(view, st.target) else {
+            return;
+        };
+        let (base, shading) = st.base;
+        let edited = [TOP, BOTTOM, LEFT, RIGHT, INNER_H, INNER_V]
+            .into_iter()
+            .filter(|&bit| st.edited(bit, &base))
+            .fold(0, |bits, bit| bits | bit);
+        let new = CellBorders {
+            borders: self.borders,
+            inner: st.inner,
+            edited,
+            shadow: (self.borders.shadow != base.shadow).then_some(self.borders.shadow),
+            shading: (st.shading_color != shading).then_some(st.shading_color),
+            diagonals: st.diagonals,
+            // The whole table takes no diagonals.
+            diagonal_edits: if st.target == 1 { st.diagonal_edits } else { 0 },
+        };
+        cell_borders::apply_to_cells(view, &ts, &new);
     }
 
     fn format_paragraph(&self, p: &mut quill_core::ParaProps) {
@@ -1913,7 +1718,7 @@ mod tests {
             assert_eq!(st.borders.top.eighths(), 24, "{style:?} names 3 pt");
         }
         #[cfg(target_os = "macos")]
-        assert!(crate::mac_dialog::supported(&d));
+        assert!(quill_widgets::mac_dialog::supported(&d));
     }
 
     #[test]

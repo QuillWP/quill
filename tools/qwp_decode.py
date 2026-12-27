@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump every field of a Quill .qwp or .qwt file (format 1.17).
+"""Dump every field of a Quill .qwp or .qwt file (format 1.18).
 
 Standard library only. The tag tables below are the ones in
 docs/qwp-format-spec.md.
@@ -22,7 +22,7 @@ import zlib
 
 MAGIC = b"QUILLDOC"
 MIMETYPE = b"application/x-quillwp"
-MAJOR, MINOR = 1, 17
+MAJOR, MINOR = 1, 18
 MAX_ENTRY_BYTES = 512 * 1024 * 1024
 
 # ----- enums: value -> name -----
@@ -81,7 +81,9 @@ SCHEMA = {
         14: ("list_definition", "ListDefinition"), 15: ("list", "List"),
         16: ("source", "Source"), 17: ("citation", "Citation"),
         18: ("font_alternate", "FontAlternate"),
+        19: ("zotero_code", "ZoteroCode"),
     },
+    "ZoteroCode": {1: ("number", "uint"), 2: ("code", "text")},
     "FontAlternate": {1: ("name", "text"), 2: ("alternate", "text")},
     "Story": {1: ("paragraph", "Paragraph")},
     "HeaderSlot": {1: ("slot", "uint"), 2: ("story", "Story")},
@@ -102,6 +104,7 @@ SCHEMA = {
         17: ("revision", "Revision"), 18: ("comment_id", "uint"),
         19: ("character_style", "uint"), 20: ("direct_format", "uint"),
         21: ("script", SCRIPT), 22: ("field_marker", "bool"),
+        23: ("zotero", "uint"),
     },
     "Link": {1: ("url", "text"), 2: ("new_window", "bool"),
              3: ("hover_color", "color"), 4: ("visited_color", "color")},
@@ -208,7 +211,7 @@ SCHEMA = {
         19: ("live_toc", "Toc"), 20: ("saved_view", VIEW),
         22: ("citation_style", BIB_STYLE),
         23: ("bibliography", "Bibliography"), 24: ("template", "bool"),
-        25: ("window", "Window"),
+        25: ("window", "Window"), 26: ("zotero_data", "text"),
     },
     "Toc": {1: ("from_headings", "bool"), 2: ("page_numbers", "bool"),
             3: ("from_level", "uint"), 4: ("to_level", "uint"),
@@ -643,6 +646,10 @@ def check_spec(path):
 
 
 def main():
+    # A document can hold any character, and Windows would otherwise write
+    # in its own code page and stop at one that page does not have.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     args = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     args.add_argument("file")
     args.add_argument("--check-spec", action="store_true",

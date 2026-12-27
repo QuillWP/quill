@@ -1,10 +1,19 @@
 [workspace]
 resolver = "3"
-members = ["crates/quill-core", "crates/quill-layout", "crates/quill-formats", "crates/quill-app"]
-exclude = ["fuzz"]
+members = [
+    "crates/quill-core",
+    "crates/quill-layout",
+    "crates/quill-formats",
+    "crates/quill-base",
+    "crates/quill-widgets",
+    "crates/quill-view",
+    "crates/quill-app",
+]
+# The browser stand-ins build only for the browser (see docs/web.md).
+exclude = ["fuzz", "web"]
 
 [workspace.package]
-version = "0.41.0"
+version = "0.42.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 homepage = "https://quillwp.com"
@@ -33,6 +42,9 @@ fn_params_excessive_bools = "warn"
 quill-core = { path = "crates/quill-core" }
 quill-layout = { path = "crates/quill-layout" }
 quill-formats = { path = "crates/quill-formats" }
+quill-base = { path = "crates/quill-base" }
+quill-widgets = { path = "crates/quill-widgets" }
+quill-view = { path = "crates/quill-view" }
 
 # Small and fast release builds: the footprint is part of the point.
 # Panics unwind, though that costs about 1 MB, so that a bug in a file

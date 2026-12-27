@@ -1,0 +1,45 @@
+[package]
+name = "quill-base"
+description = "What the rest of the Quill word processor is built on: drawing, commands, settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quill-core.workspace = true
+quill-layout.workspace = true
+quill-formats.workspace = true
+ab_glyph_rasterizer = "0.1.10"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Decode JPEGs with the system Image I/O framework and draw them into RGBA.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColorSpace", "CGContext", "CGImage"] }
+objc2 = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+# Correct platform declarations for time_t and struct tm.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Globalization"] }
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+# For its key names only. The features match quill-app's.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# In a browser page the window, drawing, message boxes and clipboard come
+# from small stand-ins with the same interfaces (see docs/web.md).
+[target.'cfg(target_os = "wasi")'.dependencies]
+quill-web-host = { path = "../../web/crates/host" }
+quill-web-winit = { path = "../../web/crates/winit" }

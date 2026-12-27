@@ -245,7 +245,7 @@ def libreoffice_one(rel: str, directory: Path, lo: LibreOffice) -> tuple[str, st
     saves = [work / f"quill.{e}" for e in ("docx", "rtf", "odt", "txt")]
     problem = quill_save(src, saves, work / "home")
     if problem:
-        return "fail", f"Quill could not open and save it: {problem}"
+        return refused_or_failed(problem)
     notes, failures = [], []
     # What LibreOffice makes of the original: the yardstick for everything below.
     lo_txt, why = lo.convert(src, "txt:Text", work / "lo-original")
@@ -281,6 +281,14 @@ def libreoffice_one(rel: str, directory: Path, lo: LibreOffice) -> tuple[str, st
     if failures:
         return "fail", "; ".join(failures)
     return ("differs", "; ".join(notes)) if notes else ("ok", "" if lo_txt else "LibreOffice cannot open the original")
+
+
+def refused_or_failed(problem: str) -> tuple[str, str]:
+    """A document Quill says it cannot open, such as one with a password, is
+    no failure here: overnight.py opens every document, and stops if one that
+    opened before is refused."""
+    outcome = "refused" if "Quill exited 1: quill: cannot open " in problem else "fail"
+    return outcome, f"Quill could not open and save it: {problem}"
 
 
 def group_libreoffice(run_: Run, docs: list[str], workers: int):
@@ -406,7 +414,7 @@ def word_one(rel: str, directory: Path) -> tuple[str, str]:
     saves = [directory / "quill.docx", directory / "quill.rtf", directory / "quill.txt"]
     problem = quill_save(src, saves, directory / "home")
     if problem:
-        return "fail", f"Quill could not open and save it: {problem}"
+        return refused_or_failed(problem)
     quill_text = words(saves[2])
     failures, notes = [], []
     staged: list[Path] = []

@@ -47,7 +47,7 @@ pub fn remember(path: &Path) {
 pub fn restore() {
     #[cfg(target_os = "macos")]
     {
-        let Some(text) = file().and_then(|f| crate::settings::read_text(&f).ok()) else {
+        let Some(text) = file().and_then(|f| quill_base::settings::read_text(&f).ok()) else {
             return;
         };
         let wanted = wanted();
@@ -73,7 +73,7 @@ pub fn restore() {
 /// The paths the settings name, which are the ones worth a bookmark.
 #[cfg(target_os = "macos")]
 fn wanted() -> std::collections::HashSet<PathBuf> {
-    crate::settings::with(|s| {
+    quill_base::settings::with(|s| {
         s.recent_documents
             .iter()
             .chain(&s.last_session)
@@ -88,7 +88,7 @@ fn wanted() -> std::collections::HashSet<PathBuf> {
 /// Bring `store` down to `MAX`, dropping the oldest the settings no longer
 /// name first, so a long session of other documents cannot push out a
 /// font folder or the dictionary.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn trim(store: &mut Vec<(PathBuf, Vec<u8>)>, wanted: &std::collections::HashSet<PathBuf>) {
     while store.len() > MAX {
         let at = store
@@ -101,13 +101,13 @@ fn trim(store: &mut Vec<(PathBuf, Vec<u8>)>, wanted: &std::collections::HashSet<
 
 #[cfg(target_os = "macos")]
 fn file() -> Option<PathBuf> {
-    crate::settings::sibling("Bookmarks", "Quill Bookmarks.txt", "bookmarks")
+    quill_base::settings::sibling("Bookmarks", "Quill Bookmarks.txt", "bookmarks")
 }
 
 #[cfg(target_os = "macos")]
 fn write(store: &[(PathBuf, Vec<u8>)]) {
     if let Some(file) = file() {
-        let _ = crate::settings::write_user_file(&file, to_text(store).as_bytes());
+        let _ = quill_base::settings::write_user_file(&file, to_text(store).as_bytes());
     }
 }
 
@@ -120,7 +120,7 @@ fn to_text(store: &[(PathBuf, Vec<u8>)]) -> String {
     for (path, data) in store {
         out.push_str(&quill_formats::base64(data));
         out.push('\t');
-        out.push_str(&crate::settings::escape_path(path));
+        out.push_str(&quill_base::settings::escape_path(path));
         out.push('\n');
     }
     out
@@ -133,7 +133,7 @@ fn from_text(text: &str) -> Vec<(PathBuf, Vec<u8>)> {
         .filter_map(|line| {
             let (data, path) = line.split_once('\t')?;
             let data = quill_formats::base64_decode(data).filter(|d| !d.is_empty())?;
-            (!path.is_empty()).then(|| (crate::settings::unescape_path(path), data))
+            (!path.is_empty()).then(|| (quill_base::settings::unescape_path(path), data))
         })
         .take(MAX)
         .collect()
@@ -304,7 +304,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_bookmark_follows_its_file_and_opens_it() {
-        if !crate::unrestricted_host_services() {
+        if !quill_base::system_reach::unrestricted_host_services() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("quill-bookmark-{}", std::process::id()));

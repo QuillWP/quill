@@ -4,17 +4,19 @@ use super::doc_windows::RECOVERED;
 use super::input::TextTarget;
 use super::sessions::reopen_last_session;
 use super::{App, UserEvent, alert, message_box};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use crate::app_menus::Action;
 use crate::build_info::APP_NAME;
-use crate::chrome::ScrollPart;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use quill_base::action::Action;
 #[cfg(target_os = "macos")]
-use crate::commands::Cmd;
+use quill_base::commands::Cmd;
 #[cfg(windows)]
-use crate::docview::Clipboard;
+use quill_view::docview::Clipboard;
 #[cfg(target_os = "macos")]
-use crate::docview::DialogId;
-use crate::docview::Effect;
+use quill_view::docview::DialogId;
+use quill_view::docview::Effect;
+use quill_widgets::chrome::ScrollPart;
+#[cfg(not(target_os = "wasi"))]
+use quill_widgets::widget_event::WidgetEvent;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{
@@ -84,9 +86,66 @@ fn crop_cursor(el: &ActiveEventLoop) -> Option<CustomCursor> {
     Some(el.create_custom_cursor(source))
 }
 
+/// A browser page has no controls of its own for this.
+#[cfg(not(target_os = "wasi"))]
+impl App {
+    /// One of the system's own controls was used.
+    fn widget_event(&mut self, el: &ActiveEventLoop, event: WidgetEvent) {
+        match event {
+            #[cfg(target_os = "macos")]
+            WidgetEvent::DockStylesPalette => {
+                if let Some(i) = self.front_index() {
+                    let w = &mut self.windows[i].1;
+                    w.st.set_palette_docked(true);
+                    w.window.request_redraw();
+                    self.sync_palette_window(el);
+                    self.sync_menus();
+                }
+            }
+            #[cfg(windows)]
+            WidgetEvent::Menu { window, action } => {
+                if self.is_startup_window(window) {
+                    self.menu_action(el, action);
+                } else if self.index(window).is_some() {
+                    self.front = Some(window);
+                    self.menu_action(el, action);
+                }
+            }
+            #[cfg(windows)]
+            WidgetEvent::MenuRefresh => {}
+            #[cfg(target_os = "linux")]
+            WidgetEvent::Dialog { panel, id } => self.linux_dialog(el, panel, id),
+            #[cfg(target_os = "macos")]
+            WidgetEvent::InsertText { window, text } => {
+                self.insert_text(el, window, &text, false);
+            }
+            #[cfg(windows)]
+            WidgetEvent::Dialog { panel, id } => self.windows_dialog(el, panel, id),
+            #[cfg(windows)]
+            WidgetEvent::PopoutClosed { panel } => self.windows_popout_closed(panel),
+            #[cfg(target_os = "macos")]
+            WidgetEvent::NativeScroll {
+                scroller,
+                part,
+                value,
+            } => self.native_scroll(scroller, part, value),
+            #[cfg(target_os = "macos")]
+            WidgetEvent::NativeDialog { panel, id, choice }
+                if panel == quill_widgets::mac_dialog::TOOL_PANEL =>
+            {
+                self.tool_popover_press(id, choice);
+            }
+            #[cfg(target_os = "macos")]
+            WidgetEvent::NativeDialog { panel, id, choice } => {
+                self.native_dialog_click(el, panel, id, choice);
+            }
+        }
+    }
+}
+
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        crate::ev!("event loop: resumed (window system is up)");
+        quill_base::ev!("event loop: resumed (window system is up)");
         #[cfg(target_os = "linux")]
         crate::linux_window::start_gtk(el);
         if self.crop_cursor.is_none() {
@@ -156,8 +215,8 @@ impl ApplicationHandler<UserEvent> for App {
         let show_startup = !self.reopened && files.is_empty();
         if !self.reopened {
             // Until Quit sets it again, a restart is taken as a crash.
-            let quit_cleanly = crate::settings::with(|s| s.quit_cleanly);
-            crate::settings::update(|s| s.quit_cleanly = false);
+            let quit_cleanly = quill_base::settings::with(|s| s.quit_cleanly);
+            quill_base::settings::update(|s| s.quit_cleanly = false);
             if files.is_empty() {
                 files = reopen_last_session(quit_cleanly);
             }
@@ -168,52 +227,33 @@ impl ApplicationHandler<UserEvent> for App {
             && self.startup.is_none()
             && !(show_startup && self.show_startup(el))
         {
-            self.new_window(el, crate::settings::get().new_document(), None);
+            self.new_window(el, quill_base::settings::get().new_document(), None);
         }
         self.sync_menus();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
-        crate::ev!(
+        quill_base::ev!(
             "user event: {}",
-            crate::events::short(&format!("{event:?}"))
+            quill_base::events::short(&format!("{event:?}"))
         );
         #[cfg(not(target_os = "macos"))]
         let _ = el;
         match event {
+            #[cfg(not(target_os = "wasi"))]
+            UserEvent::Widget(event) => self.widget_event(el, event),
             UserEvent::FontsFound => {}
             UserEvent::UpdateChecked(result) => self.finish_update_check(result),
+            #[cfg(not(target_os = "wasi"))]
+            UserEvent::Zotero(message) => self.zotero_message(message),
             #[cfg(target_os = "macos")]
             UserEvent::StartChoice(index) => self.startup_choice(el, index),
             #[cfg(target_os = "macos")]
             UserEvent::StartMenu(index) => self.startup_menu(index, None),
-            #[cfg(target_os = "macos")]
-            UserEvent::DockStylesPalette => {
-                if let Some(i) = self.front_index() {
-                    let w = &mut self.windows[i].1;
-                    w.st.set_palette_docked(true);
-                    w.window.request_redraw();
-                    self.sync_palette_window(el);
-                    self.sync_menus();
-                }
-            }
             #[cfg(target_os = "linux")]
             UserEvent::LinuxMenu { window, action } => self.linux_menu(el, window, action),
             #[cfg(target_os = "linux")]
             UserEvent::LinuxClose(id) => self.window_event(el, id, WindowEvent::CloseRequested),
-            #[cfg(windows)]
-            UserEvent::WindowsMenu { window, action } => {
-                if self.is_startup_window(window) {
-                    self.menu_action(el, action);
-                } else if self.index(window).is_some() {
-                    self.front = Some(window);
-                    self.menu_action(el, action);
-                }
-            }
-            #[cfg(windows)]
-            UserEvent::WindowsMenuRefresh => {}
-            #[cfg(target_os = "linux")]
-            UserEvent::LinuxDialog { panel, id } => self.linux_dialog(el, panel, id),
             #[cfg(target_os = "linux")]
             UserEvent::LinuxFocus(id) => self.linux_focus(el, id),
             #[cfg(target_os = "macos")]
@@ -222,10 +262,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::OpenFiles => self.open_files(el, &crate::mac_open::take()),
             #[cfg(target_os = "macos")]
             UserEvent::Quit => self.menu_action(el, Action::Cmd(Cmd::Quit)),
-            #[cfg(target_os = "macos")]
-            UserEvent::InsertText { window, text } => {
-                self.insert_text(el, window, &text, false);
-            }
             UserEvent::PrintProgress {
                 window,
                 done,
@@ -261,34 +297,16 @@ impl ApplicationHandler<UserEvent> for App {
                     self.effect(el, window, Effect::Dialog(DialogId::Document));
                 }
             }
-            #[cfg(windows)]
-            UserEvent::WindowsDialog { panel, id } => self.windows_dialog(el, panel, id),
-            #[cfg(windows)]
-            UserEvent::WindowsPopoutClosed { panel } => self.windows_popout_closed(panel),
-            #[cfg(target_os = "macos")]
-            UserEvent::NativeScroll {
-                scroller,
-                part,
-                value,
-            } => self.native_scroll(scroller, part, value),
-            #[cfg(target_os = "macos")]
-            UserEvent::NativeDialog { panel, id, choice }
-                if panel == crate::mac_dialog::TOOL_PANEL =>
-            {
-                self.tool_popover_press(id, choice);
-            }
-            #[cfg(target_os = "macos")]
-            UserEvent::NativeDialog { panel, id, choice } => {
-                self.native_dialog_click(el, panel, id, choice);
-            }
         }
         self.sync_menus();
     }
 
     fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
-        crate::events::busy();
+        quill_base::events::busy();
+        #[cfg(target_os = "wasi")]
+        self.touch_tick(_el);
         self.refresh_private_fonts();
-        crate::ev_all!("event loop wakes: {cause:?}");
+        quill_base::ev_all!("event loop wakes: {cause:?}");
         self.refresh_font_folders();
         if let StartCause::ResumeTimeReached { .. } = cause {
             let now = Instant::now();
@@ -298,7 +316,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             self.collect_autosaves();
             if now >= self.next_recovery() && crate::recovery::is_idle() {
-                let autosave = crate::settings::with(|s| s.autosave_secs) > 0;
+                let autosave = quill_base::settings::with(|s| s.autosave_secs) > 0;
                 let mut serial = self.recovery_serial;
                 let mut jobs = Vec::new();
                 for (_, w) in &mut self.windows {
@@ -345,7 +363,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        crate::events::window_event(&event);
+        quill_base::events::window_event(&event);
+        #[cfg(target_os = "wasi")]
+        if let WindowEvent::Touch(touch) = event {
+            self.touch(el, id, touch);
+            return;
+        }
         if self.is_startup_window(id) {
             self.startup_event(el, event);
             return;
@@ -389,13 +412,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ThemeChanged(theme) => {
                 let w = &mut self.windows[i].1;
-                w.st.dark = crate::settings::with(|s| s.appearance)
+                w.st.dark = quill_base::settings::with(|s| s.appearance)
                     .is_dark(theme == winit::window::Theme::Dark);
                 w.window.request_redraw();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 // Entering or leaving full screen, by menu or green button,
                 // resizes the window.
+                #[cfg(target_os = "wasi")]
+                self.touch_resized(i);
                 let w = &mut self.windows[i].1;
                 let full = w.window.fullscreen().is_some();
                 w.window.request_redraw();
@@ -451,11 +476,11 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        let _idle = crate::events::IdleOnDrop;
-        crate::ev_all!("event loop: about to wait");
+        let _idle = quill_base::events::IdleOnDrop;
+        quill_base::ev_all!("event loop: about to wait");
         #[cfg(windows)]
         if self.leaving {
-            crate::ev!("quitting: the windows are gone, ending the event loop");
+            quill_base::ev!("quitting: the windows are gone, ending the event loop");
             // Once: winit may call this again before the loop ends.
             self.leaving = false;
             el.exit();
@@ -464,10 +489,10 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_palette_window(el);
         #[cfg(target_os = "macos")]
         self.sync_edited_marks();
-        // Ligatures turned on or off in Preferences redraw every window.
-        let ligatures = crate::settings::with(|s| s.ligatures);
-        if ligatures != self.ligatures {
-            self.ligatures = ligatures;
+        // Ligatures or Use Zotero turned on or off redraws every window.
+        let draw_with = quill_base::settings::with(|s| (s.ligatures, s.use_zotero));
+        if draw_with != self.drawn_with {
+            self.drawn_with = draw_with;
             for (_, w) in &self.windows {
                 w.window.request_redraw();
             }
@@ -477,7 +502,7 @@ impl ApplicationHandler<UserEvent> for App {
         // winit sends no ThemeChanged on Linux, so watch the setting here.
         #[cfg(target_os = "linux")]
         if let Some(dark) = crate::linux_window::system_dark_changed() {
-            let appearance = crate::settings::with(|s| s.appearance);
+            let appearance = quill_base::settings::with(|s| s.appearance);
             for (_, w) in &mut self.windows {
                 w.st.dark = appearance.is_dark(dark);
                 w.window.request_redraw();
@@ -494,6 +519,12 @@ impl ApplicationHandler<UserEvent> for App {
                 .iter()
                 .any(|(_, w)| w.recovery.is_some() || w.st.main_view().doc.is_modified()),
         );
+        #[cfg(target_os = "wasi")]
+        quill_web_host::unsaved(
+            self.windows
+                .iter()
+                .any(|(_, w)| w.st.main_view().doc.is_modified()),
+        );
         // Holding a scroll arrow or track keeps scrolling; otherwise wake for the
         // caret's blink and sleep the rest of the time.
         let holding = self.windows.iter_mut().any(|(_, w)| {
@@ -506,6 +537,8 @@ impl ApplicationHandler<UserEvent> for App {
         });
         if holding {
             let next = Instant::now() + Duration::from_millis(60);
+            #[cfg(target_os = "wasi")]
+            let next = self.touches.deadline().map_or(next, |t| t.min(next));
             #[cfg(target_os = "linux")]
             {
                 self.editor_wake = Some(next);
@@ -561,6 +594,8 @@ impl ApplicationHandler<UserEvent> for App {
             .min();
         let next = spelling.map_or(next, |t| t.min(next));
         let next = palette_wake.map_or(next, |t| t.min(next));
+        #[cfg(target_os = "wasi")]
+        let next = self.touches.deadline().map_or(next, |t| t.min(next));
         #[cfg(target_os = "linux")]
         {
             self.editor_wake = Some(next);
@@ -804,7 +839,7 @@ impl App {
     fn wheel(&mut self, i: usize, delta: MouseScrollDelta, phase: TouchPhase) {
         let w = &mut self.windows[i].1;
         let dy = match delta {
-            MouseScrollDelta::LineDelta(_, y) => -y * crate::menu::WHEEL_NOTCH,
+            MouseScrollDelta::LineDelta(_, y) => -y * quill_widgets::menu::WHEEL_NOTCH,
             MouseScrollDelta::PixelDelta(p) => -(p.y / w.window.scale_factor()) as f32,
         };
         if w.mods.super_key() && w.st.dialogs.is_empty() && w.st.menu.is_none() {
@@ -813,12 +848,12 @@ impl App {
             let line = matches!(delta, MouseScrollDelta::LineDelta(..));
             let save = line || phase == TouchPhase::Ended;
             w.st.zoom_by(
-                1.1f64.powf(-dy as f64 / f64::from(crate::menu::WHEEL_NOTCH)),
+                1.1f64.powf(-dy as f64 / f64::from(quill_widgets::menu::WHEEL_NOTCH)),
                 save,
             );
         } else {
             let dx = match delta {
-                MouseScrollDelta::LineDelta(x, _) => -x * crate::menu::WHEEL_NOTCH,
+                MouseScrollDelta::LineDelta(x, _) => -x * quill_widgets::menu::WHEEL_NOTCH,
                 MouseScrollDelta::PixelDelta(p) => -(p.x / w.window.scale_factor()) as f32,
             };
             if w.mods.shift_key() && dx.abs() < 0.01 {
@@ -939,7 +974,7 @@ impl App {
             // A box or button of the color palette is not an item of
             // the dialog.
             let popped = if dialog.popout.is_some() {
-                crate::palette::pop_outcome(id, false)
+                quill_widgets::palette::pop_outcome(id, false)
             } else {
                 None
             };
@@ -947,7 +982,7 @@ impl App {
                 outcome
             } else {
                 native.apply_to_model(dialog, id);
-                crate::win_dialog::NativeDialog::outcome(dialog, id)
+                quill_widgets::win_dialog::NativeDialog::outcome(dialog, id)
             };
             let clip = self.clipboard.get_or_insert_with(Clipboard::new);
             w.st.dialog_outcome(outcome, clip);
@@ -984,6 +1019,6 @@ pub(super) fn window_icon() -> Option<winit::window::Icon> {
         }
     }
     let png = include_bytes!("../../../../assets/quill-64.png");
-    let (w, h, rgba) = crate::image::decode_rgba(png, quill_core::ImageFormat::Png)?;
+    let (w, h, rgba) = quill_base::image::decode_rgba(png, quill_core::ImageFormat::Png)?;
     winit::window::Icon::from_rgba(rgba, w, h).ok()
 }

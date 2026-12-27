@@ -1,15 +1,15 @@
 //! Offscreen rendering for tests and command-line snapshots.
 
 use super::{Env, WinState, ui_scale};
-use crate::app_menus::Action;
-use crate::canvas::{Canvas, Label};
-use crate::commands as command_map;
-use crate::commands::Mods;
-use crate::dialog::{DKey, Outcome};
-use crate::docview::{Clipboard, DocView, Effect};
 use crate::format_dialogs::Which;
+use quill_base::action::Action;
+use quill_base::canvas::{Canvas, Label};
+use quill_base::commands as command_map;
+use quill_base::commands::Mods;
 use quill_core::Document;
 use quill_layout::{Catalog, Fonts, GlyphCache};
+use quill_view::docview::{Clipboard, DialogId, DocView, Effect};
+use quill_widgets::dialog::{DKey, Outcome};
 use std::time::{Duration, Instant};
 
 /// Render a window offscreen to a PNG, optionally after a script of steps
@@ -52,7 +52,7 @@ pub fn snapshot(
     script: &str,
 ) {
     let catalog = Catalog::scan_system();
-    crate::font_names::set(&catalog);
+    quill_view::font_names::set(&catalog);
     let mut fonts = Fonts::new(catalog);
     let font_names: Vec<String> = fonts.family_names().iter().map(|s| s.to_string()).collect();
     let font_families = fonts.family_info();
@@ -68,11 +68,11 @@ pub fn snapshot(
         super::startup::snapshot(out, width, height, scale, &mut fonts, &mut cache);
         return;
     }
-    let doc = doc.unwrap_or_else(|| crate::settings::get().new_document());
+    let doc = doc.unwrap_or_else(|| quill_base::settings::get().new_document());
     let mut st = WinState::new(DocView::new(doc, "Untitled1".into()));
     st.ui = ui_scale(scale);
     // There is no system to follow offscreen: Auto draws light.
-    st.dark = crate::settings::with(|s| s.appearance).is_dark(false);
+    st.dark = quill_base::settings::with(|s| s.appearance).is_dark(false);
     let mut clip = Clipboard::new();
     let (pw, ph) = match snapshot_pixels(width, height, scale) {
         Ok(size) => size,
@@ -155,9 +155,9 @@ fn state_step(
         }
         // A settings line, as the settings file has it: setting:key = value.
         "setting" => {
-            let text = format!("{}{arg}\n", crate::settings::get().to_text());
-            crate::settings::update(|s| *s = crate::settings::Settings::from_text(&text));
-            st.dark = crate::settings::with(|s| s.appearance).is_dark(st.dark);
+            let text = format!("{}{arg}\n", quill_base::settings::get().to_text());
+            quill_base::settings::update(|s| *s = quill_base::settings::Settings::from_text(&text));
+            st.dark = quill_base::settings::with(|s| s.appearance).is_dark(st.dark);
         }
         // Set only the screen magnification, leaving document measurements alone.
         "zoom" => {
@@ -267,8 +267,10 @@ fn run_step(st: &mut WinState, sc: &mut Scene, step: &str) {
         // Open the color editor, starting on a color as an HTML code
         // (editcolor:#336699).
         "editcolor" => {
-            let start = crate::palette::parse_hex(arg).unwrap_or(quill_core::props::Rgb::BLACK);
-            let (d, es) = crate::palette::editor(start, crate::palette::Target::Add);
+            let start =
+                quill_widgets::palette::parse_hex(arg).unwrap_or(quill_core::props::Rgb::BLACK);
+            let (d, es) =
+                quill_widgets::palette::editor(start, quill_widgets::palette::Target::Add);
             st.dialogs.push((Which::EditColor(es), d));
         }
         "save" => save(st, arg),
@@ -331,6 +333,11 @@ fn command(st: &mut WinState, sc: &mut Scene, extend: bool, name: &str) {
     };
     match effect {
         Effect::Dialog(d) => st.open_dialog_with_clipboard(d, sc.env, sc.clip),
+        // With no data document the window asks for a file, which a
+        // snapshot can't answer.
+        Effect::MergeHelper if !crate::merge_dialogs::data_needs_picker(&st.view) => {
+            st.open_dialog_with_clipboard(DialogId::MergeHelper, sc.env, sc.clip);
+        }
         Effect::FindAgain => st.find_again(false),
         Effect::FindPrevious => st.find_again(true),
         Effect::Split => st.toggle_split(),
@@ -341,6 +348,8 @@ fn command(st: &mut WinState, sc: &mut Scene, extend: bool, name: &str) {
         Effect::ResolveAnnotation => st.annotation_command(false),
         Effect::DeleteAnnotation => st.delete_annotation(),
         Effect::Zoom(step) => st.zoom_step(step),
+        #[cfg(not(target_os = "wasi"))]
+        Effect::Zotero(command) => st.run_zotero_offscreen(command),
         _ => {}
     }
 }
@@ -365,7 +374,7 @@ fn insert_table(st: &mut WinState, r: usize, c: usize) {
     let at = v
         .doc
         .insert_table(quill_core::StoryId::Main, v.sel.focus, r, c, w);
-    crate::table_dialogs::border_new_table(v, at);
+    quill_view::docview::table_edit::border_new_table(v, at);
     v.sel = quill_core::Selection::caret(at);
     let sel = v.sel;
     v.doc.commit(sel);
@@ -385,11 +394,14 @@ fn save(st: &WinState, arg: &str) {
 /// Writes every page to a PDF file: pdf:/path/out.pdf.
 fn write_pdf(st: &mut WinState, label: &mut Label, arg: &str) {
     let main = st.main_view();
-    let mut view = DocView::new(main.doc.compact_for_save(), main.title.clone()).into_print();
-    view.print_ligatures = crate::settings::with(|s| s.ligatures);
+    let mut view = DocView::for_print(
+        main.doc.compact_for_save(),
+        main.title.clone(),
+        main.print_look(),
+    );
     view.update_layout(label.fonts);
     let n = view.page_count();
-    let bytes = crate::pdf::write(&mut view, label.fonts, label.cache, 0..n);
+    let bytes = quill_view::pdf::write(&mut view, label.fonts, label.cache, 0..n);
     if let Err(e) = std::fs::write(arg, bytes) {
         eprintln!("quill: cannot write {arg}: {e}");
     }

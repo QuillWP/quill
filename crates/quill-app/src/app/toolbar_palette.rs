@@ -5,10 +5,10 @@
 
 use super::WinState;
 use super::dialogs::Deleted;
-use crate::canvas::{Canvas, Label, Rect};
-use crate::dialog::Popout;
-use crate::docview::Effect;
-use crate::palette::{self, PaletteState, Target};
+use quill_base::canvas::{Canvas, Label, Rect};
+use quill_view::docview::Effect;
+use quill_widgets::dialog::Popout;
+use quill_widgets::palette::{self, PaletteState, Target};
 use std::time::{Duration, Instant};
 
 pub(super) struct ToolPalette {
@@ -151,7 +151,7 @@ impl WinState {
         if let Some(t) = &self.toolbar.color_palette
             && !t.native
         {
-            crate::dialog::draw_popout_panel(c, label, t.panel, &t.pop);
+            quill_widgets::dialog::draw_popout_panel(c, label, t.panel, &t.pop);
         }
     }
 

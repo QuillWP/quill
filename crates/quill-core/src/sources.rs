@@ -367,7 +367,7 @@ fn same_work(a: &Source, b: &Source) -> bool {
     }
 }
 
-const BIBLIOGRAPHY: &str = "bibliography";
+pub(crate) const BIBLIOGRAPHY: &str = "bibliography";
 const BIBLIOGRAPHY_HEADING: &str = "bibliography heading";
 
 impl Document {
@@ -722,6 +722,7 @@ impl Document {
             object: id,
             link: 0,
             comment: 0,
+            zotero: 0,
             ..chp
         };
         self.insert_text(StoryId::Main, at, &chars::CITATION.to_string(), mark);

@@ -1,11 +1,9 @@
 //! Tooltips for the controls the pointer rests on.
 
 use super::WinState;
+use quill_widgets::chrome::TIP_DELAY;
 
-use std::time::{Duration, Instant};
-
-/// How long the pointer rests on a control before its tooltip shows.
-pub(crate) const TIP_DELAY: Duration = Duration::from_millis(600);
+use std::time::Instant;
 
 /// How far below the top of a ribbon button its tip starts: under a large
 /// button's icon (over its caption), and under a small button's row.

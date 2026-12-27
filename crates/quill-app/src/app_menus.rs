@@ -3,68 +3,13 @@
 //! original's shape and fill in milestone by milestone.
 
 use crate::build_info::{APP_NAME, app_text};
-use crate::commands::{Cmd, shortcut_label};
-use crate::docview::DocView;
-use crate::menu::{Item, ItemStyle, Menu};
+use quill_base::action::Action;
+use quill_base::commands::{Cmd, shortcut_label};
 use quill_core::StoryId;
 use quill_layout::FontFamilyInfo;
+use quill_view::docview::DocView;
+use quill_widgets::menu::{Item, ItemStyle, Menu};
 use std::path::PathBuf;
-
-pub(crate) const ZOOM_FILL_HORIZONTAL: u8 = 6;
-pub(crate) const ZOOM_FILL_VERTICAL: u8 = 7;
-
-/// What choosing a menu item does.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Action {
-    None,
-    /// Toolbar zoom preset, custom entry or current-page fit.
-    Zoom(u8),
-    Cmd(Cmd),
-    FontVariant(String, bool, bool),
-    /// Font size in half-points.
-    Size(u16),
-    /// Text color, from the formatting toolbar's Color pop-up.
-    Style(u16),
-    /// The style pop-up's No Style: back to Normal, with no character styles.
-    NoStyle,
-    /// The style pop-up's Clear Formatting: the paragraphs go back to plain Normal.
-    ClearFormatting,
-    CharacterStyle(u16),
-    /// Open a header or footer in the pane.
-    Pane(quill_core::StoryId),
-    /// View > Ribbon: show or hide the ribbon.
-    ToggleToolbar,
-    ToggleRuler,
-    ToggleMissingFonts,
-    /// View > Hidden Text: show hidden text on screen and print it.
-    ToggleHidden,
-    ToggleFullScreen,
-    About,
-    CheckForUpdates,
-    Licenses,
-    /// Help > Quill Help or Report a Problem: open this page in the browser.
-    OpenPage(&'static str),
-    #[cfg(target_os = "macos")]
-    ReadAloud,
-    #[cfg(target_os = "macos")]
-    StopReading,
-    #[cfg(target_os = "macos")]
-    SizeWindow,
-    #[cfg(target_os = "macos")]
-    MoveWindow,
-    /// Open an entry from File > Open Recent.
-    Recent(usize),
-    /// Take one entry out of the recent list (Open Recent > Remove from List).
-    RemoveRecent(usize),
-    ClearRecent,
-    /// Bring the n-th window to the front.
-    Window(usize),
-    /// Line up the selected cells' text: an index into CELL_ALIGNMENTS.
-    CellAlign(usize),
-    /// Edit Source on a citation of several sources: the n-th source it
-    /// names.
-    EditSource(usize),
-}
 
 /// Installed language and math coverage families with many separate names.
 fn coverage_group(name: &str) -> Option<&'static str> {
@@ -128,6 +73,8 @@ pub struct MenuContext<'a> {
     pub main: &'a DocView,
     pub font_families: &'a [FontFamilyInfo],
     pub show_ruler: bool,
+    /// What the open pane shows, if there is one.
+    pub pane: Option<StoryId>,
     pub full_screen: bool,
     pub recent: &'a [PathBuf],
     /// Window titles, and which one is this window.
@@ -276,7 +223,7 @@ pub fn build(cx: &MenuContext) -> (Vec<Menu>, Vec<Action>) {
 fn grey_unavailable(
     items: &mut [Item],
     actions: &[Action],
-    available: &crate::docview::Availability<'_>,
+    available: &quill_view::docview::Availability<'_>,
 ) {
     for it in items {
         match actions.get(it.id as usize) {
@@ -389,7 +336,7 @@ fn help_menu(b: &mut Builder, rest: Vec<Item>) -> Menu {
 fn file_menu(b: &mut Builder, cx: &MenuContext, mac: bool) -> Menu {
     let sep = Item::separator;
     let mut file_items = vec![b.cmd(Cmd::New), b.cmd(Cmd::Open)];
-    if crate::settings::with(|settings| settings.recent_files) {
+    if quill_base::settings::with(|settings| settings.recent_files) {
         file_items.push(open_recent(b, cx));
     }
     file_items.push(b.cmd(Cmd::OpenAsTemplate));
@@ -490,7 +437,7 @@ fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
                 title: "Missing Fonts".into(),
                 items: vec![
                     b.item("Highlight Missing Fonts", Action::ToggleMissingFonts)
-                        .checked(crate::settings::with(|s| s.highlight_missing_fonts)),
+                        .checked(quill_base::settings::with(|s| s.highlight_missing_fonts)),
                     b.cmd(Cmd::ReplaceFonts),
                 ],
             }),
@@ -507,20 +454,33 @@ fn edit_menu(b: &mut Builder, v: &DocView) -> Menu {
 
 /// The header and footer items of the View menu: Odd and Even when they
 /// differ, First when the first page has its own.
-fn header_footer_items(b: &mut Builder, v: &DocView) -> Vec<Item> {
+fn header_footer_items(b: &mut Builder, v: &DocView, pane: Option<StoryId>) -> Vec<Item> {
     let mut hf = Vec::new();
+    let on = |story| pane == Some(story);
     let even = v.doc.props.even_odd_headers;
     // With different odd and even pages, the first pair is the odd pages'.
     if even {
-        hf.push(b.cmd_as("Odd Header", Cmd::Header));
-        hf.push(b.cmd_as("Odd Footer", Cmd::Footer));
+        hf.push(
+            b.cmd_as("Odd Header", Cmd::Header)
+                .checked(on(StoryId::Header)),
+        );
+        hf.push(
+            b.cmd_as("Odd Footer", Cmd::Footer)
+                .checked(on(StoryId::Footer)),
+        );
     } else {
-        hf.push(b.cmd(Cmd::Header));
-        hf.push(b.cmd(Cmd::Footer));
+        hf.push(b.cmd(Cmd::Header).checked(on(StoryId::Header)));
+        hf.push(b.cmd(Cmd::Footer).checked(on(StoryId::Footer)));
     }
     if even {
-        hf.push(b.item("Even Header", Action::Pane(StoryId::EvenHeader)));
-        hf.push(b.item("Even Footer", Action::Pane(StoryId::EvenFooter)));
+        hf.push(
+            b.item("Even Header", Action::Pane(StoryId::EvenHeader))
+                .checked(on(StoryId::EvenHeader)),
+        );
+        hf.push(
+            b.item("Even Footer", Action::Pane(StoryId::EvenFooter))
+                .checked(on(StoryId::EvenFooter)),
+        );
     }
     let first_pages = v
         .doc
@@ -528,8 +488,14 @@ fn header_footer_items(b: &mut Builder, v: &DocView) -> Vec<Item> {
         .iter()
         .any(|r| v.doc.section_props_at(*r.start()).different_first_page);
     if first_pages {
-        hf.push(b.item("First Header", Action::Pane(StoryId::FirstHeader)));
-        hf.push(b.item("First Footer", Action::Pane(StoryId::FirstFooter)));
+        hf.push(
+            b.item("First Header", Action::Pane(StoryId::FirstHeader))
+                .checked(on(StoryId::FirstHeader)),
+        );
+        hf.push(
+            b.item("First Footer", Action::Pane(StoryId::FirstFooter))
+                .checked(on(StoryId::FirstFooter)),
+        );
     }
     hf
 }
@@ -539,7 +505,7 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
     let sep = Item::separator;
     let v = cx.view;
     // Made first, so their actions come before the rest of the menu's.
-    let hf = header_footer_items(b, v);
+    let hf = header_footer_items(b, v, cx.pane);
     let view = Menu {
         title: "View".into(),
         items: vec![
@@ -564,9 +530,9 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             }),
             sep(),
             b.item("Ribbon", Action::ToggleToolbar)
-                .checked(crate::settings::with(|s| s.view_toolbar)),
+                .checked(quill_base::settings::with(|s| s.view_toolbar)),
             b.cmd(Cmd::ShowStylesheets)
-                .checked(crate::settings::with(|s| s.show_styles_palette)),
+                .checked(quill_base::settings::with(|s| s.show_styles_palette)),
             b.item("Ruler", Action::ToggleRuler)
                 // Ctrl+R is Align Right elsewhere, as in Word.
                 .key(if cfg!(target_os = "macos") {
@@ -584,12 +550,15 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
             b.cmd(Cmd::ZoomFillHorizontal),
             sep(),
             b.cmd(Cmd::ShowMarks).checked(v.show_marks),
-            b.cmd(Cmd::ShowChanges).checked(v.show_changes),
+            b.cmd(Cmd::ShowChanges).checked(cx.main.show_changes),
+            b.cmd(Cmd::ShowComments).checked(cx.main.show_comments),
             b.item("Hidden Text", Action::ToggleHidden)
-                .checked(crate::settings::with(|s| s.show_hidden)),
+                .checked(quill_base::settings::with(|s| s.show_hidden)),
             sep(),
-            b.cmd(Cmd::ViewFootnotes),
-            b.cmd(Cmd::ViewAnnotations),
+            b.cmd(Cmd::ViewFootnotes)
+                .checked(cx.pane == Some(StoryId::Notes)),
+            b.cmd(Cmd::ViewAnnotations)
+                .checked(cx.pane == Some(StoryId::Annotations)),
         ],
     };
     let mut view = view;
@@ -602,7 +571,7 @@ fn view_menu(b: &mut Builder, cx: &MenuContext) -> Menu {
 /// objects.
 fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
-    Menu {
+    let mut menu = Menu {
         title: "Insert".into(),
         items: vec![
             b.item("Break", Action::None).submenu(Menu {
@@ -654,7 +623,28 @@ fn insert_menu(b: &mut Builder, v: &DocView) -> Menu {
             b.cmd(Cmd::InsertPicture),
             b.cmd(Cmd::DropCap),
         ],
+    };
+    if v.uses_zotero() {
+        // After Quill's own citation commands, which end four from the end.
+        let at = menu.items.len() - 4;
+        menu.items.insert(at, zotero_menu(b));
     }
+    menu
+}
+
+/// Insert > Zotero.
+fn zotero_menu(b: &mut Builder) -> Item {
+    let items = vec![
+        b.cmd(Cmd::ZoteroCitation),
+        b.cmd(Cmd::ZoteroBibliography),
+        Item::separator(),
+        b.cmd(Cmd::ZoteroRefresh),
+        b.cmd(Cmd::ZoteroPreferences),
+        b.cmd(Cmd::ZoteroUnlink),
+    ];
+    let title = String::from("Zotero");
+    b.item("Zotero", Action::None)
+        .submenu(Menu { title, items })
 }
 
 /// Format: character, paragraph and document formatting, and tables.
@@ -854,7 +844,10 @@ fn context_toc_and_note_items(b: &mut Builder, view: &DocView, items: &mut Vec<I
         .existing_toc()
         .filter(|range| range.contains(&view.sel.start().para))
         .map(|_| view.doc.props.live_toc.is_some());
-    if let Some(live) = toc {
+    if view.in_word_toc() {
+        items.push(b.cmd(Cmd::UpdateToc));
+        items.push(Item::separator());
+    } else if let Some(live) = toc {
         items.push(b.cmd(Cmd::UpdateToc));
         if live {
             items.push(b.cmd(Cmd::MakeTocEditable));
@@ -865,6 +858,13 @@ fn context_toc_and_note_items(b: &mut Builder, view: &DocView, items: &mut Vec<I
         items.push(b.edit_cmd(Cmd::InsertCitation));
         items.push(edit_source_item(b, view, id));
         items.push(b.cmd(Cmd::ConvertCitationToText));
+        items.push(Item::separator());
+    }
+    let zotero = view
+        .doc
+        .zotero_field_near(quill_core::StoryId::Main, view.sel.focus);
+    if !view.in_pane && zotero.is_some() && Cmd::ZoteroCitation.is_it_available_for_this_os() {
+        items.push(b.cmd_as("Edit in Zotero\u{2026}", Cmd::ZoteroCitation));
         items.push(Item::separator());
     }
     if view.annotation_here().is_some() {
@@ -931,7 +931,7 @@ fn context_table_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
     items.push(b.cmd(Cmd::TableProperties));
     items.push(Item::separator());
     let now = view.cell_alignment();
-    let align_items = crate::docview::CELL_ALIGNMENTS
+    let align_items = quill_view::docview::CELL_ALIGNMENTS
         .iter()
         .enumerate()
         .map(|(i, &(name, v, h))| {
@@ -951,7 +951,7 @@ fn context_table_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
 /// front of the items when the insertion point is there.
 fn context_other_items(b: &mut Builder, view: &DocView, items: &mut Vec<Item>) {
     // Selected tab or comma separated lines can become a table.
-    if crate::table_dialogs::convert_plan(view).is_some() {
+    if quill_view::docview::table_edit::convert_plan(view).is_some() {
         items.push(b.cmd(Cmd::ConvertToTable));
         items.push(Item::separator());
     }
@@ -1008,6 +1008,20 @@ pub fn font_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
         },
         b.actions,
     )
+}
+
+/// The menu of the arrow beside the ribbon's Paste: the other ways to paste.
+pub fn paste_popup(view: &DocView, can_paste: bool, can_paste_text: bool) -> (Menu, Vec<Action>) {
+    let mut b = Builder {
+        actions: vec![Action::None],
+    };
+    let mut items = vec![
+        b.cmd(Cmd::PasteSpecial).enabled(can_paste),
+        b.cmd(Cmd::PasteText).enabled(can_paste_text),
+    ];
+    grey_unavailable(&mut items, &b.actions, &view.availability());
+    let title = String::new();
+    (Menu { title, items }, b.actions)
 }
 
 /// The formatting toolbar's size popup: the original's standard sizes.
@@ -1067,10 +1081,10 @@ pub fn style_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quill_core::{Position, Selection};
 
     #[test]
     fn context_menu_offers_table_changes_and_merge_with_cells_selected() {
-        use quill_core::{Position, Selection};
         let mut view = DocView::new(quill_core::Document::new(), String::new());
         view.doc.begin("t", view.sel);
         view.doc
@@ -1098,7 +1112,7 @@ mod tests {
 
     #[test]
     fn context_menu_offers_link_items_on_links_and_selections() {
-        use quill_core::{Link, Position, Selection};
+        use quill_core::Link;
         let labels = |view: &DocView| -> Vec<String> {
             let (menu, _) = context_menu(view, false, false);
             let links = ["Edit Hyperlink\u{2026}", "Hyperlink\u{2026}", "Remove Link"];
@@ -1115,7 +1129,7 @@ mod tests {
         assert!(labels(&view).is_empty());
         view.sel = Selection::new(Position::new(0, 0), Position::new(0, 5));
         assert_eq!(labels(&view), ["Hyperlink\u{2026}"]);
-        let target = crate::docview::LinkTarget {
+        let target = quill_view::docview::LinkTarget {
             start: Position::new(0, 6),
             end: Position::new(0, 12),
             text: "linked".into(),
@@ -1146,7 +1160,7 @@ mod tests {
             quill_core::text::from_plain_text("List item"),
             String::new(),
         );
-        let mut clip = crate::docview::Clipboard::without_system();
+        let mut clip = quill_view::docview::Clipboard::without_system();
         view.exec(Cmd::NumberedList, false, &mut clip);
         let (menu, actions) = context_menu(&view, false, false);
         assert_eq!(
@@ -1240,6 +1254,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1274,6 +1289,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1291,6 +1307,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1339,6 +1356,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1366,6 +1384,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1381,8 +1400,15 @@ mod tests {
             .iter()
             .map(|i| actions[i.id as usize].clone())
             .collect();
-        assert_eq!(actions_in_menu[0], Action::About);
-        assert_eq!(actions_in_menu[1], Action::Licenses);
+        // Windows has Help itself above them.
+        let about = actions_in_menu
+            .iter()
+            .position(|a| *a == Action::About)
+            .unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(about, 0);
+        }
+        assert_eq!(actions_in_menu[about + 1], Action::Licenses);
     }
 
     fn face(
@@ -1504,6 +1530,7 @@ mod tests {
             main: &view,
             font_families: &families,
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1539,6 +1566,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &recent,
             windows: &[],
@@ -1579,6 +1607,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1605,6 +1634,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1631,6 +1661,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1646,6 +1677,27 @@ mod tests {
     }
 
     #[test]
+    fn insert_has_a_zotero_menu_only_for_those_who_use_it() {
+        let view = DocView::new(quill_core::Document::new(), String::new());
+        let labels = || {
+            let mut b = Builder {
+                actions: Vec::new(),
+            };
+            let menu = insert_menu(&mut b, &view);
+            let names = menu.items.into_iter().map(|i| i.label);
+            names.collect::<Vec<_>>()
+        };
+        let without = labels();
+        assert!(!without.contains(&"Zotero".to_string()));
+        quill_base::settings::update(|s| s.use_zotero = true);
+        let with = labels();
+        quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
+        assert_eq!(with.len(), without.len() + 1);
+        let at = with.iter().position(|l| l == "Zotero").unwrap();
+        assert_eq!(with[at - 1], Cmd::ConvertCitationsToText.name());
+    }
+
+    #[test]
     fn format_opens_the_style_chooser_and_view_toggles_the_palette() {
         let view = DocView::new(quill_core::Document::new(), String::new());
         let cx = MenuContext {
@@ -1653,6 +1705,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1713,6 +1766,7 @@ mod tests {
                 main: &view,
                 font_families: &[],
                 show_ruler: true,
+                pane: None,
                 full_screen: false,
                 recent: &[],
                 windows: &[],
@@ -1775,6 +1829,7 @@ mod tests {
             main: &view,
             font_families: &[],
             show_ruler: true,
+            pane: None,
             full_screen: false,
             recent: &[],
             windows: &[],
@@ -1805,5 +1860,101 @@ mod tests {
         // About lives in the application menu on the Mac, in Help elsewhere.
         let about = action(app_text!("About ", "…"));
         assert_eq!(about.is_some(), !cfg!(target_os = "macos"));
+    }
+
+    /// "Before", then a 2 by 2 table.
+    fn table_view() -> DocView {
+        let mut v = DocView::new(quill_core::Document::new(), "t".into());
+        v.type_text("Before");
+        let mut clip = quill_view::docview::Clipboard::without_system();
+        v.exec(Cmd::NewParagraph, false, &mut clip);
+        v.doc
+            .insert_table(StoryId::Main, Position::new(1, 0), 2, 2, 1440);
+        v
+    }
+
+    #[test]
+    fn a_selected_table_has_no_hyperlink_in_its_context_menu() {
+        let mut clip = quill_view::docview::Clipboard::without_system();
+        let mut v = table_view();
+        v.sel = Selection::caret(Position::new(2, 0));
+        v.exec(Cmd::SelectTable, false, &mut clip);
+        let (menu, _) = context_menu(&v, false, false);
+        assert!(!menu.items.iter().any(|i| i.label.starts_with("Hyperlink")));
+        assert!(
+            menu.items
+                .iter()
+                .any(|i| i.label.starts_with("Borders and"))
+        );
+    }
+
+    #[test]
+    fn insert_in_the_context_menu_is_the_tables_inside_a_cell() {
+        let mut v = table_view();
+        v.sel = Selection::caret(Position::new(1, 0));
+        // In a cell, Insert is the table's: no breaks.
+        let insert = |v: &DocView| {
+            let (menu, _) = context_menu(v, false, false);
+            let item = menu
+                .items
+                .into_iter()
+                .find(|i| i.label == "Insert")
+                .unwrap();
+            let items = item.submenu.unwrap().items;
+            items.into_iter().map(|i| i.label).collect::<Vec<_>>()
+        };
+        assert_eq!(insert(&v)[0], "Row Above");
+        v.sel = Selection::caret(Position::new(0, 1));
+        // Outside a table: Table, Picture and Page Break, with dividers.
+        assert_eq!(insert(&v)[0], "Table\u{2026}");
+        assert_eq!(insert(&v)[2], "Picture\u{2026}");
+        assert_eq!(insert(&v)[4], "Page Break");
+    }
+
+    #[test]
+    fn a_selected_picture_has_all_its_commands_in_the_context_menu() {
+        let mut doc = quill_core::Document::new();
+        let chp = doc.main.paras[0].mark_chp;
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 40, 0, 0, 0, 20, 8, 2, 0, 0, 0, 1, 2, 3, 4]);
+        let pic = quill_core::Picture::from_bytes(png).unwrap();
+        doc.insert_picture(StoryId::Main, Position::new(0, 0), pic, chp);
+        let mut v = DocView::new(doc, "t".into());
+        v.sel = Selection::new(
+            Position::new(0, 0),
+            Position::new(0, quill_core::para::chars::OBJECT.len_utf8()),
+        );
+        // The ribbon has no Picture tab, so the context menu has all of a
+        // picture's commands.
+        let (menu, actions) = context_menu(&v, false, false);
+        for cmd in [
+            Cmd::CropInPlace,
+            Cmd::ResizeInPlace,
+            Cmd::PictureProperties,
+            Cmd::PictureMetadata,
+        ] {
+            let action = quill_base::action::Action::Cmd(cmd);
+            let item = menu.items.iter().find(|i| actions[i.id as usize] == action);
+            assert!(item.is_some_and(|i| i.enabled), "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn the_break_mark_menu_checks_the_kind_of_break_it_is() {
+        let mut v = DocView::new(quill_core::Document::new(), "T".into());
+        let mut clip = quill_view::docview::Clipboard::without_system();
+        v.type_text("Head");
+        v.exec(Cmd::SectionBreakNextPage, false, &mut clip);
+        v.type_text("Body");
+        v.sel = Selection::caret(Position::new(1, 0));
+        v.break_menu = true;
+        let (menu, _) = context_menu(&v, false, false);
+        let checked: Vec<_> = menu
+            .items
+            .iter()
+            .filter(|i| i.checked)
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(checked, ["Next Page"]);
     }
 }

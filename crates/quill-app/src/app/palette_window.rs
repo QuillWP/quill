@@ -7,10 +7,10 @@ use super::doc_windows::{WindowSurface, set_window_appearance, window_surface};
 #[cfg(not(target_os = "macos"))]
 use super::window_icon;
 use super::{App, Env, Window, ui_scale};
-use crate::canvas::{Canvas, Label};
-use crate::commands::Cmd;
-use crate::docview::Clipboard;
 use crate::styles_palette::{self as sp, Palette};
+use quill_base::canvas::{Canvas, Label};
+use quill_base::commands::Cmd;
+use quill_view::docview::Clipboard;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
@@ -45,8 +45,9 @@ impl App {
     /// Open or close the palette's window to match the settings: it is there
     /// while the palette shows undocked, and there is a document window.
     pub(super) fn sync_palette_window(&mut self, el: &ActiveEventLoop) {
-        let want = crate::settings::with(|s| s.show_styles_palette && !s.styles_palette_docked)
-            && !self.windows.is_empty();
+        let want =
+            quill_base::settings::with(|s| s.show_styles_palette && !s.styles_palette_docked)
+                && !self.windows.is_empty();
         match (&self.palette_window, want) {
             (None, true) => self.open_palette_window(el),
             (Some(w), false) => {
@@ -65,8 +66,8 @@ impl App {
         }
         if let Some(at) = self.palette_at {
             let at = Some((at.x, at.y));
-            if crate::settings::with(|s| s.styles_palette_at) != at {
-                crate::settings::update(|s| s.styles_palette_at = at);
+            if quill_base::settings::with(|s| s.styles_palette_at) != at {
+                quill_base::settings::update(|s| s.styles_palette_at = at);
             }
         }
     }
@@ -102,7 +103,7 @@ impl App {
         let remembered = self
             .palette_at
             .map(|p| (p.x, p.y))
-            .or_else(|| crate::settings::with(|s| s.styles_palette_at))
+            .or_else(|| quill_base::settings::with(|s| s.styles_palette_at))
             .and_then(|p| on_screen(p, size, &screens))
             .map(|(x, y)| winit::dpi::PhysicalPosition::new(x, y));
         let at = remembered.or_else(|| {
@@ -139,8 +140,8 @@ impl App {
             }
         };
         #[cfg(target_os = "macos")]
-        crate::mac_palette::style(&window);
-        set_window_appearance(&window, crate::settings::with(|s| s.appearance));
+        quill_widgets::mac_palette::style(&window);
+        set_window_appearance(&window, quill_base::settings::with(|s| s.appearance));
         #[cfg(target_os = "linux")]
         {
             window.make_palette();
@@ -238,7 +239,7 @@ impl App {
         let to_ui = |x: f64, y: f64| ((x / scale) as f32 / ui, (y / scale) as f32 / ui);
         match event {
             WindowEvent::CloseRequested => {
-                crate::settings::update(|s| s.show_styles_palette = false);
+                quill_base::settings::update(|s| s.show_styles_palette = false);
                 self.sync_palette_window(el);
                 self.sync_menus();
                 self.windows[front].1.window.request_redraw();
@@ -272,7 +273,7 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * crate::menu::WHEEL_NOTCH,
+                    MouseScrollDelta::LineDelta(_, y) => -y * quill_widgets::menu::WHEEL_NOTCH,
                     MouseScrollDelta::PixelDelta(p) => -(p.y / scale) as f32,
                 };
                 let (x, y) = pw.cursor;

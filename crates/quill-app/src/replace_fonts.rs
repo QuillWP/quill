@@ -2,10 +2,10 @@
 //! that is not installed, with an installed font to use from now on.
 
 use crate::build_info::{APP_NAME, app_text};
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
 use quill_layout::FontFamilyInfo;
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 /// What the person chose in the missing fonts warning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,37 +40,10 @@ pub fn ask_missing_fonts(text: String, other: &str) -> FontChoice {
     }
 }
 
-/// Pasting text set in the Mac's private system fonts keeps them, so the
-/// paste is faithful, but other systems do not have them. False cancels.
-pub fn confirm_private_paste(names: &[String]) -> bool {
-    let shown = names
-        .iter()
-        .take(10)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    crate::app::ask(
-        "The pasted text uses private system fonts.",
-        &format!(
-            "{shown}\n\nThese fonts belong to this Mac. They will not be available on other platforms, where the text will show in another font."
-        ),
-        "Paste",
-    )
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static TEST_PASTE_CHOICE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
 /// Some(false) keeps the missing names, Some(true) pastes with them and then
 /// opens Replace Missing Fonts so each can be replaced, None cancels. The
 /// document has not changed when this is shown.
 pub fn confirm_paste(missing: &[String], replacement: &str) -> Option<bool> {
-    #[cfg(test)]
-    if let Some(choice) = TEST_PASTE_CHOICE.take() {
-        return Some(choice);
-    }
     let mut names = missing
         .iter()
         .take(10)
@@ -232,9 +205,9 @@ pub fn follow_link(st: &ReplaceState, id: &str) {
     else {
         return;
     };
-    use crate::settings::Warning;
-    if crate::settings::shows(Warning::FontLink) {
-        let (go, ticked) = crate::alerts::confirm_once(
+    use quill_base::settings::Warning;
+    if quill_base::settings::shows(Warning::FontLink) {
+        let (go, ticked) = quill_widgets::alerts::confirm_once(
             &format!("This will take you to a third-party website ({FONT_SITE})."),
             &format!(
                 "{free} is a free font with the same widths. Install it, then choose it \
@@ -243,13 +216,13 @@ pub fn follow_link(st: &ReplaceState, id: &str) {
             "OK",
         );
         if ticked {
-            crate::settings::suppress(Warning::FontLink);
+            quill_base::settings::suppress(Warning::FontLink);
         }
         if !go {
             return;
         }
     }
-    if !crate::docview::follow(&font_page(free)) {
+    if !quill_view::docview::follow(&font_page(free)) {
         crate::app::warn(
             app_text!("", " couldn't open the link."),
             &format!("The page is {}.", font_page(free)),
@@ -331,16 +304,16 @@ mod tests {
             ..doc.styles.get(0).chp
         };
         doc.main.paras[0].insert(0, "Hello", chp);
-        let mut view = crate::docview::DocView::new(doc, String::new());
-        let name = |v: &crate::docview::DocView| {
+        let mut view = quill_view::docview::DocView::new(doc, String::new());
+        let name = |v: &quill_view::docview::DocView| {
             let font = v.doc.main.paras[0].runs[0].chp.font;
             v.doc.font_name(font).to_string()
         };
         view.replace_fonts(&[("nosuch sans".into(), "Georgia".into())]);
         assert_eq!(name(&view), "Georgia");
         assert!(view.doc.is_modified());
-        let mut clip = crate::docview::Clipboard::new();
-        view.exec(crate::commands::Cmd::Undo, false, &mut clip);
+        let mut clip = quill_view::docview::Clipboard::new();
+        view.exec(quill_base::commands::Cmd::Undo, false, &mut clip);
         assert_eq!(name(&view), "Nosuch Sans");
     }
 }

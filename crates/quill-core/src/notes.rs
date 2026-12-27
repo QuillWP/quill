@@ -303,6 +303,7 @@ impl Document {
         let c = CharProps {
             object: id,
             comment: 0,
+            zotero: 0,
             ..chp
         };
         // Comments are not tracked changes, in the original either.
@@ -650,8 +651,13 @@ impl Document {
     }
 
     /// Give pasted notes new ids so they are copies, not the originals,
-    /// and put their text where the next rebuild finds it.
-    pub(crate) fn adopt_notes(&mut self, paras: &mut [Paragraph], notes: &[NoteCopy]) {
+    /// and put their text where the next rebuild finds it. Returns the new
+    /// id of each old one.
+    pub(crate) fn adopt_notes(
+        &mut self,
+        paras: &mut [Paragraph],
+        notes: &[NoteCopy],
+    ) -> HashMap<u32, u32> {
         // Every copy gets its id first, so a reply can name its parent's.
         // The same note can be listed twice when its reference was.
         let mut old: Vec<u32> = Vec::new();
@@ -689,6 +695,7 @@ impl Document {
             }
             self.note_bank.insert(new, text);
         }
+        fresh
     }
 
     /// The notes story as a whole, for a reader building a document.

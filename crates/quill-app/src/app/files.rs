@@ -3,11 +3,14 @@
 use super::doc_windows::{file_name, strip_ext};
 use super::{App, alert, warn};
 use crate::build_info::{APP_NAME, app_text};
-use crate::commands::Cmd;
-use crate::docview::DocView;
 use crate::format_dialogs::Which;
+use quill_base::commands::Cmd;
 use quill_core::Selection;
 use quill_formats::Format;
+use quill_formats::save_warning::{
+    ODT_HEADERS, RTF_CITATIONS, docx_word_rewrite_losses, save_format_warning,
+};
+use quill_view::docview::DocView;
 use std::path::Path;
 use std::path::PathBuf;
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -27,15 +30,15 @@ pub(super) struct OpenWarning {
 /// the person says not to show this. It needs the Mac's checkbox.
 fn font_reminder() {
     #[cfg(target_os = "macos")]
-    if crate::settings::shows(crate::settings::Warning::MissingFontReminder)
-        && crate::mac_alert::remind(
+    if quill_base::settings::shows(quill_base::settings::Warning::MissingFontReminder)
+        && quill_widgets::mac_alert::remind(
             "You can deal with missing fonts at any time.",
             "Edit > Missing Fonts > Highlight Missing Fonts marks the text they affect, and \
              Replace Missing Fonts in the same menu chooses installed fonts for them.",
             "Don't show this reminder again",
         )
     {
-        crate::settings::suppress(crate::settings::Warning::MissingFontReminder);
+        quill_base::settings::suppress(quill_base::settings::Warning::MissingFontReminder);
     }
 }
 
@@ -109,7 +112,7 @@ fn bullet_list(lost: &[&str]) -> String {
 /// Whether two paths name one file, however each was written.
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b
-        || match (a.canonicalize(), b.canonicalize()) {
+        || match (quill_core::real_path(a), quill_core::real_path(b)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
@@ -121,8 +124,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 fn load_for_open(
     path: &Path,
 ) -> Option<(quill_core::Document, quill_formats::report::ImportReport)> {
-    let rtf = crate::settings::with(|s| s.interpret_rtf);
-    crate::ev!("reading {path:?}");
+    let rtf = quill_base::settings::with(|s| s.interpret_rtf);
+    quill_base::ev!("reading {path:?}");
     let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
         Ok(d) => d,
         // A file named as a document that holds plain text can
@@ -164,7 +167,7 @@ fn load_for_open(
             return None;
         }
     };
-    crate::ev!("read with notes: {:?}", report.notes());
+    quill_base::ev!("read with notes: {:?}", report.notes());
     // In the App Sandbox the pictures beside a Markdown file need the
     // person's leave for their folder, asked for once.
     let retry = |trust| {
@@ -236,7 +239,7 @@ impl App {
     /// Open documents, each as a new Untitled copy when `as_template` is set
     /// or the file is a template.
     fn open_documents(&mut self, el: &ActiveEventLoop, paths: &[PathBuf], as_template: bool) {
-        crate::ev!("open files: {paths:?} (as template: {as_template})");
+        quill_base::ev!("open files: {paths:?} (as template: {as_template})");
         for path in paths {
             let open = self.windows.iter().find(|(_, w)| {
                 let here = w.st.main_view().path.as_deref();
@@ -257,11 +260,11 @@ impl App {
                 || Format::from_path(path) == Some(Format::Template);
             doc.props.template = false;
             if report.no_page {
-                crate::settings::with(|s| doc.props.take_paper(&s.document));
+                quill_base::settings::with(|s| doc.props.take_paper(&s.document));
             }
-            crate::image::prepare_document_previews(&mut doc);
+            quill_base::image::prepare_document_previews(&mut doc);
             self.ensure_fonts();
-            crate::font_names::prepare_opened_document(
+            quill_view::font_names::prepare_opened_document(
                 &mut doc,
                 report.source.or_else(|| Format::from_path(path)),
             );
@@ -294,14 +297,14 @@ impl App {
                     v.opened_as = report.source;
                     v.disk_stamp = disk_stamp(path);
                 }
-                crate::ev!("opened as {:?}, saved to {:?}", v.title, v.path);
+                quill_base::ev!("opened as {:?}, saved to {:?}", v.title, v.path);
                 if let Some(fonts) = self.fonts.as_mut() {
                     v.update_layout(fonts);
                     wide = v.wide_table_pages();
                 }
             }
             crate::recent::note(&mut self.recent, path);
-            let accepted = crate::settings::with(|s| {
+            let accepted = quill_base::settings::with(|s| {
                 let this = s.accepted_fonts.iter().find(|(p, _)| same_file(p, path));
                 this.map_or(Vec::new(), |(_, fonts)| fonts.clone())
             });
@@ -428,7 +431,7 @@ impl App {
             crate::replace_fonts::ask_missing_fonts(format!("{message}\n\n{detail}"), "OK");
         match answer {
             crate::replace_fonts::FontChoice::Keep => {
-                crate::settings::update(|s| {
+                quill_base::settings::update(|s| {
                     let fonts = missing.iter().map(|(font, _)| font.clone());
                     match s
                         .accepted_fonts
@@ -441,7 +444,7 @@ impl App {
                             let over = s
                                 .accepted_fonts
                                 .len()
-                                .saturating_sub(crate::settings::MAX_ACCEPTED_DOCUMENTS);
+                                .saturating_sub(quill_base::settings::MAX_ACCEPTED_DOCUMENTS);
                             s.accepted_fonts.drain(..over);
                         }
                     }
@@ -464,14 +467,14 @@ impl App {
             return;
         };
         let mut added = Err(());
-        crate::settings::update(|s| added = crate::prefs_dialog::add_source_in(s, path));
+        quill_base::settings::update(|s| added = crate::prefs_dialog::add_source_in(s, path));
         if added.is_err() {
             crate::app::warn(
                 app_text!("", " has as many font sources as it can use."),
                 &format!(
                     "{APP_NAME} can use up to {} font sources. Remove one in Settings > Font \
                      Sources, then try again.",
-                    crate::settings::MAX_FONT_FOLDERS
+                    quill_base::settings::MAX_FONT_FOLDERS
                 ),
             );
             self.replace_missing_fonts(id);
@@ -549,27 +552,32 @@ impl App {
             .and_then(|p| p.parent().map(Path::to_path_buf));
         // Modal inside winit's event handler: needs the patched winit in
         // vendor/winit (see vendor/README.md).
-        crate::ev!("Open: about to show the file dialog");
+        quill_base::ev!("Open: about to show the file dialog");
         #[cfg(target_os = "macos")]
-        let picked = crate::events::timed("Open file dialog", || {
+        let picked = quill_base::events::timed("Open file dialog", || {
             // As the other systems' dialogs offer them: Readable Files,
             // then All Files.
             let types = [quill_formats::READABLE, &["*"]].concat();
-            crate::mac_open_panel::pick_documents(title, directory.as_deref(), &types, as_template)
+            quill_widgets::mac_open_panel::pick_documents(
+                title,
+                directory.as_deref(),
+                &types,
+                as_template,
+            )
         });
         #[cfg(not(target_os = "macos"))]
         let picked = {
-            let mut dialog = crate::file_dialog::FileDialog::new()
+            let mut dialog = quill_widgets::file_dialog::FileDialog::new()
                 .set_title(title)
                 .add_filter("Readable Files", quill_formats::READABLE)
                 .add_filter("All Files", &["*"]);
             if let Some(dir) = directory {
                 dialog = dialog.set_directory(dir);
             }
-            crate::events::timed("Open file dialog", || dialog.pick_files())
+            quill_base::events::timed("Open file dialog", || dialog.pick_files())
                 .map(|paths| (paths, as_template))
         };
-        crate::ev!("Open: the dialog returned {picked:?}");
+        quill_base::ev!("Open: the dialog returned {picked:?}");
         if let Some((paths, as_copy)) = picked {
             self.open_documents(el, &paths, as_copy);
         }
@@ -591,7 +599,7 @@ impl App {
             known.as_ref().and_then(|p| Format::from_path(p)),
             ask,
             w.st.main_view().path_chosen,
-            crate::settings::with(|s| s.foreign_as_quill),
+            quill_base::settings::with(|s| s.foreign_as_quill),
         );
         let mut chosen = false;
         let own_path = w.st.main_view().path.clone();
@@ -648,7 +656,7 @@ impl App {
             Ok(confirmed) => confirmed,
             Err(SaveStop::Cancelled) => return false,
         };
-        if crate::settings::with(|settings| settings.make_backup)
+        if quill_base::settings::with(|settings| settings.make_backup)
             && path.exists()
             && let Err(error) = make_backup(&path)
         {
@@ -675,7 +683,7 @@ impl App {
         let view = w.st.main_view_mut();
         view.doc.props.view = Some(view.current_view());
         view.doc.props.window = window;
-        crate::ev!("writing {path:?} as {format:?}");
+        quill_base::ev!("writing {path:?} as {format:?}");
         let write = |view: &DocView| quill_formats::save_checked(&view.doc, &path, format);
         let mut saved = write(w.st.main_view());
         // In the App Sandbox a Markdown file's pictures folder needs the
@@ -687,7 +695,7 @@ impl App {
         {
             saved = write(w.st.main_view());
         }
-        crate::ev!("written: {:?}", saved.as_ref().map(|_| ()));
+        quill_base::ev!("written: {:?}", saved.as_ref().map(|_| ()));
         if let Err(error) = saved
             && !self.save_anyway(i, &path, format, error)
         {
@@ -720,14 +728,14 @@ impl App {
                 .and_then(|path| path.parent());
         #[cfg(target_os = "macos")]
         let selected = {
-            crate::ev!("Save: about to show the save panel");
-            crate::events::timed("Save panel", || {
-                crate::mac_save::save_file(&w.window, &filename, directory)
+            quill_base::ev!("Save: about to show the save panel");
+            quill_base::events::timed("Save panel", || {
+                quill_widgets::mac_save::save_file(&w.window, &filename, directory)
             })
         };
         #[cfg(not(target_os = "macos"))]
         let selected = {
-            let mut dialog = crate::file_dialog::FileDialog::new()
+            let mut dialog = quill_widgets::file_dialog::FileDialog::new()
                 .set_title(Cmd::SaveAs.title())
                 .set_file_name(&filename);
             for format in std::iter::once(initial)
@@ -739,8 +747,8 @@ impl App {
                 dialog = dialog.set_directory(dir);
             }
             {
-                crate::ev!("Save: about to show the file dialog");
-                crate::events::timed("Save file dialog", || dialog.save_file())
+                quill_base::ev!("Save: about to show the file dialog");
+                quill_base::events::timed("Save file dialog", || dialog.save_file())
             }
         };
         match selected {
@@ -840,7 +848,7 @@ impl App {
         }
         // Keep the old file even when backups are off, since this save
         // knowingly changes something.
-        let backed_up = crate::settings::with(|settings| settings.make_backup);
+        let backed_up = quill_base::settings::with(|settings| settings.make_backup);
         if !backed_up
             && path.exists()
             && let Err(error) = make_backup(path)
@@ -1032,7 +1040,7 @@ fn confirm_save(
     if format == Format::Markdown {
         let lost = quill_formats::markdown::losses(
             &view.doc,
-            &crate::settings::with(|s| s.document.clone()),
+            &quill_base::settings::with(|s| s.document.clone()),
         );
         let unwarned = lost.iter().any(|l| !view.md_warned.contains(l));
         if ((chosen && !lost.is_empty()) || unwarned) && !prompts.markdown_losses(&lost) {
@@ -1101,75 +1109,6 @@ fn confirm_save(
     })
 }
 
-const ODT_HEADERS: &str = concat!(
-    "Saving in ODT leaves out headers and footers. They stay visible in this window, ",
-    "but will be gone when you reopen the file. Save a .qwp copy to keep them.\n\n",
-    "Save to ODT anyway?",
-);
-
-const RTF_CITATIONS: &str = "RTF keeps the text a citation shows, not the citation itself: it \
-     reopens as plain text and can no longer be edited as a citation. Use .qwp, .docx or .odt \
-     to keep citations.";
-
-fn save_format_warning(doc: &quill_core::Document, format: Format, chosen: bool) -> Option<String> {
-    // Only Quill's own format keeps a paragraph style's link to a character
-    // style; the others keep the formatting it gives.
-    let normal = doc.styles.normal_character();
-    let linked = chosen
-        && !format.is_native()
-        && doc
-            .styles
-            .styles
-            .iter()
-            .any(|s| s.character != 0 && s.character != normal);
-    let link = if linked {
-        " Paragraph styles linked to a character style keep its formatting, but not the link."
-    } else {
-        ""
-    };
-    if chosen && format == Format::Rtf {
-        let mut notes = Vec::new();
-        if doc.annotation_info.values().any(|info| info.done) {
-            notes.push(format!(
-                "{APP_NAME} keeps resolved comments in RTF. Microsoft Word opens those comments \
-                 as unresolved. Use .docx to share their resolved state with Word."
-            ));
-        }
-        if doc.has_citations() {
-            notes.push(RTF_CITATIONS.to_owned());
-        }
-        if !notes.is_empty() {
-            return Some(format!("{}{link}\n\nSave as RTF anyway?", notes.join(" ")));
-        }
-    }
-    let (limits, keeps_changes) = match format {
-        Format::Text => (
-            "Plain text does not keep formatting, pictures, tables or other document features.",
-            false,
-        ),
-        Format::Odt | Format::Html => (
-            "This format keeps basic text, formatting, tables and pictures, but leaves out advanced layout such as headers, footers, section columns and positioned frames.",
-            false,
-        ),
-        _ if linked => ("", true),
-        _ => return None,
-    };
-    if !linked && !chosen && !doc.has_changes() {
-        return None;
-    }
-    let revisions = if doc.has_changes() && !keeps_changes {
-        " Tracked changes will be accepted in the saved file."
-    } else {
-        ""
-    };
-    let limits = format!("{limits}{revisions}{link}");
-    let limits = limits.trim_start();
-    Some(format!(
-        "{limits}\n\nThe saved file will become the document you're editing. Features left out of the file remain on screen until you close it, but will be gone when you reopen it. Save a .qwp copy first to keep them.\n\nSave as {} anyway?",
-        format.name()
-    ))
-}
-
 /// Every successful Save As adopts the destination and its saved point.
 /// Select paragraph `para` of the main text and scroll to it.
 fn select_paragraph(view: &mut DocView, para: usize) {
@@ -1190,7 +1129,7 @@ fn make_backup(document: &Path) -> Result<(), String> {
     // The App Sandbox allows the backup only as a related file of the
     // document, written while the system coordinates the two.
     #[cfg(target_os = "macos")]
-    return crate::mac_save::copy_related(document, &backup);
+    return quill_widgets::mac_save::copy_related(document, &backup);
     #[cfg(not(target_os = "macos"))]
     quill_formats::copy_atomic(document, &backup)
 }
@@ -1260,46 +1199,6 @@ fn save_policy(
     (direct, initial)
 }
 
-/// Settings Quill can keep in DOCX only as private ignorable XML. Current
-/// Microsoft Word removes that XML when it rewrites the document.
-fn docx_word_rewrite_losses(doc: &quill_core::Document) -> Vec<&'static str> {
-    use quill_core::props::{FrameRel, FrameV};
-    use quill_core::{Align, StoryId};
-
-    let mut settings = Vec::new();
-    if doc
-        .section_props_iter()
-        .any(|section| section.margin_page_numbers)
-    {
-        settings.push("• Margin page numbers");
-    }
-    // Every stored story: `doc.story` would show only the headers of the
-    // section the header pane is on.
-    let stories = [StoryId::Main, StoryId::Notes, StoryId::Annotations]
-        .into_iter()
-        .map(|story| doc.story(story))
-        .chain(doc.stored_header_stories());
-    let paragraphs = stories.flat_map(|story| story.paras.iter());
-    let (mut margin_frame, mut latent_table_indent) = (false, false);
-    for paragraph in paragraphs {
-        margin_frame |= paragraph
-            .pap
-            .frame
-            .is_some_and(|frame| frame.v != FrameV::InLine && frame.v_rel == FrameRel::Margin);
-        latent_table_indent |= paragraph
-            .row
-            .as_ref()
-            .is_some_and(|row| row.align != Align::Left && row.indent != row.gap / 2);
-    }
-    if margin_frame {
-        settings.push("• Frame positions relative to the vertical margin");
-    }
-    if latent_table_indent {
-        settings.push("• Stored indents on centered or right-aligned table rows");
-    }
-    settings
-}
-
 /// The fonts a document's text uses that are not installed, each with the
 /// font shown in its place.
 fn missing_fonts(doc: &quill_core::Document, fonts: &quill_layout::Fonts) -> Vec<(String, String)> {
@@ -1322,8 +1221,9 @@ fn missing_fonts(doc: &quill_core::Document, fonts: &quill_layout::Fonts) -> Vec
         if fonts.substitute(name).is_some()
             && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
         {
-            let shown = crate::settings::with(|settings| {
-                let preferred = crate::font_names::display_name(doc, name, fonts, &settings.font);
+            let shown = quill_base::settings::with(|settings| {
+                let preferred =
+                    quill_view::font_names::display_name(doc, name, fonts, &settings.font);
                 fonts.substitute(preferred).unwrap_or(preferred).to_owned()
             });
             out.push((name.to_string(), shown));
@@ -1400,9 +1300,9 @@ fn page_list(pages: &[usize]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{docx_word_rewrite_losses, record_saved_file, save_policy};
-    use crate::docview::DocView;
     use quill_core::{Document, Position, StoryId};
     use quill_formats::Format;
+    use quill_view::docview::DocView;
 
     #[test]
     fn markdown_retry_reports_a_failed_read_after_folder_access() {
@@ -1610,112 +1510,6 @@ mod tests {
     }
 
     #[test]
-    fn rtf_save_as_warns_about_resolved_comments_in_word() {
-        let mut doc = Document::new();
-        let id = doc.insert_annotation(
-            quill_core::Position::new(0, 0),
-            Default::default(),
-            Default::default(),
-        );
-        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
-        doc.set_annotation_done(id, true);
-        let warning = super::save_format_warning(&doc, Format::Rtf, true).unwrap();
-        assert!(warning.contains("as unresolved"));
-        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
-    }
-
-    #[test]
-    fn rtf_save_as_warns_that_citations_become_text() {
-        use quill_core::sources::{Citation, CitationEntry};
-        let mut doc = Document::new();
-        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
-        let chp = doc.main.paras[0].chp_at(0);
-        doc.insert_citation(
-            quill_core::Position::new(0, 0),
-            chp,
-            Citation {
-                entries: vec![CitationEntry::new("a")],
-            },
-        )
-        .unwrap();
-        let warning = super::save_format_warning(&doc, Format::Rtf, true).unwrap();
-        assert!(warning.contains("not the citation itself"), "{warning}");
-        assert!(warning.ends_with("Save as RTF anyway?"));
-        // The formats that keep citations do not warn.
-        for format in [Format::Quill, Format::Docx] {
-            assert!(super::save_format_warning(&doc, format, true).is_none());
-        }
-        // A later Save to the same file does not ask again.
-        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
-    }
-
-    /// RTF keeps each section's own margins, so they are no reason to warn,
-    /// on Save As or on a later Save.
-    #[test]
-    fn rtf_save_does_not_warn_about_section_margins() {
-        let mut doc = Document::new();
-        doc.section.margins = Some(quill_core::SectionMargins {
-            left: 360,
-            right: 720,
-            top: 400,
-            bottom: 1000,
-            gutter: 0,
-        });
-        assert!(super::save_format_warning(&doc, Format::Rtf, true).is_none());
-        assert!(super::save_format_warning(&doc, Format::Rtf, false).is_none());
-    }
-
-    #[test]
-    fn lossy_save_as_warns_before_adopting_the_file() {
-        let mut doc = Document::new();
-        for format in [Format::Text, Format::Odt, Format::Html] {
-            let warning = super::save_format_warning(&doc, format, true).unwrap();
-            assert!(warning.contains("saved file will become the document"));
-            assert!(warning.contains("Save a .qwp copy first"));
-            assert!(!warning.contains("Tracked changes"));
-            assert!(super::save_format_warning(&doc, format, false).is_none());
-        }
-        doc.props.track_changes = true;
-        doc.insert_text(
-            StoryId::Main,
-            Position::new(0, 0),
-            "Change",
-            Default::default(),
-        );
-        for format in [Format::Text, Format::Odt, Format::Html] {
-            let warning = super::save_format_warning(&doc, format, false).unwrap();
-            assert!(warning.contains("Tracked changes will be accepted"));
-        }
-        for format in [Format::Quill, Format::Docx, Format::Rtf, Format::Markdown] {
-            assert!(super::save_format_warning(&doc, format, true).is_none());
-        }
-    }
-
-    #[test]
-    fn saving_as_another_format_names_a_lost_character_style_link() {
-        let mut doc = quill_core::text::from_plain_text("Body");
-        let callout = doc
-            .add_character_style(
-                "Callout",
-                quill_core::character_styles::CharacterFormat::default(),
-            )
-            .unwrap();
-        let (pap, own) = (doc.styles.get(0).pap.clone(), doc.styles.get(0).chp);
-        doc.redefine_style_linked(0, pap, own, callout);
-        for format in [Format::Docx, Format::Rtf, Format::Odt, Format::Text] {
-            let warning = super::save_format_warning(&doc, format, true).unwrap();
-            assert!(
-                warning.contains("linked to a character style"),
-                "{format:?}"
-            );
-            assert!(!warning.starts_with(' '));
-        }
-        assert!(super::save_format_warning(&doc, Format::Quill, true).is_none());
-        // Saving again in the format already chosen does not ask again.
-        assert!(super::save_format_warning(&doc, Format::Docx, false).is_none());
-    }
-
-    #[test]
     fn same_file_sees_through_how_a_path_is_written() {
         let root = std::env::temp_dir().join(format!("quill-same-file-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sub")).unwrap();
@@ -1783,29 +1577,6 @@ mod tests {
             assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
         }
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn docx_warning_names_only_word_losses_in_use() {
-        let mut doc = Document::new();
-        assert!(docx_word_rewrite_losses(&doc).is_empty());
-
-        doc.section.margin_page_numbers = true;
-        assert_eq!(docx_word_rewrite_losses(&doc), ["• Margin page numbers"]);
-
-        doc.main.paras[0].pap.frame = Some(quill_core::Frame {
-            v: quill_core::FrameV::At(720),
-            v_rel: quill_core::FrameRel::Margin,
-            ..Default::default()
-        });
-        let mut row = quill_core::RowProps::even(1, 1_000);
-        row.align = quill_core::Align::Center;
-        row.indent = 360;
-        row.gap = 160;
-        doc.main.paras[0].row = Some(Box::new(row));
-        let losses = docx_word_rewrite_losses(&doc);
-        assert!(losses.contains(&"• Frame positions relative to the vertical margin"));
-        assert!(losses.contains(&"• Stored indents on centered or right-aligned table rows"));
     }
 
     /// Answers a save's questions from a script and counts each question.

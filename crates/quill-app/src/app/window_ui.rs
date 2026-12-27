@@ -2,14 +2,16 @@
 
 use super::menu_track::{MenuSource, MenuTrack};
 use super::{Env, WinState};
-use crate::app_menus::{Action, MenuContext};
+use crate::app_menus::MenuContext;
 use crate::bars::{Hit, RulerState, SCALE_HEIGHT};
-use crate::canvas::{Label, Rect};
-use crate::chrome::BAR;
-use crate::docview::{Clipboard, Effect};
-use crate::menu::{MENU_BAR_HEIGHT, Menu};
 use crate::pane::PaneHit;
-use crate::{app_menus, menu, pane};
+use crate::{app_menus, pane};
+use quill_base::action::Action;
+use quill_base::canvas::{Label, Rect};
+use quill_view::docview::{Clipboard, Effect};
+use quill_widgets::chrome::BAR;
+use quill_widgets::menu;
+use quill_widgets::menu::{MENU_BAR_HEIGHT, Menu};
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
 
@@ -63,7 +65,7 @@ impl WinState {
         x: f32,
         y: f32,
         clip: &mut Clipboard,
-    ) -> Option<(crate::menu::Menu, Vec<Action>)> {
+    ) -> Option<(quill_widgets::menu::Menu, Vec<Action>)> {
         // A modal dialog has the window: the document under it is left as
         // it is.
         if self.dialogs.iter().any(|(_, d)| !d.modeless) {
@@ -119,17 +121,23 @@ impl WinState {
             self.view.context_at(pos, upstream);
         }
         let forms = clip.forms();
-        let can_paste_text = forms.contains(&crate::paste_special::Form::Unformatted);
+        let can_paste_text = forms.contains(&quill_view::docview::Form::Unformatted);
         let (m, actions) = app_menus::context_menu(&self.view, !forms.is_empty(), can_paste_text);
         Some((m, actions))
     }
 
-    pub(super) fn toolbar_top(&self) -> f32 {
+    /// Where the menu bar Quill draws ends: 0 when the system has its own.
+    pub(super) fn menu_bar_bottom(&self) -> f32 {
         if self.native.own_menu_bar {
             MENU_BAR_HEIGHT
         } else {
             0.0
         }
+    }
+
+    /// Where the ribbon's tabs start.
+    pub(super) fn toolbar_top(&self) -> f32 {
+        self.menu_bar_bottom() + self.ribbon_gap()
     }
 
     /// How far the text area starts from the left, and how much narrower
@@ -217,6 +225,7 @@ impl WinState {
             main: self.main_view(),
             font_families: env.font_families,
             show_ruler: self.toolbar.show_ruler,
+            pane: self.pane.as_ref().map(|p| p.story),
             full_screen: self.native.full_screen,
             recent: env.recent,
             windows: env.windows,
@@ -365,6 +374,20 @@ impl WinState {
             Hit::SizePopup => app_menus::size_popup(&cx),
             _ => app_menus::style_popup(&cx),
         };
+        self.show_popup(hit, (m, actions), label);
+    }
+
+    /// The menu of the arrow beside Paste, greyed for what the clipboard
+    /// holds as the context menu's Paste items are.
+    pub(super) fn open_paste_menu(&mut self, label: &mut Label, clip: &mut Clipboard) {
+        let forms = clip.forms();
+        let can_paste_text = forms.contains(&quill_view::docview::Form::Unformatted);
+        let menu = app_menus::paste_popup(&self.view, !forms.is_empty(), can_paste_text);
+        self.show_popup(Hit::PasteMenu, menu, label);
+    }
+
+    /// Open a menu under the ribbon control it belongs to.
+    fn show_popup(&mut self, hit: Hit, (m, actions): (Menu, Vec<Action>), label: &mut Label) {
         let anchor = self.toolbar_popup_rect(hit);
         let bounds = Rect::new(0.0, 0.0, self.width, self.height);
         let open = menu::place(label, &m, anchor, bounds, true);

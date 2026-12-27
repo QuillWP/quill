@@ -8,12 +8,12 @@
 //! original had nothing like them.
 
 use crate::build_info::{APP_NAME, app_text};
-use crate::canvas::Rect;
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
+use quill_base::canvas::Rect;
+use quill_base::commands::Cmd;
 use quill_core::bibstyle::BibStyle;
 use quill_core::sources::{self, BibliographyOptions, Citation, CitationEntry, Source, SourceKind};
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 const KIND_NAMES: [&str; 7] = [
     "Book",
@@ -1034,7 +1034,8 @@ mod tests {
 
     #[test]
     fn edit_source_reaches_every_source_of_a_citation() {
-        use crate::app_menus::{Action, context_menu};
+        use crate::app_menus::context_menu;
+        use quill_base::action::Action;
         let mut v = two_sources();
         let edit_source = |v: &DocView| {
             let (menu, actions) = context_menu(v, false, false);

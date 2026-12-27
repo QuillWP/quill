@@ -1,7 +1,7 @@
 //! macOS control callbacks translated into platform-neutral application state.
 
 use super::{App, native_scroll_value};
-use crate::docview::Clipboard;
+use quill_view::docview::Clipboard;
 
 impl App {
     pub(super) fn native_scroll(&mut self, sender: usize, part: usize, value: f64) {
@@ -71,7 +71,7 @@ impl App {
             && preferences.owns(panel)
         {
             // Sizes that change how every window draws.
-            let sizes = || crate::settings::with(|s| (s.interface_scale, s.ribbon_size));
+            let sizes = || quill_base::settings::with(|s| (s.interface_scale, s.ribbon_size));
             let old_sizes = sizes();
             let clip = self.clipboard.get_or_insert_with(Clipboard::new);
             preferences.action(id, choice, clip);
@@ -92,7 +92,7 @@ impl App {
         };
         let clip = self.clipboard.get_or_insert_with(Clipboard::new);
         // Sizes that change how every window draws, not only this one.
-        let sizes = || crate::settings::with(|s| (s.interface_scale, s.ribbon_size));
+        let sizes = || quill_base::settings::with(|s| (s.interface_scale, s.ribbon_size));
         let old_sizes = sizes();
         let w = &mut self.windows[i].1;
         let Some(native) = w.dialog.as_ref() else {
@@ -102,7 +102,9 @@ impl App {
             return;
         };
         // A row chosen in a list, or a double-click on one.
-        if let Some(outcome) = crate::mac_dialog::NativeDialog::list_outcome(dialog, id, choice) {
+        if let Some(outcome) =
+            quill_widgets::mac_dialog::NativeDialog::list_outcome(dialog, id, choice)
+        {
             native.apply_to_model(dialog, id, None);
             w.st.dialog_outcome(outcome, clip);
             w.window.request_redraw();
@@ -112,7 +114,7 @@ impl App {
         // the dialog.
         if dialog.popout.is_some()
             && let Some(outcome) =
-                crate::palette::pop_outcome(id, choice.is_some_and(|(_, double, _)| double))
+                quill_widgets::palette::pop_outcome(id, choice.is_some_and(|(_, double, _)| double))
         {
             w.st.dialog_outcome(outcome, clip);
             w.window.request_redraw();
@@ -120,7 +122,7 @@ impl App {
         }
         dialog.inactive = false;
         native.apply_to_model(dialog, id, choice);
-        let outcome = crate::mac_dialog::NativeDialog::outcome(dialog, id);
+        let outcome = quill_widgets::mac_dialog::NativeDialog::outcome(dialog, id);
         w.st.dialog_outcome(outcome, clip);
         w.window.request_redraw();
         self.sync_appearance();

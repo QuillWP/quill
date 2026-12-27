@@ -67,8 +67,8 @@ pub(super) fn restore_frame(
 /// closed them on purpose and has them in Open Recent. Unsaved changes come
 /// back separately, as Recovered windows.
 pub(super) fn reopen_last_session(quit_cleanly: bool) -> Vec<PathBuf> {
-    use crate::settings::Reopen;
-    let (reopen, paths) = crate::settings::with(|s| (s.reopen, s.last_session.clone()));
+    use quill_base::settings::Reopen;
+    let (reopen, paths) = quill_base::settings::with(|s| (s.reopen, s.last_session.clone()));
     let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
     if paths.is_empty() {
         return paths;
@@ -77,6 +77,9 @@ pub(super) fn reopen_last_session(quit_cleanly: bool) -> Vec<PathBuf> {
         Reopen::Always => true,
         Reopen::Never => false,
         Reopen::Prompt if quit_cleanly => false,
+        // Closing or reloading its tab is how a page usually ends, so there
+        // is nothing to ask about.
+        Reopen::Prompt if cfg!(target_os = "wasi") => true,
         Reopen::Prompt => {
             let names: Vec<String> = paths
                 .iter()
@@ -153,7 +156,7 @@ impl App {
     /// When the next recovery save is due. With autosave off it still looks
     /// again every 30 seconds, to notice the setting being turned back on.
     pub(super) fn next_recovery(&self) -> Instant {
-        let secs = crate::settings::with(|s| s.autosave_secs);
+        let secs = quill_base::settings::with(|s| s.autosave_secs);
         self.last_recovery + Duration::from_secs(if secs == 0 { 30 } else { secs.into() })
     }
 
@@ -177,12 +180,12 @@ impl App {
     /// the old list, and not after Quit has written the final one (its
     /// windows are gone by then).
     pub(super) fn note_session(&self) {
-        if !self.reopened || crate::settings::with(|s| s.quit_cleanly) {
+        if !self.reopened || quill_base::settings::with(|s| s.quit_cleanly) {
             return;
         }
         let session = self.open_paths();
-        if crate::settings::with(|s| s.last_session != session) {
-            crate::settings::update(|s| s.last_session = session);
+        if quill_base::settings::with(|s| s.last_session != session) {
+            quill_base::settings::update(|s| s.last_session = session);
         }
     }
 }

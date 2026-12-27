@@ -214,6 +214,9 @@ impl DocumentProps {
             self.page_height - MIN_TEXT,
         );
         self.default_tab = self.default_tab.clamp(36, MAX_LENGTH);
+        if self.zotero_data.len() > crate::zotero::MAX_DATA_BYTES {
+            self.zotero_data.clear();
+        }
     }
 }
 

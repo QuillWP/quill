@@ -32,7 +32,7 @@ pub const TABLE_LAYOUT: &str =
 pub const NESTED: &str = "Tables inside tables";
 pub const SUMMARY: &str = "Summary information (title, author, subject and keywords)";
 pub const LIST_NUMBERS: &str =
-    "List numbers other than 1., 2., 3. (letters and outline numbers go as 1, 2, 3)";
+    "List numbers other than 1., 2., 3. or 1), 2), 3) (letters and outline numbers go as 1, 2, 3)";
 
 fn note(found: &mut Vec<&'static str>, what: &'static str) {
     if !found.contains(&what) {
@@ -62,15 +62,25 @@ pub fn losses(doc: &Document, paper: &quill_core::DocumentProps) -> Vec<&'static
     // Whether the paragraph before was a list item (or set in under one),
     // whose indent the next may share.
     let mut in_list = false;
+    // Whether it was in a quote, whose indent a table after it may share.
+    let mut in_quote = false;
     for p in &doc.main.paras {
         if p.mark == Mark::RowEnd {
-            row_losses(p, &mut found);
+            row_losses(p, in_list || in_quote, &mut found);
+            if p.row.as_ref().is_none_or(|row| row.indent == 0) {
+                (in_list, in_quote) = (false, false);
+            }
             continue;
         }
         let style = doc.styles.get(p.pap.style);
         paragraph_losses(doc, p, style, &mut found);
         border_losses(doc, p, &mut found);
-        in_list = indent_losses(p, style, in_list, &mut found);
+        if p.pap.in_table {
+            indent_losses(p, style, false, &mut found);
+        } else {
+            in_list = indent_losses(p, style, in_list, &mut found);
+            in_quote = p.pap.borders.left.style != BorderStyle::None;
+        }
         run_losses(doc, p, style, &mut found);
     }
     found
@@ -142,8 +152,9 @@ fn document_losses(
 }
 
 /// A table row's end mark: column widths, row height, indent, alignment and
-/// cell shading or vertical alignment.
-fn row_losses(p: &quill_core::Paragraph, found: &mut Vec<&'static str>) {
+/// cell shading or vertical alignment. `nested` says the table can be in the
+/// list or quote before it, set in as its text is.
+fn row_losses(p: &quill_core::Paragraph, nested: bool, found: &mut Vec<&'static str>) {
     let Some(row) = &p.row else {
         return;
     };
@@ -151,7 +162,7 @@ fn row_losses(p: &quill_core::Paragraph, found: &mut Vec<&'static str>) {
     let spread = widths.clone().max().unwrap_or(0) - widths.min().unwrap_or(0);
     if spread > 20
         || row.height != RowHeight::Auto
-        || row.indent != 0
+        || !(row.indent == 0 || (nested && row.indent > 0 && row.indent % LIST_INDENT == 0))
         || row.align != Align::Left
         || row
             .cells
@@ -193,7 +204,8 @@ fn paragraph_losses(
     if let Some(level) = p.pap.list.and_then(|r| doc.list_level(r))
         && !(level.is_bullet()
             || (level.format == "decimal"
-                && level.text == format!("%{}.", p.pap.list.map_or(0, |r| r.level) + 1)))
+                && level.text.strip_suffix(['.', ')'])
+                    == Some(&format!("%{}", p.pap.list.map_or(0, |r| r.level) + 1))))
     {
         note(found, LIST_NUMBERS);
     }
@@ -258,7 +270,12 @@ fn indent_losses(
     if !fits || p.pap.right != style.pap.right {
         note(found, INDENTS);
     }
-    item || (in_list && !p.text.trim().is_empty() && steps && indent > 0)
+    // An empty paragraph writes nothing, so it ends no list, unless it is a
+    // rule or a line of code.
+    let empty = p.text.trim().is_empty()
+        && p.pap.borders.bottom.style == BorderStyle::None
+        && p.pap.shading_color.is_none();
+    item || (in_list && steps && (indent > 0 || empty))
 }
 
 /// Comments, fields, pictures and character formatting in the paragraph's

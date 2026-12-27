@@ -1,6 +1,5 @@
 use super::*;
 use crate::atomic::{retry_io, transient_windows_replace_error, write_atomic_with};
-use std::path::PathBuf;
 
 /// Each paragraph's list label as Quill draws it, followed by its text.
 pub(crate) fn numbered_paragraphs(doc: &Document) -> Vec<String> {
@@ -1047,7 +1046,7 @@ fn rtf_round_trip() {
     assert_eq!(back.summary.author, "Lucas");
     assert_eq!(
         back.font_name(back.main.paras[0].chp_of_char(0).font),
-        "Helvetica"
+        quill_core::default_font()
     );
 }
 
@@ -1228,7 +1227,7 @@ fn docx_keeps_table_layout() {
 }
 
 /// A small PNG (the header is all the size reading needs).
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     let mut d = b"\x89PNG\r\n\x1a\n".to_vec();
     d.extend_from_slice(&13u32.to_be_bytes());
     d.extend_from_slice(b"IHDR");
@@ -1888,7 +1887,7 @@ fn odt_keeps_facing_pages_and_the_text_width() {
 
 /// A folder nobody can add to, or None when this process can anyway (root).
 #[cfg(unix)]
-fn read_only_folder(tag: &str) -> Option<PathBuf> {
+fn read_only_folder(tag: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("quill-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -128,6 +128,14 @@ impl Paragraph {
             Some(_) => self.chp_of_char(offset - 1),
         };
         chp.field_marker = false;
+        // Text typed at either end of a Zotero citation is not part of it.
+        if chp.zotero != 0
+            && (offset == 0
+                || offset >= self.len()
+                || self.chp_of_char(offset).zotero != chp.zotero)
+        {
+            chp.zotero = 0;
+        }
         if chp.link != 0 {
             let inside = offset > 0
                 && offset < self.len()
@@ -198,6 +206,22 @@ impl Paragraph {
             },
         );
         self.normalize();
+    }
+
+    /// Add `text` at the end, in time that does not grow with the runs
+    /// already here.
+    pub fn push(&mut self, text: &str, chp: CharProps) {
+        if text.is_empty() {
+            return;
+        }
+        self.text.push_str(text);
+        match self.runs.last_mut() {
+            Some(last) if last.chp == chp => last.len += text.len(),
+            _ => self.runs.push(Run {
+                len: text.len(),
+                chp,
+            }),
+        }
     }
 
     /// Remove bytes `start..end`. Returns the removed text.

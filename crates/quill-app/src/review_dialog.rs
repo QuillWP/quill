@@ -2,9 +2,9 @@
 //! document's tracked changes, says what each one is and who made it, and
 //! accepts or rejects it.
 
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 pub fn dialog(view: &DocView) -> Dialog {
     let mut d = Dialog::new(Cmd::ReviewChanges.title(), 364.0, 120.0);

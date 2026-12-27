@@ -8,13 +8,13 @@ use std::io::Write;
 
 /// Add each panic to the crash log, then report it as before.
 pub fn install() {
-    let Some(path) = crate::settings::sibling("Crash Log", "Quill Crash Log.txt", "crash-log")
+    let Some(path) = quill_base::settings::sibling("Crash Log", "Quill Crash Log.txt", "crash-log")
     else {
         return;
     };
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let now = crate::clock::now();
+        let now = quill_base::clock::now();
         let entry = format!(
             "{} {} - {APP_NAME} {}{}, thread {}\n{info}\n{}\n\n",
             now.iso_date(),
@@ -38,7 +38,7 @@ pub fn install() {
         {
             let _ = file.write_all(entry.as_bytes());
         }
-        crate::ev!("PANIC: {info}");
+        quill_base::ev!("PANIC: {info}");
         previous(info);
     }));
 }

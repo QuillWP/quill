@@ -1,6 +1,6 @@
 # Build, test and package Quill on all three systems, report its footprint
 # against the budget (tools/footprint.py) and measure how much the tests
-# reach. Fuzzing is in fuzz.yml.
+# reach. Fuzzing runs in the development repository only.
 name: CI
 
 on:

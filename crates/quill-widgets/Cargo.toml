@@ -1,0 +1,60 @@
+[package]
+name = "quill-widgets"
+description = "The dialogs, menus, palettes and native controls of the Quill word processor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quill-core.workspace = true
+quill-layout.workspace = true
+quill-formats.workspace = true
+quill-base.workspace = true
+
+# Native Open and Save dialogs. Linux uses GTK, which desktops already
+# have, rather than the portal backend's async runtime.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+rfd = { version = "0.17", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The real menu bar at the top of the screen on the Mac.
+muda = { version = "0.21", default-features = false }
+objc2 = "0.5"
+# Small typed wrappers around the AppKit controls Quill places in its
+# existing winit windows. The framework itself remains part of macOS.
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["NSBox", "NSButton", "NSCell", "NSControl", "NSFont", "NSGraphics", "NSPanel", "NSPopUpButton", "NSResponder", "NSScroller", "NSScrollView", "NSText", "NSTextField", "NSTextView", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", default-features = false, features = ["NSGeometry", "NSNotification", "NSObject", "NSRange", "NSString"] }
+# Match muda's AppKit bindings so native menu titles can use attributed
+# strings. These resolve to muda's existing copies; no framework or font is
+# bundled into Quill.
+objc2-06 = { package = "objc2", version = "0.6" }
+# Blocks for AppKit notifications, matching objc2 0.6.
+block2 = "0.6"
+objc2-app-kit-03 = { package = "objc2-app-kit", version = "0.3.2", default-features = false, features = ["NSAttributedString", "NSFont", "NSFontManager"] }
+objc2-foundation-03 = { package = "objc2-foundation", version = "0.3.2", default-features = false, features = ["NSArray", "NSAttributedString", "NSDictionary", "NSObject", "NSString", "NSURL"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+
+[target.'cfg(not(any(target_os = "macos", windows, target_os = "wasi")))'.dependencies]
+rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+# The features match quill-app's.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# In a browser page the window, drawing, message boxes and clipboard come
+# from small stand-ins with the same interfaces (see docs/web.md).
+[target.'cfg(target_os = "wasi")'.dependencies]
+quill-web-host = { path = "../../web/crates/host" }
+quill-web-winit = { path = "../../web/crates/winit" }
+quill-web-rfd = { path = "../../web/crates/rfd" }

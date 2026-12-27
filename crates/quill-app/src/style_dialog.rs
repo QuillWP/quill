@@ -6,16 +6,14 @@
 //! the selected paragraphs. Deleting a style that is in use asks what its
 //! paragraphs become.
 
-use crate::canvas::Rect;
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
 use crate::styles_palette::{self as palette, Entry, Tab};
-use quill_core::props::{
-    Align, BorderStyle, CharProps, LineSpacing, ParaProps, StyleId, TabAlign, Underline,
-    WORD_COLORS,
-};
+use quill_base::canvas::Rect;
+use quill_base::commands::Cmd;
+use quill_core::props::{CharProps, ParaProps, StyleId};
 use quill_core::{Document, StoryId};
+use quill_view::docview::DocView;
+use quill_view::format_words::{character_style_summary, describe, describe_component};
+use quill_widgets::dialog::Dialog;
 
 #[derive(Clone, Debug)]
 pub struct StyleState {
@@ -193,7 +191,7 @@ fn show_chosen(st: &ListState, d: &mut Dialog, view: &DocView) {
                 .doc
                 .styles
                 .character(id)
-                .map(|s| crate::character_style_dialog::summary(&view.doc, s.format))
+                .map(|s| character_style_summary(&view.doc, s.format))
                 .unwrap_or_default();
             (text, String::new())
         }
@@ -703,7 +701,7 @@ pub fn update_description(st: &StyleState, d: &mut Dialog, view: &DocView) {
         .filter(|style| st.style_mode && !style.is_normal());
     let status = match linked {
         Some(c) => {
-            let summary = crate::character_style_dialog::summary(&view.doc, c.format);
+            let summary = character_style_summary(&view.doc, c.format);
             let sets = summary.strip_prefix("Sets: ").unwrap_or("nothing yet");
             format!("{} sets {sets}.", c.name)
         }
@@ -729,7 +727,7 @@ fn show_sample(
     d.set_label("sample", &text);
     d.set_sample(
         "sample",
-        crate::dialog::Sample {
+        quill_widgets::dialog::Sample {
             font: st.fonts.get(chp.font as usize).cloned().unwrap_or_default(),
             size: chp.size as f32 / 2.0,
             bold: chp.bold,
@@ -1058,237 +1056,6 @@ pub fn reapply_ok(id: StyleId, d: &Dialog, view: &mut DocView) -> bool {
     true
 }
 
-/// What a style or the selection looks like, in the original's words: the base
-/// style's name, "+", then what differs ("Normal + Font: Helvetica,
-/// Bold, Indent: Left 0.5 in").
-pub fn describe(doc: &Document, base: Option<StyleId>, pap: &ParaProps, chp: &CharProps) -> String {
-    describe_component(doc, base, pap, chp, true, true)
-}
-
-/// Add `name` (or "Not name") to `parts` when a flag differs from its base.
-fn flag(parts: &mut Vec<String>, on: bool, was: bool, name: &str) {
-    if on != was {
-        parts.push(if on {
-            name.to_string()
-        } else {
-            format!("Not {name}")
-        });
-    }
-}
-
-/// The character parts of a description: font, size, weight, decoration,
-/// color, script, position and spacing. Returns the number of parts.
-fn character_parts(
-    doc: &Document,
-    bc: &CharProps,
-    chp: &CharProps,
-    fresh: bool,
-    parts: &mut Vec<String>,
-) {
-    let size = |hp: u16| {
-        let s = format!("{:.1}", hp as f32 / 2.0);
-        s.trim_end_matches(".0").to_string()
-    };
-    if fresh || (chp.font != bc.font && chp.size != bc.size) {
-        parts.push(format!(
-            "Font: {} {} Point",
-            doc.font_name(chp.font),
-            size(chp.size)
-        ));
-    } else if chp.font != bc.font {
-        parts.push(format!("Font: {}", doc.font_name(chp.font)));
-    } else if chp.size != bc.size {
-        parts.push(format!("{} Point", size(chp.size)));
-    }
-    flag(parts, chp.bold, bc.bold, "Bold");
-    flag(parts, chp.italic, bc.italic, "Italic");
-    if chp.underline != bc.underline {
-        parts.push(
-            match chp.underline {
-                Underline::None => "No Underline",
-                Underline::Single => "Underline",
-                Underline::Word => "Word Underline",
-                Underline::Double => "Double Underline",
-                Underline::Dotted => "Dotted Underline",
-            }
-            .to_string(),
-        );
-    }
-    flag(parts, chp.strike, bc.strike, "Strikethrough");
-    flag(parts, chp.small_caps, bc.small_caps, "Small Caps");
-    flag(parts, chp.all_caps, bc.all_caps, "All Caps");
-    flag(parts, chp.hidden, bc.hidden, "Hidden");
-    if chp.color != bc.color
-        && let Some((name, _)) = WORD_COLORS.iter().find(|(_, c)| *c == chp.color)
-    {
-        parts.push(format!("Color: {name}"));
-    }
-    if chp.script != bc.script {
-        parts.push(
-            match chp.script {
-                quill_core::Script::None => "Not Superscript/Subscript",
-                quill_core::Script::Super => "Superscript",
-                quill_core::Script::Sub => "Subscript",
-            }
-            .into(),
-        );
-    }
-    if chp.position != bc.position {
-        parts.push(match chp.position {
-            0 => "Normal Position".into(),
-            p if p > 0 => format!("Raised {}", units::points(p)),
-            p => format!("Lowered {}", units::points(-p)),
-        });
-    }
-    if chp.spacing != bc.spacing {
-        parts.push(match chp.spacing {
-            0 => "Normal Spacing".into(),
-            s if s > 0 => format!("Expanded {}", units::points(s)),
-            s => format!("Condensed {}", units::points(-s)),
-        });
-    }
-}
-
-/// The paragraph parts of a description: alignment, indents, spacing
-/// before and after, keeping, tabs, borders and shading.
-fn paragraph_parts(pap: &ParaProps, bp: &ParaProps, fresh: bool, parts: &mut Vec<String>) {
-    if fresh || pap.align != bp.align {
-        parts.push(
-            match pap.align {
-                Align::Left => "Flush Left",
-                Align::Center => "Centered",
-                Align::Right => "Flush Right",
-                Align::Justify => "Justified",
-            }
-            .to_string(),
-        );
-    }
-    let mut indent = Vec::new();
-    if pap.left != bp.left {
-        indent.push(format!("Left {}", units::length(pap.left)));
-    }
-    if pap.first != bp.first {
-        indent.push(format!("First {}", units::length(pap.first)));
-    }
-    if pap.right != bp.right {
-        indent.push(format!("Right {}", units::length(pap.right)));
-    }
-    if !indent.is_empty() {
-        parts.push(format!("Indent: {}", indent.join(" ")));
-    }
-    if pap.line != bp.line {
-        parts.push(match pap.line {
-            LineSpacing::Auto => "Line Spacing: Auto".into(),
-            LineSpacing::AtLeast(t) => format!("Line Spacing: At Least {}", units::points(t)),
-            LineSpacing::Exactly(t) => format!("Line Spacing: Exactly {}", units::points(t)),
-            LineSpacing::Multiple(m) => format!("Line Spacing: {} lines", m as f32 / 240.0),
-        });
-    }
-    if pap.before != bp.before {
-        parts.push(format!("Space Before {}", units::points(pap.before)));
-    }
-    if pap.after != bp.after {
-        parts.push(format!("Space After {}", units::points(pap.after)));
-    }
-    flag(
-        parts,
-        pap.page_break_before,
-        bp.page_break_before,
-        "Page Break Before",
-    );
-    flag(
-        parts,
-        pap.keep_with_next,
-        bp.keep_with_next,
-        "Keep with Next",
-    );
-    flag(
-        parts,
-        pap.keep_together,
-        bp.keep_together,
-        "Keep Lines Together",
-    );
-    flag(parts, pap.widow_control, bp.widow_control, "Widow Control");
-    if pap.tabs != bp.tabs && !pap.tabs.is_empty() {
-        let tabs: Vec<String> = pap
-            .tabs
-            .iter()
-            .map(|t| {
-                let kind: String = match t.align {
-                    TabAlign::Center => " Centered".into(),
-                    TabAlign::Right => " Flush Right".into(),
-                    TabAlign::Decimal if t.on == quill_core::TabStop::POINT => " Decimal".into(),
-                    TabAlign::Decimal => format!(" Decimal {}", t.on),
-                    TabAlign::Bar => " Vertical Bar".into(),
-                    _ => String::new(),
-                };
-                format!("{}{kind}", units::length(t.pos))
-            })
-            .collect();
-        parts.push(format!("Tabs: {}", tabs.join(", ")));
-    }
-    if pap.borders != bp.borders && !pap.borders.is_none() {
-        let b = &pap.borders;
-        let boxed = [b.top, b.bottom, b.left, b.right]
-            .iter()
-            .all(|l| l.style != BorderStyle::None);
-        parts.push(if b.shadow {
-            "Border: Shadow".into()
-        } else if boxed {
-            "Border: Box".into()
-        } else {
-            "Border".into()
-        });
-    }
-    if pap.shading_color != bp.shading_color {
-        parts.push(match pap.shading_color {
-            Some(color) => format!("Shading: #{:06X}", color.0),
-            None => "Shading: None".into(),
-        });
-    }
-}
-
-fn describe_component(
-    doc: &Document,
-    base: Option<StyleId>,
-    pap: &ParaProps,
-    chp: &CharProps,
-    characters: bool,
-    paragraph: bool,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let (bp, bc) = match base {
-        Some(b) => {
-            let s = doc.styles.get(b);
-            (s.pap.clone(), s.chp)
-        }
-        None => (ParaProps::default(), CharProps::default()),
-    };
-    character_parts(doc, &bc, chp, base.is_none(), &mut parts);
-    let character_count = parts.len();
-    if paragraph {
-        paragraph_parts(pap, &bp, base.is_none(), &mut parts);
-    }
-    if !paragraph {
-        parts.truncate(character_count);
-    }
-    if !characters {
-        parts.drain(..character_count);
-    }
-    let body = parts.join(", ");
-    match base {
-        Some(b) => {
-            let name = doc.styles.get(b).display_name();
-            if body.is_empty() {
-                name
-            } else {
-                format!("{name} + {body}")
-            }
-        }
-        None => body,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1327,7 +1094,7 @@ mod tests {
     #[test]
     fn the_style_editor_uses_native_controls() {
         let (d, _) = editor(&view(), &[], None);
-        assert!(crate::mac_dialog::supported(&d));
+        assert!(quill_widgets::mac_dialog::supported(&d));
     }
 
     #[test]
@@ -1470,7 +1237,7 @@ mod tests {
         assert!(
             !d.items
                 .iter()
-                .any(|item| matches!(item.kind, crate::dialog::Kind::Custom))
+                .any(|item| matches!(item.kind, quill_widgets::dialog::Kind::Custom))
         );
         assert_eq!(st.entries[0], None);
         assert_eq!(editing(&st), Some(0));
@@ -1538,7 +1305,7 @@ mod tests {
         assert!(st.rows.iter().any(|e| matches!(e, Entry::Paragraph(_))));
         assert!(st.rows.iter().any(|e| matches!(e, Entry::Character(1..))));
         let names: Vec<&str> = match d.items.iter().find(|i| i.id == "list").map(|i| &i.kind) {
-            Some(crate::dialog::Kind::List { rows, .. }) => {
+            Some(quill_widgets::dialog::Kind::List { rows, .. }) => {
                 rows.iter().map(String::as_str).collect()
             }
             _ => Vec::new(),
@@ -1601,9 +1368,9 @@ mod tests {
         let mut v = view();
         assert!(reapply(&v, 0).is_none());
         v.exec(
-            crate::commands::Cmd::AlignCenter,
+            quill_base::commands::Cmd::AlignCenter,
             false,
-            &mut crate::docview::Clipboard::new(),
+            &mut quill_view::docview::Clipboard::new(),
         );
         let mut d = reapply(&v, 0).expect("asks");
         assert!(reapply_ok(0, &d, &mut v));
@@ -1613,31 +1380,14 @@ mod tests {
         );
         // And the other way: put the paragraph back.
         v.exec(
-            crate::commands::Cmd::AlignRight,
+            quill_base::commands::Cmd::AlignRight,
             false,
-            &mut crate::docview::Clipboard::new(),
+            &mut quill_view::docview::Clipboard::new(),
         );
         d = reapply(&v, 0).expect("asks");
         d.set_on("redefine", false);
         d.set_on("return", true);
         assert!(reapply_ok(0, &d, &mut v));
         assert_eq!(v.current_pap().align, quill_core::props::Align::Center);
-    }
-
-    #[test]
-    fn describes_differences_from_the_base_style() {
-        let d = Document::new();
-        let h1 = d.styles.find("heading 1").unwrap();
-        let s = d.styles.get(h1);
-        let text = describe(&d, s.based_on, &s.pap, &s.chp);
-        assert!(text.starts_with("Normal + "), "{text}");
-        // Headings use the default document font, so it is no difference.
-        assert!(!text.contains("Font:"), "{text}");
-        assert!(text.contains("Bold"), "{text}");
-        let n = d.styles.get(0);
-        assert_eq!(
-            describe(&d, None, &n.pap, &n.chp),
-            format!("Font: {} 12 Point, Flush Left", quill_core::default_font())
-        );
     }
 }

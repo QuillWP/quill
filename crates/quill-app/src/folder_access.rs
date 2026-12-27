@@ -37,7 +37,7 @@ pub fn ask_for_folder_of(document: &Path, purpose: &str) -> bool {
          Click Allow to let it use the folder from now on."
     );
     #[cfg(target_os = "macos")]
-    let chosen = crate::mac_dialog::allow_folder(folder, &message);
+    let chosen = quill_widgets::mac_dialog::allow_folder(folder, &message);
     #[cfg(not(target_os = "macos"))]
     let chosen: Option<std::path::PathBuf> = {
         let _ = message;
@@ -61,11 +61,11 @@ pub fn ask_for_folder_of(document: &Path, purpose: &str) -> bool {
         );
         return false;
     }
-    crate::settings::update(|s| {
+    quill_base::settings::update(|s| {
         s.allowed_folders.retain(|f| f != &chosen);
         s.allowed_folders.insert(0, chosen.clone());
         s.allowed_folders
-            .truncate(crate::settings::MAX_ALLOWED_FOLDERS);
+            .truncate(quill_base::settings::MAX_ALLOWED_FOLDERS);
     });
     crate::bookmarks::remember(&chosen);
     std::fs::read_dir(folder).is_ok()

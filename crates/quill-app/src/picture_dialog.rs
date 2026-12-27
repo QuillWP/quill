@@ -2,9 +2,10 @@
 //! its scale and how much is cropped from each edge. The right-click
 //! Edit Metadata... has its own dialog for its description, caption and link.
 
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::{Picture, Position};
+use quill_widgets::dialog::Dialog;
 
 /// Fields for the four edges, in the order of `Picture::crop_on_page`.
 const EDGES: [&str; 4] = ["left", "top", "right", "bottom"];
@@ -309,7 +310,7 @@ mod tests {
     }
 
     fn opened() -> (Dialog, PictureState) {
-        crate::settings::update(|s| s.unit = crate::settings::Unit::Inch);
+        quill_base::settings::update(|s| s.unit = quill_base::settings::Unit::Inch);
         dialog(Position::new(0, 0), picture())
     }
 

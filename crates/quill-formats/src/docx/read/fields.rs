@@ -29,6 +29,9 @@ pub(super) struct FieldState {
     /// The outermost field is a hyperlink: its number, for the runs of
     /// its result.
     pub(super) link: u32,
+    /// The outermost field is a citation or bibliography of Zotero's: its
+    /// code's number, for the runs of its result.
+    pub(super) zotero: u32,
     /// A field directly inside a hyperlink's result (a page number in a
     /// link, as Word nests them): its instruction, whether it is one Quill
     /// keeps as its own character, and whether it is locked or has a
@@ -103,7 +106,12 @@ impl Reader<'_, '_> {
                 flush(p, text, *chp);
                 insert_object(p, chars::CITATION, id, *chp);
             }
-            if field.link != 0 {
+            field.zotero = self.zotero_field(&field.instr);
+            if field.zotero != 0 {
+                flush(p, text, *chp);
+                chp.zotero = field.zotero;
+                self.zotero_open = field.zotero;
+            } else if field.link != 0 {
                 chp.link = field.link;
             } else if field.known.is_none() && field.cite.is_none() {
                 let instr = field.instr.clone();
@@ -148,6 +156,13 @@ impl Reader<'_, '_> {
         if field.depth == 0 && self.foreign_depth > 0 {
             flush(p, text, *chp);
             self.mark_field_end(p, *chp);
+        }
+        // So does a bibliography of Zotero's.
+        if field.depth == 0 && self.zotero_open != 0 || field.depth == 1 && field.zotero != 0 {
+            flush(p, text, *chp);
+            chp.zotero = 0;
+            field.zotero = 0;
+            self.zotero_open = 0;
         }
         if field.depth == 1 && field.foreign {
             flush(p, text, *chp);
@@ -199,6 +214,11 @@ impl Reader<'_, '_> {
         field.depth = field.depth.saturating_sub(1);
         field.showing = field.showing.min(field.depth);
     }
+}
+
+/// A table of contents Word made that Quill can update when asked.
+fn updatable_toc(start: &quill_core::contents::EntrySpan) -> bool {
+    start.flags != "locked" && quill_core::word_toc::WordToc::parse(&start.text).is_some()
 }
 
 /// An INDEX field with no switches, the one Quill writes for its own
@@ -357,6 +377,15 @@ fn mark_field_entries(paras: &mut [Paragraph], style: Option<StyleId>) {
 }
 
 impl Reader<'_, '_> {
+    /// The number of the Zotero code in `instr`, or 0: Quill keeps
+    /// Zotero's fields in the main text and in notes.
+    pub(super) fn zotero_field(&self, instr: &str) -> u32 {
+        if !matches!(self.part, Part::Main | Part::Note) {
+            return 0;
+        }
+        crate::docx::zotero::field_code(instr)
+    }
+
     /// A field Quill keeps as its current text.
     /// A new citation for a CITATION field instruction, if the file's
     /// sources have the one it names.
@@ -414,7 +443,7 @@ impl Reader<'_, '_> {
     /// generated fields keep their original instruction for DOCX saves.
     pub(super) fn settle_generated_fields(&mut self) {
         let toc = self.doc.existing_toc();
-        let index = self.doc.existing_index();
+        let index = self.doc.existing_index_with_field();
         let mut drop = Vec::new();
         let mut left = false;
         for pair in quill_core::contents::field_pairs(&self.doc.main.paras) {
@@ -438,7 +467,7 @@ impl Reader<'_, '_> {
             {
                 drop.push((para, start.start, start.end));
                 drop.push((pair.last, m.start, m.end));
-            } else if name != "SEQ" {
+            } else if name == "INDEX" || (name == "TOC" && !updatable_toc(&start)) {
                 left = true;
             }
         }

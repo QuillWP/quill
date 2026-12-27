@@ -3,9 +3,9 @@
 //! to 4, show all, first line only and show formatting, at the original's
 //! positions with Quill's own icons.
 
-use crate::canvas::{self, Canvas, Label, Rect, color};
-use crate::commands::Cmd;
-use crate::icon;
+use quill_base::canvas::{self, Canvas, Label, Rect, color};
+use quill_base::commands::Cmd;
+use quill_base::icon;
 
 pub const HEIGHT: f32 = 20.0;
 

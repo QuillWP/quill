@@ -2,10 +2,11 @@
 
 use super::Reader;
 use super::formatting::character_mask;
+use crate::docx::names;
 use crate::report as notes;
 use crate::xml::Element;
-use quill_core::props::{CharProps, ParaProps, StyleId};
-use std::collections::HashMap;
+use quill_core::props::{CharProps, ParaProps};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -229,20 +230,32 @@ impl Reader<'_, '_> {
     }
 
     /// Resolves each paragraph style through its basedOn chain, and adds
-    /// it to the document's styles (or sets the one of that name).
+    /// it to the document's styles (or sets the one of that name). When the
+    /// file has two styles of one name, the second gets a number: it must
+    /// not take the first one's place, which may be Normal.
     fn paragraph_styles(&mut self, raw: &RawStyles, base: &(ParaProps, CharProps)) {
         let mut resolved: HashMap<String, (ParaProps, CharProps)> = HashMap::new();
+        let mut taken: HashSet<String> = raw
+            .order
+            .iter()
+            .map(|id| canonical_paragraph_style_name(id, &raw.paragraph[id].name))
+            .chain(self.doc.styles.styles.iter().map(|s| s.name.clone()))
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let mut numbers = HashMap::new();
+        let mut read = HashSet::new();
         for id in &raw.order {
+            // An id given twice is one style, read already.
+            if self.styles.contains_key(id) {
+                continue;
+            }
             let (pap, chp) = self.resolve_style(id, &raw.paragraph, &mut resolved, base, 0);
-            let name = canonical_paragraph_style_name(id, &raw.paragraph[id].name);
-            let our = match self
-                .doc
-                .styles
-                .styles
-                .iter()
-                .position(|style| style.name.eq_ignore_ascii_case(&name))
-            {
-                Some(existing) => existing as StyleId,
+            let mut name = canonical_paragraph_style_name(id, &raw.paragraph[id].name);
+            if !read.insert(name.to_ascii_lowercase()) {
+                name = names::free_name(&name, &mut taken, &mut numbers);
+            }
+            let our = match self.doc.styles.find(&name) {
+                Some(existing) => existing,
                 None => self.doc.styles.add(&name, 0, pap.clone(), chp),
             };
             let st = &mut self.doc.styles.styles[our as usize];

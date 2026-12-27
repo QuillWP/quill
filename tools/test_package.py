@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -38,10 +39,23 @@ class PackageTests(unittest.TestCase):
         self.output = self.root / "dist"
         self.output.mkdir()
 
+    def test_source_holds_every_crate_the_build_names(self):
+        # Cargo reads each path dependency on every system, even one that only
+        # the browser version uses, so none builds from a source ZIP without it.
+        packed = {path.resolve() for path in package.source_files(package.ROOT)}
+        for manifest in [package.ROOT / "Cargo.toml", *package.ROOT.glob("crates/*/Cargo.toml"),
+                         *package.ROOT.glob("web/crates/*/Cargo.toml")]:
+            for path in re.findall(r'\bpath = "([^"]+)"', manifest.read_text()):
+                named = (manifest.parent / path).resolve()
+                if named.is_dir():
+                    named /= "Cargo.toml"
+                self.assertTrue(named in packed, f"{manifest} names {path}, which is left out")
+
     def test_source_keeps_images_data_and_working_files_but_excludes_builds(self):
         for name in ["target/huge.bin", "crates/target/huge.bin", "fuzz/target/huge.bin",
                      "fuzz/corpus/input", "fuzz/artifacts/crash", "Quill.app/generated",
                      "drafts/icon.png", "local/notes.md", "tests/overnight/runs/latest.txt",
+                     "tests/overnight/interop/20261212-081455/work/letter.docx",
                      "tests/overnight/runs/20261129-144730/failures/bad.docx",
                      ".git/private", "tools/__pycache__/module.pyc", "assets/.DS_Store"]:
             path = self.root / name
@@ -61,7 +75,8 @@ class PackageTests(unittest.TestCase):
             self.assertFalse(any("huge.bin" in name or "corpus/" in name or ".git/" in name
                                  or ".DS_Store" in name or "__pycache__" in name
                                  or "drafts/" in name or "local/" in name
-                                 or "overnight/runs" in name for name in names))
+                                 or "overnight/runs" in name
+                                 or "overnight/interop" in name for name in names))
         self.assertEqual((self.output / "keep-existing-package.zip").read_bytes(), b"preserved")
 
     def test_native_archives_include_runtime_data_licenses_and_executable(self):

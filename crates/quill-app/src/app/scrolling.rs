@@ -2,10 +2,10 @@
 //! two panes of Window > Split Window.
 
 use super::{DIVIDER, MIN_PANE, WinState};
-use crate::canvas::Rect;
-use crate::chrome::{BAR, ScrollPart};
-use crate::docview::DocView;
-use crate::menu;
+use quill_base::canvas::Rect;
+use quill_view::docview::DocView;
+use quill_widgets::chrome::{BAR, ScrollPart};
+use quill_widgets::menu;
 
 /// Window > Split Window (⌘⌥S): two panes on the same text, each scrolled on its
 /// own. The active pane's scroll position is the view's; the other's

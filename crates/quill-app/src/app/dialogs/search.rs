@@ -2,11 +2,11 @@
 //! Sed.
 
 use crate::app::WinState;
-use crate::dialog::Outcome;
-use crate::docview::Clipboard;
 use crate::find_dialog as fd;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_view::docview::Clipboard;
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     /// Find, and Replace when its part is showing.
@@ -26,7 +26,7 @@ impl WinState {
             Outcome::Ok | Outcome::Button("findnext") => {
                 fd::update(st, d, &self.view);
                 let s = st.search.clone();
-                let r = fd::find_next(&mut self.view, &s);
+                let r = quill_view::docview::search::find_next(&mut self.view, &s);
                 self.after_search(r, &s);
             }
             Outcome::Button("replace") if st.replace => {

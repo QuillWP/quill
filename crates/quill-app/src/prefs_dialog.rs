@@ -2,13 +2,14 @@
 //! Cancel and the close box discard changes since the last save.
 
 use crate::build_info::app_text;
-use crate::canvas::Rect;
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, Heading};
-use crate::settings::{self, Unit};
+use quill_base::canvas::Rect;
+use quill_base::commands::Cmd;
+use quill_base::settings::{self, Unit};
+use quill_widgets::dialog::{Dialog, Heading};
 
-/// The categories in the Settings sidebar.
-const PANELS: [(&str, &str); 8] = [
+/// The categories in the Settings sidebar, each with its system symbol on
+/// the Mac.
+static PANELS: [(&str, &str); 8] = [
     ("General", "gearshape"),
     ("View", "eye"),
     ("Open and Save", "doc"),
@@ -18,13 +19,6 @@ const PANELS: [(&str, &str); 8] = [
     ("Advanced", "slider.horizontal.3"),
     ("Colors", "paintpalette"),
 ];
-
-#[cfg(target_os = "macos")]
-pub fn sidebar_symbol(label: &str) -> Option<&'static str> {
-    PANELS
-        .iter()
-        .find_map(|&(name, symbol)| (name == label).then_some(symbol))
-}
 
 /// The Spelling panel, which the Spelling window's Options… opens.
 pub const DEFAULT_FONT_PANEL: usize = 3;
@@ -188,7 +182,7 @@ pub fn preferences_with(
     d.modeless = true;
     d.sidebar(
         "panel",
-        PANELS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        &PANELS,
         panel,
         Rect::new(12.0, 12.0, 130.0, HEIGHT - 56.0),
     );
@@ -366,6 +360,17 @@ fn view_panel(p: &mut Rows, s: &settings::Settings) {
         .unwrap_or(0);
     p.popup("ribbon_size", "Ribbon Size", &[], names, at, POPUP_W);
     p.toggle("viewtb", "Show Ribbon", &[], s.view_toolbar);
+    if Cmd::UseZotero.is_it_available_for_this_os() {
+        p.toggle(
+            "zotero",
+            "Use Zotero",
+            &[(
+                "",
+                "Adds a Zotero tab to the ribbon and Zotero to the Insert menu.",
+            )],
+            s.use_zotero,
+        );
+    }
     p.toggle("recent", "List Recent Documents", &[], s.recent_files);
 }
 
@@ -414,12 +419,12 @@ fn spelling_panel(p: &mut Rows, s: &settings::Settings) {
     p.toggle("numbers", "Words with Numbers", &[], s.ignore_numbers);
     let y = p.row("Words Added with Ignore All", &[], 100.0);
     p.d.button("reset", "Reset List", RIGHT - 100.0, y, 100.0, false);
-    p.d.enable("reset", crate::language::has_ignored());
+    p.d.enable("reset", quill_view::language::has_ignored());
     p.section("Dictionary");
     let path = s
         .custom_dictionary
         .clone()
-        .or_else(crate::local_dictionary::path);
+        .or_else(quill_view::local_dictionary::path);
     let name = path
         .as_ref()
         .and_then(|p| p.file_name())
@@ -827,12 +832,12 @@ pub fn choose_font_source(current: Option<&std::path::Path>) -> Option<std::path
 }
 
 fn pick_font_source(directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    if crate::system_reach::held_back() {
+    if quill_base::system_reach::held_back() {
         return None;
     }
     #[cfg(target_os = "macos")]
     {
-        let picked = crate::mac_dialog::pick_font_folder(directory);
+        let picked = quill_widgets::mac_dialog::pick_font_folder(directory);
         if let Some(path) = &picked {
             crate::bookmarks::remember(path);
         }
@@ -840,7 +845,8 @@ fn pick_font_source(directory: Option<&std::path::Path>) -> Option<std::path::Pa
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let mut dialog = crate::file_dialog::FileDialog::new().set_title("Choose a Font Folder");
+        let mut dialog =
+            quill_widgets::file_dialog::FileDialog::new().set_title("Choose a Font Folder");
         if let Some(directory) = directory {
             dialog = dialog.set_directory(directory);
         }
@@ -927,6 +933,9 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
                 .copied()
                 .unwrap_or_default();
             s.view_toolbar = on("viewtb");
+            if Cmd::UseZotero.is_it_available_for_this_os() {
+                s.use_zotero = on("zotero");
+            }
             s.ribbon_size = settings::RibbonSize::ALL
                 .get(d.selected("ribbon_size"))
                 .copied()
@@ -1036,7 +1045,7 @@ pub fn sync_colors(d: &mut Dialog, s: &settings::Settings, selected: usize) {
             let name = name.replace(['\r', '\n'], " ");
             format!(
                 "{name}\n{}",
-                crate::palette::hex(quill_core::props::Rgb(*rgb))
+                quill_base::units::hex(quill_core::props::Rgb(*rgb))
             )
         })
         .collect();
@@ -1070,7 +1079,7 @@ pub fn saved_color_editor(color: Option<&(u32, String)>) -> Dialog {
     d.text("Hex", 12.0, 50.0);
     d.field(
         "hex",
-        &crate::palette::hex(quill_core::props::Rgb(rgb)),
+        &quill_base::units::hex(quill_core::props::Rgb(rgb)),
         120.0,
         47.0,
         95.0,
@@ -1083,7 +1092,7 @@ pub fn saved_color_editor(color: Option<&(u32, String)>) -> Dialog {
 }
 
 pub fn update_saved_color_editor(d: &mut Dialog) {
-    let color = crate::palette::parse_hex(&d.field_text("hex"));
+    let color = quill_widgets::palette::parse_hex(&d.field_text("hex"));
     d.enable("ok", color.is_some());
     if let Some(color) = color {
         d.set_swatch("pick_color", color.0);
@@ -1136,6 +1145,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             reopen,
             view_toolbar,
             ribbon_size,
+            use_zotero,
             always_suggest,
             spelling_as_you_type,
             words_to_system,
@@ -1168,7 +1178,7 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
         }
     });
     *original = draft.clone();
-    crate::language::reload_dictionary();
+    quill_view::language::reload_dictionary();
 }
 
 #[cfg(test)]
@@ -1176,10 +1186,36 @@ pub fn changed(panel: usize, d: &mut Dialog, id: &str) {
     settings::update(|s| changed_in(panel, d, id, s));
 }
 
+/// Asks for a word list for Quill's own dictionary, or a name for a new one.
+pub fn choose_dictionary(create: bool) -> Result<Option<std::path::PathBuf>, String> {
+    let mut dialog = quill_widgets::file_dialog::FileDialog::new()
+        .set_title(if create {
+            "New Custom Dictionary"
+        } else {
+            "Choose Custom Dictionary"
+        })
+        .add_filter("UTF-8 Word Lists", &["txt", "dic"]);
+    if let Some(path) = quill_view::local_dictionary::path()
+        && let Some(parent) = path.parent()
+    {
+        dialog = dialog.set_directory(parent);
+    }
+    let chosen = if create {
+        dialog.set_file_name("Custom Dictionary.txt").save_file()
+    } else {
+        dialog.pick_file()
+    };
+    if let Some(path) = &chosen {
+        quill_view::local_dictionary::prepare_file(path, create)?;
+        crate::bookmarks::remember(path);
+    }
+    Ok(chosen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialog::Kind;
+    use quill_widgets::dialog::Kind;
 
     fn family(name: &str) -> quill_layout::FontFamilyInfo {
         let face = |label: &str, bold| quill_layout::FaceChoice {
@@ -1194,6 +1230,35 @@ mod tests {
             draws_name: true,
             faces: vec![face("Regular", false), face("Bold", true)],
         }
+    }
+
+    #[test]
+    fn switch_labels_stay_clear_of_their_help() {
+        let mut with_help = 0;
+        for panel in 0..PANELS.len() {
+            let d = preferences_with(panel, &[], &settings::Settings::default());
+            for switch in &d.items {
+                if !matches!(switch.kind, Kind::Check { switch: true, .. }) {
+                    continue;
+                }
+                let r = switch.rect;
+                let help = d
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i.kind, Kind::Note) && r.y <= i.rect.y)
+                    .filter(|i| i.rect.y < r.bottom());
+                for note in help {
+                    with_help += 1;
+                    assert!(
+                        r.y + switch.label_height() <= note.rect.y,
+                        "{} covers {}",
+                        switch.label,
+                        note.label
+                    );
+                }
+            }
+        }
+        assert!(with_help > 0);
     }
 
     #[test]
@@ -1443,7 +1508,7 @@ mod tests {
         for panel in 0..PANELS.len() {
             let d = preferences(panel, &[]);
             for item in &d.items {
-                if matches!(item.kind, crate::dialog::Kind::Note) {
+                if matches!(item.kind, quill_widgets::dialog::Kind::Note) {
                     assert!(
                         item.label.chars().count() as f32 * NOTE_CHAR <= item.rect.w,
                         "cut off on panel {panel}: {}",
@@ -1494,7 +1559,7 @@ mod tests {
             assert!(
                 !d.items
                     .iter()
-                    .any(|item| matches!(item.kind, crate::dialog::Kind::Custom))
+                    .any(|item| matches!(item.kind, quill_widgets::dialog::Kind::Custom))
             );
             assert_eq!(d.list_selected("panel"), Some(p));
             for id in ["cancel", "save", "ok"] {
@@ -1545,10 +1610,21 @@ mod tests {
     }
 
     #[test]
+    fn use_zotero_is_chosen_in_the_view_panel_and_saved() {
+        settings::update(|s| *s = settings::Settings::default());
+        let mut d = preferences(1, &[]);
+        assert!(!d.is_on("zotero"));
+        d.set_on("zotero", true);
+        changed(1, &mut d, "zotero");
+        assert!(settings::Settings::from_text(&settings::get().to_text()).use_zotero);
+        settings::update(|s| *s = settings::Settings::default());
+    }
+
+    #[test]
     fn ribbon_size_is_chosen_in_the_view_panel() {
         let mut d = preferences(1, &[]);
         #[cfg(target_os = "macos")]
-        assert!(crate::mac_dialog::supported(&d));
+        assert!(quill_widgets::mac_dialog::supported(&d));
         assert_eq!(d.selected_text("ribbon_size"), "Default");
         d.set_selected("ribbon_size", 1);
         changed(1, &mut d, "ribbon_size");

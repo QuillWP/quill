@@ -4,13 +4,14 @@
 
 use super::menu_track::MenuSource;
 use super::{Env, SPLIT_BOX, WinState, revisions};
-use crate::canvas::{Canvas, Label, Rect, color};
-use crate::chrome::BAR;
-use crate::docview::DocView;
 use crate::format_dialogs::Which;
-use crate::{bars, chrome, format_dialogs, menu, pane};
+use crate::{bars, format_dialogs, pane};
+use quill_base::canvas::{Canvas, Label, Rect, color};
 use quill_core::StoryId;
 use quill_layout::{Fonts, GlyphCache};
+use quill_view::docview::DocView;
+use quill_widgets::chrome::BAR;
+use quill_widgets::{chrome, menu};
 
 /// Where the window's parts went this time, for the steps after layout.
 struct Layout {
@@ -54,6 +55,10 @@ impl WinState {
         focused: bool,
     ) {
         let layout = self.lay_out_window(c);
+        #[cfg(target_os = "wasi")]
+        if std::mem::take(&mut self.caret_after_resize) {
+            self.view.scroll_to_caret();
+        }
         // Only painting sees formatting being tried.
         let preview = self.show_preview(fonts);
         let editor_active = self.draw_documents(c, fonts, cache, &layout, focused);
@@ -97,7 +102,7 @@ impl WinState {
         self.sync_grammar_mark();
         self.sync_pane();
         self.settle_page_editor();
-        self.toolbar.show = crate::settings::with(|s| s.view_toolbar);
+        self.toolbar.show = quill_base::settings::with(|s| s.view_toolbar);
         let top = self.text_top();
         let bottom = h - BAR;
         let (x0, narrower) = self.side_toolbar();
@@ -251,7 +256,7 @@ impl WinState {
         } else {
             (0, 0)
         };
-        crate::docview::set_review_emphasis(rev, comment);
+        quill_view::docview::set_review_emphasis(rev, comment);
         let resize_text_width = self.review.resize.and(self.review.resize_text_width);
         let mut views: Vec<(&mut DocView, bool)> = Vec::new();
         match &mut self.pane {
@@ -293,7 +298,7 @@ impl WinState {
         if self.editing_on_page() {
             self.draw_page_editor(c, fonts, cache, live, z / k);
         }
-        crate::docview::set_review_emphasis(0, 0);
+        quill_view::docview::set_review_emphasis(0, 0);
         // The other pane of a split window: the same view, scrolled and
         // placed as that pane.
         if let (Some((a, o)), Some(sp)) = (panes, &mut self.split.panes) {
@@ -312,6 +317,8 @@ impl WinState {
             c.frame(view.frame_target_rect(d.page, d.target), 0x0A84FF);
             c.restore_clip(clip);
         }
+        #[cfg(target_os = "wasi")]
+        self.draw_selection_ends(c);
         c.set_scale(document_scale);
         editor_active
     }
@@ -578,11 +585,11 @@ impl WinState {
                 continue;
             }
             #[cfg(target_os = "macos")]
-            if self.native.dialogs && crate::mac_dialog::supported(d) {
+            if self.native.dialogs && quill_widgets::mac_dialog::supported(d) {
                 continue;
             }
             #[cfg(windows)]
-            if self.native.dialogs && crate::win_dialog::supported(d) {
+            if self.native.dialogs && quill_widgets::win_dialog::supported(d) {
                 continue;
             }
             if d.origin == (0.0, 0.0) {

@@ -6,6 +6,134 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.42.0 - 2026-12-27
+
+This beta cites from Zotero, updates tables of contents made in Word, and
+closes 14 findings of a security review. It also tidies the ribbon and keeps far
+more of a Markdown file the same when it is saved again. Files saved by this
+version are .qwp format 1.18: Quill 0.36.0 to 0.41.0 open them with a "newer
+version of Quill" warning and keep a Zotero citation's text but drop its link to
+Zotero, and Quill 0.35.0 does the same without any warning, so update before
+opening them there. The Windows and Linux builds have had far less use than
+the Mac app, and Intel Mac builds are made but have not been run on an Intel Mac.
+
+### Downloads
+
+- The builds are not signed yet, so macOS and Windows warn the first time you
+  open one. On a Mac, see Apple's
+  [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
+  On Windows, choose More info, then Run anyway; Microsoft explains
+  [why the warning appears](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+### Zotero
+
+- Use Zotero, on the References tab and in Settings > View, adds a Zotero tab
+  and Insert > Zotero. From there you can add and edit citations and a
+  bibliography from Zotero running on the same computer, refresh them, change
+  the citation style and turn them into ordinary text. Styles that use notes put
+  citations in footnotes.
+- If Zotero is closed, Quill offers to open it.
+- Citations are kept in .qwp and in .docx. In .docx they are in the form Zotero's
+  own plugin for Word uses, so a document can go between Word and Quill and be
+  cited in from either.
+- This has been tested with Zotero on the Mac, Windows and Ubuntu, and with
+  Zotero's plugin for Word.
+
+### Word documents
+
+- Update Table of Contents works on tables of contents and tables of figures
+  made in Word or LibreOffice. The Word field stays in the DOCX, so Word can
+  still update it. Opening one no longer warns, unless only Word can update it.
+- Opening a DOCX with an index Quill made no longer warns that Word is needed to
+  update it when a blank line ends the index. Quill updates that index itself.
+- A table of contents gives the right page for a heading that comes straight
+  after a page break. It gave the page before.
+- A DOCX with two paragraph styles whose names are the same, or differ only in
+  capitals ("Normal" and "normal"), keeps both. The second is shown with a
+  number, as "normal 2". Before, it took the first one's place, and text could
+  open in the wrong font, size or indent.
+- INCLUDE in Mail Merge keeps the included document's own pictures, fonts,
+  styles, lists, footnotes and comments. Before, it could show the main
+  document's picture and font in their place.
+
+### Ribbon and panes
+
+- The ribbon's tabs run Home, Insert, Layout, View, Review, References. Paste
+  has an arrow for Paste Special and Paste as Text. Layout starts with Document
+  Setup and has Header and Footer, which were on Insert. The Picture tab is
+  gone; its commands are in a picture's right-click menu. Marks is on View
+  only, Comment on Review only, Hyphenation in the Tools menu and Mail Merge
+  Helper in the View menu.
+- In a narrow window the ribbon's tab names shrink to fit. Before, the last
+  tabs could be cut off or missing, most of all with the Large ribbon.
+- Show Comments, in the View menu and on the Review tab, hides comments' marks
+  and shading in the text. Show Changes and Show Comments work while a pane has
+  the keyboard.
+- The Review tab's Comments button is now Comments Pane, and it and View >
+  Comments close the pane as well as open it. So do Header, Footer and
+  Footnotes.
+- The mouse wheel scrolls the lists in the dialogs Quill draws itself, and
+  clicking a menu row that has a submenu no longer closes the menu Quill draws.
+  The Font menu Quill draws is wide enough for every name in its own font.
+- Windows and Linux: there is a little room between the menu bar and the
+  ribbon's tabs.
+- Windows: the help under a switch in Settings is no longer covered by the
+  switch's checkbox.
+
+### Printing and PDF
+
+- Print and Save as PDF show tracked changes and comments as the window does.
+  Before, both always printed.
+- Hidden text prints while View > Hidden Text is on, as the user guide says.
+  Before, it was left out.
+
+### Markdown
+
+- A Markdown file saved, opened and saved again changes in far fewer cases.
+  Bold, italic and strikethrough marks beside punctuation or a web address, web
+  addresses beside code, text right after a web address, tables side by side, a
+  "|" at the start of a line and the marks in a picture's description stay as
+  they were.
+- Code blocks, headings, rules, tables and later paragraphs inside a list item
+  stay in it, even in an item numbered 100 or more. Headings and tables in a
+  quote stay in the quote, and lists and quotes inside each other keep their
+  places.
+- Numbered lists keep their own numbers after an empty item, after an empty
+  heading and inside another item. Lists numbered 1), 2), 3) keep the
+  parenthesis. A heading that ends in "#" keeps it.
+- A document that starts with a rule and has another one further down opens
+  again as it was. Before, everything between the two came back as plain text,
+  and a picture there was lost at the next save.
+- A page break character opens as a space, and many thousands of links in one
+  paragraph open quickly.
+
+### Security and privacy
+
+- Text deleted from a footnote or comment with Track Changes on is no longer in
+  what Quill copies for other programs.
+- A PDF of some of a document's pages no longer holds pieces of text (the
+  letters of fi, fl and other ligatures) from the pages left out.
+- Three files or selections that closed Quill no longer do: a frame in a very
+  narrow column, a list number padded to thousands of digits, and Calculate on
+  very many brackets. Four kinds of small DOCX and ODT files made to keep Quill
+  busy without end now open or are refused at once.
+- A document's font names can no longer add lines to Quill's settings file.
+- Linux: saving under a name typed without its extension asks before replacing
+  a file of the full name.
+- Windows: a link to a file on another computer is recognized however it is
+  written, and is not opened as a local file.
+
+### For developers
+
+- Quill can be built to run in a web browser, with touch for tablets, from the
+  same code: see [docs/web.md](docs/web.md). It is experimental and not part of
+  this release's downloads, but you can try it at
+  [quillwp.com/app](https://quillwp.com/app/). It keeps a document's Zotero
+  citations but has no Zotero commands.
+- The program is split into more crates: drawing, commands and settings
+  (`quill-base`), dialogs and native controls (`quill-widgets`) and the document
+  view (`quill-view`).
+
 ## 0.41.0 - 2026-12-23
 
 This beta brings the first Linux build, for Ubuntu, along with spelling

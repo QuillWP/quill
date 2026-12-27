@@ -3,27 +3,27 @@ use crate::app::doc_windows::{RECOVERED, strip_ext};
 use crate::app::doc_windows::{hand_over, initial_window_size};
 use crate::app::sessions::restore_frame;
 use crate::bars::Hit;
-use crate::canvas::Canvas;
-use crate::canvas::Label;
-use crate::chrome::BAR;
-use crate::commands::Mods;
-use crate::dialog::Outcome;
-use crate::docview::DialogId;
-use crate::docview::Port;
 use crate::format_dialogs;
 use crate::pane;
 use crate::pane::PaneHit;
 use crate::styles_palette::{Entry, Tab};
+use quill_base::canvas::Canvas;
+use quill_base::canvas::Label;
+use quill_base::commands::Mods;
 use quill_core::Document;
+use quill_view::docview::DialogId;
+use quill_view::docview::Port;
+use quill_widgets::chrome::BAR;
+use quill_widgets::dialog::Outcome;
 use winit::dpi::LogicalSize;
 use winit::window::CursorIcon;
 
 #[test]
 fn formatted_paste_special_requests_replacement_after_pasting() {
-    use crate::paste_special::Form;
     use quill_core::{CharProps, Position, StoryId};
+    use quill_view::docview::Form;
 
-    crate::font_names::set(&quill_layout::Catalog::scan_system());
+    quill_view::font_names::set(&quill_layout::Catalog::scan_system());
     let mut copied = Document::new();
     let missing = "Quill Test Font That Does Not Exist";
     let font = copied.font_id(missing);
@@ -41,7 +41,7 @@ fn formatted_paste_special_requests_replacement_after_pasting() {
         matches!(state.dialogs.last(), Some((Which::PasteSpecial(forms), _)) if forms[0] == Form::Formatted)
     );
 
-    crate::replace_fonts::TEST_PASTE_CHOICE.set(Some(true));
+    quill_view::questions::set_test_fonts_answer(true);
     state.dialog_key(DKey::Return, None, &mut clip);
 
     assert!(state.dialogs.is_empty());
@@ -62,7 +62,7 @@ fn the_window_icon_picture_decodes_to_a_square_with_alpha() {
     // Windows and Linux windows build their icon from this file.
     let png = include_bytes!("../../../../assets/quill-64.png");
     let (w, h, rgba) =
-        crate::image::decode_rgba(png, quill_core::ImageFormat::Png).expect("icon decodes");
+        quill_base::image::decode_rgba(png, quill_core::ImageFormat::Png).expect("icon decodes");
     assert_eq!((w, h), (64, 64));
     assert_eq!(rgba.len(), 64 * 64 * 4);
     assert!(rgba.chunks(4).any(|p| p[3] == 255));
@@ -71,7 +71,7 @@ fn the_window_icon_picture_decodes_to_a_square_with_alpha() {
 #[cfg(target_os = "macos")]
 #[test]
 fn formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let families = fonts.family_info();
@@ -397,7 +397,7 @@ fn regex_search_and_sed_use_the_systems_controls() {
         crate::advanced_dialog::regex_search(false),
         crate::advanced_dialog::regex_search(true),
     ] {
-        assert!(crate::mac_dialog::supported(&d), "{}", d.title);
+        assert!(quill_widgets::mac_dialog::supported(&d), "{}", d.title);
     }
 }
 
@@ -698,7 +698,7 @@ fn paint_editor(state: &mut WinState, width: u32, height: u32, fonts: &mut Fonts
 #[test]
 fn comment_sidebar_resizes_scrolls_independently_and_keeps_edits() {
     use quill_core::{StoryId, notes::AnnotationInfo};
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut doc = quill_core::text::from_plain_text(&"Body paragraph\n".repeat(100));
@@ -782,7 +782,7 @@ fn comment_sidebar_resizes_scrolls_independently_and_keeps_edits() {
 #[test]
 fn shared_review_filters_preserve_comment_edits_and_badges_reopen_the_pane() {
     use quill_core::notes::AnnotationInfo;
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut doc = quill_core::text::from_plain_text("first second");
@@ -960,7 +960,7 @@ fn review_accept_reject_keeps_comments_and_is_undoable() {
 
 #[test]
 fn review_divider_drag_resizes_both_sides_without_editing() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     for ui in [1.0, 1.5] {
@@ -1027,7 +1027,7 @@ fn review_divider_drag_resizes_both_sides_without_editing() {
 #[test]
 #[ignore = "manual divider redraw timing; run with --release --ignored --nocapture"]
 fn review_divider_redraw_timing() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut doc = quill_core::text::from_plain_text(&"Document paragraph.\n".repeat(30));
@@ -1103,7 +1103,7 @@ fn review_divider_redraw_timing() {
 
 #[test]
 fn divider_moves_live_but_rewraps_comments_only_on_release() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut doc = quill_core::text::from_plain_text("Body text");
@@ -1186,7 +1186,7 @@ fn divider_moves_live_but_rewraps_comments_only_on_release() {
 
 #[test]
 fn every_divider_grab_point_is_clear_of_the_native_scrollbar() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let env = Env {
@@ -1252,7 +1252,7 @@ fn every_divider_grab_point_is_clear_of_the_native_scrollbar() {
 
 #[test]
 fn review_resizing_keeps_document_scrollbar_at_the_window_edge() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let env = Env {
@@ -1355,13 +1355,13 @@ fn assert_visual_baseline(
     expected: &[u8],
 ) {
     let path = std::env::temp_dir().join(format!("quill-visual-{name}-{}.png", std::process::id()));
-    crate::settings::update(|settings| *settings = crate::settings::Settings::default());
+    quill_base::settings::update(|settings| *settings = quill_base::settings::Settings::default());
     snapshot(&path, width, height, scale, None, script);
     let actual = std::fs::read(&path).expect("read rendered visual snapshot");
     let _ = std::fs::remove_file(path);
-    let (ew, eh, expected) = crate::image::decode_rgba(expected, quill_core::ImageFormat::Png)
+    let (ew, eh, expected) = quill_base::image::decode_rgba(expected, quill_core::ImageFormat::Png)
         .expect("decode visual baseline");
-    let (aw, ah, actual) = crate::image::decode_rgba(&actual, quill_core::ImageFormat::Png)
+    let (aw, ah, actual) = quill_base::image::decode_rgba(&actual, quill_core::ImageFormat::Png)
         .expect("decode rendered visual snapshot");
     assert_eq!((aw, ah), (ew, eh), "{name} dimensions changed");
 
@@ -1543,7 +1543,7 @@ fn collapsed_replace_cannot_change_document_from_stale_actions() {
     };
     assert_eq!(
         crate::find_dialog::replace(st, &mut state.view, &mut clip),
-        crate::find_dialog::Hit::NotFound
+        quill_view::docview::search::Hit::NotFound
     );
     assert_eq!(
         crate::find_dialog::replace_all(st, &mut state.view, &mut clip),
@@ -1558,7 +1558,7 @@ fn collapsed_replace_cannot_change_document_from_stale_actions() {
 
 #[test]
 fn native_find_releases_document_input_after_a_search() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut state = WinState::new(DocView::new(Document::new(), "Find".into()));
@@ -1571,9 +1571,9 @@ fn native_find_releases_document_input_after_a_search() {
     state
         .view
         .set_selection(quill_core::Selection::caret(Position::new(0, 0)));
-    let hit = crate::find_dialog::find_next(&mut state.view, &search);
+    let hit = quill_view::docview::search::find_next(&mut state.view, &search);
     state.after_search(hit, &search);
-    assert_eq!(hit, crate::find_dialog::Hit::Match);
+    assert_eq!(hit, quill_view::docview::search::Hit::Match);
     state.native.dialogs = true;
     let env = Env {
         font_names: &[],
@@ -1722,7 +1722,7 @@ fn blue_words() -> WinState {
     state
 }
 
-fn pop_item(state: &WinState, id: &str) -> crate::dialog::PopItem {
+fn pop_item(state: &WinState, id: &str) -> quill_widgets::dialog::PopItem {
     let pop = state.dialogs.last().unwrap().1.popout.clone().expect("out");
     pop.items.into_iter().find(|i| i.id == id).expect(id)
 }
@@ -1927,38 +1927,38 @@ fn borders_and_shading_preview_without_editing_until_ok() {
 
 #[test]
 fn every_pop_out_control_reaches_its_dialog_on_every_platform() {
-    use crate::dialog::Outcome;
+    use quill_widgets::dialog::Outcome;
     // The Mac, Windows and Linux front ends all turn a press on the pop-out
     // into an outcome with this one function, so none can miss a button.
     assert_eq!(
-        crate::palette::pop_outcome("edit", false),
+        quill_widgets::palette::pop_outcome("edit", false),
         Some(Outcome::Button("edit"))
     );
     assert_eq!(
-        crate::palette::pop_outcome("delete_color", false),
+        quill_widgets::palette::pop_outcome("delete_color", false),
         Some(Outcome::Button("delete_color"))
     );
     assert_eq!(
-        crate::palette::pop_outcome("cus3", true),
+        quill_widgets::palette::pop_outcome("cus3", true),
         Some(Outcome::Swatch {
             id: "cus3",
             double: true
         })
     );
     assert_eq!(
-        crate::palette::pop_outcome("std0", false),
+        quill_widgets::palette::pop_outcome("std0", false),
         Some(Outcome::Swatch {
             id: "std0",
             double: false
         })
     );
-    assert_eq!(crate::palette::pop_outcome("ok", false), None);
+    assert_eq!(quill_widgets::palette::pop_outcome("ok", false), None);
     // And every button the pop-out has is one of them.
-    let st = crate::palette::PaletteState::new(None, &Document::new());
-    for it in crate::palette::popout(&st, "color").items {
+    let st = quill_widgets::palette::PaletteState::new(None, &Document::new());
+    for it in quill_widgets::palette::popout(&st, "color").items {
         if !it.label.is_empty() && it.enabled {
             assert!(
-                crate::palette::pop_outcome(it.id, false).is_some(),
+                quill_widgets::palette::pop_outcome(it.id, false).is_some(),
                 "{}",
                 it.id
             );
@@ -1998,7 +1998,7 @@ fn modifying_a_color_changes_it_wherever_it_is_used() {
 fn modifying_a_saved_color_changes_preferences_and_not_the_document() {
     let mut state = blue_words();
     let mut clip = Clipboard::without_system();
-    crate::settings::update(|s| s.named_colors = vec![(0xABCDEF, "Brand".into())]);
+    quill_base::settings::update(|s| s.named_colors = vec![(0xABCDEF, "Brand".into())]);
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     // The saved color leads the row; the text's own follows it.
     assert_eq!(pop_item(&state, "cus0").rgb, Some(0xABCDEF));
@@ -2013,9 +2013,9 @@ fn modifying_a_saved_color_changes_preferences_and_not_the_document() {
     state.dialogs[1].1.set_field("hex", "#010203");
     state.dialog_outcome(Outcome::Changed("hex"), &mut clip);
     state.dialog_outcome(Outcome::Ok, &mut clip);
-    let saved = crate::settings::with(|s| s.named_colors.clone());
-    crate::settings::update(|s| s.named_colors.clear());
-    crate::palette::drop_edits();
+    let saved = quill_base::settings::with(|s| s.named_colors.clone());
+    quill_base::settings::update(|s| s.named_colors.clear());
+    quill_widgets::palette::drop_edits();
     assert_eq!(saved, [(0x010203, "Brand".to_string())]);
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(0).color,
@@ -2026,15 +2026,15 @@ fn modifying_a_saved_color_changes_preferences_and_not_the_document() {
 
 #[test]
 fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
-    crate::settings::update(|s| s.named_colors = vec![(0x336699, "Brand".into())]);
+    quill_base::settings::update(|s| s.named_colors = vec![(0x336699, "Brand".into())]);
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
     let d = crate::prefs_dialog::preferences(crate::prefs_dialog::COLORS_PANEL, &[]);
     state.dialogs.push((
         Which::Preferences {
             panel: crate::prefs_dialog::COLORS_PANEL,
             families: Vec::new(),
-            original: Box::new(crate::settings::get()),
-            draft: Box::new(crate::settings::get()),
+            original: Box::new(quill_base::settings::get()),
+            draft: Box::new(quill_base::settings::get()),
             reset_ignored: false,
         },
         d,
@@ -2047,10 +2047,10 @@ fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
     assert!(!state.dialogs[0].1.is_enabled("saved_color_edit"));
     assert!(!state.dialogs[0].1.is_enabled("saved_color_remove"));
     // The removal is staged until Settings saves it.
-    assert_eq!(crate::settings::with(|s| s.named_colors.len()), 1);
+    assert_eq!(quill_base::settings::with(|s| s.named_colors.len()), 1);
     state.dialog_outcome(Outcome::Button("save"), &mut clip);
-    let saved = crate::settings::with(|s| s.named_colors.clone());
-    crate::settings::update(|s| s.named_colors.clear());
+    let saved = quill_base::settings::with(|s| s.named_colors.clone());
+    quill_base::settings::update(|s| s.named_colors.clear());
     assert!(saved.is_empty());
 }
 
@@ -2058,7 +2058,7 @@ fn deleting_a_saved_color_in_preferences_clears_its_row_for_save() {
 fn deleting_an_unused_or_saved_color() {
     let mut state = blue_words();
     let mut clip = Clipboard::without_system();
-    crate::settings::update(|s| s.named_colors = vec![(0x336699, "Brand".into())]);
+    quill_base::settings::update(|s| s.named_colors = vec![(0x336699, "Brand".into())]);
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     // A color saved in Preferences that the text uses asks at once. Keep
     // takes it off both lists and leaves the text alone.
@@ -2074,19 +2074,19 @@ fn deleting_an_unused_or_saved_color() {
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
     assert_eq!(state.dialogs.len(), 2);
     state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert!(!crate::settings::with(|s| s.named_colors.is_empty()));
+    assert!(!quill_base::settings::with(|s| s.named_colors.is_empty()));
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     state.dialog_outcome(Outcome::Button("delete_color"), &mut clip);
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(state.dialogs.len(), 1);
-    assert!(crate::settings::with(|s| s.named_colors.is_empty()));
+    assert!(quill_base::settings::with(|s| s.named_colors.is_empty()));
     assert_eq!(
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0x336699)
     );
     assert!(!state.view.doc.is_modified());
     assert_eq!(pop_item(&state, "cus0").rgb, None);
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
 
     // A color made with Edit Color but not used yet goes at once.
     state.dialog_outcome(
@@ -2108,14 +2108,14 @@ fn deleting_an_unused_or_saved_color() {
     assert!(!state.view.doc.is_modified());
     // The color kept above stays off the palette.
     assert_eq!(pop_item(&state, "cus0").rgb, None);
-    crate::palette::drop_edits();
+    quill_widgets::palette::drop_edits();
 }
 
 #[test]
 fn font_sources_are_staged_until_preferences_save_and_cancel_discards_edits() {
-    let before = crate::settings::get();
+    let before = quill_base::settings::get();
     let mut draft = before.clone();
-    draft.font_folders = vec![crate::settings::FontFolder {
+    draft.font_folders = vec![quill_base::settings::FontFolder {
         path: "/Fonts/Test".into(),
         enabled: true,
     }];
@@ -2147,7 +2147,7 @@ fn font_sources_are_staged_until_preferences_save_and_cancel_discards_edits() {
         .1
         .set_field("font_levels", "6");
     state.dialog_outcome(Outcome::Button("save"), &mut clip);
-    let saved = crate::settings::get();
+    let saved = quill_base::settings::get();
     assert_eq!(saved.font_folders.len(), 1);
     assert!(!saved.font_folders[0].enabled);
     assert_eq!(saved.font_folder_levels, 6);
@@ -2157,8 +2157,8 @@ fn font_sources_are_staged_until_preferences_save_and_cancel_discards_edits() {
         assert!(draft.font_folders.is_empty(), "Remove takes the source out");
     }
     state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert_eq!(crate::settings::get().font_folders.len(), 1);
-    crate::settings::update(|s| *s = before);
+    assert_eq!(quill_base::settings::get().font_folders.len(), 1);
+    quill_base::settings::update(|s| *s = before);
 }
 
 /// A window with Settings open on Colors, as `blue_words` has it: blue text
@@ -2171,8 +2171,8 @@ fn settings_over_blue_words() -> WinState {
         Which::Preferences {
             panel,
             families: Vec::new(),
-            original: Box::new(crate::settings::get()),
-            draft: Box::new(crate::settings::get()),
+            original: Box::new(quill_base::settings::get()),
+            draft: Box::new(quill_base::settings::get()),
             reset_ignored: false,
         },
         d,
@@ -2194,14 +2194,14 @@ fn add_saved_color(state: &mut WinState, clip: &mut Clipboard, hex: &str, name: 
 
 #[test]
 fn colors_saved_in_settings_reach_every_color_palette() {
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
     let mut state = settings_over_blue_words();
     let mut clip = Clipboard::without_system();
     add_saved_color(&mut state, &mut clip, "#C04000", "Brick");
     add_saved_color(&mut state, &mut clip, "0A8", "");
     state.dialog_outcome(Outcome::Ok, &mut clip);
     assert_eq!(
-        crate::settings::get().named_colors,
+        quill_base::settings::get().named_colors,
         [(0xC04000, "Brick".into()), (0x00AA88, String::new())]
     );
     assert!(matches!(
@@ -2230,7 +2230,7 @@ fn colors_saved_in_settings_reach_every_color_palette() {
 
     // The toolbar's Font Color.
     state.dialogs.clear();
-    state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
+    state.open_tool_palette(quill_base::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
     let tool = state
         .toolbar
         .color_palette
@@ -2239,17 +2239,17 @@ fn colors_saved_in_settings_reach_every_color_palette() {
     let cus0 = tool.pop.items.iter().find(|i| i.id == "cus0").unwrap();
     assert_eq!(cus0.rgb, Some(0xC04000));
     assert_eq!(cus0.tip.as_deref(), Some("Brick"));
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
 }
 
 #[test]
 fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
     // As many colors as Settings allows, all different.
-    let most = crate::settings::MAX_NAMED_COLORS;
+    let most = quill_base::settings::MAX_NAMED_COLORS;
     let saved: Vec<(u32, String)> = (0..most as u32)
         .map(|i| (0x100000 + i * 0x101, format!("Color {i}")))
         .collect();
-    crate::settings::update(|s| s.named_colors = saved.clone());
+    quill_base::settings::update(|s| s.named_colors = saved.clone());
     let mut state = blue_words();
     let mut clip = Clipboard::without_system();
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
@@ -2266,8 +2266,8 @@ fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
     assert_eq!(pop_item(&state, &own).rgb, Some(0x336699));
     assert!(pop_item(&state, &own).selected);
     // Choosing the last saved color fills the dialog's color box.
-    let id = crate::palette::popout(
-        &crate::palette::PaletteState::new(None, &state.view.doc),
+    let id = quill_widgets::palette::popout(
+        &quill_widgets::palette::PaletteState::new(None, &state.view.doc),
         "color",
     )
     .items
@@ -2283,7 +2283,7 @@ fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
 
     // The toolbar's Font Color.
     state.dialogs.clear();
-    state.open_tool_palette(crate::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
+    state.open_tool_palette(quill_base::canvas::Rect::new(10.0, 10.0, 20.0, 20.0));
     let tool = state
         .toolbar
         .color_palette
@@ -2295,27 +2295,27 @@ fn every_color_saved_in_settings_reaches_the_palettes_with_the_documents_own() {
             .iter()
             .any(|i| i.id == last && i.rgb == Some(saved[most - 1].0))
     );
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
 }
 
 #[test]
 fn colors_added_in_settings_reach_no_palette_until_saved() {
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
     let mut state = settings_over_blue_words();
     let mut clip = Clipboard::without_system();
     add_saved_color(&mut state, &mut clip, "#C04000", "Brick");
     // Still a draft: no palette has it yet.
-    let st = crate::palette::PaletteState::new(None, &state.view.doc);
+    let st = quill_widgets::palette::PaletteState::new(None, &state.view.doc);
     assert!(!st.custom.contains(&Rgb(0xC04000)));
     state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert!(crate::settings::get().named_colors.is_empty());
+    assert!(quill_base::settings::get().named_colors.is_empty());
     state.dialog_outcome(Outcome::Button("color"), &mut clip);
     assert_eq!(pop_item(&state, "cus0").rgb, Some(0x336699));
 }
 
 #[test]
 fn a_color_renamed_or_changed_in_settings_shows_that_way_in_the_palette() {
-    crate::settings::update(|s| s.named_colors = vec![(0x112233, "Old".into())]);
+    quill_base::settings::update(|s| s.named_colors = vec![(0x112233, "Old".into())]);
     let mut state = settings_over_blue_words();
     let mut clip = Clipboard::without_system();
     state.dialog_outcome(Outcome::Button("saved_color_edit"), &mut clip);
@@ -2330,10 +2330,10 @@ fn a_color_renamed_or_changed_in_settings_shows_that_way_in_the_palette() {
     assert_eq!(pop_item(&state, "cus0").tip.as_deref(), Some("New"));
     // The old color is gone from the row; the text never used it.
     assert!(
-        (0..crate::palette::SLOTS)
+        (0..quill_widgets::palette::SLOTS)
             .all(|i| pop_item(&state, &format!("cus{i}")).rgb != Some(0x112233))
     );
-    crate::settings::update(|s| s.named_colors.clear());
+    quill_base::settings::update(|s| s.named_colors.clear());
 }
 
 #[test]
@@ -2345,8 +2345,8 @@ fn reset_list_waits_for_save_and_cancel_keeps_the_ignored_words() {
         let which = Which::Preferences {
             panel,
             families: Vec::new(),
-            original: Box::new(crate::settings::get()),
-            draft: Box::new(crate::settings::get()),
+            original: Box::new(quill_base::settings::get()),
+            draft: Box::new(quill_base::settings::get()),
             reset_ignored: false,
         };
         let d = crate::prefs_dialog::preferences(panel, &[]);
@@ -2355,13 +2355,16 @@ fn reset_list_waits_for_save_and_cancel_keeps_the_ignored_words() {
     };
     let mut clip = Clipboard::without_system();
     assert!(!open().dialogs[0].1.is_enabled("reset"), "an empty list");
-    crate::language::ignore_all(word);
+    quill_view::language::ignore_all(word);
 
     let mut state = open();
     assert!(state.dialogs[0].1.is_enabled("reset"));
     state.dialog_outcome(Outcome::Button("reset"), &mut clip);
     assert!(!state.dialogs[0].1.is_enabled("reset"));
-    assert!(crate::language::word_added(word), "nothing happens yet");
+    assert!(
+        quill_view::language::word_added(word),
+        "nothing happens yet"
+    );
     // Another panel and back: the button still shows it was chosen.
     for row in [0, panel] {
         state.dialogs[0].1.set_selected("panel", row);
@@ -2370,21 +2373,24 @@ fn reset_list_waits_for_save_and_cancel_keeps_the_ignored_words() {
     assert!(!state.dialogs[0].1.is_enabled("reset"));
     state.dialog_outcome(Outcome::Cancel, &mut clip);
     assert!(state.dialogs.is_empty());
-    assert!(crate::language::word_added(word), "Cancel keeps the list");
+    assert!(
+        quill_view::language::word_added(word),
+        "Cancel keeps the list"
+    );
 
     let mut state = open();
     assert!(state.dialogs[0].1.is_enabled("reset"), "offered again");
     state.dialog_outcome(Outcome::Button("reset"), &mut clip);
     state.dialog_outcome(Outcome::Button("save"), &mut clip);
-    assert!(!crate::language::word_added(word));
+    assert!(!quill_view::language::word_added(word));
     assert!(!state.dialogs[0].1.is_enabled("reset"));
 }
 
 #[test]
 fn preferences_colors_add_edit_and_remove_in_the_draft() {
     let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
-    let before = crate::settings::get();
-    let draft = crate::settings::Settings {
+    let before = quill_base::settings::get();
+    let draft = quill_base::settings::Settings {
         named_colors: vec![(0x010203, "Existing".into())],
         ..before.clone()
     };
@@ -2421,9 +2427,15 @@ fn preferences_colors_add_edit_and_remove_in_the_draft() {
         panic!("Settings should still be open");
     };
     assert_eq!(draft.named_colors, [(0x112233, "Ink".into())]);
-    assert_eq!(crate::settings::get().named_colors, before.named_colors);
+    assert_eq!(
+        quill_base::settings::get().named_colors,
+        before.named_colors
+    );
     state.dialog_outcome(Outcome::Cancel, &mut clip);
-    assert_eq!(crate::settings::get().named_colors, before.named_colors);
+    assert_eq!(
+        quill_base::settings::get().named_colors,
+        before.named_colors
+    );
 }
 
 #[test]
@@ -2591,7 +2603,7 @@ fn saved_window_frames_stay_on_a_connected_screen() {
 }
 #[test]
 fn zooming_far_down_a_long_document_stays_on_the_same_page() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let paragraph = "A paragraph of ordinary text that runs on for a few lines. ".repeat(8);
@@ -2621,12 +2633,12 @@ fn zooming_far_down_a_long_document_stays_on_the_same_page() {
             assert!(state.view.visible_page().abs_diff(page) <= 1);
         }
     }
-    crate::settings::update(|s| *s = crate::settings::Settings::default());
+    quill_base::settings::update(|s| *s = quill_base::settings::Settings::default());
 }
 
 #[test]
 fn zooming_in_on_a_page_keeps_it_centered_sideways() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let doc = quill_core::text::from_plain_text(&"A paragraph of text.\n".repeat(200));
@@ -2641,7 +2653,7 @@ fn zooming_in_on_a_page_keeps_it_centered_sideways() {
     // The page is wider than the window now: its middle is the
     // window's middle, not its left edge.
     let (pw, _) = state.view.page_size();
-    let want = crate::docview::PAGE_GAP + pw / 2.0 - state.view.area.w / 2.0;
+    let want = quill_view::docview::PAGE_GAP + pw / 2.0 - state.view.area.w / 2.0;
     assert!(state.view.scroll_x > 0.0);
     assert!(
         (state.view.scroll_x - want).abs() < 1.5,
@@ -2655,7 +2667,7 @@ fn zooming_in_on_a_page_keeps_it_centered_sideways() {
 
 #[test]
 fn stationary_selection_drag_keeps_scrolling_until_release() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let doc = quill_core::text::from_plain_text(&"A paragraph for selection.\n".repeat(150));
@@ -2689,7 +2701,7 @@ fn stationary_selection_drag_keeps_scrolling_until_release() {
 
 #[test]
 fn horizontal_pan_keeps_page_hit_testing_and_shared_ports_aligned() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut state = WinState::new(DocView::new(
@@ -2701,7 +2713,7 @@ fn horizontal_pan_keeps_page_hit_testing_and_shared_ports_aligned() {
     paint_editor(&mut state, 420, 480, &mut fonts);
     let a = state.view.area;
     let x = state.view.text_left_window() + 12.0;
-    let y = a.y + crate::docview::PAGE_GAP + 72.0 + 4.0;
+    let y = a.y + quill_view::docview::PAGE_GAP + 72.0 + 4.0;
     let before = state.view.hit(x, y);
     state.view.scroll_sideways(100.0);
     assert_eq!(state.view.scroll_x, 100.0);
@@ -2744,7 +2756,7 @@ fn deleting_a_comment_from_its_focused_editor_preserves_text_for_undo() {
 }
 #[test]
 fn status_bar_opens_go_to_and_applies_a_zoom_preset() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut state = WinState::new(DocView::new(Document::new(), "Status".into()));
@@ -2781,7 +2793,7 @@ fn status_bar_opens_go_to_and_applies_a_zoom_preset() {
     state.mouse_up(x, y, &mut clip);
     let menu = state.menu.as_ref().unwrap();
     assert!(menu.open.rect.bottom() <= zoom.y);
-    let row = crate::menu::item_rect(menu.menu(), &menu.open, 3).unwrap();
+    let row = quill_widgets::menu::item_rect(menu.menu(), &menu.open, 3).unwrap();
     let (x, y) = ((row.x + 6.0) * k, (row.y + row.h / 2.0) * k);
     state.mouse_down(x, y, Mods::default(), &mut label, &env, &mut clip);
     state.mouse_up(x, y, &mut clip);
@@ -2791,7 +2803,7 @@ fn status_bar_opens_go_to_and_applies_a_zoom_preset() {
 
 #[test]
 fn horizontal_scrollbar_click_drag_and_release_pan_the_document() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut state = WinState::new(DocView::new(Document::new(), "Horizontal".into()));
@@ -3002,7 +3014,7 @@ fn the_hyperlink_dialog_picks_each_of_its_colors_from_the_palette() {
         state.show_chosen_color(id, Rgb(rgb));
         let d = &state.dialogs.last().unwrap().1;
         assert_eq!(d.swatch_rgb(id), Some(rgb));
-        assert_eq!(d.item_label(hex), crate::palette::hex(Rgb(rgb)));
+        assert_eq!(d.item_label(hex), quill_base::units::hex(Rgb(rgb)));
     }
     let (d, st) = match state.dialogs.last() {
         Some((Which::Hyperlink(st), d)) => (d, st),
@@ -3047,7 +3059,7 @@ fn the_ribbon_color_button_opens_the_palette_and_a_box_colors_the_text() {
     state.width = 900.0;
     state.height = 700.0;
     state.view.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut cache = GlyphCache::new();
@@ -3186,7 +3198,7 @@ fn a_point_is_in_the_window_only_inside_its_size() {
 
 #[test]
 fn right_clicking_a_tables_handle_selects_the_table_not_the_line_above() {
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut doc = quill_core::text::from_plain_text("A line before the table");
@@ -3216,7 +3228,8 @@ fn right_clicking_a_tables_handle_selects_the_table_not_the_line_above() {
         .context_menu_at((r.x + r.w / 2.0) * z, (r.y + r.h / 2.0) * z, &mut clip)
         .expect("a menu opens on the handle");
     assert!(menu.items.iter().any(|i| i.label.starts_with("Borders")));
-    let ts = crate::table_dialogs::table_selection(&state.view).expect("a table is selected");
+    let ts =
+        quill_view::docview::table_edit::table_selection(&state.view).expect("a table is selected");
     assert_eq!(ts.rows.len(), 2, "the whole table is selected");
     assert_eq!((ts.from, ts.to), (0, 1));
     assert!(state.view.sel.start().para >= first_table_para);
@@ -3225,7 +3238,7 @@ fn right_clicking_a_tables_handle_selects_the_table_not_the_line_above() {
 /// The choices, the enabled state and the labels of the front dialog.
 fn paste_special_summary(
     state: &WinState,
-) -> (Vec<crate::paste_special::Form>, Vec<(String, bool)>) {
+) -> (Vec<quill_view::docview::Form>, Vec<(String, bool)>) {
     let (which, d) = state.dialogs.last().expect("a dialog");
     let Which::PasteSpecial(forms) = which else {
         panic!("not Paste Special");
@@ -3269,7 +3282,7 @@ fn paste_special_opens_alike_from_the_menu_and_from_a_script() {
         script.open_dialog_with_clipboard(DialogId::PasteSpecial, &env, &mut clip);
         assert_eq!(paste_special_summary(&menu), paste_special_summary(&script));
         // Choosing Paste does the same in both.
-        crate::replace_fonts::TEST_PASTE_CHOICE.set(Some(false));
+        quill_view::questions::set_test_fonts_answer(false);
         let mut pasted = Vec::new();
         for state in [&mut menu, &mut script] {
             state.dialog_key(DKey::Return, None, &mut clip);
@@ -3278,6 +3291,38 @@ fn paste_special_opens_alike_from_the_menu_and_from_a_script() {
         assert_eq!(pasted[0], pasted[1]);
         // An empty clipboard pastes nothing; the other pastes its words.
         assert_eq!(pasted[0].is_empty(), clip.forms().is_empty());
+    }
+}
+
+/// The arrow beside the ribbon's Paste lists the other ways to paste, live
+/// only when the clipboard has something for them.
+#[test]
+fn the_paste_arrow_offers_paste_special_and_paste_as_text() {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
+        return;
+    };
+    let mut cache = GlyphCache::new();
+    let mut label = Label {
+        fonts: &mut fonts,
+        cache: &mut cache,
+    };
+    let copied = quill_core::text::from_plain_text("Words");
+    for (mut clip, live) in [
+        (Clipboard::without_system(), false),
+        (Clipboard::with_test_external_text(copied), true),
+    ] {
+        let mut state = WinState::new(DocView::new(Document::new(), "Paste".into()));
+        (state.width, state.height) = (900.0, 700.0);
+        state.open_paste_menu(&mut label, &mut clip);
+        let track = state.menu.as_ref().expect("the menu opens");
+        let shown: Vec<_> = track
+            .menu()
+            .items
+            .iter()
+            .map(|i| (track.actions[i.id as usize].clone(), i.enabled))
+            .collect();
+        let want = [Cmd::PasteSpecial, Cmd::PasteText].map(|c| (Action::Cmd(c), live));
+        assert_eq!(shown, want);
     }
 }
 
@@ -3296,8 +3341,8 @@ fn an_empty_clipboard_says_so_and_cannot_paste() {
 #[test]
 fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
     use quill_core::props::Rgb;
-    let before = crate::settings::with(|s| s.named_colors.clone());
-    crate::settings::update(|s| s.named_colors.clear());
+    let before = quill_base::settings::with(|s| s.named_colors.clone());
+    quill_base::settings::update(|s| s.named_colors.clear());
     let mut doc = quill_core::text::from_plain_text("Some text");
     doc.main.paras[0].format_range(0, 9, &mut |c| c.color = Rgb(0x336699));
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
@@ -3310,7 +3355,7 @@ fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
     state.tool_palette_down(x, y);
     assert!(state.toolbar.color_palette.is_none() && state.toolbar.return_to_color);
     // The editor hands the color back.
-    state.color_edited(crate::palette::Target::Text, Rgb(0x123456));
+    state.color_edited(quill_widgets::palette::Target::Text, Rgb(0x123456));
     let t = state
         .toolbar
         .color_palette
@@ -3321,7 +3366,7 @@ fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
         chip.is_some_and(|i| i.selected),
         "the new color is a marked chip"
     );
-    assert!(crate::settings::with(|s| s
+    assert!(quill_base::settings::with(|s| s
         .named_colors
         .iter()
         .any(|(c, _)| *c == 0x123456)));
@@ -3330,7 +3375,7 @@ fn a_new_color_from_the_toolbar_palette_joins_the_palette_and_brings_it_back() {
         state.view.doc.main.paras[0].chp_of_char(0).color,
         Rgb(0x336699)
     );
-    crate::settings::update(|s| s.named_colors = before);
+    quill_base::settings::update(|s| s.named_colors = before);
 }
 
 #[test]
@@ -3528,11 +3573,11 @@ fn borders_in_a_table_open_on_cells_and_can_go_to_the_paragraph() {
 
 #[test]
 fn view_commands_in_a_pane_change_the_main_text() {
-    use crate::commands::Cmd;
-    use crate::docview::Effect;
+    use quill_base::commands::Cmd;
+    use quill_view::docview::Effect;
     let mut doc = quill_core::text::from_plain_text("Body");
     doc.headers[0] = quill_core::text::from_plain_text("Header").main;
-    let mut clip = crate::docview::Clipboard::without_system();
+    let mut clip = quill_view::docview::Clipboard::without_system();
     for story in [
         quill_core::StoryId::Annotations,
         quill_core::StoryId::Header,
@@ -3689,9 +3734,31 @@ fn ime_candidates_follow_the_focused_field() {
 }
 
 #[test]
+fn the_ribbon_leaves_room_below_a_menu_bar_in_the_window() {
+    use quill_widgets::menu::MENU_BAR_HEIGHT;
+    let mut state = WinState::new(DocView::new(Document::new(), "Gap".into()));
+    state.toolbar.show = true;
+    state.native.own_menu_bar = true;
+    let gap = crate::ribbon::MENU_GAP;
+    assert_eq!(state.toolbar_top(), MENU_BAR_HEIGHT + gap);
+    assert_eq!(
+        state.ruler_top(),
+        state.toolbar_top() + state.ribbon_height()
+    );
+    // The Mac's menu bar is not in the window; Windows' and GTK's are.
+    state.native.own_menu_bar = false;
+    let alone = if cfg!(target_os = "macos") { 0.0 } else { gap };
+    assert_eq!(state.toolbar_top(), alone);
+    // Without a ribbon there are no tabs to keep clear of the menu bar.
+    state.toolbar.show = false;
+    state.native.own_menu_bar = true;
+    assert_eq!(state.ruler_top(), MENU_BAR_HEIGHT);
+}
+
+#[test]
 fn the_ribbon_switches_tabs_runs_buttons_folds_and_anchors_pop_ups() {
     use crate::ribbon::Tab;
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut cache = GlyphCache::new();
@@ -3872,7 +3939,7 @@ fn painting_a_preview_leaves_the_real_text_and_its_layout_alone() {
     let mut state = WinState::new(DocView::new(doc, "Doc".into()));
     (state.width, state.height) = (900.0, 700.0);
     state.view.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
-    let Some(mut fonts) = crate::pdf::tests::test_fonts() else {
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
         return;
     };
     let mut cache = GlyphCache::new();
@@ -3909,9 +3976,9 @@ fn painting_a_preview_leaves_the_real_text_and_its_layout_alone() {
 
 #[test]
 fn main_text_commands_do_nothing_in_a_pane() {
-    use crate::commands::Cmd;
+    use quill_base::commands::Cmd;
     use quill_core::StoryId;
-    let mut clip = crate::docview::Clipboard::new();
+    let mut clip = quill_view::docview::Clipboard::new();
     for story in [StoryId::Header, StoryId::Notes, StoryId::Annotations] {
         let mut doc = quill_core::text::from_plain_text("Body text.");
         doc.headers[0] = quill_core::text::from_plain_text("Header").main;
@@ -3936,7 +4003,11 @@ fn main_text_commands_do_nothing_in_a_pane() {
         ] {
             assert!(!state.view.can(cmd), "{story:?} {cmd:?}");
             let effect = state.view.exec(cmd, false, &mut clip);
-            assert_eq!(effect, crate::docview::Effect::None, "{story:?} {cmd:?}");
+            assert_eq!(
+                effect,
+                quill_view::docview::Effect::None,
+                "{story:?} {cmd:?}"
+            );
         }
         assert!(state.view.status.is_some());
         state.close_pane();
@@ -3962,10 +4033,10 @@ fn main_text_commands_do_nothing_in_a_pane() {
 
 #[test]
 fn insert_page_number_goes_in_at_the_insertion_point() {
-    use crate::commands::Cmd;
+    use quill_base::commands::Cmd;
     use quill_core::StoryId;
     use quill_core::para::chars;
-    let mut clip = crate::docview::Clipboard::new();
+    let mut clip = quill_view::docview::Clipboard::new();
     let doc = quill_core::text::from_plain_text("Body text.");
     let mut state = WinState::new(DocView::new(doc, "Test".into()));
     state
@@ -3974,7 +4045,7 @@ fn insert_page_number_goes_in_at_the_insertion_point() {
     let effect = state.view.exec(Cmd::InsertPageNumber, false, &mut clip);
     assert_eq!(
         effect,
-        crate::docview::Effect::InsertField(chars::FIELD_PAGE)
+        quill_view::docview::Effect::InsertField(chars::FIELD_PAGE)
     );
     state.insert_field(chars::FIELD_PAGE);
     assert!(state.pane.is_none(), "the footer stays closed");
@@ -4059,7 +4130,11 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
         for mut state in [text(), table(), picture()] {
             state.open_dialog_with_clipboard(id, &env, &mut Clipboard::new());
             for (_, d) in &state.dialogs {
-                assert!(crate::mac_dialog::supported(d), "{id:?}: {}", d.title);
+                assert!(
+                    quill_widgets::mac_dialog::supported(d),
+                    "{id:?}: {}",
+                    d.title
+                );
                 opened += 1;
             }
         }
@@ -4067,7 +4142,10 @@ fn every_dialog_a_command_opens_is_native_on_the_mac() {
     assert!(opened > 100, "only {opened} dialogs opened");
     for panel in 0..8 {
         let d = crate::prefs_dialog::preferences(panel, &[]);
-        assert!(crate::mac_dialog::supported(&d), "Settings panel {panel}");
+        assert!(
+            quill_widgets::mac_dialog::supported(&d),
+            "Settings panel {panel}"
+        );
     }
 }
 
@@ -4092,4 +4170,207 @@ fn pane_buttons_show_pressed_while_their_pane_is_open() {
     let _ = state.view.insert_annotation();
     state.open_pane(StoryId::Annotations);
     assert!(state.ribbon_command_on(Cmd::ViewAnnotations));
+}
+
+/// Show Changes and Show Comments are about the main text, even while the
+/// comments pane has the keyboard, as it does once a comment is opened.
+#[test]
+fn show_changes_and_show_comments_reach_the_main_text_from_a_pane() {
+    use quill_core::StoryId;
+    let mut state = WinState::new(DocView::new(
+        quill_core::text::from_plain_text("Text"),
+        "Markup".into(),
+    ));
+    let _ = state.view.insert_annotation();
+    state.open_pane(StoryId::Annotations);
+    let mut clip = Clipboard::new();
+    for cmd in [Cmd::ShowChanges, Cmd::ShowComments] {
+        assert!(state.ribbon_command_on(cmd), "{cmd:?}");
+        state.act(Action::Cmd(cmd), &mut clip);
+        assert!(!state.ribbon_command_on(cmd), "{cmd:?}");
+    }
+    let main = state.main_view();
+    assert!(!main.show_changes && !main.show_comments);
+    // A pane opened now follows the main text.
+    state.close_pane();
+    state.open_pane(StoryId::Header);
+    assert!(!state.view.show_comments);
+    state.act(Action::Cmd(Cmd::ShowComments), &mut clip);
+    assert!(state.main_view().show_comments && state.view.show_comments);
+}
+
+#[test]
+fn comments_pane_closes_the_pane_it_opened() {
+    use quill_core::StoryId;
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
+        return;
+    };
+    let mut state = WinState::new(DocView::new(
+        quill_core::text::from_plain_text("Text"),
+        "Pane".into(),
+    ));
+    let id = state.view.insert_annotation();
+    let mut clip = Clipboard::new();
+    // Drawing opens the pane by itself in a document with comments.
+    paint_editor(&mut state, 900, 700, &mut fonts);
+    assert!(state.ribbon_command_on(Cmd::ViewAnnotations));
+    // It closes with the keyboard in the text or in the pane, stays closed
+    // when the window draws, and opens again.
+    for in_pane in [false, true] {
+        if in_pane {
+            state.focus_pane();
+        }
+        state.act(Action::Cmd(Cmd::ViewAnnotations), &mut clip);
+        paint_editor(&mut state, 900, 700, &mut fonts);
+        assert!(state.pane.is_none() && state.revisions_bounds().is_none());
+        assert!(!state.ribbon_command_on(Cmd::ViewAnnotations));
+        let effect = state.act(Action::Cmd(Cmd::ViewAnnotations), &mut clip);
+        assert_eq!(effect, Effect::OpenNote(StoryId::Annotations, id));
+        state.open_note_in(StoryId::Annotations, id);
+        assert!(state.ribbon_command_on(Cmd::ViewAnnotations));
+    }
+}
+
+#[test]
+fn header_footer_and_footnotes_close_the_pane_they_opened() {
+    use quill_core::StoryId;
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut doc = quill_core::text::from_plain_text("Text");
+    doc.props.even_odd_headers = true;
+    let mut state = WinState::new(DocView::new(doc, "Panes".into()));
+    let mut clip = Clipboard::new();
+    // The View menu's items that are checked.
+    let checked = |state: &WinState| {
+        let (menus, _) = crate::app_menus::build(&state.context(&env));
+        let view = menus.into_iter().find(|m| m.title == "View").unwrap();
+        let panes = ["Odd Header", "Odd Footer", "Even Header", "Footnotes"];
+        let on = view.items.into_iter().filter(|i| i.checked);
+        on.map(|i| i.label)
+            .filter(|l| panes.contains(&l.as_str()))
+            .collect::<Vec<_>>()
+    };
+    for (action, story, label) in [
+        (Action::Cmd(Cmd::Header), StoryId::Header, "Odd Header"),
+        (Action::Cmd(Cmd::Footer), StoryId::Footer, "Odd Footer"),
+        (
+            Action::Pane(StoryId::EvenHeader),
+            StoryId::EvenHeader,
+            "Even Header",
+        ),
+        (Action::Cmd(Cmd::ViewFootnotes), StoryId::Notes, "Footnotes"),
+    ] {
+        state.act(action.clone(), &mut clip);
+        assert_eq!(state.pane.as_ref().map(|p| p.story), Some(story));
+        assert_eq!(checked(&state), [label]);
+        // What was typed in the pane is kept when it closes.
+        state.view.type_text("Kept");
+        state.act(action, &mut clip);
+        assert!(state.pane.is_none(), "{label}");
+        assert!(checked(&state).is_empty(), "{label}");
+        if story != StoryId::Notes {
+            let text = &state.view.doc.story(story).paras[0].text;
+            assert!(text.contains("Kept"), "{label}: {text}");
+        }
+    }
+    // Another header's item changes the pane to that header.
+    state.act(Action::Pane(StoryId::EvenHeader), &mut clip);
+    state.act(Action::Cmd(Cmd::Header), &mut clip);
+    assert_eq!(state.pane.as_ref().map(|p| p.story), Some(StoryId::Header));
+}
+
+/// The ribbon's Header is pressed for the even pages' header too, and a
+/// click on a pressed button closes the pane, whichever header it shows.
+#[test]
+fn a_click_on_the_pressed_header_button_closes_any_header() {
+    use quill_core::StoryId;
+    let Some(mut fonts) = quill_view::test_support::test_fonts() else {
+        return;
+    };
+    let env = Env {
+        font_names: &[],
+        font_families: &[],
+        recent: &[],
+        windows: &[],
+    };
+    let mut state = WinState::new(DocView::new(Document::new(), "Header".into()));
+    state.toolbar.ribbon.show_tab(crate::ribbon::Tab::Layout);
+    let mut cache = GlyphCache::new();
+    let mut clip = Clipboard::new();
+    for (story, open_after) in [(StoryId::EvenHeader, false), (StoryId::Footer, true)] {
+        state.open_pane(story);
+        paint_editor(&mut state, 900, 700, &mut fonts);
+        let button = (0..100)
+            .filter_map(|i| {
+                let (x, y) = state.toolbar.ribbon.item_corner(i)?;
+                state.toolbar.ribbon.item_at(x + 2.0, y + 2.0)
+            })
+            .find(|i| i.target == crate::ribbon::Target::Cmd(Cmd::Header))
+            .expect("the Header button");
+        let mut label = Label {
+            fonts: &mut fonts,
+            cache: &mut cache,
+        };
+        let at = (button.rect.x + 2.0, button.rect.y + 2.0);
+        state.ribbon_click(at, &mut label, &env, &mut clip);
+        assert_eq!(state.pane.is_some(), open_after, "{story:?}");
+    }
+    assert_eq!(state.pane.as_ref().map(|p| p.story), Some(StoryId::Header));
+}
+
+/// Dialogs the Mac shows with its own controls.
+#[cfg(target_os = "macos")]
+mod native_dialogs {
+    use quill_widgets::dialog::Dialog;
+    use quill_widgets::mac_dialog::supported;
+
+    #[test]
+    fn the_character_dialog_with_its_color_button_is_native() {
+        let view = quill_view::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::format_dialogs::character(&view, &[]);
+        assert!(supported(&dialog));
+        let mut swatch = Dialog::new("Colors", 200.0, 100.0);
+        swatch.swatch("preview", 10.0, 10.0, 40.0, 40.0, 0);
+        assert!(!supported(&swatch));
+    }
+
+    #[test]
+    fn borders_and_shading_is_native_and_titled_like_its_menu_command() {
+        let view = quill_view::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::border_dialog::border(&view);
+        assert!(supported(&dialog));
+        assert_eq!(dialog.title, "Borders and Shading");
+        assert_eq!(
+            quill_base::commands::Cmd::BorderDialog
+                .name()
+                .trim_end_matches('…'),
+            dialog.title
+        );
+    }
+
+    #[test]
+    fn stylesheets_is_native_with_a_segmented_kind_selector() {
+        let view = quill_view::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::style_dialog::list(&view);
+        assert!(supported(&dialog));
+        assert_eq!(dialog.title, "Stylesheet");
+        assert!(dialog.items.iter().any(|i| i.id == "kinds" && i.segmented));
+    }
+
+    #[test]
+    fn the_paragraph_style_editor_is_native_with_a_character_menu_and_sample() {
+        let view = quill_view::docview::DocView::new(quill_core::Document::new(), "t".into());
+        let (dialog, _) = crate::style_dialog::editor(&view, &[], Some(0));
+        assert!(supported(&dialog));
+        assert!(dialog.title.starts_with("Paragraph Style"));
+        for id in ["charmode", "character_style", "sample", "font", "size"] {
+            assert!(dialog.items.iter().any(|i| i.id == id), "{id}");
+        }
+        let sample = dialog.items.iter().find(|i| i.id == "sample").unwrap();
+        assert!(sample.sample.is_some());
+    }
 }

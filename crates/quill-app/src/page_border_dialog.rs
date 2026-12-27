@@ -7,12 +7,13 @@
 use crate::border_dialog::{
     CUSTOM, SHAPES, WIDTHS, parse_width, shape_index, shape_styles, width_index, width_text,
 };
-use crate::commands::Cmd;
-use crate::dialog::{Dialog, units};
-use crate::docview::DocView;
+use quill_base::commands::Cmd;
+use quill_base::units;
 use quill_core::SectionProps;
 use quill_core::document::{PageBorderDisplay, PageBorderLine};
 use quill_core::props::{BorderStyle, Rgb};
+use quill_view::docview::DocView;
+use quill_widgets::dialog::Dialog;
 
 /// The sides in .docx order, with the dialog's id for each.
 const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
@@ -108,7 +109,7 @@ pub fn page_borders(view: &DocView) -> (Dialog, PageBorderState) {
     d.set_hidden("width_custom", width_index(st.width) != CUSTOM);
     d.text("Color", 214.0, 126.0);
     d.swatch_button("color", 214.0, 143.0, 44.0, 22.0, st.color.0);
-    d.text_as("color_hex", &crate::palette::hex(st.color), 264.0, 146.0);
+    d.text_as("color_hex", &quill_base::units::hex(st.color), 264.0, 146.0);
     d.check("shadow", "Shadow", 214.0, 181.0, st.shadow);
     d.text("Show On", 12.0, 230.0);
     let names: Vec<&str> = DISPLAYS.iter().map(|x| x.0).collect();
@@ -277,10 +278,10 @@ pub fn apply(st: &PageBorderState, d: &Dialog, view: &mut DocView) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::Cmd;
-    use crate::docview::Clipboard;
+    use quill_base::commands::Cmd;
     use quill_core::document::PageBorders;
     use quill_core::{Position, Selection};
+    use quill_view::docview::Clipboard;
 
     fn sample() -> DocView {
         DocView::new(quill_core::Document::new(), "Test".into())
@@ -304,7 +305,9 @@ mod tests {
     #[test]
     fn the_dialog_is_native() {
         let (d, _) = page_borders(&sample());
-        assert!(crate::mac_dialog::supported(&d));
+        assert!(!d.needs_canvas());
+        #[cfg(target_os = "macos")]
+        assert!(quill_widgets::mac_dialog::supported(&d));
         assert!(!d.is_enabled("this"));
     }
 

@@ -67,7 +67,13 @@ impl<'a> Reader<'a> {
             // Past the depth Quill keeps, the inner table's text becomes
             // paragraphs of the cell it is in.
             for (row, _) in rows {
+                if !self.budget.table_step() {
+                    return;
+                }
                 for cell in row.children_named("table-cell") {
+                    if !self.budget.table_step() {
+                        return;
+                    }
                     self.read_block(cell, out, true);
                 }
             }
@@ -77,7 +83,7 @@ impl<'a> Reader<'a> {
         let mut table = self.table_state(t);
         let start = out.len();
         for (row, header) in rows {
-            if !self.budget.note_paragraph_count(out.len()) {
+            if !self.budget.table_step() || !self.budget.note_paragraph_count(out.len()) {
                 break;
             }
             table.header = header;

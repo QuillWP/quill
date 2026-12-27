@@ -3,72 +3,47 @@
 // window. Debug builds keep the console for their diagnostic output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use crate::build_info::{APP_NAME, app_text};
+// In a browser page these stand in for the desktop crates (docs/web.md).
+#[cfg(target_os = "wasi")]
+extern crate quill_web_rfd as rfd;
+#[cfg(target_os = "wasi")]
+extern crate quill_web_softbuffer as softbuffer;
+#[cfg(target_os = "wasi")]
+extern crate quill_web_winit as winit;
 
-mod advanced;
+use crate::build_info::{APP_NAME, app_text};
+use quill_base::{clock, events, settings, system_reach};
+use quill_view::questions;
+use quill_widgets::alerts;
+#[cfg(windows)]
+use quill_widgets::win_dialog;
+#[cfg(target_os = "macos")]
+use quill_widgets::{mac_dialog, mac_save, mac_widgets};
+
 mod advanced_dialog;
-mod alerts;
 mod app;
 mod bars;
 mod bookmarks;
 mod border_dialog;
 mod build_info;
-mod canvas;
 mod character_style_dialog;
-mod chrome;
-mod clock;
-mod color_glyph;
-mod command_names;
-mod commands;
 mod contents_dialogs;
 mod crash_log;
-mod dialog;
-#[cfg(any(test, target_os = "linux"))]
-mod dialog_fit;
 mod document_styles;
-mod docview;
-mod events;
-mod file_dialog;
 mod find_dialog;
 mod folder_access;
-mod font_names;
 mod frame_dialog;
-mod icon;
-mod icon_path;
-mod image;
 mod lang_dialogs;
-mod language;
 mod licenses;
 mod link_dialog;
-#[cfg(target_os = "linux")]
-mod linux_dialog;
 #[cfg(any(test, target_os = "linux"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux_install;
 #[cfg(target_os = "linux")]
-mod linux_menu;
-#[cfg(target_os = "linux")]
 mod linux_window;
 mod list_dialog;
-mod listbox;
-mod local_dictionary;
-#[cfg(target_os = "macos")]
-mod mac_alert;
-#[cfg(target_os = "macos")]
-mod mac_text_mirror;
-mod ribbon;
-mod ribbon_icons;
-mod ribbon_tabs;
-mod source_dialogs;
-// Its only callers are left out of tests, which keep Quill's own editor.
-#[cfg(all(target_os = "macos", not(test)))]
-mod mac_color_panel;
-#[cfg(target_os = "macos")]
-mod mac_dialog;
 #[cfg(target_os = "macos")]
 mod mac_file_icon;
-#[cfg(target_os = "macos")]
-mod mac_hyphen;
 #[cfg(target_os = "macos")]
 mod mac_licenses;
 #[cfg(target_os = "macos")]
@@ -76,38 +51,24 @@ mod mac_lookup;
 #[cfg(target_os = "macos")]
 mod mac_open;
 #[cfg(target_os = "macos")]
-mod mac_open_panel;
-#[cfg(target_os = "macos")]
-mod mac_palette;
-#[cfg(target_os = "macos")]
 mod mac_print;
-#[cfg(target_os = "macos")]
-mod mac_save;
 #[cfg(target_os = "macos")]
 mod mac_speech;
 #[cfg(target_os = "macos")]
 mod mac_start_access;
 #[cfg(target_os = "macos")]
-mod mac_string;
-#[cfg(target_os = "macos")]
-mod mac_text_input;
-#[cfg(target_os = "macos")]
-mod mac_widgets;
-#[cfg(target_os = "macos")]
-mod mac_window_geometry;
-mod menu;
+mod mac_text_mirror;
 mod merge_dialogs;
-#[cfg(target_os = "macos")]
-mod native_menu;
 mod outline_bar;
 mod page_border_dialog;
 mod page_dialogs;
-mod palette;
 mod pane;
 mod paste_special;
-mod pdf;
-mod pdf_font;
 mod picture_dialog;
+mod ribbon;
+mod ribbon_icons;
+mod ribbon_tabs;
+mod source_dialogs;
 mod system_paper;
 mod table_properties;
 use quill_formats::png;
@@ -117,47 +78,32 @@ mod prefs_dialog;
 mod print_job;
 mod recent;
 mod recovery;
-mod regional;
 mod replace_fonts;
 mod review_dialog;
-mod settings;
-mod spell_language;
-mod spellcheck;
 mod style_dialog;
 mod styles_palette;
-mod system_clipboard;
-mod system_reach;
 mod table_dialogs;
 mod tool_dialogs;
-// win_dialog and win_print take the Win32 API modules they use
-// whole (`windows::Win32::...::*`), dozens of constants and functions each.
-// They are the system's names, not Quill's modules, so the wildcard lint
-// does not apply.
-#[cfg(windows)]
-#[allow(clippy::wildcard_imports)]
-mod win_dialog;
-#[cfg(windows)]
-#[allow(clippy::wildcard_imports)]
-mod win_list;
-#[cfg(windows)]
-mod win_menu;
-#[cfg(windows)]
-mod win_modal;
+// win_print takes the Win32 API modules it uses whole
+// (`windows::Win32::...::*`), dozens of constants and functions each. They
+// are the system's names, not Quill's modules, so the wildcard lint does
+// not apply.
 #[cfg(windows)]
 #[allow(clippy::wildcard_imports)]
 mod win_print;
+#[cfg(not(target_os = "wasi"))]
+mod zotero_launch;
 
 use winit::event_loop::EventLoop;
 
-/// Native host services are unavailable in CI and in the coding agent's
-/// restricted process sandbox. Integration tests for them still run from an
-/// ordinary developer shell and in the release checks that exercise the app.
-#[cfg(all(test, target_os = "macos"))]
-fn unrestricted_host_services() -> bool {
-    std::env::var_os("CI").is_none() && std::env::var_os("CODEX_CI").is_none()
-}
-
 fn main() {
+    system_reach::allow();
+    questions::set_asker(questions::Questions {
+        ask: alerts::ask,
+        ask_include: alerts::ask_include,
+        confirm_once: alerts::confirm_once,
+        missing_fonts: replace_fonts::confirm_paste,
+    });
     let args: Vec<String> = std::env::args().collect();
     match check_options(&args[1..]) {
         Options::Run => {}
@@ -179,7 +125,7 @@ fn main() {
         "--with-events=all" => Some(true),
         _ => None,
     }) {
-        let file = events::start(detailed, &args[1..]);
+        let file = events::start(detailed, &args[1..], &build_info::commit_line());
         eprintln!("quill: logging steps to {}", file.display());
     }
     // Tracked changes are signed with Preferences' Your Name and dated in
@@ -194,17 +140,23 @@ fn main() {
     // lets them work in the App Sandbox.
     #[cfg(target_os = "macos")]
     quill_formats::set_save_folder(mac_save::replacement_folder);
-    crate::ev!("loading settings");
+    quill_base::ev!("loading settings");
+    settings::on_save_failure(|why| {
+        alerts::alert(
+            app_text!("", " could not save your settings."),
+            &format!("{why}\n\nThe change will apply until {APP_NAME} closes."),
+        );
+    });
     settings::load();
-    crate::ev!("settings loaded");
+    quill_base::ev!("settings loaded");
     // Before the fonts, dictionary and documents the settings name are read.
     bookmarks::restore();
-    crate::ev!("bookmarks restored");
+    quill_base::ev!("bookmarks restored");
     crash_log::install();
     // Finding the installed fonts can take a moment on a cold start, so do
     // it while the window system starts up.
     let fonts = app::start_font_load();
-    crate::ev!("font loading started in the background");
+    quill_base::ev!("font loading started in the background");
     let mut builder = EventLoop::<app::UserEvent>::with_user_event();
     // Quill puts up its own menu bar; skip winit's placeholder one.
     #[cfg(target_os = "macos")]
@@ -225,7 +177,7 @@ fn main() {
     {
         winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
     }
-    crate::ev!("building the event loop");
+    quill_base::ev!("building the event loop");
     let event_loop = match builder.build() {
         Ok(el) => el,
         Err(e) => {
@@ -242,26 +194,36 @@ fn main() {
     #[cfg(target_os = "macos")]
     mac_open::install(event_loop.create_proxy());
     #[cfg(target_os = "macos")]
-    mac_dialog::install(event_loop.create_proxy());
+    mac_dialog::install(app::widget_events(&proxy));
     #[cfg(target_os = "macos")]
-    mac_widgets::install(event_loop.create_proxy());
+    mac_widgets::install(app::widget_events(&proxy));
     #[cfg(target_os = "macos")]
     mac_start_access::install(event_loop.create_proxy());
-    let mut app = app::App::new(fonts, files, proxy);
-    crate::ev!("running the event loop");
+    let app = app::App::new(fonts, files, proxy);
+    // The page calls the app from here on, so `main` is done.
+    #[cfg(target_os = "wasi")]
+    winit::platform::web::EventLoopExtWebSys::spawn_app(event_loop, app);
+    #[cfg(not(target_os = "wasi"))]
+    run(event_loop, app);
+}
+
+/// Run the app until it quits, then let go of everything in order.
+#[cfg(not(target_os = "wasi"))]
+fn run(event_loop: EventLoop<app::UserEvent>, mut app: app::App) {
+    quill_base::ev!("running the event loop");
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("quill: {e}");
         std::process::exit(1);
     }
     // Logged so a hang while quitting shows whether the loop ended.
-    crate::ev!("event loop finished");
+    quill_base::ev!("event loop finished");
     drop(app);
     #[cfg(windows)]
     {
-        spellcheck::release();
-        crate::ev!("quitting: spell checker released");
+        quill_view::spellcheck::release();
+        quill_base::ev!("quitting: spell checker released");
     }
-    crate::ev!("quitting: everything released, the process ends now");
+    quill_base::ev!("quitting: everything released, the process ends now");
 }
 
 const USAGE: &str = app_text!("\

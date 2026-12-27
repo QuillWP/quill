@@ -88,12 +88,18 @@ fn written_version() -> String {
 fn the_spec_and_its_decoder_name_the_version_quill_writes() {
     let version = written_version();
     let (major, minor) = version.split_once('.').unwrap();
-    let decoder = std::fs::read_to_string(repo().join("tools/qwp_decode.py")).unwrap();
+    // Git may check text files out with Windows' line ends.
+    let read = |file: &str| {
+        std::fs::read_to_string(repo().join(file))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let decoder = read("tools/qwp_decode.py");
     assert!(
         decoder.contains(&format!("MAJOR, MINOR = {major}, {minor}\n")),
         "tools/qwp_decode.py does not know format {version}"
     );
-    let spec = std::fs::read_to_string(repo().join("docs/qwp-format-spec.md")).unwrap();
+    let spec = read("docs/qwp-format-spec.md");
     assert!(
         spec.starts_with(&format!("# The .qwp file format, version {version}\n")),
         "docs/qwp-format-spec.md is not about format {version}"
@@ -116,6 +122,13 @@ fn the_decoder_reads_every_baseline_file_and_what_quill_writes_now() {
         frame: Some([-1200, 40, 900, 700]),
         zoom: 12550,
     });
+    // Zotero's codes too.
+    let id = quill_core::zotero::intern("ITEM CSL_CITATION {\"decoder\":1}");
+    let at = quill_core::Position::new(0, 4);
+    let chp = doc.main.paras[0].chp_at(4);
+    doc.insert_zotero_field(quill_core::StoryId::Main, at, chp, id, false)
+        .unwrap();
+    doc.set_zotero_data("<data/>");
     let dir = std::env::temp_dir().join(format!("quill-decoder-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let written = dir.join("written.qwt");

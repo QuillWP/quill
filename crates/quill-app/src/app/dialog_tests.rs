@@ -6,10 +6,10 @@
 //! pressed without being listed.
 
 use super::*;
-use crate::dialog::{DKey, Dialog, Kind, Outcome, PopItem};
-use crate::docview::DialogId;
-use crate::format_dialogs::Which;
+use crate::format_dialogs::{Alert, Which};
 use quill_core::{Document, Position, Selection, StoryId};
+use quill_view::docview::DialogId;
+use quill_widgets::dialog::{DKey, Dialog, Kind, Outcome, PopItem};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 macro_rules! dialog_ids {
@@ -147,6 +147,7 @@ dialog_kinds!(
     Toc,
     Citation,
     ManageSources,
+    Zotero,
     SourceEditor,
     Bibliography,
     Index,
@@ -297,6 +298,10 @@ enum Opener {
     Reapply,
     /// Replace Missing Fonts, which only a window with fonts opens.
     MissingFonts,
+    /// Waiting for Zotero, once a command has been sent to it.
+    Zotero,
+    /// Zotero is closed: open it?
+    ZoteroClosed,
 }
 
 impl Opener {
@@ -308,6 +313,11 @@ impl Opener {
                 if let Some(d) = crate::style_dialog::reapply(&state.view, id) {
                     state.dialogs.push((Which::Reapply(id), d));
                 }
+            }
+            Opener::Zotero => state.wait_for_zotero(quill_view::zotero::Command::Refresh, "test"),
+            Opener::ZoteroClosed => {
+                let app = crate::zotero_launch::Installed("/Zotero.app".into());
+                state.alert("Open it?", Alert::OpenZotero(app));
             }
             Opener::MissingFonts => {
                 let missing = [("Calibri".to_string(), "Times".to_string())];
@@ -429,14 +439,14 @@ impl Path {
     /// The window as the first `steps` steps leave it, starting each time
     /// as a new Quill does. None when no dialog is open then.
     fn replay_to(&self, steps: usize) -> Option<(WinState, Clipboard)> {
-        crate::settings::update(|s| {
-            *s = crate::settings::Settings::default();
+        quill_base::settings::update(|s| {
+            *s = quill_base::settings::Settings::default();
             s.named_colors.push((SAVED_COLOR, "Mine".into()));
         });
         crate::find_dialog::forget_last();
         crate::advanced_dialog::forget_last();
-        crate::palette::drop_edits();
-        crate::language::stop_ignoring(unknown_word());
+        quill_widgets::palette::drop_edits();
+        quill_view::language::stop_ignoring(unknown_word());
         let mut clip = Clipboard::without_system();
         let mut state = window_over(self.over);
         if self.over == Over::Selected {
@@ -494,7 +504,12 @@ const DEEPEST: usize = 4;
 fn each_dialog(mut visit: impl FnMut(&Path)) {
     let commands = IDS.iter().map(|&id| Opener::Command(id));
     let mut waiting: VecDeque<Path> = commands
-        .chain([Opener::Reapply, Opener::MissingFonts])
+        .chain([
+            Opener::Reapply,
+            Opener::MissingFonts,
+            Opener::Zotero,
+            Opener::ZoteroClosed,
+        ])
         .flat_map(|opener| {
             OVER.map(|over| Path {
                 over,
@@ -540,8 +555,8 @@ fn everything(state: &WinState) -> String {
         state.pending_dialog_effect,
         state.pending_window.is_some(),
         state.pane.is_some(),
-        crate::settings::get().to_text(),
-        crate::system_reach::count(),
+        quill_base::settings::get().to_text(),
+        quill_base::system_reach::count(),
     );
     for (which, d) in &state.dialogs {
         let _ = write!(all, "{which:?}{}{:?}{:?}", d.title, d.items, d.popout);
@@ -671,7 +686,7 @@ fn lasting(state: &WinState, below: usize) -> [(&'static str, String); 5] {
     [
         ("document", contents(&state.view.doc)),
         ("undo", state.view.undo_label()),
-        ("settings", crate::settings::get().to_text()),
+        ("settings", quill_base::settings::get().to_text()),
         ("printing", format!("{:?}", state.pending_print)),
         ("dialog below", under.concat()),
     ]

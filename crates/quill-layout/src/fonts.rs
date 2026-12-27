@@ -234,6 +234,11 @@ pub struct Catalog {
 impl Catalog {
     /// Scan the system's font folders.
     pub fn scan_system() -> Catalog {
+        // A browser keeps the device's fonts to itself, so these are the ones
+        // that come with the page (docs/web.md).
+        if cfg!(target_os = "wasi") {
+            return Catalog::default().with_folders(&["/usr/share/fonts".into()], 3);
+        }
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         let mut catalog = Catalog::default();
@@ -806,7 +811,7 @@ pub fn source_refusal(path: &Path) -> Option<&'static str> {
 /// the same folder however it was named. A path that cannot be resolved
 /// is taken as it is.
 fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    quill_core::real_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn refusal(path: &Path, home: Option<&Path>) -> Option<&'static str> {
@@ -921,10 +926,33 @@ const UI_SANS: &[&str] = &[
 const UI_SANS: &[&str] = &["Segoe UI", "Arial"];
 
 /// Stand-ins for the interface fonts and the Mac's system font.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "wasi")]
+const UI_SANS: &[&str] = &["Arimo", "Noto Sans"];
+
+/// Stand-ins for the interface fonts and the Mac's system font.
+#[cfg(not(any(target_os = "macos", target_os = "wasi", windows)))]
 const UI_SANS: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"];
 
+/// The font of the same widths that comes with the browser page, so lines
+/// break where they do with the font the document names (docs/web.md).
+#[cfg(any(test, target_os = "wasi"))]
+pub fn same_widths(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "calibri" => &["Carlito"],
+        "cambria" => &["Caladea"],
+        "arial" | "helvetica" | "liberation sans" => &["Arimo"],
+        "times new roman" | "times" | "liberation serif" => &["Tinos"],
+        "courier new" | "courier" | "liberation mono" => &["Cousine"],
+        "georgia" => &["Gelasio"],
+        _ => return None,
+    })
+}
+
 fn aliases(name: &str) -> &'static [&'static str] {
+    #[cfg(target_os = "wasi")]
+    if let Some(same) = same_widths(name) {
+        return same;
+    }
     match name.to_ascii_lowercase().as_str() {
         "quill ui" | ".applesystemuifont" | ".sfns-regular" | ".sf ns" | ".sf compact" => UI_SANS,
         "new york" => &[
@@ -2940,5 +2968,25 @@ mod tests {
         };
         assert!(old < 0.0);
         assert_eq!(kern, old);
+    }
+
+    /// Every stand-in named for the browser version is really in web/fonts.
+    #[test]
+    fn the_web_fonts_hold_the_stand_ins() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/fonts");
+        let web = Catalog::default().with_folders(&[folder], 3);
+        for name in [
+            "Calibri",
+            "Cambria",
+            "Arial",
+            "Times New Roman",
+            "Courier New",
+            "Georgia",
+        ] {
+            let same = same_widths(name).unwrap();
+            let family = web.find(same[0]).expect(name);
+            assert_eq!(family.faces.len(), 4, "{name}");
+        }
+        assert_eq!(same_widths("Aptos"), None);
     }
 }

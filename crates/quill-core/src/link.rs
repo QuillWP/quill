@@ -10,10 +10,10 @@
 //! the limits.
 
 use crate::props::Rgb;
+use crate::shared_table::{Checkpoint, Entries, SharedTable};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
 /// A browser's color for a link nobody has followed yet.
 pub const BROWSER_BLUE: Rgb = Rgb(0x0000EE);
@@ -84,8 +84,13 @@ impl Table {
         self.ids.insert(link, id);
         id
     }
+}
 
-    /// Forget every entry after the first `len`.
+impl Entries for Table {
+    fn count(&self) -> usize {
+        self.links.len()
+    }
+
     fn truncate(&mut self, len: usize) {
         if len >= self.links.len() {
             return;
@@ -97,21 +102,14 @@ impl Table {
     }
 }
 
-/// Calls to `intern` on every thread, and on this one. `rollback` compares
-/// the two to know that no other thread can hold a number it would take
-/// back.
-static CALLS: AtomicU64 = AtomicU64::new(0);
+static TABLE: SharedTable<Table> = SharedTable::new(&OWN_CALLS);
 
 thread_local! {
+    /// Calls to `intern` on this thread.
     static OWN_CALLS: Cell<u64> = const { Cell::new(0) };
     /// Links this thread was refused, because the address was too long or
     /// the table full.
     static DROPPED: Cell<usize> = const { Cell::new(0) };
-}
-
-fn table() -> &'static RwLock<Table> {
-    static TABLE: OnceLock<RwLock<Table>> = OnceLock::new();
-    TABLE.get_or_init(Default::default)
 }
 
 /// The number for `link`, adding it to the table if it is new. 0 means
@@ -119,23 +117,17 @@ fn table() -> &'static RwLock<Table> {
 /// limit, so a document cannot grow the table without bound. Links
 /// already in the table keep their numbers.
 pub fn intern(link: Link) -> u32 {
-    {
-        let t = table().read().unwrap_or_else(|e| e.into_inner());
-        if let Some(&id) = t.ids.get(&link) {
-            count_call();
-            return id;
-        }
-    }
-    let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    count_call();
-    if let Some(&id) = t.ids.get(&link) {
-        return id;
-    }
-    let id = t.add(link, MAX_LINKS, MAX_TABLE_BYTES);
-    if id == 0 {
-        DROPPED.set(DROPPED.get() + 1);
-    }
-    id
+    TABLE.find_or_add(
+        link,
+        |t, link| t.ids.get(link).copied(),
+        |t, link| {
+            let id = t.add(link, MAX_LINKS, MAX_TABLE_BYTES);
+            if id == 0 {
+                DROPPED.set(DROPPED.get() + 1);
+            }
+            id
+        },
+    )
 }
 
 /// How many links this thread has been refused so far. A reader compares
@@ -144,60 +136,26 @@ pub fn dropped() -> usize {
     DROPPED.get()
 }
 
-/// Count only while holding the table lock, so a lookup waiting for the
-/// lock cannot be counted in a checkpoint taken before it sees the table.
-fn count_call() {
-    CALLS.fetch_add(1, Ordering::SeqCst);
-    OWN_CALLS.set(OWN_CALLS.get().wrapping_add(1));
-}
-
-/// Where the table stood, so the links of a file Quill then refuses can be
-/// taken out again (`rollback`).
-///
-/// Keep the checkpoint on the reader thread. Roll it back only after
-/// discarding all IDs acquired by the failed read on that thread.
+/// Where the table stood, so the links of a file Quill then refuses can
+/// be taken out again (`rollback`). It stays on the thread that made it.
 #[derive(Debug)]
-pub struct Mark {
-    len: usize,
-    calls: u64,
-    own: u64,
-    same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
+pub struct Mark(Checkpoint);
 
 pub fn mark() -> Mark {
-    let t = table().read().unwrap_or_else(|e| e.into_inner());
-    Mark {
-        len: t.links.len(),
-        calls: CALLS.load(Ordering::SeqCst),
-        own: OWN_CALLS.get(),
-        same_thread: std::marker::PhantomData,
-    }
+    Mark(TABLE.checkpoint())
 }
 
-/// Take out the links added since `mark`, for a file that was read and
-/// then refused, so it does not use up the table for the rest of the
-/// session. Nothing is taken out if another thread interned a link since
-/// then, since it could hold one of the numbers. True if it was done.
+/// Take out the links added since `mark`; see `SharedTable::rollback`. Call
+/// it only once nothing holds a number from the failed read. False if
+/// another thread used the table since then, and nothing was taken out.
 pub fn rollback(mark: Mark) -> bool {
-    let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    let calls = CALLS.load(Ordering::SeqCst).wrapping_sub(mark.calls);
-    let own = OWN_CALLS.get().wrapping_sub(mark.own);
-    if calls != own {
-        return false;
-    }
-    t.truncate(mark.len);
-    true
+    TABLE.rollback(mark.0)
 }
 
 /// The link numbered `id`, or None for 0 and numbers never handed out.
 pub fn get(id: u32) -> Option<Arc<Link>> {
     let i = (id as usize).checked_sub(1)?;
-    table()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .links
-        .get(i)
-        .cloned()
+    TABLE.read().links.get(i).cloned()
 }
 
 /// Just the address of link `id`, or "" when there is none.

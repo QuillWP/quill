@@ -3,9 +3,10 @@
 use super::doc_windows::strip_ext;
 use super::{App, UserEvent, alert};
 use crate::build_info::app_text;
-use crate::commands::Cmd;
-use crate::docview::DocView;
+use quill_base::background;
+use quill_base::commands::Cmd;
 use quill_layout::{Fonts, GlyphCache};
+use quill_view::docview::{DocView, PrintLook};
 
 impl App {
     /// Print a window's document, or save it as PDF.
@@ -23,7 +24,7 @@ impl App {
         let w = &mut self.windows[i].1;
         w.st.sync_pane();
         // The print thread has no settings of its own.
-        let ligatures = crate::settings::with(|s| s.ligatures);
+        let look = w.st.main_view().print_look();
         let (doc, title) = match w.st.print_doc.take() {
             Some(doc) => (doc, "Form Letters".to_string()),
             None => {
@@ -45,25 +46,21 @@ impl App {
             w.st.main_view_mut().status = Some("Preparing print job…".into());
             w.window.request_redraw();
             let proxy = self.proxy.clone();
-            let spawn = std::thread::Builder::new()
-                .name("quill-print".into())
-                .spawn(move || {
-                    let mut fonts = Fonts::new(catalog);
-                    let mut cache = GlyphCache::new();
-                    let mut view = DocView::new(doc, title).into_print();
-                    view.print_ligatures = ligatures;
-                    view.update_layout(&mut fonts);
-                    let progress = proxy.clone();
-                    let result =
-                        choice.print(&mut view, &mut fonts, &mut cache, move |done, total| {
-                            let _ = progress.send_event(UserEvent::PrintProgress {
-                                window,
-                                done,
-                                total,
-                            });
-                        });
-                    let _ = proxy.send_event(UserEvent::PrintFinished { window, result });
+            let spawn = background::spawn("quill-print", move || {
+                let mut fonts = Fonts::new(catalog);
+                let mut cache = GlyphCache::new();
+                let mut view = DocView::for_print(doc, title, look);
+                view.update_layout(&mut fonts);
+                let progress = proxy.clone();
+                let result = choice.print(&mut view, &mut fonts, &mut cache, move |done, total| {
+                    let _ = progress.send_event(UserEvent::PrintProgress {
+                        window,
+                        done,
+                        total,
+                    });
                 });
+                let _ = proxy.send_event(UserEvent::PrintFinished { window, result });
+            });
             if let Err(e) = spawn {
                 w.st.main_view_mut().status = None;
                 alert(app_text!("", " could not start printing."), &e.to_string());
@@ -74,14 +71,15 @@ impl App {
         #[cfg(target_os = "macos")]
         let native_props = doc.props.clone();
         let target = if job.pdf {
-            let mut dialog = crate::file_dialog::FileDialog::new()
+            let mut dialog = quill_widgets::file_dialog::FileDialog::new()
                 .set_title(Cmd::SavePdf.title())
                 .set_file_name(format!("{title}.pdf"))
                 .add_filter("PDF", &["pdf"]);
             if let Some(dir) = w.st.main_view().path.as_ref().and_then(|p| p.parent()) {
                 dialog = dialog.set_directory(dir);
             }
-            let Some(path) = crate::events::timed("Save PDF dialog", || dialog.save_file()) else {
+            let Some(path) = quill_base::events::timed("Save PDF dialog", || dialog.save_file())
+            else {
                 return;
             };
             crate::print_job::Target::Save(path)
@@ -100,16 +98,14 @@ impl App {
             catalog,
             doc,
             title,
-            ligatures,
+            look,
             job,
             target,
             proxy,
             #[cfg(target_os = "macos")]
             native_props,
         };
-        let spawn = std::thread::Builder::new()
-            .name("quill-pdf".to_string())
-            .spawn(move || run_pdf_job(pdf_job));
+        let spawn = background::spawn("quill-pdf", move || run_pdf_job(pdf_job));
         if let Err(e) = spawn {
             #[cfg(target_os = "macos")]
             if !job.pdf {
@@ -130,7 +126,7 @@ struct PdfJob {
     catalog: quill_layout::Catalog,
     doc: quill_core::Document,
     title: String,
-    ligatures: bool,
+    look: PrintLook,
     job: crate::page_dialogs::PrintJob,
     target: crate::print_job::Target,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
@@ -146,7 +142,7 @@ fn run_pdf_job(job: PdfJob) {
         catalog,
         doc,
         title,
-        ligatures,
+        look,
         job,
         target,
         proxy,
@@ -155,8 +151,7 @@ fn run_pdf_job(job: PdfJob) {
     } = job;
     let mut fonts = Fonts::new(catalog);
     let mut cache = GlyphCache::new();
-    let mut view = DocView::new(doc, title).into_print();
-    view.print_ligatures = ligatures;
+    let mut view = DocView::for_print(doc, title, look);
     view.update_layout(&mut fonts);
     let n = view.page_count();
     let range = match job.pages {
@@ -164,7 +159,7 @@ fn run_pdf_job(job: PdfJob) {
         None => 0..n,
     };
     let progress = proxy.clone();
-    let bytes = crate::pdf::write_sheets_with_progress(
+    let bytes = quill_view::pdf::write_sheets_with_progress(
         &mut view,
         &mut fonts,
         &mut cache,

@@ -84,6 +84,16 @@ pub struct IndexEntry {
     pub range: RangeMark,
 }
 
+/// Where the words of a paragraph start. A page break typed before them is
+/// part of the paragraph but on the page before, so the page a heading is on
+/// is the page of its first word.
+pub(crate) fn words_start(p: &Paragraph) -> usize {
+    visible_chars(p)
+        .iter()
+        .find(|(c, _)| !c.is_whitespace())
+        .map_or(0, |&(_, at)| at)
+}
+
 /// The text a reader sees: no hidden text, fields or references, tabs
 /// and line breaks as spaces.
 pub fn visible_text(p: &Paragraph) -> String {
@@ -130,6 +140,15 @@ fn hidden_entries(p: &Paragraph, kind: char) -> Vec<(String, String, usize)> {
     entry_spans(p, kind)
         .into_iter()
         .map(|e| (e.flags, e.text, e.start))
+        .collect()
+}
+
+/// The marked contents entries in a paragraph: level, text and where each is.
+pub(crate) fn entry_level_spans(p: &Paragraph) -> Vec<(u8, String, usize)> {
+    hidden_entries(p, 'c')
+        .into_iter()
+        .filter(|(_, text, _)| !text.is_empty())
+        .map(|(flags, text, at)| (flags.parse().unwrap_or(1u8).clamp(1, 9), text, at))
         .collect()
 }
 
@@ -306,6 +325,14 @@ impl Document {
         self.existing_end_section(&|name| name.starts_with("index "))
     }
 
+    /// The same while a file is being read, when a blank paragraph that
+    /// closes the index still holds the hidden mark for the end of its field.
+    pub fn existing_index_with_field(&self) -> Option<std::ops::Range<usize>> {
+        self.end_section(&|name| name.starts_with("index "), &|p| {
+            p.is_empty() || p.text == FIELD_END_MARKER
+        })
+    }
+
     /// The paragraphs of a section made at the end of the text (the index,
     /// the bibliography): the last section that holds nothing but
     /// paragraphs whose style name `is_style` accepts, ending at its
@@ -314,6 +341,16 @@ impl Document {
     pub(crate) fn existing_end_section(
         &self,
         is_style: &dyn Fn(&str) -> bool,
+    ) -> Option<std::ops::Range<usize>> {
+        self.end_section(is_style, &Paragraph::is_empty)
+    }
+
+    /// `existing_end_section`, with `is_blank` saying which paragraphs of
+    /// other styles may be among the section's own.
+    fn end_section(
+        &self,
+        is_style: &dyn Fn(&str) -> bool,
+        is_blank: &dyn Fn(&Paragraph) -> bool,
     ) -> Option<std::ops::Range<usize>> {
         let paras = &self.main.paras;
         let is_ours = |p: &Paragraph| is_style(&self.styles.get(p.pap.style).name);
@@ -324,7 +361,7 @@ impl Document {
                 continue;
             }
             let section = &paras[start..=i];
-            if section.iter().all(|p| is_ours(p) || p.is_empty()) && section.iter().any(is_ours) {
+            if section.iter().all(|p| is_ours(p) || is_blank(p)) && section.iter().any(is_ours) {
                 found = Some(start..i + 1);
             }
             start = i + 1;
@@ -354,7 +391,7 @@ impl Document {
                     out.push(TocEntry {
                         level,
                         text,
-                        at: Position::new(i, 0),
+                        at: Position::new(i, words_start(p)),
                         marked: false,
                     });
                 }
@@ -362,9 +399,8 @@ impl Document {
             if !o.entries {
                 continue;
             }
-            for (flags, text, at) in hidden_entries(p, 'c') {
-                let level = flags.parse().unwrap_or(1u8).clamp(1, 9);
-                if in_range(level) && !text.is_empty() {
+            for (level, text, at) in entry_level_spans(p) {
+                if in_range(level) {
                     out.push(TocEntry {
                         level,
                         text,

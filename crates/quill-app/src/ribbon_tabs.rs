@@ -5,8 +5,8 @@
 //! toolbar controls, which keep their pop-ups and their on/off look.
 
 use crate::bars::Hit;
-use crate::commands::Cmd;
 use crate::ribbon::{Btn, Cell, Col, Group, Tab, What};
+use quill_base::commands::Cmd;
 use quill_core::Align;
 
 // A button's caption comes from its command's name table (`Cmd::caption`)
@@ -42,12 +42,8 @@ const HOME: &[Group] = &[
     group(
         "Clipboard",
         &[
-            big("paste", Cmd::Paste),
+            Col::Split(cmd("paste", Cmd::Paste), Hit::PasteMenu),
             Col::Stack(&[small("cut", Cmd::Cut), small("copy", Cmd::Copy)]),
-            Col::Stack(&[
-                small("paste", Cmd::PasteSpecial),
-                small("paste-text", Cmd::PasteText),
-            ]),
         ],
     ),
     group(
@@ -92,7 +88,6 @@ const HOME: &[Group] = &[
                 cmd("numbering", Cmd::NumberedList),
                 cmd("outdent", Cmd::Unnest),
                 cmd("indent", Cmd::Nest),
-                cmd("marks", Cmd::ShowMarks),
             ]),
         ])],
     ),
@@ -142,11 +137,16 @@ const INSERT: &[Group] = &[
             ]),
         ],
     ),
+    group("Links", &[big("link", Cmd::Hyperlink)]),
+];
+
+const LAYOUT: &[Group] = &[
     group(
-        "Links",
+        "Setup",
         &[
-            big("link", Cmd::Hyperlink),
-            big("new-note", Cmd::InsertAnnotation),
+            big("document", Cmd::DocumentDialog),
+            big("size", Cmd::PageSetup),
+            big("section-break", Cmd::SectionDialog),
         ],
     ),
     group(
@@ -155,17 +155,6 @@ const INSERT: &[Group] = &[
             small("header", Cmd::Header),
             small("footer", Cmd::Footer),
         ])],
-    ),
-];
-
-const LAYOUT: &[Group] = &[
-    group(
-        "Page",
-        &[
-            big("size", Cmd::PageSetup),
-            big("section-break", Cmd::SectionDialog),
-            big("hyphenation", Cmd::Hyphenation),
-        ],
     ),
     group(
         "Columns",
@@ -181,7 +170,6 @@ const LAYOUT: &[Group] = &[
         ],
     ),
     group("Borders", &[big("borders", Cmd::BorderDialog)]),
-    group("Document", &[big("document", Cmd::DocumentDialog)]),
 ];
 
 const REVIEW: &[Group] = &[
@@ -219,10 +207,13 @@ const REVIEW: &[Group] = &[
         "Comments",
         &[
             big("new-note", Cmd::InsertAnnotation),
-            big("reply", Cmd::ReplyToAnnotation),
             Col::Stack(&[
-                small("show-markup", Cmd::ViewAnnotations),
+                small("reply", Cmd::ReplyToAnnotation),
                 small("accept", Cmd::ResolveAnnotation),
+            ]),
+            Col::Stack(&[
+                small("show-markup", Cmd::ShowComments),
+                small("stylesheets", Cmd::ViewAnnotations),
             ]),
         ],
     ),
@@ -248,6 +239,7 @@ const REFERENCES: &[Group] = &[
             big("update-bibliography", Cmd::UpdateBibliography),
         ],
     ),
+    group("Zotero", &[big("link", Cmd::UseZotero)]),
     group(
         "Index",
         &[Col::Stack(&[
@@ -257,13 +249,7 @@ const REFERENCES: &[Group] = &[
     ),
     // Word has a Mailings tab for these; one more tab would not fit beside
     // the others in a narrow window.
-    group(
-        "Mail Merge",
-        &[Col::Stack(&[
-            small("print", Cmd::PrintMerge),
-            small("add", Cmd::PrintMergeHelper),
-        ])],
-    ),
+    group("Mail Merge", &[big("print", Cmd::PrintMerge)]),
 ];
 
 /// Shown only while the insertion point is in a table. The row and column
@@ -341,19 +327,20 @@ const VIEW: &[Group] = &[
     ),
 ];
 
-const PICTURE: &[Group] = &[
+const ZOTERO: &[Group] = &[
     group(
-        "Picture",
+        "Citations & Bibliography",
         &[
-            big("picture", Cmd::PictureProperties),
-            big("alt-text", Cmd::PictureMetadata),
+            big("citation", Cmd::ZoteroCitation),
+            big("bibliography", Cmd::ZoteroBibliography),
+            big("update", Cmd::ZoteroRefresh),
         ],
     ),
     group(
-        "Adjust",
+        "Document",
         &[Col::Stack(&[
-            small("crop", Cmd::CropInPlace),
-            small("reset-size", Cmd::ResizeInPlace),
+            small("citation-style", Cmd::ZoteroPreferences),
+            small("unlink", Cmd::ZoteroUnlink),
         ])],
     ),
 ];
@@ -366,8 +353,8 @@ pub fn groups(tab: Tab) -> &'static [Group] {
         Tab::Layout => LAYOUT,
         Tab::Review => REVIEW,
         Tab::References => REFERENCES,
+        Tab::Zotero => ZOTERO,
         Tab::Table => TABLE,
         Tab::View => VIEW,
-        Tab::Picture => PICTURE,
     }
 }

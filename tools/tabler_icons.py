@@ -6,7 +6,7 @@ Reads the outline SVGs of the icons named in NAMES from a folder of
 VERSION) and writes crates/quill-app/src/ribbon_icons.rs.
 
 Each icon becomes one `path` line per SVG path in the icon format of
-crates/quill-app/src/icon.rs, on Tabler's 24 x 24 grid. Only the path
+crates/quill-base/src/icon.rs, on Tabler's 24 x 24 grid. Only the path
 commands the icons use are accepted; anything else stops the script so a
 new icon cannot be misdrawn silently.
 
@@ -103,7 +103,7 @@ def tokens(d: str) -> list[str]:
 
 # Icons written out by hand in the same spec form, from Tabler's published
 # geometry, for when the SVG folder lacks them (the clock and the pair of
-# pages). They are appended after the ones read from SVG files.
+# pages) or, for `unlink`, the link crossed out. They are appended after the ones read from SVG files.
 EXTRA = [
     ("clock", """ring k/1.5 11.5 11.5 9 9
 path k/1.5 M 12 7 v 5 l 3 3"""),
@@ -112,6 +112,10 @@ path k/1.5 M 18 17 h -7 a 2 2 0 0 1 -2 -2 v -10 a 2 2 0 0 1 2 -2 h 4 l 5 5 v 7 a
 path k/1.5 M 16 17 v 2 a 2 2 0 0 1 -2 2 h -7 a 2 2 0 0 1 -2 -2 v -10 a 2 2 0 0 1 2 -2 h 2"""),
     ("stylesheets", """path k/1.5 M 4 4 m 0 2 a 2 2 0 0 1 2 -2 h 12 a 2 2 0 0 1 2 2 v 12 a 2 2 0 0 1 -2 2 h -12 a 2 2 0 0 1 -2 -2 z
 path k/1.5 M 15 4 l 0 16"""),
+    ("unlink", """path k/1.5 M 9 15 l 6 -6
+path k/1.5 M 11 6 l .463 -.536 a 5 5 0 0 1 7.071 7.072 l -.534 .464
+path k/1.5 M 13 18 l -.397 .534 a 5.068 5.068 0 0 1 -7.127 0 a 4.972 4.972 0 0 1 0 -7.071 l .524 -.463
+path k/1.5 M 3 3 l 18 18"""),
 ]
 
 

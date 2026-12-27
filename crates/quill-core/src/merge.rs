@@ -279,7 +279,11 @@ fn items(doc: &Document) -> Vec<Item> {
 /// retain their paragraphs and formatting, and may themselves contain merge
 /// fields. The depth bound prevents a pair of documents from including one
 /// another forever.
+///
+/// The items come back in `target`'s numbers for fonts, styles, pictures and
+/// the like, with what an included document brings added to it.
 fn expand_includes(
+    target: &mut Document,
     source: Vec<Item>,
     include: &mut dyn FnMut(&str) -> Result<Document, String>,
     depth: usize,
@@ -313,13 +317,21 @@ fn expand_includes(
             });
         } else {
             match include(name) {
-                Ok(doc) => {
-                    let more = items(&doc);
-                    if more.len() > *room {
+                Ok(mut doc) => {
+                    if items(&doc).len() > *room {
                         errors.push(too_large(&format!("INCLUDE \u{201C}{name}\u{201D}")));
                         continue;
                     }
-                    out.extend(expand_includes(more, include, depth + 1, room, errors));
+                    doc.main.paras = target.adopt_document(&doc);
+                    let more = items(&doc);
+                    out.extend(expand_includes(
+                        target,
+                        more,
+                        include,
+                        depth + 1,
+                        room,
+                        errors,
+                    ));
                 }
                 Err(message) => errors.push(MergeError { message }),
             }
@@ -398,12 +410,13 @@ fn merge_using(
 ) -> Result<(Document, Vec<MergeError>), AskRequest> {
     let mut errors = Vec::new();
     let mut room = MAX_ITEMS;
+    let mut doc = main.clone();
     let source = items(main);
     let items = if source.len() > room {
         errors.push(too_large("the main document"));
         Vec::new()
     } else {
-        expand_includes(source, include, 0, &mut room, &mut errors)
+        expand_includes(&mut doc, source, include, 0, &mut room, &mut errors)
     };
     let (first, last) = range.unwrap_or((0, data.records.len().saturating_sub(1)));
     let mut m = Merger {
@@ -466,7 +479,6 @@ fn merge_using(
         ..
     } = m;
     errors.dedup();
-    let mut doc = main.clone();
     // A merge stopped at the limits has errors and no partial result.
     if stopped {
         out.clear();
@@ -475,6 +487,12 @@ fn merge_using(
         out.push(main.main.paras[0].clone());
     }
     doc.main = Story { paras: out };
+    // The notes and comments of included documents go into their stories.
+    if !doc.note_bank.is_empty() {
+        for kind in crate::notes::NoteKind::ALL {
+            doc.reconcile(kind);
+        }
+    }
     doc.section.start = crate::document::SectionStart::NewPage;
     doc.forget_history();
     doc.touch();
@@ -906,6 +924,96 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Before", "Included Ada", "After"]
         );
+    }
+
+    #[test]
+    fn an_included_document_keeps_its_own_pictures_fonts_styles_and_notes() {
+        use crate::para::chars;
+        use crate::{Object, Picture, Position, StoryId};
+        // The two number the same things differently.
+        let build = |name: &str, width: u8, text: &str| {
+            let mut d = doc(text);
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0".to_vec();
+            png.extend_from_slice(&[width, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+            let mut chp = d.main.paras[0].chp_of_char(0);
+            chp.font = d.font_id(&format!("{name} Font"));
+            let style = d.add_style(name, 0, None, ParaProps::default(), chp);
+            let len = d.main.paras[0].len();
+            d.main.paras[0].format_range(0, len, &mut |c| *c = chp);
+            d.main.paras[0].pap.style = style;
+            let object = d.add_object(Object::Picture(Picture::from_bytes(png).unwrap()));
+            let picture = CharProps { object, ..chp };
+            d.insert_text(
+                StoryId::Main,
+                Position::new(0, 0),
+                &chars::OBJECT.to_string(),
+                picture,
+            );
+            let end = Position::new(0, d.main.paras[0].len());
+            let note = d.insert_note(end, chp, None);
+            let at = d.note_text_start(note).unwrap();
+            d.insert_text(StoryId::Notes, at, &format!("{name} note"), chp);
+            d
+        };
+        let main = build("Main", 2, "Before\n«INCLUDE part»");
+        let part = build("Part", 3, "Included «Name»");
+        let data = Data::from_document(&doc("Name\nAda\nBob")).unwrap();
+        let (mut out, errors) = merge_with_includes(&main, &data, None, &mut |_| Ok(part.clone()));
+        assert!(errors.is_empty(), "{errors:?}");
+        let notes = out.note_ranges();
+        let shows = |d: &Document, p: &Paragraph| {
+            let c = p.chp_of_char(0);
+            let mark = p.chp_of_char(p.text.find(chars::FOOTNOTE).unwrap());
+            let note = &d.notes.paras[notes[&mark.object].clone()][0].text;
+            (
+                d.picture(c.object).unwrap().pixels.0,
+                d.font_name(p.chp_of_char(chars::OBJECT.len_utf8()).font)
+                    .to_string(),
+                d.styles.get(p.pap.style).name.clone(),
+                note.trim_start_matches(|c: char| !c.is_alphabetic())
+                    .to_string(),
+            )
+        };
+        let want = |name: &str, width| {
+            (
+                width,
+                format!("{name} Font"),
+                name.to_string(),
+                format!("{name} note"),
+            )
+        };
+        let paras = &out.main.paras;
+        assert_eq!(paras.len(), 6);
+        for (k, name) in ["Ada", "Bob"].iter().enumerate() {
+            assert_eq!(shows(&out, &paras[3 * k]), want("Main", 2));
+            let included = &paras[3 * k + 1];
+            assert!(included.text.contains(&format!("Included {name}")));
+            assert_eq!(shows(&out, included), want("Part", 3));
+        }
+        out.main.paras.truncate(1);
+        assert_eq!(out.objects.len(), 2, "each picture is kept once");
+    }
+
+    #[test]
+    fn an_included_comment_stays_on_its_text() {
+        use crate::{Position, StoryId};
+        let commented = |text: &str, say: &str| {
+            let mut d = doc(text);
+            let chp = d.main.paras[0].chp_of_char(0);
+            let id = d.insert_annotation(Position::new(0, 4), chp, Default::default());
+            d.set_comment_range(Position::new(0, 0), Position::new(0, 4), id);
+            let at = d.annotation_text_start(id).unwrap();
+            d.insert_text(StoryId::Annotations, at, say, chp);
+            d
+        };
+        let main = commented("Main\n«INCLUDE part»", "of main");
+        let part = commented("Part", "of part");
+        let data = Data::from_document(&doc("Name\nAda")).unwrap();
+        let (out, _) = merge_with_includes(&main, &data, None, &mut |_| Ok(part.clone()));
+        for (para, say) in [(0, "of main"), (1, "of part")] {
+            let id = out.main.paras[para].chp_of_char(0).comment;
+            assert_eq!(out.annotation_text(id), say);
+        }
     }
 
     #[test]

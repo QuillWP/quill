@@ -39,6 +39,7 @@ impl Reader<'_, '_> {
     fn read_story(&mut self, root: &Element, paras: &mut Vec<Paragraph>) {
         self.foreign_depth = 0;
         self.in_contents = false;
+        self.zotero_open = 0;
         self.read_block(root, paras, false);
     }
 
@@ -75,6 +76,9 @@ impl Reader<'_, '_> {
         }
         if let Some(core) = parts.get("docProps/core.xml")? {
             self.read_core(&core);
+        }
+        if let Some(custom) = parts.get(crate::docx::zotero::CUSTOM_PART)? {
+            self.doc.props.zotero_data = crate::docx::zotero::read_custom(&custom);
         }
         // Sources kept in a custom XML part, which a CITATION field names.
         let source_parts: Vec<String> = self
@@ -127,14 +131,8 @@ impl Reader<'_, '_> {
                 if let (Some(name), Some(alternate)) = (
                     font.attr("name"),
                     font.child("altName").and_then(|node| node.attr("val")),
-                ) && !name.is_empty()
-                    && !alternate.is_empty()
-                    && name.len() <= 255
-                    && alternate.len() <= 255
-                {
-                    self.doc
-                        .font_alternates
-                        .insert(name.to_lowercase(), alternate.to_owned());
+                ) {
+                    self.doc.set_font_alternate(name, alternate);
                 }
             }
         }

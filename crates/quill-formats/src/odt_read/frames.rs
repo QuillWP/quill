@@ -9,6 +9,12 @@ use quill_core::props::{CharProps, Frame, FrameH, FrameRel, FrameV};
 use quill_core::{Object, Picture};
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    /// How many pictures written in a document were decoded, for a test.
+    pub(super) static INLINE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Reader<'a> {
     /// Whether frame `f` floats and can become a Quill frame: in the main
     /// text, outside tables and other frames, as the original allows.
@@ -169,34 +175,59 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The picture written in the document itself as base64, charged to the
+    /// budget under `key`.
+    fn inline_picture(&mut self, data: &Element, key: &str) -> Option<Picture> {
+        #[cfg(test)]
+        INLINE_DECODES.set(INLINE_DECODES.get() + 1);
+        let text = data.text();
+        let encoded = text.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        let estimated = encoded.saturating_add(3) / 4 * 3;
+        if !self.budget.add_picture(key, estimated) {
+            return None;
+        }
+        let picture = base64_decode(&text)
+            .map(Arc::<[u8]>::from)
+            .and_then(crate::images::picture);
+        match &picture {
+            Some(pic) if !self.budget.set_picture_bytes(key, pic.data.len()) => return None,
+            Some(_) => {}
+            None => self.budget.remove_picture(key),
+        }
+        picture
+    }
+
     /// The picture in a frame, if it holds one Quill can show. A frame can
     /// offer several images (an SVG and a PNG fallback); the first that
     /// decodes is used.
-    pub(super) fn frame_picture(&mut self, f: &Element) -> Option<Picture> {
+    pub(super) fn frame_picture(&mut self, f: &'a Element) -> Option<Picture> {
         for img in f.children_named("image") {
             let picture = match img.attr("href") {
                 Some(h) if !h.is_empty() => {
-                    if let Some(cached) = self.picture_cache.get(h) {
+                    // One name for every way of writing the same file's, or
+                    // it is decoded for each. The archive ignores case.
+                    let key = h.trim_start_matches("./").to_ascii_lowercase();
+                    if let Some(cached) = self.picture_cache.get(&key) {
                         cached.clone()
                     } else {
                         let Some(bytes) = (self.picture_size)(h) else {
                             continue;
                         };
-                        if !self.budget.add_picture(h, bytes) {
+                        if !self.budget.add_picture(&key, bytes) {
                             // Past the picture limit; the file is refused when
                             // reading ends.
                             return None;
                         }
                         let picture = (self.pictures)(h).and_then(crate::images::picture);
                         if let Some(pic) = &picture {
-                            if !self.budget.set_picture_bytes(h, pic.data.len()) {
-                                self.picture_cache.insert(h.to_string(), None);
+                            if !self.budget.set_picture_bytes(&key, pic.data.len()) {
+                                self.picture_cache.insert(key, None);
                                 return None;
                             }
                         } else {
-                            self.budget.remove_picture(h);
+                            self.budget.remove_picture(&key);
                         }
-                        self.picture_cache.insert(h.to_string(), picture.clone());
+                        self.picture_cache.insert(key, picture.clone());
                         picture
                     }
                 }
@@ -204,24 +235,16 @@ impl<'a> Reader<'a> {
                     let Some(data) = img.child("binary-data") else {
                         continue;
                     };
-                    let text = data.text();
-                    let encoded = text.bytes().filter(|b| !b.is_ascii_whitespace()).count();
-                    let estimated = encoded.saturating_add(3) / 4 * 3;
-                    let key = format!("inline picture {:p}", data);
-                    if !self.budget.add_picture(&key, estimated) {
-                        return None;
-                    }
-                    let picture = base64_decode(&text)
-                        .map(Arc::<[u8]>::from)
-                        .and_then(crate::images::picture);
-                    if let Some(pic) = &picture {
-                        if !self.budget.set_picture_bytes(&key, pic.data.len()) {
-                            return None;
-                        }
+                    // The element lives as long as the reader, so its address
+                    // names it. A repeated table cell comes here each time.
+                    let key = format!("inline picture {data:p}");
+                    if let Some(cached) = self.picture_cache.get(&key) {
+                        cached.clone()
                     } else {
-                        self.budget.remove_picture(&key);
+                        let picture = self.inline_picture(data, &key);
+                        self.picture_cache.insert(key, picture.clone());
+                        picture
                     }
-                    picture
                 }
             };
             if let Some(mut pic) = picture {

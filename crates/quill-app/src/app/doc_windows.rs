@@ -6,9 +6,9 @@ use super::sessions::restore_frame;
 use super::window_icon;
 use super::{App, Env, WinState, Window, alert, ask};
 use crate::build_info::{APP_NAME, app_text};
-use crate::docview::{Clipboard, DocView, Port};
 use quill_core::Document;
 use quill_layout::{Fonts, GlyphCache};
+use quill_view::docview::{Clipboard, DocView, Port};
 use std::path::PathBuf;
 use std::rc::Rc;
 use winit::dpi::LogicalSize;
@@ -34,12 +34,12 @@ pub(super) fn window_surface(
 /// Make `window` light, dark or as the system is, for Preferences >
 /// View > Appearance. On macOS the whole application takes the setting
 /// instead (`App::sync_appearance`), so its alerts and panels match.
-pub(super) fn set_window_appearance(window: &Window, appearance: crate::settings::Appearance) {
+pub(super) fn set_window_appearance(window: &Window, appearance: quill_base::settings::Appearance) {
     #[cfg(not(target_os = "macos"))]
     window.set_theme(match appearance {
-        crate::settings::Appearance::Auto => None,
-        crate::settings::Appearance::Light => Some(winit::window::Theme::Light),
-        crate::settings::Appearance::Dark => Some(winit::window::Theme::Dark),
+        quill_base::settings::Appearance::Auto => None,
+        quill_base::settings::Appearance::Light => Some(winit::window::Theme::Light),
+        quill_base::settings::Appearance::Dark => Some(winit::window::Theme::Dark),
     });
     #[cfg(target_os = "macos")]
     let _ = (window, appearance);
@@ -55,7 +55,7 @@ pub(super) fn appearance_is_dark(window: &Window) -> bool {
     };
     #[cfg(not(target_os = "linux"))]
     let system = window.theme() == Some(winit::window::Theme::Dark);
-    crate::settings::with(|s| s.appearance).is_dark(system)
+    quill_base::settings::with(|s| s.appearance).is_dark(system)
 }
 
 /// Use a comfortable share of the display instead of the original's narrow
@@ -77,20 +77,20 @@ pub(super) struct DocWindow {
     pub(super) print_settings: crate::mac_print::Settings,
     // Drop a native child panel before its parent winit window.
     #[cfg(target_os = "macos")]
-    pub(super) dialog: Option<crate::mac_dialog::NativeDialog>,
+    pub(super) dialog: Option<quill_widgets::mac_dialog::NativeDialog>,
     /// The Font Color palette as the system's popover.
     #[cfg(target_os = "macos")]
-    pub(super) tool_popover: Option<crate::mac_dialog::ToolPopover>,
+    pub(super) tool_popover: Option<quill_widgets::mac_dialog::ToolPopover>,
     #[cfg(windows)]
-    pub(super) dialog: Option<crate::win_dialog::NativeDialog>,
+    pub(super) dialog: Option<quill_widgets::win_dialog::NativeDialog>,
     /// Native dialogs under the one showing, as Edit Color over Preferences.
     #[cfg(windows)]
-    pub(super) dialog_below: Vec<crate::win_dialog::NativeDialog>,
+    pub(super) dialog_below: Vec<quill_widgets::win_dialog::NativeDialog>,
     /// The open dialogs that GTK shows, the top one last.
     #[cfg(target_os = "linux")]
-    pub(super) gtk_dialogs: Vec<crate::linux_dialog::NativeDialog>,
+    pub(super) gtk_dialogs: Vec<quill_widgets::linux_dialog::NativeDialog>,
     #[cfg(windows)]
-    pub(super) native_menu: Option<crate::win_menu::NativeMenu>,
+    pub(super) native_menu: Option<quill_widgets::win_menu::NativeMenu>,
     pub(super) window: Rc<Window>,
     pub(super) surface: WindowSurface,
     pub(super) st: WinState,
@@ -113,7 +113,7 @@ pub(super) struct DocWindow {
     /// failure stays quiet until one succeeds.
     pub(super) autosave_warned: bool,
     #[cfg(target_os = "macos")]
-    pub(super) scrollbars: Option<crate::mac_widgets::MacScrollbars>,
+    pub(super) scrollbars: Option<quill_widgets::mac_widgets::MacScrollbars>,
     /// An invisible native text view that gives VoiceOver the document text.
     #[cfg(target_os = "macos")]
     pub(super) text_mirror: Option<crate::mac_text_mirror::TextMirror>,
@@ -155,7 +155,7 @@ impl DocWindow {
                     f64::from(a.h) * k,
                 );
                 self.tool_popover =
-                    crate::mac_dialog::ToolPopover::show(&self.window, anchor, &pop);
+                    quill_widgets::mac_dialog::ToolPopover::show(&self.window, anchor, &pop);
             }
         }
     }
@@ -165,18 +165,18 @@ impl DocWindow {
     /// works again. The alert's "don't show this warning again" lasts
     /// until Quill quits.
     pub(super) fn autosave_failed(&mut self, error: &str) {
-        use crate::settings::Warning;
+        use quill_base::settings::Warning;
         eprintln!("quill: autosave failed: {error}");
         if self.autosave_warned {
             return;
         }
         self.autosave_warned = true;
-        let how = crate::settings::with(|s| s.autosave_failures);
-        if how == crate::settings::AutosaveAlert::Nothing {
+        let how = quill_base::settings::with(|s| s.autosave_failures);
+        if how == quill_base::settings::AutosaveAlert::Nothing {
             return;
         }
-        if how == crate::settings::AutosaveAlert::WarningAndStatus
-            && crate::settings::shows(Warning::AutosaveFailed)
+        if how == quill_base::settings::AutosaveAlert::WarningAndStatus
+            && quill_base::settings::shows(Warning::AutosaveFailed)
         {
             self.window.request_redraw();
             let detail = format!(
@@ -190,19 +190,19 @@ impl DocWindow {
             const MESSAGE: &str =
                 app_text!("", " could not save a recovery copy of this document.");
             #[cfg(target_os = "macos")]
-            if crate::mac_alert::warn_with_checkbox(
+            if quill_widgets::mac_alert::warn_with_checkbox(
                 MESSAGE,
                 &detail,
                 "Don't show this warning again this session",
             ) {
-                crate::settings::suppress(Warning::AutosaveFailed);
+                quill_base::settings::suppress(Warning::AutosaveFailed);
             }
             // Only the Mac's alert has the checkbox, so elsewhere the
             // warning shows once for the session.
             #[cfg(not(target_os = "macos"))]
             {
-                crate::alerts::warn(MESSAGE, &detail);
-                crate::settings::suppress(Warning::AutosaveFailed);
+                quill_widgets::alerts::warn(MESSAGE, &detail);
+                quill_base::settings::suppress(Warning::AutosaveFailed);
             }
         }
         self.st.view.status = Some(format!(
@@ -402,7 +402,10 @@ impl App {
         let Some(i) = self.index(id) else {
             return;
         };
-        match quill_formats::read_file_with_limit(path, crate::paste_special::MAX_PICTURE_BYTES) {
+        match quill_formats::read_file_with_limit(
+            path,
+            quill_view::system_clipboard::MAX_PICTURE_BYTES,
+        ) {
             Ok(bytes) => match quill_formats::images::picture(bytes) {
                 Some(pic) => {
                     let w = &mut self.windows[i].1;
@@ -479,7 +482,7 @@ impl App {
             return false;
         };
         // A file link asks its own question (see DocView::show_file_link).
-        let file = crate::docview::is_file_link(&url);
+        let file = quill_view::docview::is_file_link(&url);
         if (file || ask("Open this link?", &url, "Open"))
             && let Some(i) = self.index(id)
         {
@@ -512,7 +515,7 @@ impl App {
                 // Hand the document to a window that stays open.
                 self.take_doc(k);
                 #[cfg(target_os = "macos")]
-                crate::mac_text_input::unregister(id);
+                quill_widgets::mac_text_input::unregister(id);
                 self.windows.retain(|(w, _)| *w != id);
                 let left = self.windows.iter().filter(|(_, w)| w.group == g).count();
                 if left == 1
@@ -531,7 +534,7 @@ impl App {
                 #[cfg(windows)]
                 self.open_warnings.retain(|(w, _)| *w != id);
                 #[cfg(target_os = "macos")]
-                crate::mac_text_input::unregister(id);
+                quill_widgets::mac_text_input::unregister(id);
                 self.windows.retain(|(w, _)| *w != id);
                 true
             }
@@ -662,7 +665,7 @@ impl App {
             }
         };
         #[cfg(target_os = "macos")]
-        crate::mac_window_geometry::disable_tabbing(&window);
+        quill_widgets::mac_window_geometry::disable_tabbing(&window);
         // `with_position` places the Mac's content area, under the title bar,
         // but frames are saved and compared by the window's outer corner.
         if let Some(at) = top_left {
@@ -676,14 +679,14 @@ impl App {
             }
         };
         #[cfg(target_os = "macos")]
-        let scrollbars = crate::mac_widgets::MacScrollbars::new(&window);
+        let scrollbars = quill_widgets::mac_widgets::MacScrollbars::new(&window);
         #[cfg(target_os = "macos")]
         let text_mirror = crate::mac_text_mirror::TextMirror::new(&window);
         // Input methods (Chinese, Japanese, Korean, dead-key accents, the
         // system's emoji panel) send their text to the window.
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
-        crate::mac_text_input::install(&self.proxy, &window);
+        quill_widgets::mac_text_input::install(&super::widget_events(&self.proxy), &window);
         let id = window.id();
         let mut st = WinState::new(DocView::new(doc, title));
         #[cfg(target_os = "linux")]
@@ -695,8 +698,12 @@ impl App {
             self.ensure_fonts();
             let (menus, actions) = self.windows_menus(id, &st);
             let client_size = window.inner_size();
-            let native =
-                crate::win_menu::NativeMenu::install(&window, self.proxy.clone(), menus, actions);
+            let native = quill_widgets::win_menu::NativeMenu::install(
+                &window,
+                super::widget_events(&self.proxy),
+                menus,
+                actions,
+            );
             st.native.own_menu_bar = native.is_none();
             if native.is_some() {
                 // The saved frame measures the client area, which now starts
@@ -706,7 +713,7 @@ impl App {
             native
         };
         self.sync_appearance();
-        set_window_appearance(&window, crate::settings::with(|s| s.appearance));
+        set_window_appearance(&window, quill_base::settings::with(|s| s.appearance));
         st.dark = appearance_is_dark(&window);
         #[cfg(windows)]
         window.set_visible(true);
@@ -757,16 +764,16 @@ impl App {
     /// Give every window the Appearance setting, after Preferences changed
     /// it. Each window then draws dark or light to match.
     pub(super) fn sync_appearance(&mut self) {
-        let want = crate::settings::with(|s| s.appearance);
+        let want = quill_base::settings::with(|s| s.appearance);
         if self.appearance == Some(want) {
             return;
         }
         self.appearance = Some(want);
         #[cfg(target_os = "macos")]
-        crate::mac_widgets::set_app_appearance(match want {
-            crate::settings::Appearance::Auto => None,
-            crate::settings::Appearance::Light => Some(false),
-            crate::settings::Appearance::Dark => Some(true),
+        quill_widgets::mac_widgets::set_app_appearance(match want {
+            quill_base::settings::Appearance::Auto => None,
+            quill_base::settings::Appearance::Light => Some(false),
+            quill_base::settings::Appearance::Dark => Some(true),
         });
         for (_, w) in &mut self.windows {
             set_window_appearance(&w.window, want);

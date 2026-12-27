@@ -1,10 +1,10 @@
 //! Spelling, Hyphenation, the Mac's Grammar and the Thesaurus elsewhere.
 
 use crate::app::WinState;
-use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
 use crate::lang_dialogs::{self as lang, Action};
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     pub(super) fn spelling_outcome(&mut self, o: &Outcome) {
@@ -61,8 +61,8 @@ impl WinState {
                     Which::Preferences {
                         panel: crate::prefs_dialog::SPELLING_PANEL,
                         families: self.font_families.clone(),
-                        original: Box::new(crate::settings::get()),
-                        draft: Box::new(crate::settings::get()),
+                        original: Box::new(quill_base::settings::get()),
+                        draft: Box::new(quill_base::settings::get()),
                         reset_ignored: false,
                     },
                     d,

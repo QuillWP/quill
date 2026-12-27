@@ -16,6 +16,11 @@ On Linux, --appimage RUNTIME also makes an AppImage, one file that runs on
 most 64-bit desktops, and a tar.gz of it with a README and an install script.
 RUNTIME is the downloaded launcher that goes in front.
 
+--web builds the browser version instead, on any system: a folder of files for
+a web server, in target/release/web, or target/debug/web with --debug. With
+--dist it goes in dist/web (dist/web-debug with --debug), beside a ZIP of it.
+tools/serve_web.py serves any of them to try.
+
 Python 3.11+, standard library only. Run --help for options.
 """
 
@@ -37,7 +42,7 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE_DIRS = (".github", "assets", "crates", "data", "docs", "tests", "tools", "vendor")
+SOURCE_DIRS = (".github", "assets", "crates", "data", "docs", "tests", "tools", "vendor", "web")
 SOURCE_FILES = (
     "Cargo.toml", "Cargo.lock", ".gitignore", "README.md",
     "BUILD_INSTRUCTIONS_MAC.md", "BUILD_INSTRUCTIONS_UBUNTU.md", "CONTRIBUTING.md", "KNOWN-ISSUES.md",
@@ -48,6 +53,8 @@ SOURCE_FILES = (
 # The THIRD-PARTY-NOTICES.txt in the source tree covers every platform.
 PACKAGE_NOTICES = ROOT / "target/notices/THIRD-PARTY-NOTICES.txt"
 EXCLUDED_DIRS = {"target", "dist", ".git", "__pycache__", "Quill.app", "drafts"}
+WEB_TARGET = "wasm32-wasip1"
+FONT_FILES = {".ttf", ".otf", ".ttc"}
 # The launcher an AppImage starts with, by architecture: runtime-<arch> from
 # https://github.com/AppImage/type2-runtime/releases/tag/20251108. A new release
 # needs its checksums here and its licenses in tools/appimage-licenses.txt.
@@ -57,7 +64,7 @@ APPIMAGE_RUNTIMES = {
 }
 # Folders that hold this machine's results, not source: the overnight test's
 # reports name local paths and can hold copies of the documents that failed.
-EXCLUDED_PATHS = {Path("tests/overnight/runs")}
+EXCLUDED_PATHS = {Path("tests/overnight/runs"), Path("tests/overnight/interop")}
 
 
 def run(*command: str, capture: bool = False, env: dict | None = None) -> str:
@@ -137,10 +144,14 @@ def dist_targets(system: str, target: str) -> list[str]:
     if system != "macos" or "CARGO_BUILD_TARGET" in os.environ:
         return [target]
     other = "x86_64-apple-darwin" if target.startswith("aarch64") else "aarch64-apple-darwin"
-    installed = run("rustup", "target", "list", "--installed", capture=True).split()
-    if other not in installed:
-        raise ValueError(f"--dist also builds {other}. Install it once with: rustup target add {other}")
+    need_target(other, "--dist also builds")
     return [target, other]
+
+
+def need_target(target: str, why: str) -> None:
+    installed = run("rustup", "target", "list", "--installed", capture=True).split()
+    if target not in installed:
+        raise ValueError(f"{why} {target}. Install it once with: rustup target add {target}")
 
 
 def remapped_environment() -> dict:
@@ -165,6 +176,9 @@ def build(check: bool, debug: bool, target: str | None = None) -> Path:
         run("cargo", "fmt", "--all", "--check")
         run("cargo", "clippy", "--workspace", "--all-targets",
             "--locked", "--", "-D", "warnings")
+        if target == WEB_TARGET:
+            run("cargo", "clippy", "--target", target, "--package", "quill-app",
+                "--locked", "--", "-D", "warnings")
         run("cargo", "test", "--workspace", "--locked")
         # The tools' own tests: packaging, without building anything.
         run(sys.executable, "-I", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py")
@@ -477,6 +491,102 @@ def mac_package(executable: Path, output: Path, version: str, arch: str, label: 
     return destination
 
 
+def target_folder() -> Path:
+    """Where Cargo builds."""
+    return Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve()
+
+
+def web_folder(target: Path, debug: bool) -> Path:
+    """The browser version to try, beside the desktop builds."""
+    return target / ("debug" if debug else "release") / "web"
+
+
+def web_name(debug: bool) -> str:
+    """The browser version's folder in dist."""
+    return "web-debug" if debug else "web"
+
+
+def web_site(wasm: Path, site: Path) -> None:
+    """Put the page, the program, its data and the fonts in `site`."""
+    shutil.copytree(ROOT / "web/shell", site, ignore=shutil.ignore_patterns(".DS_Store"))
+    shutil.copy2(wasm, site / "quill.wasm")
+    shutil.copy2(ROOT / "assets/quill.png", site / "quill.png")
+    # Each file the page puts in Quill's file system: where it is served,
+    # and the path Quill finds it at.
+    files = []
+
+    def add(source: Path, served: str, path: str) -> None:
+        to = site / served
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, to)
+        files.append([served, path])
+
+    folder = ROOT / "web/fonts"
+    fonts = [p for p in sorted(folder.rglob("*")) if p.suffix.lower() in FONT_FILES]
+    if not fonts:
+        raise ValueError("web/fonts holds no fonts, and a page cannot use the device's own.")
+    for font in fonts:
+        name = font.relative_to(folder).as_posix()
+        add(font, f"fonts/{name}", f"/usr/share/fonts/{name}")
+    # Each font's license travels with it.
+    for license_file in sorted(folder.rglob("*.txt")):
+        shutil.copy2(license_file, site / "fonts" / license_file.relative_to(folder))
+    for name in ("hyph_en_US.pat", "th_en_US.dat"):
+        add(ROOT / "data" / name, f"data/{name}", f"/usr/share/quill/{name}")
+    for name in ("LICENSE-MIT", "LICENSE-APACHE"):
+        add(ROOT / name, f"licenses/{name}.txt", f"/usr/share/quill/{name}")
+    web_notices(site / "licenses/THIRD-PARTY-NOTICES.txt")
+    files.append(["licenses/THIRD-PARTY-NOTICES.txt", "/usr/share/quill/THIRD-PARTY-NOTICES.txt"])
+    (site / "files.json").write_text(json.dumps({"files": files}, indent=1) + "\n")
+
+
+def web_notices(path: Path) -> None:
+    """The libraries' notices, then the license of every bundled font."""
+    run(sys.executable, str(ROOT / "tools/generate-notices.py"),
+        "--target", WEB_TARGET, "--output", str(path))
+    parts = [path.read_text()]
+    # The page's stand-in for winit compiles winit's own list of key names.
+    parts.append(f"\n\nwinit (key names)\n=================\n\n{(ROOT / 'vendor/winit/LICENSE').read_text()}")
+    for license_file in sorted((ROOT / "web/fonts").rglob("*.txt")):
+        name = license_file.parent.name.title()
+        parts.append(f"\n\nFont: {name}\n{'=' * (6 + len(name))}\n\n{license_file.read_text()}")
+    path.write_text("".join(parts))
+
+
+def web_package(wasm: Path, site: Path, archive: Path | None = None) -> None:
+    """Make the browser version in `site`, and a ZIP of it in `archive`. The
+    last one is replaced only once the new one is whole."""
+    site.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".qwp-web-", dir=site.parent) as tmp:
+        staged = Path(tmp) / "web"
+        web_site(wasm, staged)
+        if archive:
+            zipped = Path(tmp) / archive.name
+            with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for path in sorted(staged.rglob("*")):
+                    if path.is_file():
+                        bundle.write(path, path.relative_to(staged))
+            zipped.replace(archive)
+        if site.exists():
+            shutil.rmtree(site)
+        staged.replace(site)
+
+
+def build_web(args: argparse.Namespace, output: Path, version: str) -> None:
+    need_target(WEB_TARGET, "--web builds")
+    wasm = build(args.check, args.debug, WEB_TARGET)
+    if not args.dist:
+        site = web_folder(target_folder(), args.debug)
+        web_package(wasm, site)
+        print(f"Web: {site}")
+        return
+    site = output / web_name(args.debug)
+    archive = output / f"Quill-{version}-web{'-debug' if args.debug else ''}.zip"
+    web_package(wasm, site, archive)
+    print(f"Web: {site}")
+    print(f"Package: {archive} ({archive.stat().st_size / 1024**2:.2f} MiB)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", action="store_true", help="create only a source ZIP; no Rust toolchain needed")
@@ -485,18 +595,21 @@ def main() -> int:
     parser.add_argument("--debug", action="store_true", help="build the debug version (slower, but crash reports name the code)")
     parser.add_argument("--dist", action="store_true", help="make the packages to publish (DMG, tar.gz, zip) in --output; on a Mac, for Apple Silicon and Intel")
     parser.add_argument("--sandbox", action="store_true", help="on a Mac, build Quill Sandbox.app (or Quill Debug Sandbox.app): the App Sandbox test build")
+    parser.add_argument("--web", action="store_true", help="build the browser version instead of the desktop app; works with --debug, --dist and --check")
     parser.add_argument("--output", type=Path, default=ROOT / "dist", help="where --dist and --source write (default: dist)")
     parser.add_argument("--appimage", type=Path, metavar="RUNTIME", help="on Linux with --dist, also make an AppImage with this launcher")
     args = parser.parse_args()
     if args.appimage and (not args.dist or platform.system() != "Linux"):
         parser.error("--appimage needs --dist, on Linux")
+    if args.web and (args.source or args.with_source or args.sandbox or args.appimage):
+        parser.error("--web cannot be combined with --source, --with-source, --sandbox or --appimage")
     if args.source and (args.with_source or args.check or args.debug or args.dist):
         parser.error("--source cannot be combined with --with-source, --check, --debug or --dist")
     if args.sandbox and (args.source or args.dist):
         parser.error("--sandbox makes a test app beside the build; it cannot be combined with --source or --dist")
-    if os.environ.get("MACOS_NOTARY_PROFILE") and not args.dist and not args.source:
+    if os.environ.get("MACOS_NOTARY_PROFILE") and not (args.dist or args.source or args.web):
         parser.error("notarizing needs --dist")
-    if args.debug and os.environ.get("MACOS_NOTARY_PROFILE"):
+    if args.debug and not args.web and os.environ.get("MACOS_NOTARY_PROFILE"):
         parser.error("--debug builds are for testing here; do not notarize them")
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     output = args.output.resolve()
@@ -506,6 +619,9 @@ def main() -> int:
         output.mkdir(parents=True, exist_ok=True)
     if args.source:
         source_package(ROOT, output, version)
+        return 0
+    if args.web:
+        build_web(args, output, version)
         return 0
     if os.environ.get("MACOS_NOTARY_PROFILE") and not os.environ.get("MACOS_SIGN_IDENTITY"):
         raise ValueError("MACOS_NOTARY_PROFILE requires MACOS_SIGN_IDENTITY.")

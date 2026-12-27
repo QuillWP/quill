@@ -295,7 +295,7 @@ fn create_temp_in(
         let n = TEMP_NUMBER.fetch_add(1, Ordering::Relaxed);
         let mut temp_name = OsString::from(".");
         temp_name.push(name);
-        temp_name.push(format!(".qwp-saving-{}-{n}", std::process::id()));
+        temp_name.push(format!(".qwp-saving-{}-{n}", quill_core::process::id()));
         let tmp = match &folder {
             Some(folder) => folder.join(temp_name),
             None => path.with_file_name(temp_name),

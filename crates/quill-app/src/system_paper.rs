@@ -254,7 +254,7 @@ mod mac {
                 if !ok.as_bool() {
                     continue;
                 }
-                let Some(name) = crate::mac_string::ns_string(name) else {
+                let Some(name) = quill_base::mac_string::ns_string(name) else {
                     continue;
                 };
                 if let (Some(w), Some(h)) = (number(get("width")), number(get("height"))) {

@@ -1,8 +1,8 @@
-# The .qwp file format, version 1.17
+# The .qwp file format, version 1.18
 
 This is the technical specification of `.qwp`, Quill's own document format.
 It is meant for people writing programs that read, write or repair Quill
-documents. It describes format 1.17 as Quill's code reads and writes it.
+documents. It describes format 1.18 as Quill's code reads and writes it.
 A Quill template (`.qwt`) is the same format, marked with the template flag
 (5.22, 8.1).
 
@@ -40,8 +40,9 @@ The rules were first written from the source of 2026-12-11, between Quill
 0.35.0 and 0.36.0, when the tags and encoding in `native.rs` were the same
 as in Quill 0.35.0, and updated for format 1.15 on 2026-12-13, for
 what a row height measures (5.19) on 2026-12-16, for format 1.16 on
-2026-12-17 and for format 1.17 on 2026-12-21, which adds the field marker in
-section 5.7. Section 12
+2026-12-17, for format 1.17 on 2026-12-21, which adds the field marker in
+section 5.7, and for format 1.18 on 2026-12-23, which adds Zotero's codes
+(5.38). Section 12
 says what was verified and when.
 
 ### 1.2 File names used in citations
@@ -92,7 +93,7 @@ then the picture and preview files (`native::write_compact`).
 `meta.txt` is two lines, each ending in a newline (`native::write_compact`):
 
 ```
-Quill document, format 1.17
+Quill document, format 1.18
 Written by Quill 0.40.1
 ```
 
@@ -163,7 +164,7 @@ Entries Quill never reads (`meta.txt`, unused pictures) are never checked.
 |---|---|---|
 | 0 | 8 | ASCII `QUILLDOC` (`native::MAGIC`) |
 | 8 | 2 | Major version, u16 little-endian, 1 (`native::MAJOR`, `native::write_compact`) |
-| 10 | 2 | Minor version, u16 little-endian, 17 (`native::MINOR`, `native::write_compact`) |
+| 10 | 2 | Minor version, u16 little-endian, 18 (`native::MINOR`, `native::write_compact`) |
 | 12 | rest | The fields of the Document structure (section 5.1) |
 
 A file with the wrong magic or fewer than 12 bytes is damaged
@@ -269,7 +270,7 @@ How to read the tables:
   does not mention the field; treat it as part of the format.
 - "W:" says when the writer leaves a field out. With no "W:" it is always
   written.
-- Tags not listed for a structure are unused in 1.17.
+- Tags not listed for a structure are unused in 1.18.
 
 The history, as the code gives it: 1.1 sections' own headers and footers;
 1.2 picture previews; 1.3 hyperlinks; 1.4 tracked changes, and comments'
@@ -283,7 +284,8 @@ bibliography entries marked independently of paragraph style; 1.15 the
 template flag, the window a document was saved from, the thin-thick
 border line styles, table rows' cell spacing and outline, and cells'
 hidden end marks; 1.16 tab stops' own fill character and the character a
-Decimal tab lines up on; 1.17 imported DOCX field boundaries.
+Decimal tab lines up on; 1.17 imported DOCX field boundaries; 1.18 Zotero's citations and
+bibliographies.
 
 ### 5.1 Document
 
@@ -315,6 +317,7 @@ that value.
 | 16 | Source | Source (5.35) | yes | none | 1.13 |
 | 17 | Citation | Citation (5.36) | yes | none | 1.13 |
 | 18 | Alternative font name | FontAlternate (5.4) | yes | none | - |
+| 19 | Zotero code | ZoteroCode (5.38) | yes | none | 1.18 |
 
 (Defaults for 6, 7, 8 and 9 come from
 `document::Document::with_default_font`.)
@@ -415,6 +418,7 @@ Writer: `native::chp`. Reader: `native::read_chp_in`. Defaults:
 | 20 | direct_format | uint (u16) | 0 | 1.7 | Bit mask of fields set directly, over the character style. Masked with `0x7F3F` (`native::read_chp_in`). W: only with tag 19 |
 | 21 | script | enum (u16) | 0 | 1.10 | 0 normal, 1 superscript, 2 subscript. Unknown: normal. W: only when 1 or 2 |
 | 22 | field_marker | bool | false | 1.17 | Imported DOCX field boundary. W: only when true |
+| 23 | zotero | uint (u32) | 0 | 1.18 | This text is shown by the Zotero citation or bibliography whose code has this number (5.38). A number with no code reads as 0. Read only on text: ignored in styles, on paragraph marks and in a tracked change's old format. W: only when non-zero |
 
 A hidden boundary run contains `.quill-field.begin.INSTRUCTION;` or
 `.quill-field.locked.INSTRUCTION;` and its paired end is `.quill-field.end;`.
@@ -842,6 +846,7 @@ Defaults: `document::DocumentProps::default`.
 | 23 | bibliography | Bibliography (5.24) | none | 1.13 | The document has a generated bibliography. W: only when it has |
 | 24 | template | bool | false | 1.15 | The file is a template: opening it opens a new untitled copy, and the file is left as it was. Written only in a `.qwt` (8.1). W: only when true (`native::document_props`, `native::read_document_props`) |
 | 25 | window | Window | none | 1.15 | The window the document was saved from, to open it in again. W: only when set; Quill sets it on every save to .qwp or .qwt, so a file Quill wrote has it (`document::SavedWindow`) |
+| 26 | zotero_data | text | empty | 1.18 | Zotero's settings for the document (its citation style and preferences), as Zotero gave them. Quill does not read them. Over 65,536 bytes: dropped on open (`zotero::MAX_DATA_BYTES`). W: only when not empty |
 
 Tags 1 to 11, 14 to 18 and 22 are always written. Tag 24 is written only
 when true. A file another program writes may leave out tag 25, and then
@@ -1163,9 +1168,9 @@ At most 250,000 citations; each text field is cut to 4,096 characters
 The bibliography settings are DocumentProps tags 22 and 23 (5.22, 5.24) and
 its entries are paragraphs flagged with Paragraph tag 8.
 
-### 5.37 Tags not used in 1.17
+### 5.37 Tags not used in 1.18
 
-Earlier builds (before the 0.35.0 baseline) wrote these. A 1.17 reader
+Earlier builds (before the 0.35.0 baseline) wrote these. A 1.18 reader
 skips them. Do not reuse them. This list comes from the repository history,
 not from the current source.
 
@@ -1178,6 +1183,28 @@ not from the current source.
 | DocumentProps | 12 | widow control (moved to paragraphs) | `133aba8` |
 | DocumentProps | 13 | print hidden text | `a5cc5af` |
 | DocumentProps | 21 | superscript and subscript sizes | `f1b5935` |
+
+### 5.38 ZoteroCode
+
+A citation or bibliography made by Zotero. Writer:
+`native::write_body_fields`. Reader: `native::BodyFields`. Model:
+`crates/quill-core/src/zotero.rs`. Since 1.18.
+
+| Tag | Field | Type | Default and rules |
+|---|---|---|---|
+| 1 | Number | uint (u32) | What CharProps tag 23 names it by. Missing or 0: the record is ignored. Numbers have no order and no meaning outside the file; Quill gives new ones each time it runs |
+| 2 | Code | text | What Zotero stores for the field, which Quill keeps and never reads beyond its first word. At most 1,048,576 bytes; a longer or empty one is dropped, leaving its text as ordinary text (`zotero::MAX_CODE_BYTES`) |
+
+A citation's code is `ITEM CSL_CITATION ` and a JSON object; a
+bibliography's is `BIBL `, a JSON object and ` CSL_BIBLIOGRAPHY`. These are
+Zotero's own notation, the same as in a Word document it has worked on,
+after the words `ADDIN ZOTERO_`.
+
+The field itself is the text: the longest stretch of runs with the same
+number, not counting text a tracked change deleted. A bibliography carries
+on over a paragraph mark when the text on both sides of the mark has its
+number; its paragraph marks do not hold the number themselves. Each code is
+written once however many runs use it, and one no text uses is not written.
 
 ## 6. The text
 
@@ -1305,7 +1332,7 @@ text whose paragraphs are all in "toc" styles and that ends with a section
 break, not the last section (`contents::Document::existing_toc`). When a
 document is open and there is no such section, Quill stops keeping the
 contents up to date and clears tag 19, so it is not written again
-(`keep_toc_live` in `crates/quill-app/src/docview/contents.rs`).
+(`keep_toc_live` in `crates/quill-view/src/docview/contents.rs`).
 A writer that sets tag 19 should put the contents in a section of its own.
 
 ## 7. What the reader repairs, refuses and limits
@@ -1484,6 +1511,7 @@ they will be lost.
 | 1.15 | 0.37.0 | The template flag, DocumentProps tag 24, the saved window, tag 25 (5.22), BorderLine styles 7 to 15, the thin-thick lines (5.13), Row tags 15 and 16, cell spacing and the outline (5.18), and Cell tag 13, the hidden end mark (5.20) |
 | 1.16 | 0.38.0 | TabStop leader 4 with tag 5, a tab's own fill character, and TabStop tag 4, the character a decimal tab lines up on (5.12) |
 | 1.17 | 0.40.0 | CharProps tag 22 identifies imported DOCX field boundaries |
+| 1.18 | 0.42.0 | Zotero's codes, Document tag 19 (5.38), the text each shows, CharProps tag 23 (5.7), and Zotero's settings for the document, DocumentProps tag 26 (5.22) |
 
 Every file a Quill writes carries that Quill's minor version, whether or
 not it uses the new fields. So Quill 0.36.0, which knows 1.14, opens every
@@ -1611,7 +1639,7 @@ Appendix A does steps 1 to 5 with `--salvage`.
 
 **Step 4. Parse `document.bin` leniently.**
 
-1. Check the magic. If only the version bytes are damaged, assume 1.17.
+1. Check the magic. If only the version bytes are damaged, assume 1.18.
 2. Walk the fields. If a field's length runs past the end of its structure,
    take the bytes that remain as its body, parse them the same way, and stop
    that level. This recovers the first part of a cut-off story, paragraph or
@@ -1845,7 +1873,23 @@ What these cannot check is whether each table row's description (its
 default, meaning and "W:" rule) is right. That is checked by reading the
 row against `native.rs` when the format changes.
 
-### 12.2 Verified for 1.17, on 2026-12-21
+### 12.2 Verified for 1.18, on 2026-12-23
+
+By `cargo test`, on a Mac: a document with a citation in the text, one in a
+footnote, a bibliography of several paragraphs and Zotero's settings saves
+as .qwp and reads back the same, the decoder reads it with no unknown tags,
+and a number with no code, a code on a style and one that is too long read
+as the rules in 5.38 say. The codes came from Quill's own stand-in for
+Zotero, not from Zotero. Files with codes from Zotero 11 were saved and read
+back on 2026-12-26.
+
+The permanent 1.18 baselines are `tests/qwp-baseline/zotero.qwp` and
+`zotero-notes.qwp`, written by the release build of this code from two small
+.docx files with made-up works: citations in the text with a bibliography, and
+citations in footnotes. Both open with no warning, and save and reopen the
+same.
+
+### 12.3 Verified for 1.17, on 2026-12-21
 
 With the debug build of the code that became Quill 0.40.0, and its
 `convert` example:
@@ -1868,7 +1912,7 @@ With the debug build of the code that became Quill 0.40.0, and its
   0.35.0 opening it without one, were not run again; they follow from the
   version rules in 8.
 
-### 12.3 Verified for 1.15, on 2026-12-13
+### 12.4 Verified for 1.15, on 2026-12-13
 
 On a Mac, with the release build of the code that became Quill 0.37.0, run
 with its own scratch settings:
@@ -1889,7 +1933,7 @@ with its own scratch settings:
   "toc 1" paragraph is not in a section of its own, loses tag 19 when it is
   opened in the window and saved.
 
-### 12.4 Verified for 1.14, on 2026-12-11
+### 12.5 Verified for 1.14, on 2026-12-11
 
 With the decoder in Appendix A and helper scripts:
 
@@ -1913,14 +1957,14 @@ With the decoder in Appendix A and helper scripts:
   paragraph mark. The current reader rejects invalid paragraph text even
   when the archive checksum is valid.
 
-### 12.5 Not verified, and open questions
+### 12.6 Not verified, and open questions
 
 - The rebuilt descriptions cannot check what the `.txt` files do not
   contain: font alternates, list definitions and lists, sources, citations
   and picture alt text are not listed in them.
 - Most clamps and limits in section 7 are taken from the code and were not
   exercised.
-- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.3,
+- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.4,
   "Quill opens it" means the library's reader accepted it.
 - What Quill displays for the unrepaired dangling ids in 7.1.
 - What happens with a "row end" paragraph that has no Row record, or whose

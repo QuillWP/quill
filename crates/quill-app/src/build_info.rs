@@ -20,6 +20,21 @@ pub fn summary() -> String {
     )
 }
 
+/// The branch and commit for the event log, such as "main d3f57d0 (with
+/// uncommitted changes)".
+pub fn commit_line() -> String {
+    format!(
+        "{} {}{}",
+        option_env!("QUILL_BUILD_BRANCH").unwrap_or("?"),
+        option_env!("QUILL_BUILD_COMMIT").unwrap_or("?"),
+        if option_env!("QUILL_BUILD_DIRTY") == Some("1") {
+            " (with uncommitted changes)"
+        } else {
+            ""
+        },
+    )
+}
+
 fn describe(time: &str, branch: Option<&str>, commit: Option<&str>, dirty: bool) -> String {
     let mut s = format!("Built {time}");
     match (branch, commit) {

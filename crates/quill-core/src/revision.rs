@@ -10,10 +10,10 @@
 
 use crate::APP_NAME;
 use crate::props::CharProps;
+use crate::shared_table::{Checkpoint, Entries, SharedTable};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 /// Longest author name kept, in bytes. Word's own limit is 255 characters.
 pub const MAX_AUTHOR: usize = 255;
@@ -148,8 +148,13 @@ impl Table {
         self.ids.insert(rev, id);
         (id, false)
     }
+}
 
-    /// Forget every entry after the first `len`.
+impl Entries for Table {
+    fn count(&self) -> usize {
+        self.revisions.len()
+    }
+
     fn truncate(&mut self, len: usize) {
         if len >= self.revisions.len() {
             return;
@@ -167,13 +172,7 @@ impl Table {
     }
 }
 
-/// Calls to `intern` on every thread; see `rollback`.
-static CALLS: AtomicU64 = AtomicU64::new(0);
-
-fn table() -> &'static RwLock<Table> {
-    static TABLE: OnceLock<RwLock<Table>> = OnceLock::new();
-    TABLE.get_or_init(Default::default)
-}
+static TABLE: SharedTable<Table> = SharedTable::new(&OWN_CALLS);
 
 thread_local! {
     /// Set while a file is being read: a change the table has no room for
@@ -229,86 +228,51 @@ pub fn intern(mut rev: Revision) -> u32 {
         old.object = 0;
         old.link = 0;
         old.comment = 0;
+        old.zotero = 0;
     }
-    {
-        let t = table().read().unwrap_or_else(|e| e.into_inner());
-        if let Some(&id) = t.ids.get(&rev) {
-            count_call();
-            return id;
-        }
-    }
-    let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    count_call();
-    if let Some(&id) = t.ids.get(&rev) {
-        return id;
-    }
-    let strict = STRICT.get();
-    let (max_count, max_bytes) = if strict {
-        (
-            MAX_REVISIONS - TYPING_RESERVE,
-            MAX_TABLE_BYTES - TYPING_RESERVE_BYTES,
-        )
-    } else {
-        (MAX_REVISIONS, MAX_TABLE_BYTES)
-    };
-    let (id, refused) = t.add(rev, max_count, max_bytes, strict);
-    if refused {
-        REFUSED.set(REFUSED.get() + 1);
-    }
-    id
-}
-
-/// Count only while holding the table lock, so a lookup waiting for the
-/// lock cannot be counted in a checkpoint taken before it sees the table.
-fn count_call() {
-    CALLS.fetch_add(1, Ordering::SeqCst);
-    OWN_CALLS.set(OWN_CALLS.get().wrapping_add(1));
+    TABLE.find_or_add(
+        rev,
+        |t, rev| t.ids.get(rev).copied(),
+        |t, rev| {
+            let strict = STRICT.get();
+            let (max_count, max_bytes) = if strict {
+                (
+                    MAX_REVISIONS - TYPING_RESERVE,
+                    MAX_TABLE_BYTES - TYPING_RESERVE_BYTES,
+                )
+            } else {
+                (MAX_REVISIONS, MAX_TABLE_BYTES)
+            };
+            let (id, refused) = t.add(rev, max_count, max_bytes, strict);
+            if refused {
+                REFUSED.set(REFUSED.get() + 1);
+            }
+            id
+        },
+    )
 }
 
 /// Where the table stood, so the changes of a file Quill then refuses can
-/// be taken out again (`rollback`).
-///
-/// Keep the checkpoint on the reader thread. Roll it back only after
-/// discarding all IDs acquired by the failed read on that thread.
+/// be taken out again (`rollback`). It stays on the thread that made it.
 #[derive(Debug)]
-pub struct Mark {
-    len: usize,
-    calls: u64,
-    own: u64,
-    same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
+pub struct Mark(Checkpoint);
 
 pub fn mark() -> Mark {
-    let t = table().read().unwrap_or_else(|e| e.into_inner());
-    Mark {
-        len: t.revisions.len(),
-        calls: CALLS.load(Ordering::SeqCst),
-        own: OWN_CALLS.get(),
-        same_thread: std::marker::PhantomData,
-    }
+    Mark(TABLE.checkpoint())
 }
 
-/// Take out the changes added since `mark`, for a file that was read and
-/// then refused, so it does not use up the table for the rest of the
-/// session. Nothing is taken out if another thread interned a change since
-/// then, since it could hold one of the numbers. True if it was done.
+/// Take out the changes added since `mark`; see `SharedTable::rollback`. Call
+/// it only once nothing holds a number from the failed read. False if
+/// another thread used the table since then, and nothing was taken out.
 pub fn rollback(mark: Mark) -> bool {
-    let mut t = table().write().unwrap_or_else(|e| e.into_inner());
-    let calls = CALLS.load(Ordering::SeqCst).wrapping_sub(mark.calls);
-    let own = OWN_CALLS.get().wrapping_sub(mark.own);
-    if calls != own {
-        return false;
-    }
-    t.truncate(mark.len);
-    true
+    TABLE.rollback(mark.0)
 }
 
 /// The revision numbered `id`, or None for 0 and numbers never handed out.
 pub fn get(id: u32) -> Option<Arc<Revision>> {
     let i = (id as usize).checked_sub(1)?;
-    table()
+    TABLE
         .read()
-        .unwrap_or_else(|e| e.into_inner())
         .revisions
         .get(i)
         .map(|entry| entry.revision.clone())

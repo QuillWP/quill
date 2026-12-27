@@ -3,12 +3,12 @@
 //! it stays open.
 
 use crate::build_info::app_text;
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::{DocView, HyphenSpot};
+use quill_base::commands::Cmd;
 use quill_core::Position;
 #[cfg(not(target_os = "macos"))]
 use quill_core::thesaurus::Meaning;
+use quill_view::docview::{DocView, HyphenSpot};
+use quill_widgets::dialog::Dialog;
 
 /// What the window asks of the app after a button.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,13 +43,13 @@ pub struct SpellState {
 /// Tools > Spelling: the window on the first unknown word from the
 /// insertion point, or a message when there is none.
 pub fn spelling(view: &mut DocView) -> Result<(Dialog, SpellState), &'static str> {
-    if let Err(error) = crate::language::prepare_dictionary() {
+    if let Err(error) = quill_view::language::prepare_dictionary() {
         crate::app::alert(
             app_text!("", " could not load its custom dictionary."),
             &error,
         );
     }
-    if !crate::spellcheck::available() {
+    if !quill_view::spellcheck::available() {
         return Err(NO_DICTIONARY);
     }
     let mut d = spelling_window();
@@ -92,7 +92,7 @@ fn spelling_window() -> Dialog {
     d.popup(
         "dict",
         &["Custom Dictionary", "System Dictionary"],
-        usize::from(crate::settings::with(|s| s.words_to_system)),
+        usize::from(quill_base::settings::with(|s| s.words_to_system)),
         109.0,
         122.0,
         159.0,
@@ -129,7 +129,7 @@ fn next_word(st: &mut SpellState, d: &mut Dialog, view: &mut DocView, from: Posi
     st.suggestions.clear();
     d.set_options("list", vec!["No suggestions yet".to_string()], 0);
     d.enable("suggest", true);
-    if crate::settings::with(|s| s.always_suggest) {
+    if quill_base::settings::with(|s| s.always_suggest) {
         suggest(st, d);
     } else {
         d.set_field("to", &st.word);
@@ -138,7 +138,7 @@ fn next_word(st: &mut SpellState, d: &mut Dialog, view: &mut DocView, from: Posi
 }
 
 fn suggest(st: &mut SpellState, d: &mut Dialog) {
-    st.suggestions = crate::spellcheck::suggest(&st.word, 12);
+    st.suggestions = quill_view::spellcheck::suggest(&st.word, 12);
     let choices = if st.suggestions.is_empty() {
         vec!["No suggestions".to_string()]
     } else {
@@ -164,17 +164,17 @@ pub fn spelling_button(
     let after = match id {
         "ignore" => e,
         "ignoreall" => {
-            crate::language::ignore_all(&st.word);
+            quill_view::language::ignore_all(&st.word);
             e
         }
         "add" => {
             let system = d.selected("dict") == 1;
-            let result = if crate::system_reach::held_back() {
+            let result = if quill_base::system_reach::held_back() {
                 Ok(())
             } else if system {
-                crate::spellcheck::learn(&st.word)
+                quill_view::spellcheck::learn(&st.word)
             } else {
-                crate::language::add_word(&st.word)
+                quill_view::language::add_word(&st.word)
             };
             if let Err(error) = result {
                 crate::app::alert(
@@ -187,7 +187,7 @@ pub fn spelling_button(
                 );
                 return Action::None;
             }
-            crate::language::spelling_changed();
+            quill_view::language::spelling_changed();
             e
         }
         "change" => {
@@ -229,7 +229,7 @@ pub fn spelling_button(
 
 pub fn spelling_changed(st: &SpellState, d: &mut Dialog, id: &str) {
     if id == "dict" {
-        crate::settings::update(|s| s.words_to_system = d.selected("dict") == 1);
+        quill_base::settings::update(|s| s.words_to_system = d.selected("dict") == 1);
     }
 
     if id == "list"
@@ -252,7 +252,7 @@ pub struct HyphState {
 /// Tools > Hyphenation: the window on the first line that could take part
 /// of the next one's first word.
 pub fn hyphenation(view: &mut DocView) -> Result<(Dialog, HyphState), &'static str> {
-    if !crate::language::can_hyphenate() {
+    if !quill_view::language::can_hyphenate() {
         return Err(if cfg!(target_os = "macos") {
             "Hyphenation is not available for the system's language."
         } else {
@@ -442,7 +442,7 @@ impl GrammarState {
         } else {
             explanation
         };
-        let lines = crate::dialog::wrap(explanation, 75);
+        let lines = quill_widgets::dialog::wrap(explanation, 75);
         for (index, id) in GRAMMAR_LINES.iter().enumerate() {
             d.set_label(id, lines.get(index).map_or("", String::as_str));
         }
@@ -515,7 +515,7 @@ pub struct ThesState {
 /// Tools > Thesaurus: meanings and synonyms of the selected word.
 #[cfg(not(target_os = "macos"))]
 pub fn thesaurus(view: &mut DocView) -> Result<(Dialog, ThesState), &'static str> {
-    if crate::language::thesaurus().is_none() {
+    if quill_view::language::thesaurus().is_none() {
         return Err(app_text!(
             "The thesaurus could not be found. ",
             " looks for it in the data folder beside the program."
@@ -572,7 +572,7 @@ fn synonyms(st: &ThesState) -> Vec<&str> {
 #[cfg(not(target_os = "macos"))]
 fn look_up(st: &mut ThesState, d: &mut Dialog, word: &str) {
     let word = word.trim();
-    let t = crate::language::thesaurus();
+    let t = quill_view::language::thesaurus();
     match t.and_then(|t| t.look_up(word)) {
         Some((head, meanings)) => {
             st.meanings = meanings;
@@ -720,13 +720,13 @@ mod tests {
         assert_eq!(dialog.selected("dict"), 0);
         let dictionary = dialog.items.iter().find(|item| item.id == "dict").unwrap();
         assert!(
-            matches!(&dictionary.kind, crate::dialog::Kind::Popup { options, .. } if options == &["Custom Dictionary", "System Dictionary"])
+            matches!(&dictionary.kind, quill_widgets::dialog::Kind::Popup { options, .. } if options == &["Custom Dictionary", "System Dictionary"])
         );
         assert!(
             !dialog
                 .items
                 .iter()
-                .any(|item| matches!(item.kind, crate::dialog::Kind::Custom))
+                .any(|item| matches!(item.kind, quill_widgets::dialog::Kind::Custom))
         );
     }
 
@@ -846,7 +846,7 @@ mod tests {
             !dialog
                 .items
                 .iter()
-                .any(|item| matches!(item.kind, crate::dialog::Kind::Custom))
+                .any(|item| matches!(item.kind, quill_widgets::dialog::Kind::Custom))
         );
     }
 }

@@ -2,11 +2,12 @@
 
 use super::doc_windows::{WindowSurface, appearance_is_dark, window_surface};
 use super::{App, Window};
-use crate::app_menus::Action;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
 use crate::build_info::app_text;
-use crate::canvas::{Canvas, Label, LabelFont, Rect, round_rect};
-use crate::commands::{self, Cmd, Mods};
+use quill_base::action::Action;
+use quill_base::background;
+use quill_base::canvas::{Canvas, Label, LabelFont, Rect, round_rect};
+use quill_base::commands::{self, Cmd, Mods};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -66,10 +67,12 @@ struct View {
     top: usize,
 }
 
-fn document_icon() -> Option<&'static crate::image::Decoded> {
-    static ICON: OnceLock<Option<crate::image::Decoded>> = OnceLock::new();
+fn document_icon() -> Option<&'static quill_base::image::Decoded> {
+    static ICON: OnceLock<Option<quill_base::image::Decoded>> = OnceLock::new();
     ICON.get_or_init(|| {
-        crate::image::Decoded::from_png(include_bytes!("../../../../assets/quill-document.png"))
+        quill_base::image::Decoded::from_png(include_bytes!(
+            "../../../../assets/quill-document.png"
+        ))
     })
     .as_ref()
 }
@@ -99,7 +102,7 @@ pub(super) struct StartupWindow {
     #[cfg(target_os = "macos")]
     access: Option<crate::mac_start_access::StartAccess>,
     #[cfg(windows)]
-    _menu: Option<crate::win_menu::NativeMenu>,
+    _menu: Option<quill_widgets::win_menu::NativeMenu>,
 }
 
 #[cfg(target_os = "linux")]
@@ -122,7 +125,7 @@ fn find_missing(paths: &[PathBuf]) -> Vec<PathBuf> {
     let (send, receive) = std::sync::mpsc::channel();
     let paths = paths.to_vec();
     let count = paths.len();
-    std::thread::spawn(move || {
+    let looking = background::spawn("quill-missing", move || {
         for path in paths {
             let gone = !path.exists();
             if send.send((path, gone)).is_err() {
@@ -130,6 +133,9 @@ fn find_missing(paths: &[PathBuf]) -> Vec<PathBuf> {
             }
         }
     });
+    if looking.is_err() {
+        return Vec::new();
+    }
     let deadline = std::time::Instant::now() + MISSING_WAIT;
     let mut missing = Vec::new();
     for _ in 0..count {
@@ -184,9 +190,9 @@ fn choice_at(cursor: Option<(f32, f32)>, count: usize, top: usize) -> Option<Cho
         .map(Choice::Recent)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn startup_menus() -> (Vec<crate::menu::Menu>, Vec<Action>) {
-    use crate::menu::{Item, Menu};
+#[cfg(not(any(target_os = "macos", target_os = "wasi")))]
+fn startup_menus() -> (Vec<quill_widgets::menu::Menu>, Vec<Action>) {
+    use quill_widgets::menu::{Item, Menu};
     let entries = [Cmd::New, Cmd::Open, Cmd::OpenAsTemplate, Cmd::Quit];
     let items = entries
         .iter()
@@ -242,8 +248,12 @@ impl App {
         let menu = {
             let (menus, actions) = startup_menus();
             let size = window.inner_size();
-            let menu =
-                crate::win_menu::NativeMenu::install(&window, self.proxy.clone(), menus, actions);
+            let menu = quill_widgets::win_menu::NativeMenu::install(
+                &window,
+                super::widget_events(&self.proxy),
+                menus,
+                actions,
+            );
             if menu.is_some() {
                 let _ = window.request_inner_size(size);
             }
@@ -443,7 +453,7 @@ impl App {
     /// pointer in the window).
     #[cfg(target_os = "macos")]
     pub(super) fn startup_menu(&mut self, index: usize, at: Option<(f64, f64)>) {
-        use crate::menu::{Item, Menu};
+        use quill_widgets::menu::{Item, Menu};
         let count = crate::recent::shown(&self.recent).len();
         let Some(w) = &mut self.startup else { return };
         let Choice::Recent(i) = choice_from_index(index) else {
@@ -478,7 +488,7 @@ impl App {
         // The menu runs modally, so a queued redraw would wait until it
         // closes and the old row would stay highlighted beside the new one.
         self.redraw_startup();
-        crate::native_menu::show_context(&menu, &window, at);
+        quill_widgets::native_menu::show_context(&menu, &window, at);
     }
 
     /// After a document is taken off the recent list or the list is
@@ -800,10 +810,10 @@ fn paint_file_icon(canvas: &mut Canvas, path: &Path, rect: Rect) {
 /// The system's icon for a file extension at a pixel size, asked for once
 /// per extension and size while Quill runs.
 #[cfg(target_os = "macos")]
-fn system_icon(extension: &str, pixels: u32) -> Option<Rc<crate::image::Decoded>> {
+fn system_icon(extension: &str, pixels: u32) -> Option<Rc<quill_base::image::Decoded>> {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    type Icons = HashMap<(String, u32), Option<Rc<crate::image::Decoded>>>;
+    type Icons = HashMap<(String, u32), Option<Rc<quill_base::image::Decoded>>>;
     thread_local! {
         static ICONS: RefCell<Icons> = RefCell::new(HashMap::new());
     }
@@ -819,7 +829,7 @@ fn system_icon(extension: &str, pixels: u32) -> Option<Rc<crate::image::Decoded>
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_icon(_extension: &str, _pixels: u32) -> Option<Rc<crate::image::Decoded>> {
+fn system_icon(_extension: &str, _pixels: u32) -> Option<Rc<quill_base::image::Decoded>> {
     None
 }
 
@@ -892,8 +902,8 @@ pub(super) fn snapshot(
     let mut pixels = vec![0; w as usize * h as usize];
     let mut canvas = Canvas::new(&mut pixels, w, h, scale);
     let mut labels = Label { fonts, cache };
-    let recent = crate::settings::with(|s| s.recent_documents.clone());
-    let dark = crate::settings::with(|s| s.appearance).is_dark(false);
+    let recent = quill_base::settings::with(|s| s.recent_documents.clone());
+    let dark = quill_base::settings::with(|s| s.appearance).is_dark(false);
     let shown = crate::recent::shown(&recent);
     paint(
         &mut canvas,

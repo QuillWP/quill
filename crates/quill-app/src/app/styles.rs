@@ -2,24 +2,24 @@
 //! buttons. The list and drawing are in `styles_palette`.
 
 use super::{Env, WinState};
-use crate::app_menus::Action;
-use crate::canvas::{Canvas, Label, Rect};
-use crate::chrome::BAR;
-use crate::docview::{Clipboard, Effect};
 use crate::format_dialogs::Which;
 use crate::styles_palette::{self as sp, Button, Entry, Hit, Tab};
+use quill_base::action::Action;
+use quill_base::canvas::{Canvas, Label, Rect};
+use quill_view::docview::{Clipboard, Effect};
+use quill_widgets::chrome::BAR;
 use std::time::{Duration, Instant};
 
 impl WinState {
     /// Whether the palette is showing in this window (View > Stylesheets
     /// is for every window).
     pub(super) fn palette_shown() -> bool {
-        crate::settings::with(|s| s.show_styles_palette)
+        quill_base::settings::with(|s| s.show_styles_palette)
     }
 
     /// The width the docked palette takes from the right of the text area.
     pub(super) fn palette_dock_width(&self) -> f32 {
-        if Self::palette_shown() && crate::settings::with(|s| s.styles_palette_docked) {
+        if Self::palette_shown() && quill_base::settings::with(|s| s.styles_palette_docked) {
             self.palette
                 .dock_width
                 .min((self.width - 220.0).max(sp::DOCK_MIN_WIDTH))
@@ -35,9 +35,9 @@ impl WinState {
         if !Self::palette_shown() {
             return None;
         }
-        self.palette.tab = Tab::from_index(crate::settings::with(|s| s.styles_palette_tab));
-        self.palette.show_all = crate::settings::with(|s| s.styles_palette_all);
-        self.palette.docked = crate::settings::with(|s| s.styles_palette_docked);
+        self.palette.tab = Tab::from_index(quill_base::settings::with(|s| s.styles_palette_tab));
+        self.palette.show_all = quill_base::settings::with(|s| s.styles_palette_all);
+        self.palette.docked = quill_base::settings::with(|s| s.styles_palette_docked);
         if let Some((w, h)) = self.palette.window {
             return Some(Rect::new(0.0, 0.0, w, h));
         }
@@ -129,11 +129,11 @@ impl WinState {
     }
 
     pub fn toggle_palette(&mut self) {
-        crate::settings::update(|s| s.show_styles_palette = !s.show_styles_palette);
+        quill_base::settings::update(|s| s.show_styles_palette = !s.show_styles_palette);
     }
 
     pub(super) fn set_palette_docked(&mut self, docked: bool) {
-        crate::settings::update(|s| s.styles_palette_docked = docked);
+        quill_base::settings::update(|s| s.styles_palette_docked = docked);
         self.palette.docked = docked;
     }
 
@@ -195,11 +195,11 @@ impl WinState {
             Hit::Title => self.palette.title_press = Some((cx, cy)),
             Hit::ToggleScope => {
                 self.palette.show_all = !self.palette.show_all;
-                crate::settings::update(|s| s.styles_palette_all = self.palette.show_all);
+                quill_base::settings::update(|s| s.styles_palette_all = self.palette.show_all);
                 self.palette.set_tab(self.palette.tab);
             }
             Hit::Tab(tab) => {
-                crate::settings::update(|s| s.styles_palette_tab = tab.index());
+                quill_base::settings::update(|s| s.styles_palette_tab = tab.index());
                 self.palette.set_tab(tab);
             }
             Hit::Button(button) => return Some(self.palette_button(button, env)),
@@ -390,8 +390,8 @@ impl WinState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docview::DocView;
     use quill_core::character_styles::CharacterFormat;
+    use quill_view::docview::DocView;
 
     fn state() -> WinState {
         let mut doc = quill_core::text::from_plain_text("Body text");
@@ -406,7 +406,7 @@ mod tests {
         st.width = 900.0;
         st.height = 700.0;
         st.ui = 1.0;
-        crate::settings::update(|s| {
+        quill_base::settings::update(|s| {
             s.show_styles_palette = true;
             s.styles_palette_docked = true;
             s.styles_palette_tab = 0;
@@ -464,9 +464,9 @@ mod tests {
     fn a_docked_palette_takes_its_width_from_the_text_area() {
         let mut st = state();
         let (_, with) = st.side_toolbar();
-        crate::settings::update(|s| s.styles_palette_docked = false);
+        quill_base::settings::update(|s| s.styles_palette_docked = false);
         let (_, floating) = st.side_toolbar();
-        crate::settings::update(|s| s.show_styles_palette = false);
+        quill_base::settings::update(|s| s.show_styles_palette = false);
         let (_, hidden) = st.side_toolbar();
         assert_eq!(with - floating, sp::DOCK_WIDTH);
         assert_eq!(floating, hidden);
@@ -477,7 +477,7 @@ mod tests {
     fn tabs_are_remembered_in_the_settings() {
         let mut st = state();
         click(&mut st, Hit::Tab(Tab::Character));
-        assert_eq!(crate::settings::with(|s| s.styles_palette_tab), 2);
+        assert_eq!(quill_base::settings::with(|s| s.styles_palette_tab), 2);
         let b = st.palette_bounds().unwrap();
         let rows = sp::entries(&st.view.doc, st.palette.tab, st.palette.show_all);
         assert!(
@@ -495,13 +495,13 @@ mod tests {
         assert!(!sp::entries(&st.view.doc, Tab::Paragraph, false).contains(&header));
 
         click(&mut st, Hit::ToggleScope);
-        assert!(crate::settings::with(|s| s.styles_palette_all));
+        assert!(quill_base::settings::with(|s| s.styles_palette_all));
         let all = sp::entries(&st.view.doc, Tab::Paragraph, st.palette.show_all);
         let row = all.iter().position(|&entry| entry == header).unwrap();
         click(&mut st, Hit::Row(row));
 
         click(&mut st, Hit::ToggleScope);
-        assert!(!crate::settings::with(|s| s.styles_palette_all));
+        assert!(!quill_base::settings::with(|s| s.styles_palette_all));
         assert!(sp::entries(&st.view.doc, Tab::Paragraph, st.palette.show_all).contains(&header));
     }
 
@@ -691,7 +691,7 @@ mod tests {
         click(&mut st, Hit::Title);
         assert!(!st.tear_off_palette(x + 3.0, y));
         assert!(st.tear_off_palette(x - 20.0, y));
-        assert!(!crate::settings::with(|s| s.styles_palette_docked));
+        assert!(!quill_base::settings::with(|s| s.styles_palette_docked));
         // Docked off, this window draws and reserves nothing.
         assert!(st.palette_bounds().is_none());
         assert_eq!(st.side_toolbar().1, 0.0);
@@ -704,7 +704,7 @@ mod tests {
         } else {
             click(&mut st, Hit::Dock);
         }
-        assert!(crate::settings::with(|s| s.styles_palette_docked));
+        assert!(quill_base::settings::with(|s| s.styles_palette_docked));
     }
 
     #[test]

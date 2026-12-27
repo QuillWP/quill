@@ -16,10 +16,46 @@ pub(super) fn intern(fonts: &mut Vec<String>, name: &str) -> FontId {
     (fonts.len() - 1) as FontId
 }
 
+/// The most fonts a document names alternates for, as many as a .qwp file
+/// keeps.
+const MAX_FONT_ALTERNATES: usize = 4096;
+
 impl Document {
     /// Font id for `name`, adding it to the font table if new.
     pub fn font_id(&mut self, name: &str) -> FontId {
         intern(&mut self.fonts, name)
+    }
+
+    /// Font id for code whose file says only that it is code, as Markdown
+    /// and HTML do.
+    pub fn code_font_id(&mut self) -> FontId {
+        if cfg!(target_os = "wasi") {
+            self.web_code_font_id()
+        } else {
+            self.font_id("Courier New")
+        }
+    }
+
+    /// Code's font in the browser version: the one of Courier New's widths
+    /// that comes with the page. The desktop versions, which seldom have it,
+    /// show the document's code in Courier New.
+    pub fn web_code_font_id(&mut self) -> FontId {
+        self.set_font_alternate("Cousine", "Courier New");
+        self.font_id("Cousine")
+    }
+
+    /// Show text in `name` in `alternate` where that font is not installed,
+    /// as a file says to. Empty and overlong names are left out.
+    pub fn set_font_alternate(&mut self, name: &str, alternate: &str) {
+        let fits = |name: &str| !name.is_empty() && name.len() <= 255;
+        let key = name.to_lowercase();
+        if fits(name)
+            && fits(alternate)
+            && (self.font_alternates.len() < MAX_FONT_ALTERNATES
+                || self.font_alternates.contains_key(&key))
+        {
+            self.font_alternates.insert(key, alternate.to_owned());
+        }
     }
 
     pub fn font_name(&self, id: FontId) -> &str {

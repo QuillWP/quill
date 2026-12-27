@@ -26,9 +26,18 @@ it also drives Word and a Quill Debug window; see that file for what each
 group checks. Its report is tests/overnight/interop/<run>/report.md.
 
 While it runs, `--pause` lets the work in hand finish and then waits,
-`--resume` carries on, `--stop` ends the run cleanly (report and failures
-written) and `--status` says where it is. The document checkers run at low
-priority, so the Mac stays usable during a run.
+`--resume` carries on, `--stop` (or Ctrl-C) ends the run cleanly (report and
+failures written) and `--status` says where it is. The document checkers run
+at low priority, so the Mac stays usable during a run.
+
+A run that ended early, for whatever reason, is carried on by `--resume` too
+(with --until for a new end time): documents that have a result are not opened
+again, except failures, and the fuzzers go on from where they were. When the
+source changed in between, the gate runs again and everything is rebuilt.
+
+With --stop-for-fixes the run ends after any set of tests that found something
+new (the gate, the documents, the debug sample, LibreOffice, or one of the
+rounds of fuzzing), saying which, with exit code 3. Fix it, then `--resume`.
 
 With QUILL_OVERNIGHT_MAIL set to an address (put it in the launchd agent,
 never in the repository), a message goes out when a run starts and when it
@@ -48,10 +57,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -71,6 +82,13 @@ SAMPLED = {"txt", "text"}
 SAMPLE_EVERY = 20
 COLUMNS = ["outcome", "ms", "paras", "reopens", "notes", "detail", "path"]
 FAILED = {"panic", "timeout", "memory", "crash"}
+# What the program exits with when it stopped for fixes.
+FOR_FIXES = 3
+# With --stop-for-fixes the fuzzers go round all their targets more than once
+# if the night is long enough to give each document target this many seconds a
+# round. Every round loads the whole corpus again, close to an hour for the
+# largest, so shorter rounds would end before any fuzzing.
+FUZZ_ROUND = 90 * 60
 
 
 def now() -> str:
@@ -179,6 +197,25 @@ def latest_run() -> Path | None:
     return Path(latest.read_text().strip()) if latest.is_file() else None
 
 
+def running(run: Path) -> bool:
+    """Whether the program that started or resumed `run` is still going."""
+    try:
+        pid = json.loads((run / "status.json").read_text()).get("runner_pid")
+    except (OSError, ValueError):
+        return False
+    if not pid:
+        return False
+    out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return "overnight.py" in out
+
+
+def source() -> str:
+    """What is in the checkout now: its commit and any changes to it."""
+    parts = [subprocess.run(["git", "-C", str(ROOT), *command], capture_output=True).stdout
+             for command in (["rev-parse", "HEAD"], ["diff", "HEAD", "--binary"])]
+    return hashlib.sha256(b"".join(parts)).hexdigest()
+
+
 def wanted(run: Path) -> str:
     """What the person asked the run to do: "run", "pause" or "stop"."""
     try:
@@ -215,6 +252,22 @@ def record_failures(run: Path, rows: list[tuple[str, dict, str]]):
                      f"--example open_check -- <copy in {run.name}/failures/>`\n")
     FAILS.write_text(known.rstrip("\n") + "\n" + "".join(lines), encoding="utf-8")
     return len(new)
+
+
+def can_carry_on(fuzz_run: str | None) -> bool:
+    """Whether the fuzzer got as far as sharing out its time."""
+    if not fuzz_run:
+        return False
+    try:
+        targets = json.loads(Path(fuzz_run, "status.json").read_text())["targets"]
+    except (OSError, ValueError, KeyError):
+        return False
+    return all("budget" in t for t in targets.values())
+
+
+def fuzz_source(state: dict) -> bool:
+    """Whether the source is other than what the fuzzers were built from."""
+    return state.get("fuzz_source") != state["source"]
 
 
 def documents(corpus: Path, everything: bool) -> list[str]:
@@ -402,9 +455,28 @@ def main() -> int:
                              "(the Mac must be unlocked and unused)")
     parser.add_argument("--no-fuzz", action="store_true",
                         help="leave out the fuzzing that fills the rest of the night")
+    parser.add_argument("--stop-for-fixes", action="store_true",
+                        help="end the run after a set of tests that found something new, until --resume")
     args = parser.parse_args()
 
-    if args.pause or args.resume or args.stop or args.status:
+    resumed = None
+    if args.resume and (run := latest_run()) and run.is_dir() and not running(run):
+        try:
+            resumed = json.loads((run / "status.json").read_text())
+        except (OSError, ValueError):
+            resumed = {}
+        if "options" not in resumed:
+            print(f"overnight.py: {run.name} cannot be carried on; start a new run.")
+            return 1
+        if resumed["phase"] == "finished":
+            print(f"overnight.py: {run.name} is finished; start a new run.")
+            return 1
+        given = args.until
+        for name, value in resumed["options"].items():
+            setattr(args, name, Path(value) if name == "corpus" else value)
+        args.until = given or args.until
+        control_file(run).write_text("run\n")
+    elif args.pause or args.resume or args.stop or args.status:
         run = latest_run()
         if not run or not run.is_dir():
             print("overnight.py: there is no run.")
@@ -452,7 +524,7 @@ def main() -> int:
         # wakes, which may be the next morning. That is not a night.
         print(f"overnight.py: {args.until} is more than 13 hours away; not starting a run now.")
         return 0
-    if not args.no_interop and not args.no_preflight:
+    if not resumed and not args.no_interop and not args.no_preflight:
         # Every permission box the night needs, now, while someone is here.
         subprocess.run([sys.executable, str(ROOT / "tools/interop.py"), "preflight"]
                        + (["--attended"] if args.attended else []),
@@ -463,12 +535,20 @@ def main() -> int:
         parser.error(f"no test documents at {corpus}; pass --corpus")
     previous = None
     latest = RUNS / "latest.txt"
-    if latest.is_file():
-        previous = Path(latest.read_text().strip())
-    run = RUNS / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    (run / "logs").mkdir(parents=True)
-    (run / "failures").mkdir()
-    latest.write_text(str(run) + "\n")
+    if resumed:
+        previous = Path(resumed["previous"]) if resumed["previous"] else None
+    else:
+        if latest.is_file():
+            previous = Path(latest.read_text().strip())
+        run = RUNS / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        (run / "logs").mkdir(parents=True)
+        (run / "failures").mkdir()
+        latest.write_text(str(run) + "\n")
+
+    def ask_to_stop(_signum, _frame):
+        control_file(run).write_text("stop\n")
+    signal.signal(signal.SIGINT, ask_to_stop)
+    signal.signal(signal.SIGTERM, ask_to_stop)
     ends = (dt.datetime.now() + dt.timedelta(seconds=seconds)).strftime("%H:%M")
     # Read once: the checkout can move on while the run goes, and the report
     # must name what was built at the start.
@@ -484,8 +564,29 @@ def main() -> int:
     state = {"started": now(), "commit": tested, "phase": "starting", "gate": [], "corpus": str(corpus),
              "previous": str(previous) if previous else None, "documents": 0,
              "release_done": 0, "debug_planned": 0, "debug_done": 0, "notes": []}
+    state["options"] = {name: str(value) if name == "corpus" else value for name, value in vars(args).items()
+                        if name in {"until", "hours", "corpus", "all", "limit", "skip_gate", "workers", "timeout",
+                                    "debug_timeout", "memory_mb", "no_interop", "attended", "no_fuzz",
+                                    "stop_for_fixes"}}
+    state.update(runner_pid=os.getpid(), source=source(), sets=[], known=[], fuzz_run=None)
     release: dict[str, dict] = {}
     debug: dict[str, dict] = {}
+    rebuild = False
+    if resumed:
+        rebuild = resumed["source"] != state["source"]
+        for key in ("started", "gate", "sets", "known", "fuzz_run", "notes"):
+            state[key] = resumed[key]
+        state["fuzz_source"] = resumed.get("fuzz_source")
+        state["interop_begun"] = resumed.get("interop_begun")
+        state["notes"].append(f"Carried on at {now()}" + (f" with other source: {tested}" if rebuild else "") + ".")
+        if rebuild and "gate" in state["sets"]:
+            state["sets"].remove("gate")
+        if "gate" not in state["sets"]:
+            state["gate"] = []
+        # Failures are tried again; everything else that has a result is done.
+        release = {k: r for k, r in read_results(run / "results.tsv").items() if r["outcome"] not in FAILED}
+        debug = {k: r for k, r in read_results(run / "debug-results.tsv").items() if r["outcome"] not in FAILED}
+        state["release_done"], state["debug_done"] = len(release), len(debug)
     lock = threading.Lock()
     before = read_results(previous / "results.tsv") if previous else {}
     before_debug = read_results(previous / "debug-results.tsv") if previous else {}
@@ -504,6 +605,8 @@ def main() -> int:
                  f"Compared with: {st['previous'] or 'nothing (first run)'}", ""]
         lines += ["## Worse than last time", ""]
         lines += [f"- `{rel}`: {why}" for rel, why in worse + [(r, "(debug) " + w) for r, w in dworse]] or ["Nothing."]
+        if st.get("to_fix"):
+            lines += ["", "## Stopped for these", ""] + [f"- `{name}`" for name in st["to_fix"]]
         lines += ["", "## Failures", ""]
         if failures:
             lines += ["| Document | Outcome | Detail |", "|---|---|---|"]
@@ -565,6 +668,45 @@ def main() -> int:
             state["phase"] = name
         report()
 
+    def found_since(name, found):
+        """Set `name` is done. Whether to end the run here, for something in
+        `found` that this run has not stopped for before."""
+        new = [x for x in found if x not in state["known"]]
+        with lock:
+            if name not in state["sets"]:
+                state["sets"].append(name)
+            state["known"] += new
+        if not new or not args.stop_for_fixes:
+            return False
+        with lock:
+            state["to_fix"] = new
+        return True
+
+    def end_early(name):
+        """End the program with the run unfinished, to be carried on."""
+        stop_reporting.set()
+        record()
+        with lock:
+            state["runner_pid"] = None
+        phase(name)
+        print(f"{name}\n" + "\n".join(state.get("to_fix", [])) + f"\nReport: {run / 'report.md'}")
+        return FOR_FIXES if state.get("to_fix") else 130
+
+    def record():
+        """Add the failures so far to overnight-test-fails.md."""
+        found = [(rel, r, "release") for rel, r in sorted(release.items()) if r["outcome"] in FAILED]
+        found += [(rel, r, "debug") for rel, r in sorted(debug.items()) if r["outcome"] in FAILED]
+        return found, record_failures(run, found)
+
+    def failing(results):
+        """The documents that crashed, or did worse than in the run before."""
+        def bad(rel, r):
+            old = before.get(rel, {})
+            return (r["outcome"] in FAILED
+                    or r["outcome"] == "refused" and old.get("outcome") == "ok"
+                    or r.get("reopens") == "no" and old.get("reopens") != "no")
+        return [rel for rel, r in sorted(results.items()) if bad(rel, r)]
+
     def step(name, command, timeout=3600, expect=None, cwd=ROOT):
         """Run one gate step, keeping its output in logs/."""
         if wanted(run) == "stop":
@@ -573,15 +715,21 @@ def main() -> int:
             time.sleep(5)
         started = time.monotonic()
         log = run / "logs" / f"{name.replace(' ', '-')}.log"
-        try:
-            p = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-            output = p.stdout + p.stderr
-            ok = p.returncode == 0 and (expect is None or expect in output)
-            result = "passed" if ok else f"FAILED (exit {p.returncode})"
-        except subprocess.TimeoutExpired as e:
-            output = (e.stdout or "") + (e.stderr or "") if isinstance(e.stdout, str) else ""
-            ok, result = False, f"FAILED (no end in {timeout} s)"
-        log.write_text(" ".join(map(str, command)) + "\n\n" + output, encoding="utf-8")
+        with log.open("w", encoding="utf-8") as out:
+            out.write(" ".join(map(str, command)) + "\n\n")
+            out.flush()
+            p = subprocess.Popen(command, cwd=cwd, stdout=out, stderr=subprocess.STDOUT)
+            while p.poll() is None and wanted(run) != "stop" and time.monotonic() - started < timeout:
+                time.sleep(0.5)
+            ended = p.poll() is not None
+            if not ended:
+                signal_tree(p.pid, signal.SIGKILL)
+                p.wait()
+        if not ended and wanted(run) == "stop":
+            return False
+        output = log.read_text(encoding="utf-8", errors="replace")
+        ok = ended and p.returncode == 0 and (expect is None or expect in output)
+        result = "passed" if ok else f"FAILED (exit {p.returncode})" if ended else f"FAILED (no end in {timeout} s)"
         with lock:
             state["gate"].append({"name": name, "result": result,
                                   "seconds": int(time.monotonic() - started)})
@@ -596,11 +744,11 @@ def main() -> int:
     release_checker = examples / "release/examples/open_check"
     debug_checker = examples / "debug/examples/open_check"
 
-    if not args.skip_gate:
+    if not args.skip_gate and "gate" not in state["sets"]:
         phase("gate")
         step("format", ["cargo", "fmt", "--all", "--check"], 600)
-        step("clippy", ["cargo", "clippy", "-p", "quill-core", "-p", "quill-layout", "-p", "quill-app",
-                        "--", "-D", "warnings"], 1800)
+        step("clippy", ["cargo", "clippy", "-p", "quill-core", "-p", "quill-layout", "-p", "quill-base",
+                        "-p", "quill-widgets", "-p", "quill-view", "-p", "quill-app", "--", "-D", "warnings"], 1800)
         step("tests", ["cargo", "test", "--workspace"], 3600)
         # The fuzz crate is outside the workspace, so nothing above builds it.
         # It is only in the development repository.
@@ -609,14 +757,23 @@ def main() -> int:
                                   "--all-targets", "--locked"], 1800)
         step("winit patch", ["cargo", "run", "-q", "-p", "quill-app", "--example", "modal_events"], 600,
              expect="back in the handler without a crash")
-        running = subprocess.run(["pgrep", "-f", "Quill Debug.app/Contents/MacOS/quill"],
+        in_use = subprocess.run(["pgrep", "-f", "Quill Debug.app/Contents/MacOS/quill"],
                                  capture_output=True).returncode == 0
-        if running:
+        if in_use:
             note("Quill Debug was running, so the debug app was not rebuilt or smoke tested.")
         elif step("debug app", [sys.executable, "tools/package.py", "--debug"], 1800):
             note("target/debug/Quill Debug.app was rebuilt from this source.")
             step("smoke test", [sys.executable, "tools/smoketest.py", "--app",
                                 str(ROOT / "target/debug/Quill Debug.app")], 600)
+        if wanted(run) != "stop":
+            failed_steps = [g["name"] for g in state["gate"] if g["result"] != "passed"]
+            # A gate that failed is run again, so it counts as new each time.
+            state["known"] = [k for k in state["known"] if not k.startswith("gate: ")]
+            if found_since("gate", [f"gate: {name} (logs/{name.replace(' ', '-')}.log)" for name in failed_steps]):
+                state["sets"].remove("gate")
+                return end_early("waiting for fixes after the gate")
+    if wanted(run) == "stop":
+        return end_early("stopped on request; --resume carries on")
     phase("building the document checker")
     # tools/interop.py opens documents with the release app, which nothing else
     # here builds: without this it tests whatever was built last.
@@ -625,7 +782,11 @@ def main() -> int:
                                         "--example", "open_check"], 1800)
              and step("checker, debug", ["cargo", "build", "-p", "quill-formats",
                                          "--example", "open_check"], 1800))
+    if wanted(run) == "stop":
+        return end_early("stopped on request; --resume carries on")
     if not built:
+        with lock:
+            state["runner_pid"] = None
         phase("stopped: the document checker did not build")
         stop_reporting.set()
         report()
@@ -688,9 +849,13 @@ def main() -> int:
         return left
 
     phase("opening every document (release)")
-    left = open_all(docs, release_checker, args.timeout, release, "release_done")
+    left = open_all([d for d in docs if d not in release], release_checker, args.timeout, release, "release_done")
+    if wanted(run) == "stop":
+        return end_early("stopped on request; --resume carries on")
     if left:
         note(f"The night ended before {left} documents were opened.")
+    elif "documents" not in state["sets"] and found_since("documents", failing(release)):
+        return end_early("waiting for fixes after opening every document")
 
     opened = sorted(rel for rel, r in release.items() if r["outcome"] == "ok")
     again = sorted(set(opened[::SAMPLE_EVERY])
@@ -700,21 +865,27 @@ def main() -> int:
     with lock:
         state["debug_planned"] = len(again)
     phase("opening a sample (debug)")
-    left = open_all(again, debug_checker, args.debug_timeout, debug, "debug_done")
+    left = open_all([d for d in again if d not in debug], debug_checker, args.debug_timeout, debug, "debug_done")
+    if wanted(run) == "stop":
+        return end_early("stopped on request; --resume carries on")
     if left:
         note(f"The night ended before {left} documents of the debug sample were opened.")
+    elif "debug sample" not in state["sets"] and found_since("debug sample", failing(debug)):
+        return end_early("waiting for fixes after the debug sample")
 
     # The interoperability pass (tools/interop.py): 300 documents through
     # headless LibreOffice, and with --attended through Word and the Quill
     # Debug window too. It has its own report in tests/overnight/interop/.
-    if not args.no_interop and wanted(run) != "stop" and deadline - time.monotonic() > 90 * 60:
+    if not args.no_interop and "interoperability" not in state["sets"] and deadline - time.monotonic() > 90 * 60:
         group = "all" if args.attended else "libreoffice"
         phase(f"interoperability ({group})")
         control = ROOT / "tests/overnight/interop/control"
         control.parent.mkdir(parents=True, exist_ok=True)
         control.unlink(missing_ok=True)
+        carry_on = ["--resume"] if state.get("interop_begun") else []
+        state["interop_begun"] = True
         with (run / "logs" / "interop.log").open("w") as log:
-            interop = subprocess.Popen([sys.executable, str(ROOT / "tools/interop.py"), group],
+            interop = subprocess.Popen([sys.executable, str(ROOT / "tools/interop.py"), group, *carry_on],
                                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             last = "run"
             while interop.poll() is None:
@@ -729,26 +900,44 @@ def main() -> int:
         if pointer.is_file():
             note(f"Interoperability report: {pointer.read_text().strip()}/report.md "
                  f"(exit {interop.returncode}).")
+        if wanted(run) == "stop":
+            return end_early("stopped on request; --resume carries on")
+        # It says how many failures it added to the list.
+        listed = re.search(r"; (\d+) new failures listed", (run / "logs/interop.log").read_text(errors="replace"))
+        found = [] if listed and listed[1] == "0" else [f"interoperability: see {run / 'logs/interop.log'}"]
+        if found_since("interoperability", found):
+            return end_early("waiting for fixes after the interoperability pass")
 
-    # Fuzzing fills what is left of the night: tools/overnight_fuzz.py with
-    # the remaining hours, less time for building its targets. Pause and
-    # stop reach every fuzzer process, which run in process groups of their
-    # own. libFuzzer counts time by the clock, so a pause shortens fuzzing.
+    # Fuzzing fills what is left of the night: tools/overnight_fuzz.py until
+    # the same time, less a little for its last inputs. Pause freezes every
+    # fuzzer process, and stop (or the end of the night) asks the runner to
+    # stop them, so that it can carry on later. libFuzzer counts time by the
+    # clock, so a pause shortens fuzzing.
     left = deadline - time.monotonic()
     fuzzer = ROOT / "tools/overnight_fuzz.py"
-    if not args.no_fuzz and fuzzer.is_file() and left > 45 * 60 and wanted(run) != "stop":
-        hours = max(0.25, (left - 25 * 60) / 3600)
-        phase(f"fuzzing ({hours:.1f} hours)")
+    if not args.no_fuzz and fuzzer.is_file() and left > 45 * 60:
+        phase(f"fuzzing ({left / 3600:.1f} hours)")
         env = dict(os.environ, QUILL_TEST_CASES=str(corpus))
-        with (run / "logs" / "fuzz.log").open("w") as log:
-            fuzz = subprocess.Popen([sys.executable, str(fuzzer),
-                                     "--hours", f"{hours:.2f}"], cwd=ROOT, env=env,
-                                    stdout=log, stderr=subprocess.STDOUT)
+        end = (dt.datetime.now() + dt.timedelta(seconds=left - 5 * 60)).strftime("%H:%M")
+        # Three targets run at a time, and the eight that read documents share
+        # three quarters of the time (budgets in overnight_fuzz.py).
+        rounds = max(1, int(left * 3 * 0.75 / 8 / FUZZ_ROUND)) if args.stop_for_fixes else 1
+        command = [sys.executable, str(fuzzer), "--until", end]
+        pointer = ROOT / "fuzz/runs/latest.txt"
+        if can_carry_on(state["fuzz_run"]):
+            command += ["--resume", state["fuzz_run"]] + (["--rebuild"] if fuzz_source(state) else [])
+        else:
+            command += ["--rounds", str(rounds)] + (["--stop-for-fixes"] if args.stop_for_fixes else [])
+        state["fuzz_source"] = state["source"]
+        with (run / "logs" / "fuzz.log").open("a") as log:
+            fuzz = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
             paused = False
-            hard_end = deadline + 30 * 60
             while fuzz.poll() is None:
                 time.sleep(5)
                 asked = wanted(run)
+                if state["fuzz_run"] is None or not Path(state["fuzz_run"], "status.json").is_file():
+                    state["fuzz_run"] = pointer.read_text().strip() if pointer.is_file() else None
                 if asked == "pause" and not paused:
                     signal_tree(fuzz.pid, signal.SIGSTOP)
                     paused = True
@@ -761,38 +950,46 @@ def main() -> int:
                     with lock:
                         state["paused"] = False
                     report()
-                elif asked == "stop" or time.monotonic() > hard_end:
+                if asked == "stop" or time.monotonic() > deadline:
                     if paused:
                         signal_tree(fuzz.pid, signal.SIGCONT)
-                    # libFuzzer ends cleanly on SIGINT; anything left after a
-                    # minute is ended outright.
-                    for _ in range(12):
-                        signal_tree(fuzz.pid, signal.SIGINT, include_root=False)
-                        try:
-                            fuzz.wait(timeout=5)
-                            break
-                        except subprocess.TimeoutExpired:
-                            pass
-                    if fuzz.poll() is None:
+                    # The runner stops its fuzzers within half a minute and
+                    # keeps how far each got; anything left is ended outright.
+                    fuzz.send_signal(signal.SIGINT)
+                    try:
+                        fuzz.wait(timeout=90)
+                    except subprocess.TimeoutExpired:
                         signal_tree(fuzz.pid, signal.SIGKILL)
                         fuzz.wait()
                     break
-        fuzz_run = (ROOT / "fuzz/runs/latest.txt")
-        if fuzz_run.is_file():
-            note(f"Fuzzing report: {fuzz_run.read_text().strip()}/report.md "
+        if pointer.is_file():
+            state["fuzz_run"] = pointer.read_text().strip()
+            note(f"Fuzzing report: {state['fuzz_run']}/report.md "
                  f"(the fuzzer exited with {fuzz.returncode}).")
+            fuzzed = json.loads(Path(state["fuzz_run"], "status.json").read_text())
+            hardly = [name for name, info in fuzzed["targets"].items() if info.get("fuzzing", 0) < 60]
+            if hardly:
+                note(f"Hardly fuzzed (under a minute), so not tested: {', '.join(hardly)}.")
+        if wanted(run) == "stop":
+            return end_early("stopped on request; --resume carries on")
+        if fuzz.returncode == FOR_FIXES:
+            # More rounds are left when it stopped partway.
+            if found_since("fuzzing round", [f"{state['fuzz_run']}/{name}" for name in fuzzed["to_fix"]]):
+                return end_early("waiting for fixes after a round of fuzzing")
+        elif fuzz.returncode and time.monotonic() < deadline:
+            return end_early("stopped: the fuzzer failed (logs/fuzz.log)")
     elif not args.no_fuzz:
         note("No fuzzing: less than 45 minutes of the night were left.")
 
     stop_reporting.set()
-    found = [(rel, r, "release") for rel, r in sorted(release.items()) if r["outcome"] in FAILED]
-    found += [(rel, r, "debug") for rel, r in sorted(debug.items()) if r["outcome"] in FAILED]
-    added = record_failures(run, found)
+    found, added = record()
     if added:
         note(f"{added} new failures were added to {FAILS.name}.")
     if mail_trouble[0]:
         note(f"The starting message was not sent: {mail_trouble[0]}")
-    phase("stopped on request" if wanted(run) == "stop" else "finished")
+    with lock:
+        state["runner_pid"] = None
+    phase("finished")
     worse, _, _ = compare(before, release)
     failed = any(r["outcome"] in FAILED for r in {**release, **debug}.values())
     gate_failed = any(g["result"] != "passed" for g in state["gate"])

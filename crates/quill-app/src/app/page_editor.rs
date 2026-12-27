@@ -2,11 +2,11 @@
 //! opens it, and a click in the text, Escape or Close goes back.
 
 use super::WinState;
-use crate::canvas::{Canvas, Rect};
-use crate::docview::{HeaderHit, flows_on_page};
 use crate::pane::{OnPage, PaneHit, TAG_HEIGHT, tag_width};
+use quill_base::canvas::{Canvas, Rect};
 use quill_core::StoryId;
 use quill_layout::{Fonts, GlyphCache};
+use quill_view::docview::{HeaderHit, flows_on_page};
 
 /// The part of `r` inside `within`.
 fn overlap(r: Rect, within: Rect) -> Rect {
@@ -221,10 +221,10 @@ impl WinState {
 mod tests {
     use super::*;
     use crate::app::Env;
-    use crate::canvas::Label;
-    use crate::commands::{Cmd, Mods};
-    use crate::docview::{Clipboard, DocView};
+    use quill_base::canvas::Label;
+    use quill_base::commands::{Cmd, Mods};
     use quill_core::{Document, Position};
+    use quill_view::docview::{Clipboard, DocView};
 
     const WIDTH: u32 = 900;
     const HEIGHT: u32 = 700;
@@ -249,7 +249,7 @@ mod tests {
 
     impl Desk {
         fn new(doc: Document) -> Option<Desk> {
-            let fonts = crate::pdf::tests::test_fonts()?;
+            let fonts = quill_view::test_support::test_fonts()?;
             let mut state = WinState::new(DocView::new(doc, "Test".into()));
             state.zoom.scale = 1.0;
             state.view.set_view(Cmd::PageLayoutView);

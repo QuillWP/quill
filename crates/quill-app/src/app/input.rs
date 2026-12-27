@@ -3,11 +3,11 @@
 use super::doc_windows::WindowContext;
 use super::event_loop::keycode_char;
 use super::{App, WinState};
-use crate::canvas::Label;
-use crate::commands as command_map;
-use crate::commands::{Cmd, Mods};
-use crate::dialog::DKey;
-use crate::docview::{Clipboard, Effect};
+use quill_base::canvas::Label;
+use quill_base::commands as command_map;
+use quill_base::commands::{Cmd, Mods};
+use quill_view::docview::{Clipboard, Effect};
+use quill_widgets::dialog::DKey;
 use winit::event::ElementState;
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
@@ -41,9 +41,9 @@ impl WinState {
 
     /// Candidate windows use logical window points. Toolbar and dialog
     /// rectangles are in interface units, while the text uses document zoom.
-    pub(super) fn ime_cursor_area(&self) -> Option<crate::canvas::Rect> {
+    pub(super) fn ime_cursor_area(&self) -> Option<quill_base::canvas::Rect> {
         use crate::bars::Hit;
-        use crate::canvas::Rect;
+        use quill_base::canvas::Rect;
         let rect = match self.text_target() {
             TextTarget::Document => {
                 let (x, y, h) = self.view.caret_in_window();
@@ -233,7 +233,7 @@ impl App {
         } else {
             command_map::lookup(&event.logical_key, code.and_then(keycode_char), mods)
         };
-        crate::ev!(
+        quill_base::ev!(
             "key {:?} with cmd={} shift={} opt={} ctrl={} -> command {:?}",
             event.logical_key,
             mods.cmd,
@@ -368,7 +368,7 @@ impl App {
         state: ElementState,
         context: bool,
     ) {
-        crate::ev!("mouse button {state:?} (context menu: {context})");
+        quill_base::ev!("mouse button {state:?} (context menu: {context})");
         let mut titles = Vec::new();
         let Some(WindowContext {
             window: w,
@@ -404,7 +404,7 @@ impl App {
                     w.window.request_redraw();
                     let window = w.window.clone();
                     self.context_actions = actions;
-                    crate::native_menu::show_context(&m, &window, None);
+                    quill_widgets::native_menu::show_context(&m, &window, None);
                 }
                 return;
             }
@@ -427,7 +427,7 @@ impl App {
         if let Some((m, actions, at)) = w.st.take_popup_menu() {
             let window = w.window.clone();
             self.context_actions = actions;
-            crate::native_menu::show_context(&m, &window, Some(at));
+            quill_widgets::native_menu::show_context(&m, &window, Some(at));
         }
         if let Some(n) = raise
             && let Some((_, other)) = self.windows.get(n)

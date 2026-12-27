@@ -7,6 +7,7 @@
 
 use super::names;
 use super::sources as docsrc;
+use super::zotero;
 use crate::zip;
 use quill_core::document::{
     FootnotePosition, PageBorderDisplay, PageBorders, SavedView, blank_header,
@@ -136,6 +137,10 @@ struct Citing {
     /// The bibliography's paragraphs, and the first of its entries (after
     /// its heading).
     bibliography: Option<(std::ops::Range<usize>, usize)>,
+    /// The paragraphs that start inside a Zotero field begun before them.
+    zotero_joins: std::collections::HashSet<usize>,
+    /// The empty paragraphs that end a Zotero bibliography, with its code.
+    zotero_tails: std::collections::HashMap<usize, u32>,
 }
 
 thread_local! {
@@ -162,6 +167,10 @@ fn set_citing(doc: &Document) -> CitingGuard {
         let first = range.start;
         c.bibliography = Some((range, first));
     }
+    if doc.has_zotero_fields() {
+        c.zotero_joins = doc.zotero_joins();
+        c.zotero_tails = doc.zotero_tails();
+    }
     CITING.with(|slot| *slot.borrow_mut() = c);
     CitingGuard
 }
@@ -173,6 +182,8 @@ struct Extras {
     end_notes: bool,
     comments: bool,
     sources: bool,
+    /// Custom properties, which hold Zotero's settings.
+    custom: bool,
 }
 
 impl Extras {
@@ -183,6 +194,7 @@ impl Extras {
             end_notes: ends_notes(doc),
             comments: !quill_core::notes::annotation_ids(&doc.main.paras).is_empty(),
             sources: !doc.sources.is_empty(),
+            custom: !doc.props.zotero_data.is_empty(),
         }
     }
 
@@ -217,7 +229,7 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     let types = content_types(&parts, &pics, &ex);
     let rels = document_rels(&parts, &pic_rels, &ex);
     z.add("[Content_Types].xml", types.as_bytes());
-    z.add("_rels/.rels", ROOT_RELS.as_bytes());
+    z.add("_rels/.rels", root_rels(&ex).as_bytes());
     z.add("word/_rels/document.xml.rels", rels.as_bytes());
     write_document(&mut z, doc, &ids, ex.end_notes);
     write_optional_parts(&mut z, doc, &ids, &pics, &pic_rels, &ex);
@@ -229,6 +241,10 @@ pub fn write(doc: &Document, now: u64) -> Vec<u8> {
     z.add("word/fontTable.xml", font_table_xml(doc).as_bytes());
     z.add("docProps/core.xml", core_xml(doc, now).as_bytes());
     z.add("docProps/app.xml", APP_XML.as_bytes());
+    if ex.custom {
+        let custom = zotero::custom_xml(&doc.props.zotero_data);
+        z.add(zotero::CUSTOM_PART, custom.as_bytes());
+    }
     z.finish()
 }
 
@@ -290,7 +306,21 @@ fn content_types(
             r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#,
         );
     }
+    if ex.custom {
+        let at = types.rfind("</Types>").unwrap_or(types.len());
+        types.insert_str(at, zotero::CUSTOM_TYPE);
+    }
     types
+}
+
+/// `_rels/.rels`: the relationships to the parts outside `word/`.
+fn root_rels(ex: &Extras) -> String {
+    let mut rels = ROOT_RELS.to_string();
+    if ex.custom {
+        let at = rels.rfind("</Relationships>").unwrap_or(rels.len());
+        rels.insert_str(at, zotero::CUSTOM_REL);
+    }
+    rels
 }
 
 /// `word/_rels/document.xml.rels`: the relationships to pictures, header
@@ -477,6 +507,16 @@ fn on_off(out: &mut String, tag: &str, value: bool, base: bool) {
     }
 }
 
+/// Fonts that draw symbols in place of letters.
+const SYMBOL_FONTS: [&str; 6] = [
+    "Symbol",
+    "Wingdings",
+    "Wingdings 2",
+    "Wingdings 3",
+    "Webdings",
+    "Zapf Dingbats",
+];
+
 /// Character properties that differ from `base`, as the inside of rPr.
 fn rpr(doc: &Document, c: &CharProps, base: &CharProps) -> String {
     let Some(style) = doc.styles.character(c.character_style) else {
@@ -498,14 +538,16 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
         // XML cannot carry control characters, so a name made of nothing
         // else would be written empty, and an empty name reads back as no
         // font: the text would take its style's font, Symbol perhaps.
-        // Name the Normal style's font instead.
+        // Name the Normal style's font instead, unless that is a symbol
+        // font too, which would turn the letters into symbols.
         let mut f = esc(doc.font_name(c.font));
         if f.is_empty() {
             f = esc(doc.font_name(doc.styles.get(0).chp.font));
+            if f.is_empty() || SYMBOL_FONTS.iter().any(|s| f.eq_ignore_ascii_case(s)) {
+                f = "Times New Roman".to_string();
+            }
         }
-        if !f.is_empty() {
-            let _ = write!(o, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
-        }
+        let _ = write!(o, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
     }
     on_off(
         &mut o,
@@ -1160,8 +1202,39 @@ impl RunWriter<'_> {
         // Hyperlinks become HYPERLINK fields around their runs: these work the
         // same in every part, with no relationships to keep.
         let mut link = 0;
-        for (s, e, chp) in self.p.run_bounds() {
+        // Zotero's citations and bibliographies are fields too, outside any
+        // link. A bibliography's field runs on over its paragraphs, and into
+        // an empty one after them, where Zotero's Word plugin ends it.
+        let joined = |i: Option<usize>| {
+            i.is_some_and(|i| CITING.with(|c| c.borrow().zotero_joins.contains(&i)))
+        };
+        let tail = |i: Option<usize>| {
+            i.and_then(|i| CITING.with(|c| c.borrow().zotero_tails.get(&i).copied()))
+        };
+        let live = |c: &CharProps| {
+            if quill_core::revision::is_deleted(c.rev) {
+                0
+            } else {
+                c.zotero
+            }
+        };
+        let mut cited = match self.p.runs.first() {
+            Some(first) if joined(self.main) => live(&first.chp),
+            Some(_) => 0,
+            None => tail(self.main).unwrap_or(0),
+        };
+        let next = self.main.map(|i| i + 1);
+        let runs_on = joined(next) || tail(next).is_some();
+        let mut change = (String::new(), String::new());
+        for (i, (s, e, chp)) in self.p.run_bounds().enumerate() {
             comment_marks(out, self.main.map(|i| (i, s)), true);
+            if live(chp) != cited {
+                end_link(link, out);
+                link = 0;
+                zotero::end_field(cited, &change, out);
+                change = self.field_change(i, live, runs_on);
+                cited = zotero::start_field(live(chp), &change, out);
+            }
             if chp.link != link {
                 end_link(link, out);
                 link = start_link(chp.link, out);
@@ -1177,6 +1250,34 @@ impl RunWriter<'_> {
             comment_marks(out, self.main.map(|i| (i, e)), false);
         }
         end_link(link, out);
+        if !runs_on {
+            zotero::end_field(cited, &change, out);
+        }
+    }
+
+    /// The tracked insertion to put around the marks of the Zotero field
+    /// starting at run `first`, so that rejecting it in Word takes the field
+    /// away with its text. Empty unless the whole field was inserted: marks
+    /// that could be rejected one without the other would break the file.
+    fn field_change(
+        &self,
+        first: usize,
+        live: impl Fn(&CharProps) -> u32,
+        runs_on: bool,
+    ) -> (String, String) {
+        let runs = &self.p.runs[first..];
+        let id = live(&runs[0].chp);
+        let len = runs.iter().take_while(|r| live(&r.chp) == id).count();
+        let inserted = |c: &CharProps| quill_core::revision::get(c.rev)?.inserted.clone();
+        match inserted(&runs[0].chp) {
+            Some(by)
+                if !(runs_on && len == runs.len())
+                    && runs[..len].iter().all(|r| inserted(&r.chp).is_some()) =>
+            {
+                (format!("<w:ins{}>", change_attrs(&by)), "</w:ins>".into())
+            }
+            _ => Default::default(),
+        }
     }
 
     /// The pictures of a run, one for each object character.
@@ -2596,6 +2697,7 @@ fn styles_xml(doc: &Document, ids: &[String]) -> String {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/><w:sz w:val="{0}"/><w:szCs w:val="{0}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr></w:pPr></w:pPrDefault></w:docDefaults>"#,
         defaults.size
     );
+    let style_names = names::style_names(doc);
     for id in styles_to_write(doc) {
         let s = doc.styles.get(id);
         let (base_pap, base_chp) = match s.based_on {
@@ -2607,7 +2709,7 @@ fn styles_xml(doc: &Document, ids: &[String]) -> String {
             r#"<w:style w:type="paragraph"{} w:styleId="{}"><w:name w:val="{}"/>"#,
             if id == 0 { r#" w:default="1""# } else { "" },
             esc(&ids[id as usize]),
-            esc(&s.name)
+            esc(&style_names[id as usize])
         );
         if let Some(b) = s.based_on {
             let _ = write!(out, r#"<w:basedOn w:val="{}"/>"#, esc(&ids[b as usize]));

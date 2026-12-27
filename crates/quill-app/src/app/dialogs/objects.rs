@@ -1,10 +1,10 @@
 //! Pictures, hyperlinks, frames and drop caps.
 
 use crate::app::WinState;
-use crate::commands::Cmd;
-use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_base::commands::Cmd;
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     /// The picture's size and crop.

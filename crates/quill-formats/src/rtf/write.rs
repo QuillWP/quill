@@ -1476,6 +1476,11 @@ fn font_table(out: &mut String, doc: &Document) {
     for (i, f) in doc.fonts.iter().enumerate() {
         let _ = write!(out, "{{\\f{i}\\fnil ");
         semicolon_safe(out, f, font_name);
+        if let Some(alternate) = doc.font_alternates.get(&f.to_lowercase()) {
+            out.push_str("{\\*\\falt ");
+            semicolon_safe(out, alternate, font_name);
+            out.push('}');
+        }
         out.push_str(";}");
     }
     out.push('}');

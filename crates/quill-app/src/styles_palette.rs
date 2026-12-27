@@ -4,8 +4,8 @@
 //! them. It docks against the right side of the document window, or comes
 //! out into a small window of its own that can go anywhere on the screen.
 
-use crate::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
-use crate::commands::Cmd;
+use quill_base::canvas::{Canvas, Label, LabelFont, Rect, color, round_rect};
+use quill_base::commands::Cmd;
 use quill_core::Document;
 use quill_core::props::StyleId;
 use std::time::Instant;
@@ -407,8 +407,8 @@ pub fn is_current(e: Entry, cur: Current) -> bool {
 pub fn draw_docking_icon(c: &mut Canvas, label: &mut Label, r: Rect, dock: bool) {
     const IN: &str = "line k/1.5 2 2 6 6\nline k/1.5 3 6 6 6 6 3\nline k/1.5 13 13 9 9\nline k/1.5 12 9 9 9 9 12";
     const OUT: &str = "line k/1.5 6 6 2 2\nline k/1.5 2 5 2 2 5 2\nline k/1.5 9 9 13 13\nline k/1.5 10 13 13 13 13 10";
-    let picture = crate::icon::cached(if dock { IN } else { OUT }, 16, 16, c.scale);
-    crate::icon::paint(
+    let picture = quill_base::icon::cached(if dock { IN } else { OUT }, 16, 16, c.scale);
+    quill_base::icon::paint(
         c,
         label,
         &picture,
@@ -570,13 +570,13 @@ fn draw_scope(c: &mut Canvas, label: &mut Label, p: &Palette, l: &Layout) {
         "Show All Styles",
         0x36363D,
     );
-    crate::dialog::draw_switch(
+    quill_widgets::dialog::draw_switch(
         c,
         Rect::new(
-            l.scope.right() - 12.0 - crate::dialog::SWITCH_W,
-            l.scope.y + (l.scope.h - crate::dialog::SWITCH_H) / 2.0,
-            crate::dialog::SWITCH_W,
-            crate::dialog::SWITCH_H,
+            l.scope.right() - 12.0 - quill_widgets::dialog::SWITCH_W,
+            l.scope.y + (l.scope.h - quill_widgets::dialog::SWITCH_H) / 2.0,
+            quill_widgets::dialog::SWITCH_W,
+            quill_widgets::dialog::SWITCH_H,
         ),
         p.show_all,
     );

@@ -7,13 +7,14 @@ use crate::app::menu_track::MenuSource;
 use crate::app::scrolling::scroll_step;
 use crate::app::{Env, SPLIT_BOX, WinState, revisions};
 use crate::bars::ScaleGrab;
-use crate::canvas::{Label, Rect};
-use crate::chrome::BAR;
-use crate::commands::Mods;
-use crate::docview::{Clipboard, DialogId, Effect};
-use crate::menu::MENU_BAR_HEIGHT;
 use crate::pane::PaneHit;
-use crate::{bars, chrome, format_dialogs, pane};
+use crate::{bars, format_dialogs, pane};
+use quill_base::canvas::{Label, Rect};
+use quill_base::commands::Mods;
+use quill_view::docview::{Clipboard, DialogId, Effect};
+use quill_widgets::chrome;
+use quill_widgets::chrome::BAR;
+use quill_widgets::menu::MENU_BAR_HEIGHT;
 use std::time::{Duration, Instant};
 
 /// A click: in interface units for the window's own parts, and in

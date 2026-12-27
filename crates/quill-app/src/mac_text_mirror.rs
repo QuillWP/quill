@@ -16,12 +16,12 @@
 //! edit, so the mirror holds the text only while VoiceOver is running.
 //! Without VoiceOver it stays empty, as the document area was before.
 
-use crate::docview::DocView;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id, mutability, sel};
 use objc2_app_kit::{NSTextView, NSView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRange, NSRect, NSSize, NSString};
+use quill_view::docview::{DocView, Hides};
 use std::cell::RefCell;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -364,10 +364,9 @@ struct MirrorMap {
 
 impl MirrorMap {
     /// The mirror's text for `paragraphs`, leaving out what the view hides:
-    /// hidden text when `hide.0`, tracked deletions when `hide.1`. Line and
-    /// page breaks inside a paragraph become plain line breaks, so they are
+    /// hidden text, tracked deletions and comments' marks. Line and page breaks inside a paragraph become plain line breaks, so they are
     /// not spoken as control characters; each is one UTF-16 unit either way.
-    fn build(paragraphs: &[quill_core::Paragraph], hide: (bool, bool)) -> (String, MirrorMap) {
+    fn build(paragraphs: &[quill_core::Paragraph], hide: Hides) -> (String, MirrorMap) {
         use quill_core::para::chars;
         let mut text = String::new();
         let mut map = MirrorMap {
@@ -382,8 +381,10 @@ impl MirrorMap {
             map.first_piece.push(first);
             let mut since = 0;
             for (start, end, chp) in paragraph.run_bounds() {
-                let shown = !((chp.hidden && hide.0)
-                    || (hide.1 && quill_core::revision::is_deleted(chp.rev)));
+                let shown = !((chp.hidden && hide.hidden_text)
+                    || (hide.deletions && quill_core::revision::is_deleted(chp.rev))
+                    || (hide.comment_marks
+                        && quill_view::docview::is_comment_mark(&paragraph.text[start..end])));
                 let last = map.pieces[first..].last().map(|p| p.shown);
                 if last != Some(shown) {
                     map.pieces.push(Piece {
@@ -523,7 +524,7 @@ pub struct TextMirror {
     view: Retained<MirrorView>,
     map: MirrorMap,
     /// The text generation and hiding the mirror's text was built for.
-    text_key: Option<(u64, (bool, bool))>,
+    text_key: Option<(u64, Hides)>,
     /// A hash of the text the mirror holds, so a change that leaves it the
     /// same (a format, say) does not reset VoiceOver's place.
     text_hash: Option<u64>,
@@ -869,7 +870,7 @@ unsafe fn point_focus_at_mirror(parent: &NSView) {
                 c"@@:".as_ptr(),
             );
             if added == objc2::ffi::NO {
-                crate::ev!("text mirror: the view already answers for focus");
+                quill_base::ev!("text mirror: the view already answers for focus");
             }
         }
     });
@@ -924,6 +925,14 @@ mod tests {
             caret: 5,
             len: 7,
             ..Geometry::default()
+        }
+    }
+
+    fn hides(hidden_text: bool, deletions: bool) -> Hides {
+        Hides {
+            hidden_text,
+            deletions,
+            comment_marks: false,
         }
     }
 
@@ -1006,7 +1015,7 @@ mod tests {
         let mut p = paragraph("one secret two");
         p.format_range(4, 11, &mut |c| c.hidden = true);
         let paras = [p, paragraph("next")];
-        let (text, map) = MirrorMap::build(&paras, (true, true));
+        let (text, map) = MirrorMap::build(&paras, hides(true, true));
         assert_eq!(text, "one two\nnext");
         assert_eq!(map.len, 12);
         assert_eq!(map.starts, vec![0, 8]);
@@ -1018,7 +1027,7 @@ mod tests {
         assert_eq!(map.position_of(&paras, 4), Position::new(0, 11));
         assert_eq!(map.position_of(&paras, 3), Position::new(0, 3));
         assert_eq!(map.position_of(&paras, 9), Position::new(1, 1));
-        let (text, _) = MirrorMap::build(&paras, (false, true));
+        let (text, _) = MirrorMap::build(&paras, hides(false, true));
         assert_eq!(text, "one secret two\nnext");
     }
 
@@ -1028,10 +1037,10 @@ mod tests {
         let rev = deleted();
         p.format_range(5, 10, &mut |c| c.rev = rev);
         let paras = [p];
-        let (text, map) = MirrorMap::build(&paras, (true, true));
+        let (text, map) = MirrorMap::build(&paras, hides(true, true));
         assert_eq!(text, "keep keep");
         assert_eq!(map.position_of(&paras, 6), Position::new(0, 11));
-        let (text, _) = MirrorMap::build(&paras, (true, false));
+        let (text, _) = MirrorMap::build(&paras, hides(true, false));
         assert_eq!(text, "keep gone keep");
     }
 
@@ -1040,7 +1049,7 @@ mod tests {
         let mut p = paragraph("gone");
         p.format_range(0, 4, &mut |c| c.hidden = true);
         let paras = [paragraph("a"), p, paragraph("b")];
-        let (text, map) = MirrorMap::build(&paras, (true, true));
+        let (text, map) = MirrorMap::build(&paras, hides(true, true));
         assert_eq!(text, "a\n\nb");
         assert_eq!(map.position_of(&paras, 2), Position::new(1, 0));
         assert_eq!(map.unit_of(&paras, Position::new(1, 4)), 2);
@@ -1060,7 +1069,7 @@ mod tests {
         let cut_end = text.char_indices().nth(333).unwrap().0;
         p.format_range(cut, cut_end, &mut |c| c.hidden = true);
         let paras = [p];
-        let (mirror, map) = MirrorMap::build(&paras, (true, true));
+        let (mirror, map) = MirrorMap::build(&paras, hides(true, true));
         assert!(map.pieces.len() > 4);
         assert!(!mirror.contains('\u{0b}'));
         let mut walk = map.walk(&paras, 0);
@@ -1088,7 +1097,7 @@ mod tests {
         let mut p = paragraph("abXYcd");
         p.format_range(2, 4, &mut |c| c.hidden = true);
         let paras = [p];
-        let (_, map) = MirrorMap::build(&paras, (true, true));
+        let (_, map) = MirrorMap::build(&paras, hides(true, true));
         let line = MirrorLine {
             start: 0,
             end: 4,

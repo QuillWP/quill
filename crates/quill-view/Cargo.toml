@@ -1,0 +1,46 @@
+[package]
+name = "quill-view"
+description = "The document view of the Quill word processor: layout, drawing, editing and PDF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quill-core.workspace = true
+quill-layout.workspace = true
+quill-formats.workspace = true
+quill-base.workspace = true
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# Edit > Advanced > Grep, Regex Search and Sed. Trimmed: no speed tables, and
+# only the Unicode data that \w, \d, \b and (?i) need. That adds about 430 KB
+# to the release binary (the full default feature set adds about 1 MB). Do not
+# turn features back on without re-measuring; see docs/regex-size.md.
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+# The system spelling and grammar checker, the clipboard and web links.
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["NSSpellChecker"] }
+objc2-foundation = { version = "0.2.2", default-features = false, features = ["NSArray", "NSGeometry", "NSObject", "NSOrthography", "NSRange", "NSString", "NSTextCheckingResult"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Globalization", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+
+[target.'cfg(unix)'.dependencies]
+# Opening the Enchant spelling library when it is there.
+libc = "0.2"
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+arboard = { version = "3.7", default-features = false }
+
+# In a browser page the window, drawing, message boxes and clipboard come
+# from small stand-ins with the same interfaces (see docs/web.md).
+[target.'cfg(target_os = "wasi")'.dependencies]
+quill-web-host = { path = "../../web/crates/host" }
+quill-web-arboard = { path = "../../web/crates/arboard" }

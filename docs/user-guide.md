@@ -61,8 +61,8 @@ Save As offers Markdown like any other format. Markdown carries headings 1 to
 6, bold, italic, strikethrough, links, bulleted and numbered lists, block
 quotes, code, rules, tables (with column alignment) and pictures; underline,
 superscript and subscript are written as the HTML tags <u>, <sup> and <sub>.
-Markdown's lists open as lists and save as bullets and 1, 2, 3 numbering (see
-Lists below). Web addresses in the text become links when a file is opened.
+Markdown's lists open as lists and save as bullets and 1, 2, 3 numbering, with
+a period or a parenthesis after the number (see Lists below). Web addresses in the text become links when a file is opened.
 
 Saving copies the pictures into a folder beside the file (for Trip.md, a
 folder called Trip_images) and names them where they stand, so keep the
@@ -177,7 +177,8 @@ View > Show Changes switches to the text as it would be with every change
 accepted. Tools > Review Changes steps through the changes to accept or reject
 each one, or all at once. When changes are hidden, Left/Right and
 Shift+Left/Right skip deleted text; showing the markup makes those original
-characters navigable again.
+characters navigable again. Printing and Save as PDF show changes, or leave them
+out, as the window does.
 
 The Review sidebar on the right lists comments and tracked changes together,
 in the order they come in the text. Each row says what it is (Comment, Reply,
@@ -202,7 +203,8 @@ Initials badges beside changed lines identify their editors. Hover for full
 names and change types; click to select a change and reveal it in Review.
 Changes sharing a line are grouped in one badge; click again to cycle them. A
 plus sign means the group includes multiple authors. Closing Review keeps the
-badges available, and View > Comments reopens the pane.
+badges available, and View > Comments, or Comments Pane on the Review tab, opens
+the pane again or closes it.
 
 Panes at the side or bottom show their text in Normal view. View > Normal,
 Outline and Page Layout, chosen while the comments, footnote, header or
@@ -223,6 +225,14 @@ initials from Settings. With text selected, the comment is about that text, whic
 Insert > Comments > Reply to Comment answers one, and Resolve Comment marks the
 thread resolved. You can format text while editing a comment. Edits to
 comments are never tracked changes, even with Track Changes on.
+
+View > Show Comments, also on the Review tab, hides the comments' marks and
+shading in the text, and shows them again. The comments stay in the document and
+in the Review sidebar. Printing and Save as PDF leave the marks out too while they
+are hidden. The arrow keys, Backspace and Delete pass over a hidden mark, so they
+do not remove a comment you cannot see; deleting a selection removes the comments
+in it. Adding a comment shows them all again. The choice is for the window
+and is not saved.
 
 Comments travel with the document. In .docx, RTF and ODT each one keeps the
 text it is about, its author, initials, date and time, its own paragraphs and
@@ -273,6 +283,39 @@ bibliography marks. Quill keeps uncited ODT sources in the document metadata.
 
 RTF, HTML, Markdown and text keep the text each citation shows. Insert >
 Convert Citations to Text does that in the document itself.
+
+### Citing with Zotero
+
+If you keep your library in Zotero, Quill can cite straight from it. Click Use
+Zotero on the References tab, or turn it on in Settings > View. The ribbon gets
+a Zotero tab and the Insert menu a Zotero item, in every document. Click it
+again to put them away. A document that already has Zotero's citations shows
+them either way.
+
+Zotero must be running on the same computer; nothing is sent anywhere else. If
+it is closed when you choose a command, Quill offers to open it. Choose the
+command again when Zotero's window shows.
+
+- Add/Edit Citation… opens Zotero's own citation box. The first time, Zotero
+  asks for a citation style. With the insertion point in a citation, or beside
+  one, it changes that citation.
+- Add/Edit Bibliography puts the list of cited works at the insertion point.
+- Refresh brings citations up to date with changes in Zotero.
+- Document Preferences… changes the citation style. A style that uses notes
+  puts each citation in a footnote, and changing back moves them into the text.
+- Unlink Citations… turns them into ordinary text, for good.
+
+While Zotero's window is open, Quill waits for it. Cancel puts the document
+back as it was before the command. Each command is one Undo step.
+
+These citations are separate from Quill's own, above: Zotero numbers and
+formats them, and Quill's Bibliography does not list them. They are kept in
+.qwp, and in .docx in the form Zotero uses in Word. Other formats keep only
+their text. Put the insertion point in the main text to add one: Zotero
+commands do not work inside headers, footnotes or comments.
+
+Quill in a web browser cannot reach Zotero, so it has none of these commands. It
+keeps the citations a document already has.
 
 ## Document size and damaged files
 
@@ -630,7 +673,8 @@ In Page Layout view, double-click the space above or below a page's text to
 edit its header or footer in place, or to make one. View > Header and Footer
 open the one for the page with the insertion point. The rest of the page is
 faded while you work. Click in the page's text, press Escape or click Close
-to go back. One click goes from a header to a footer or to another page's.
+to go back, or choose the same command again. One click goes from a header to a
+footer or to another page's.
 
 The page decides which one opens: the first page's, the even pages' or the
 ordinary one. In a later section the tag also has Same as Previous, which
@@ -702,9 +746,13 @@ the screen, printing and PDF.
 ## Platform interface
 
 Document windows open with the ribbon: tabs for Home,
-Insert, Layout, References, Review and View, in Word's order. A Table tab
-appears while the insertion point is in a table, and a Picture tab while a
-picture is selected. References holds the table of contents, footnotes,
+Insert, Layout, View, Review and References. A Table tab
+appears while the insertion point is in a table, as it is after you insert one.
+Use Zotero, on References, adds a Zotero tab (see Citing with Zotero).
+Right-click a picture to crop or resize it or to change its properties and
+metadata. The arrow beside Paste, on Home, offers Paste Special and
+Paste as Text. Layout holds the document, page and section setup, headers and
+footers, columns and borders. References holds the table of contents, footnotes,
 citations, the index and mail merge. Each tab holds groups of buttons. Click a tab to
 change what the ribbon shows, and click the arrow at the right of the tab bar
 to fold the panel away until you click a tab again.
@@ -712,7 +760,8 @@ to fold the panel away until you click a tab again.
 In a narrower window the groups give up the captions of their smaller
 buttons one group at a time, starting from the right, and keep the
 pictures; hold the pointer over one to see its name. If the groups still do
-not fit, arrows at the ends scroll them. View > Ribbon shows or hides the
+not fit, arrows at the ends scroll them. The tabs' names shrink when there is
+no room for all of them. View > Ribbon shows or hides the
 ribbon. Settings > View > Ribbon Size chooses Default (smaller text and icons,
 for more buttons in a narrow window) or Large (12-point captions and
 large icons, near Word's ribbon); Interface Size scales the whole
@@ -1116,9 +1165,23 @@ and the index saves as an INDEX field, so Word can update them.
 
 A table of contents, a table of figures or an index made in Word is kept as Word wrote
 it: Quill shows its last result and saves it in .docx as the same field, with its
-switches (such as an index's tab leader), so Word can update it. Quill does not update
-these itself, and the page numbers in them are as Word last put them. Caption numbers
-(SEQ fields) are kept the same way. Hidden text, shown with View > Hidden Text, holds the
+switches (such as an index's tab leader), so Word can still update it.
+
+To bring a table of contents or a table of figures from Word up to date in Quill,
+click in it and choose Update on the References tab, or right-click it and choose
+Update Table of Contents. With the insertion point elsewhere, Update on the ribbon
+updates the first one, unless the document has a table of contents Quill made. The
+lines are made again from the headings, styles, marked entries or captions Word's
+settings name, with Quill's page numbers. Unlike Quill's own, it does not follow the
+headings by itself. Changes typed into its lines are lost, as in Word.
+
+Some can only be updated in Word: one that is locked, is inside a table, or uses a
+bookmark or chapter numbers. Quill says so and leaves it alone, as it does when it finds
+nothing to list. Word can also list ordinary paragraphs by their outline level, which
+Quill does not keep, so Quill asks before it leaves such lines out. An index from Word
+is not updated in Quill.
+
+Caption numbers (SEQ fields) are kept as Word last put them. Hidden text, shown with View > Hidden Text, holds the
 marks that say where each field starts and ends. Leave them in place.
 Quill documents preserve the marks for later DOCX saves. Text and Markdown
 exports include the displayed result without the marks.
@@ -1221,8 +1284,10 @@ that interface is Light, Dark or Auto.
     python3 tools/package.py --debug    # a debug build, in target/debug/Quill Debug.app
     python3 tools/package.py --dist     # the disk image to share, in dist/
     python3 tools/package.py --sandbox  # a separate App Sandbox test app
+    python3 tools/package.py --web      # the version for a web browser, in target/release/web
     python3 tools/footprint.py          # sizes and memory against the budget
     python3 tools/smoketest.py          # a quick check of a build, offscreen
+    python3 tools/fake_zotero.py --open # try the Zotero commands without Zotero
     python3 tools/overnight.py --until 06:00   # the overnight tests
 
 The debug build is a separate program from Quill, with its own settings and
@@ -1244,6 +1309,10 @@ again in the debug build.
 Each run keeps a report in `tests/overnight/runs/`, starting with what got worse
 since the run before, and adds new failures to `overnight-test-fails.md` beside
 the repository.
+
+After a run ends early, `--resume` carries it on from where it was. With
+`--stop-for-fixes` a run ends after any set of tests that found something new
+(exit code 3), to be fixed and then resumed.
 
 `--pause`, `--resume`, `--stop` and `--status` control a run in progress, and
 `--print-schedule` prints a launchd agent to start it every night. With

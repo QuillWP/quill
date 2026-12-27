@@ -2,6 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=windows.manifest");
     build_info();
     let target = std::env::var("TARGET").unwrap_or_default();
+    if target.ends_with("wasip1") {
+        // The page calls Quill through its function table, and a document's
+        // layout goes deeper than WebAssembly's usual 1 MB stack.
+        println!("cargo:rustc-link-arg-bin=quill=--export-table");
+        println!("cargo:rustc-link-arg-bin=quill=-zstack-size=8388608");
+    }
     if target.ends_with("windows-msvc") {
         let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("windows.manifest");
@@ -82,6 +88,8 @@ fn build_info() {
         "../quill-core/src",
         "../quill-formats/src",
         "../quill-layout/src",
+        "../quill-base/src",
+        "../quill-widgets/src",
     ] {
         println!("cargo:rerun-if-changed={dir}");
     }

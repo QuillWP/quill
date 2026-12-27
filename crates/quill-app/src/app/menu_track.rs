@@ -1,9 +1,9 @@
 //! Tracking an open menu: where it came from and what it holds.
 
 use super::WinState;
-use crate::app_menus::Action;
 use crate::bars::Hit;
-use crate::menu::{Menu, OpenMenu};
+use quill_base::action::Action;
+use quill_widgets::menu::{Menu, OpenMenu};
 use std::time::Instant;
 
 /// Where an open menu came from.

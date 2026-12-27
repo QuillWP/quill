@@ -1,6 +1,7 @@
 //! Shared, deterministic helpers for document exports.
 
 use quill_core::para::Paragraph;
+use quill_core::props::{BorderLine, BorderStyle};
 use quill_core::table::Row;
 
 pub fn escape(text: &str) -> String {
@@ -28,6 +29,22 @@ pub fn escape_attr(text: &str) -> String {
         .replace('\r', "&#13;")
         .replace('\n', "&#10;")
         .replace('\t', "&#9;")
+}
+
+/// A border line's width and style as CSS writes them, "0.5pt solid", which
+/// OpenDocument does too. None for no line.
+pub fn border_shape(line: &BorderLine) -> Option<String> {
+    let style = match line.style {
+        BorderStyle::None => return None,
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Hairline | BorderStyle::Single | BorderStyle::Thick => "solid",
+        _ => "double",
+    };
+    // As thick as Quill draws it: its own width, or its style's. A double
+    // line's is the whole of it, two strokes and the gap.
+    let points = (line.points() * 100.0).round() / 100.0;
+    Some(format!("{points}pt {style}"))
 }
 
 pub fn points(twips: i32) -> String {

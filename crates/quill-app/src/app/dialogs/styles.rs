@@ -2,10 +2,10 @@
 //! Character and Paragraph dialogs the style editor opens over itself.
 
 use crate::app::WinState;
-use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
 use crate::styles_palette::{Entry, Tab};
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     /// The paragraph style editor, from the Stylesheet list or the Stylesheet

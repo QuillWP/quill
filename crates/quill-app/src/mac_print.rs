@@ -3,12 +3,12 @@
 
 use crate::app::UserEvent;
 use crate::build_info::{APP_NAME, app_text};
-use crate::commands::Cmd;
 use objc2::declare::ClassBuilder;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
+use quill_base::commands::Cmd;
 use quill_core::DocumentProps;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -645,7 +645,7 @@ mod tests {
     fn printer_settings_copy_document_paper_and_isolate_canceled_edits() {
         // CI runners have no real printer and substitute their own paper
         // sizes. docs/release.md has this checked on a desktop Mac instead.
-        if !crate::unrestricted_host_services() {
+        if !quill_base::system_reach::unrestricted_host_services() {
             return;
         }
         autoreleasepool(|_| unsafe {

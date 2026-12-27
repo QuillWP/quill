@@ -9,7 +9,8 @@ It runs the app with its own scratch HOME (and APPDATA and XDG folders, and a
 profile name of its own), so settings, recovery files and crash logs never
 touch anyone's real ones, and it only opens documents it writes itself. It checks that the program starts, reports its version, draws
 a blank page, draws typed text, and opens and draws one small document in each
-of these formats: plain text, Markdown, HTML, RTF and DOCX. A panic anywhere
+of these formats: plain text, Markdown, HTML, RTF and DOCX. It also cites from
+a stand-in for Zotero (tools/fake_zotero.py), saves and reopens. A panic anywhere
 shows up as a crash log in the scratch HOME and fails the run.
 
 --launch also starts the real windows for a few seconds (they appear on
@@ -30,6 +31,7 @@ import argparse
 import ctypes
 import os
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -38,6 +40,8 @@ import tempfile
 import time
 import tomllib
 import zipfile
+
+from fake_zotero import FakeZotero
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -207,6 +211,76 @@ def write_samples(folder):
     return paths
 
 
+def docx_parts(path):
+    """The parts of a .docx the Zotero checks look in, by name."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = [n for n in ("word/document.xml", "word/footnotes.xml", "docProps/custom.xml")
+                     if n in z.namelist()]
+            return {n: z.read(n).decode("utf-8") for n in names}
+    except (OSError, zipfile.BadZipFile):
+        return {}
+
+
+def check_zotero(r, run, out):
+    """Every Zotero command, against the stand-in, with the document saved
+    and opened again between them."""
+    zotero = FakeZotero()
+
+    def quill(script, document=None):
+        p = run(["--snapshot", os.path.join(out, "zotero.png"), "--script", script]
+                + (["--open", document] if document else []),
+                {"QUILL_ZOTERO_PORT": str(zotero.port)})
+        return p.stderr.strip()
+
+    def at(name):
+        return os.path.join(out, name)
+
+    body = "word/document.xml"
+    try:
+        said = quill("type:Ants build hills|cmd:ZoteroCitation|type:. Bees too|cmd:ZoteroCitation"
+                     "|cmd:NewParagraph|cmd:ZoteroBibliography|goto:0,4|cmd:ZoteroCitation"
+                     f"|save:{at('cited.docx')}|save:{at('cited.qwp')}")
+        parts = docx_parts(at("cited.docx"))
+        text = parts.get(body, "")
+        r.check("three citations and a bibliography",
+                text.count("ADDIN ZOTERO_ITEM") == 3 and text.count("ADDIN ZOTERO_BIBL") == 1, said)
+        r.check("numbered in the order cited", "".join(re.findall(r"\[\d\]", text)[:3]) == "[1][2][3]", said)
+        r.check("the style is kept in the document",
+                "fake-numbers" in parts.get("docProps/custom.xml", ""), said)
+
+        for name in ("cited.docx", "cited.qwp"):
+            zotero.log.clear()
+            said = quill("cmd:ZoteroRefresh", at(name))
+            asked = [a for a, _ in zotero.log]
+            shown = [len(v) for a, v in zotero.log if a == "Document.getFields"]
+            r.check(f"{name} opens with its citations",
+                    shown == [4] and asked.count("Field.setText") == 1, said or str(asked))
+
+        said = quill(f"cmd:ZoteroPreferences|save:{at('notes.docx')}|cmd:ZoteroPreferences"
+                     f"|save:{at('back.docx')}|cmd:ZoteroUnlink|save:{at('unlinked.docx')}", at("cited.qwp"))
+        notes = docx_parts(at("notes.docx"))
+        r.check("a note style moves citations to footnotes",
+                notes.get("word/footnotes.xml", "").count("ADDIN ZOTERO_ITEM") == 3
+                and "ZOTERO_ITEM" not in notes.get(body, ""), said)
+        r.check("and back", docx_parts(at("back.docx")).get(body, "").count("ADDIN ZOTERO_ITEM") == 3, said)
+        unlinked = docx_parts(at("unlinked.docx")).get(body, "")
+        r.check("unlinking keeps the text", "[3]" in unlinked and "ADDIN ZOTERO" not in unlinked, said)
+
+        zotero.log.clear()
+        zotero.tell({"cancel": "1"})
+        said = quill(f"type:Text|cmd:ZoteroCitation|save:{at('canceled.docx')}")
+        canceled = docx_parts(at("canceled.docx")).get(body, "")
+        r.check("Cancel in Zotero adds nothing", "Text" in canceled and "ADDIN" not in canceled
+                and "Field.delete" in [a for a, _ in zotero.log], said)
+        zotero.tell({"quit": "1"})
+        r.check("Zotero quitting partway is reported", "stopped answering" in quill("cmd:ZoteroCitation"))
+        r.check("no request Zotero would refuse", not zotero.problems, "; ".join(zotero.problems))
+    finally:
+        zotero.close()
+    r.check("Zotero not running is reported", "could not reach Zotero" in quill("cmd:ZoteroCitation"))
+
+
 class ClientMessage(ctypes.Structure):
     """Xlib's XClientMessageEvent, padded to the size of an XEvent."""
     _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
@@ -346,8 +420,8 @@ def main():
     print(f"Scratch HOME: {home}")
     r = Results()
 
-    def run(extra, timeout=60):
-        return subprocess.run([binary] + extra, env=env, capture_output=True, text=True, timeout=timeout)
+    def run(extra, more_env=None, timeout=60):
+        return subprocess.run([binary] + extra, env=env | (more_env or {}), capture_output=True, text=True, timeout=timeout)
 
     def snapshot(name, extra=()):
         png = os.path.join(out, name + ".png")
@@ -390,6 +464,12 @@ def main():
         if blank and png:
             same = open(blank, "rb").read() == open(png, "rb").read()
             r.check(f"{name} shows its text", not same)
+
+    print("Zotero (a stand-in for it)")
+    try:
+        check_zotero(r, run, out)
+    except subprocess.TimeoutExpired:
+        r.check("Zotero commands finish", False, "timed out")
 
     if container:
         print("Sandbox")

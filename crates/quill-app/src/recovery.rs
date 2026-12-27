@@ -1,6 +1,7 @@
 //! Atomic autosave files and startup crash recovery.
 
 use crate::build_info::app_text;
+use quill_base::background::{self, Task};
 use quill_core::Document;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ fn native_bytes(doc: Document) -> Vec<u8> {
 }
 
 fn directory() -> Option<PathBuf> {
-    crate::settings::sibling("Recovery", "Recovery", "recovery")
+    quill_base::settings::sibling("Recovery", "Recovery", "recovery")
 }
 
 fn safe_title(title: &str) -> String {
@@ -61,7 +62,7 @@ fn safe_title(title: &str) -> String {
 fn new_path(dir: &Path, title: &str, serial: u64) -> PathBuf {
     dir.join(format!(
         "{}-{serial}-{}.{}",
-        std::process::id(),
+        quill_core::process::id(),
         safe_title(title),
         EXTENSION
     ))
@@ -104,7 +105,7 @@ pub fn save(
 }
 
 fn write_document(path: &Path, doc: Document) -> Result<(), String> {
-    crate::settings::write_user_file(path, &native_bytes(doc))
+    quill_base::settings::write_user_file(path, &native_bytes(doc))
 }
 
 /// One window's autosave, with an independent copy of its live document.
@@ -119,7 +120,7 @@ pub type Outcome = Vec<(PathBuf, Result<(), String>)>;
 /// The writer thread, and the recovery paths it was given to write.
 struct Batch {
     paths: Vec<PathBuf>,
-    thread: std::thread::JoinHandle<Outcome>,
+    thread: Task<Outcome>,
 }
 
 impl Batch {
@@ -160,7 +161,7 @@ pub fn start(jobs: Vec<Job>) -> bool {
         return false;
     }
     let paths = jobs.iter().map(|job| job.path.clone()).collect();
-    let thread = std::thread::spawn(move || {
+    let thread = background::spawn("quill-recovery", move || {
         jobs.into_iter()
             .map(|job| {
                 let done = write_document(&job.path, job.doc);
@@ -168,6 +169,9 @@ pub fn start(jobs: Vec<Job>) -> bool {
             })
             .collect()
     });
+    let Ok(thread) = thread else {
+        return false;
+    };
     *slot = Some(Batch { paths, thread });
     true
 }

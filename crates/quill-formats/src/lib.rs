@@ -26,6 +26,7 @@ pub mod png;
 pub mod report;
 pub mod ris;
 pub mod rtf;
+pub mod save_warning;
 mod table_float;
 pub mod xml;
 pub mod zip;
@@ -58,6 +59,8 @@ struct ReadBudget {
     /// A map both shares repeated placements and lets a converted image replace
     /// its source size with the bytes Quill actually keeps.
     pictures: HashMap<String, usize>,
+    /// Table rows and cells gone through, whether or not they made text.
+    table_steps: usize,
     full: bool,
 }
 
@@ -97,6 +100,18 @@ impl ReadBudget {
         if n > self.size.paragraphs {
             self.size.paragraphs = n;
             self.full = self.size.too_large().is_some();
+        }
+        !self.full
+    }
+
+    /// Counts one row or cell of a table being read. Repeated rows of
+    /// tables inside tables multiply, and empty ones make no paragraphs to
+    /// charge. Returns false once there are more than a document can hold.
+    fn table_step(&mut self) -> bool {
+        self.table_steps += 1;
+        if self.table_steps > quill_core::limits::MAX_CELLS {
+            self.size.cells = self.size.cells.max(self.table_steps);
+            self.full = true;
         }
         !self.full
     }
@@ -365,6 +380,7 @@ pub fn load_reported_trusting(
     // could have acquired their IDs from the shared tables.
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
+    let codes = quill_core::zotero::mark();
     let dropped = quill_core::link::dropped();
     let read =
         quill_core::revision::strict(|| read_caught(path, interpret_rtf, trust_outside_pictures))
@@ -376,6 +392,7 @@ pub fn load_reported_trusting(
         Err(e) => {
             quill_core::link::rollback(links);
             quill_core::revision::rollback(revisions);
+            quill_core::zotero::rollback(codes);
             return Err(e);
         }
     };

@@ -68,8 +68,11 @@ const MAJOR: u16 = 1;
 /// cell spacing and the outline round spaced cells, and cells whose last
 /// empty line the row leaves out (Word's hideMark). 1.16: a tab's own fill
 /// character (leader 4, tag 5) and the character a Decimal tab lines up on
-/// (tag 4). 1.17: a DOCX field boundary (CharProps tag 22).
-const MINOR: u16 = 17;
+/// (tag 4). 1.17: a DOCX field boundary (CharProps tag 22). 1.18: Zotero's
+/// citations and bibliographies: their codes (Document tag 19), the text
+/// they show (CharProps tag 23) and Zotero's settings for the document
+/// (DocumentProps tag 26).
+const MINOR: u16 = 18;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -213,6 +216,14 @@ fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<Str
     for l in &numbering.lists {
         o.nest(15, |o| list_instance(o, l));
     }
+    for id in doc.zotero_ids() {
+        if let Some(code) = quill_core::zotero::code(id) {
+            o.nest(19, |o| {
+                o.uint(1, id as u64);
+                o.text(2, &code);
+            });
+        }
+    }
     o.nest(3, |o| document_props(o, &doc.props));
     o.nest(4, |o| section(o, &doc.section));
     o.nest(5, |o| summary(o, &doc.summary));
@@ -338,6 +349,7 @@ fn chp(o: &mut Out, c: &CharProps) {
         link,
         rev,
         comment,
+        zotero,
     } = *c;
     if character_style != 0 {
         o.uint(19, character_style as u64);
@@ -379,6 +391,10 @@ fn chp(o: &mut Out, c: &CharProps) {
     }
     if comment != 0 {
         o.uint(18, comment as u64);
+    }
+    // The number of a code in the document's table (Document tag 19).
+    if zotero != 0 {
+        o.uint(23, zotero as u64);
     }
     match script {
         Script::None => {}
@@ -984,6 +1000,7 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         live_toc,
         citation_style,
         bibliography,
+        zotero_data,
         view,
         template,
         window,
@@ -1052,6 +1069,9 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
             }
             o.uint(5, w.zoom as u64);
         });
+    }
+    if !zotero_data.is_empty() {
+        o.text(26, zotero_data);
     }
 }
 
@@ -1359,6 +1379,7 @@ fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
             16 => c.link = read_link(f)?,
             17 if tracked => c.rev = read_revision(f)?,
             18 => c.comment = u32_of(f)?,
+            23 if tracked => c.zotero = u32_of(f)?,
             19 => c.character_style = u16_of(f)?,
             20 => c.direct_format = u16_of(f)? & quill_core::character_styles::CharacterFormat::ALL,
             21 => {
@@ -2035,6 +2056,7 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
             }
             24 => p.template = flag(f)?,
             25 => p.window = Some(read_window(f)?),
+            26 => p.zotero_data = text(f),
             _ => {}
         }
     }
@@ -2314,6 +2336,8 @@ struct BodyFields {
     objects: Vec<Object>,
     /// Picture files read so far, so entries sharing one share its data.
     loaded: HashMap<String, Arc<[u8]>>,
+    /// Zotero's codes: the file's numbers and this process's.
+    zotero: HashMap<u32, u32>,
 }
 
 impl BodyFields {
@@ -2366,6 +2390,7 @@ impl BodyFields {
             }
             17 => Self::citation_field(doc, f)?,
             18 if doc.font_alternates.len() < 4096 => Self::font_alternate(doc, f)?,
+            19 => self.zotero_code(f)?,
             _ => {}
         }
         Ok(())
@@ -2466,6 +2491,23 @@ impl BodyFields {
         Ok(())
     }
 
+    /// Tag 19: a Zotero code and the number runs know it by.
+    fn zotero_code(&mut self, f: &[u8]) -> Result<(), Damaged> {
+        let (mut number, mut code) = (0, String::new());
+        for (tag, f) in fields(f)? {
+            match tag {
+                1 => number = u32_of(f)?,
+                2 => code = text(f),
+                _ => {}
+            }
+        }
+        if number != 0 {
+            let id = quill_core::zotero::intern(&code);
+            self.zotero.insert(number, id);
+        }
+        Ok(())
+    }
+
     /// Tag 18: a font and the name it is shown as.
     fn font_alternate(doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
         let (mut name, mut alternate) = ("", "");
@@ -2497,6 +2539,7 @@ fn read_body(
         styles: Vec::new(),
         objects: Vec::new(),
         loaded: HashMap::new(),
+        zotero: HashMap::new(),
     };
     for (tag, f) in fields(b)? {
         body.field(&mut doc, tag, f, z, budget)?;
@@ -2517,6 +2560,12 @@ fn read_body(
         doc.styles.styles = body.styles;
     }
     doc.objects = body.objects;
+    // Only text is Zotero's, never a style.
+    for s in &mut doc.styles.styles {
+        s.chp.zotero = 0;
+        s.own_chp.zotero = 0;
+    }
+    doc.renumber_zotero(&body.zotero);
     repair(&mut doc);
     doc.styles.ensure_normal_character();
     doc.styles.ensure_title_styles();
@@ -2767,6 +2816,37 @@ mod tests {
             story = field(1, &para);
         }
         story
+    }
+
+    #[test]
+    fn a_zotero_number_without_a_code_reads_as_ordinary_text() {
+        let mut doc = quill_core::text::from_plain_text("See here.");
+        let long = "x".repeat(quill_core::zotero::MAX_CODE_BYTES + 1);
+        let mut chp_with =
+            |n| doc.main.paras[0].format_range(n, n + 1, &mut |c| c.zotero = 7 + n as u32);
+        (0..3).for_each(&mut chp_with);
+        doc.styles.styles[0].chp.zotero = 7;
+        let mut o = Out(Vec::new());
+        // 7 has a code, 8 has none and 9 has one that is too long.
+        for (n, code) in [(7, "ITEM a"), (9, long.as_str()), (0, "ITEM b")] {
+            o.nest(19, |o| {
+                o.uint(1, n);
+                o.text(2, code);
+            });
+        }
+        for s in &doc.styles.styles {
+            o.nest(2, |o| style(o, s));
+        }
+        o.nest(6, |o| story(o, &doc.main));
+        let bytes = write(&Document::new(), 0);
+        let z = zip::Archive::open(&bytes).unwrap();
+        let back = read_body(&o.0, &z, &mut crate::ReadBudget::default())
+            .unwrap_or_else(|_| panic!("damaged"));
+        let fields = back.zotero_fields();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(&*fields[0].code(), "ITEM a");
+        assert_eq!(back.zotero_text(&fields[0]), "S");
+        assert!(back.styles.styles.iter().all(|s| s.chp.zotero == 0));
     }
 
     #[test]

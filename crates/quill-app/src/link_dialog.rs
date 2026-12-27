@@ -2,12 +2,12 @@
 //! in a new window, and its colors. The same dialog edits a link the
 //! cursor is in, and can remove it.
 
-use crate::commands::Cmd;
-use crate::dialog::Dialog;
-use crate::docview::{DocView, LinkTarget};
+use quill_base::commands::Cmd;
 use quill_core::Link;
 use quill_core::link::BROWSER_BLUE;
 use quill_core::props::Rgb;
+use quill_view::docview::{DocView, LinkTarget};
+use quill_widgets::dialog::Dialog;
 
 /// What the dialog started from.
 #[derive(Clone, Debug)]
@@ -70,7 +70,7 @@ pub fn dialog(view: &DocView) -> (Dialog, LinkState) {
     ] {
         d.text(label, 20.0, top + y + 3.0);
         d.swatch_button(id, 100.0, top + y + 1.0, 44.0, 20.0, c.0);
-        d.text_as(hex, &crate::palette::hex(c), 152.0, top + y + 3.0);
+        d.text_as(hex, &quill_base::units::hex(c), 152.0, top + y + 3.0);
     }
     let editing = target.link != 0;
     d.action_buttons(&[
@@ -129,6 +129,7 @@ mod tests {
     use super::*;
     use quill_core::link::BROWSER_PURPLE;
     use quill_core::{Document, Position, Selection};
+    use quill_view::docview::Clipboard;
 
     #[test]
     fn selected_text_fills_the_dialog_and_a_link_fills_the_rest() {
@@ -157,5 +158,57 @@ mod tests {
         assert_eq!(d.field_text("url"), "https://example.com");
         assert_eq!(d.radio_on(1), "new");
         assert_ne!(st.target.link, 0);
+    }
+
+    #[test]
+    fn a_selection_past_a_link_can_stretch_it_or_replace_it() {
+        let old = Link::new("https://old.example");
+        let text = quill_core::text::from_plain_text("see the manual first");
+        let mut v = DocView::new(text, "Links".into());
+        let manual = LinkTarget {
+            start: Position::new(0, 8),
+            end: Position::new(0, 14),
+            text: "manual".into(),
+            link: 0,
+            within: 0,
+            color: Rgb(0xAA0000),
+        };
+        v.apply_link(&manual, "manual", old, Rgb(0xAA0000));
+        let id = v.doc.main.paras[0].chp_of_char(8).link;
+        v.sel = Selection::new(Position::new(0, 4), Position::new(0, 20));
+        let t = v.link_target();
+        assert_eq!((t.link, t.within), (0, id));
+        assert_eq!(t.color, Rgb(0xAA0000));
+
+        // Stretched: one link over all of it, at the same address.
+        let (mut d, st) = dialog(&v);
+        assert_eq!(d.field_text("url"), "https://old.example");
+        assert!(!d.is_enabled("url"));
+        let (text, link, color) = read(&d, &st).unwrap();
+        v.apply_link(&t, &text, link, color);
+        let p = &v.doc.main.paras[0];
+        assert_eq!(p.link_range(5), Some((4, 20, id)));
+        assert_eq!(p.chp_of_char(16).color, Rgb(0xAA0000));
+        assert_eq!(p.chp_of_char(3).link, 0);
+        let mut clip = Clipboard::without_system();
+        v.exec(Cmd::Undo, false, &mut clip);
+
+        // A new address: the old link goes and one new link covers it all.
+        v.sel = Selection::new(Position::new(0, 4), Position::new(0, 20));
+        let t = v.link_target();
+        d.set_on("stretch", false);
+        d.set_on("fresh", true);
+        changed(&mut d, &st);
+        assert_eq!(d.field_text("url"), "");
+        assert!(d.is_enabled("url"));
+        assert!(read(&d, &st).is_none());
+        d.set_field("url", "https://new.example");
+        let (text, link, color) = read(&d, &st).unwrap();
+        v.apply_link(&t, &text, link, color);
+        let p = &v.doc.main.paras[0];
+        let (s, e, new) = p.link_range(5).unwrap();
+        assert_eq!((s, e), (4, 20));
+        assert_ne!(new, id);
+        assert_eq!(quill_core::link::url(new), "https://new.example");
     }
 }

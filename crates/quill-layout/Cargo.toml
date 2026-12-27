@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 quill-core.workspace = true
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std", "variable-fonts"] }
-fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 ab_glyph_rasterizer = "0.1.10"
 unicode-segmentation = { version = "1.13", default-features = false }
 # The font tables ab_glyph does not show, such as a symbol font's codes.
@@ -22,6 +21,13 @@ unicode-segmentation = { version = "1.13", default-features = false }
 # tuples; macOS's system font (San Francisco) has 54 and draws nothing
 # without it.
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "apple-layout", "gvar-alloc"] }
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
+
+# A browser page cannot map a file into memory, so its fonts are read whole.
+[target.'cfg(target_os = "wasi")'.dependencies]
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 memmap2 = "0.9"

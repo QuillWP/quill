@@ -2,9 +2,9 @@
 //! Helper.
 
 use crate::app::WinState;
-use crate::dialog::Outcome;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_widgets::dialog::Outcome;
 
 impl WinState {
     pub(super) fn print_merge_outcome(&mut self, o: &Outcome) {
