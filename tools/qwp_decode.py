@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump every field of a Quill .qwp or .qwt file (format 1.18).
+"""Dump every field of a Quill .qwp or .qwt file (format 1.19).
 
 Standard library only. The tag tables below are the ones in
 docs/qwp-format-spec.md.
@@ -22,7 +22,7 @@ import zlib
 
 MAGIC = b"QUILLDOC"
 MIMETYPE = b"application/x-quillwp"
-MAJOR, MINOR = 1, 18
+MAJOR, MINOR = 1, 19
 MAX_ENTRY_BYTES = 512 * 1024 * 1024
 
 # ----- enums: value -> name -----
@@ -61,6 +61,7 @@ BIB_STYLE = {0: "APA 7", 1: "MLA 9", 2: "Chicago author-date", 3: "IEEE"}
 LIST_KIND = {0: "single level", 1: "hybrid multilevel", 2: "multilevel"}
 LEVEL_ALIGN = {0: "start", 1: "center", 2: "end"}
 LEVEL_SUFFIX = {0: "tab", 1: "space", 2: "nothing"}
+KEPT_KIND = {0: "shape", 1: "chart", 2: "smartart", 3: "picture"}
 IMAGE_FORMAT = {0: "png", 1: "jpeg"}
 SOURCE_KIND = {0: "book", 1: "journal article", 2: "book chapter",
                3: "conference paper", 4: "report", 5: "website", 6: "misc"}
@@ -82,7 +83,23 @@ SCHEMA = {
         16: ("source", "Source"), 17: ("citation", "Citation"),
         18: ("font_alternate", "FontAlternate"),
         19: ("zotero_code", "ZoteroCode"),
+        20: ("word_settings", "WordSettings"), 21: ("control", "Control"),
+        22: ("bookmark", "Bookmark"),
     },
+    "Control": {
+        1: ("number", "uint"), 2: ("word_id", "int"), 3: ("name", "text"),
+        4: ("tag", "text"), 5: ("lock", "uint"), 6: ("look", "CharProps"),
+    },
+    "ControlRange": {1: ("control", "uint"), 2: ("start", "uint"),
+                     3: ("end", "uint")},
+    "Bookmark": {
+        1: ("number", "uint"), 2: ("part", "text"), 3: ("word_id", "text"),
+        4: ("name", "text"), 5: ("owner", "uint"), 6: ("note", "text"),
+    },
+    "BookmarkEdge": {1: ("bookmark", "uint"), 2: ("at", "uint"),
+                     3: ("ends", "bool")},
+    "WordSettings": {1: ("number", "uint"), 2: ("setting", "WordSetting")},
+    "WordSetting": {1: ("name", "text"), 2: ("value", "text")},
     "ZoteroCode": {1: ("number", "uint"), 2: ("code", "text")},
     "FontAlternate": {1: ("name", "text"), 2: ("alternate", "text")},
     "Story": {1: ("paragraph", "Paragraph")},
@@ -91,6 +108,8 @@ SCHEMA = {
         1: ("text", "text"), 2: ("run", "Run"), 3: ("pap", "ParaProps"),
         4: ("mark", MARK), 5: ("mark_chp", "CharProps"), 6: ("row", "Row"),
         7: ("section", "Section"), 8: ("bibliography_entry", "bool"),
+        9: ("control_range", "ControlRange"),
+        10: ("bookmark_edge", "BookmarkEdge"),
     },
     "Run": {1: ("length", "uint"), 2: ("chp", "CharProps")},
     "CharProps": {
@@ -104,7 +123,8 @@ SCHEMA = {
         17: ("revision", "Revision"), 18: ("comment_id", "uint"),
         19: ("character_style", "uint"), 20: ("direct_format", "uint"),
         21: ("script", SCRIPT), 22: ("field_marker", "bool"),
-        23: ("zotero", "uint"),
+        23: ("zotero", "uint"), 24: ("highlight", "color"),
+        25: ("word", "uint"),
     },
     "Link": {1: ("url", "text"), 2: ("new_window", "bool"),
              3: ("hover_color", "color"), 4: ("visited_color", "color")},
@@ -123,6 +143,7 @@ SCHEMA = {
         20: ("widow_control_off", "bool"), 21: ("list_back_style", "uint"),
         22: ("list_ref", "ListRef"), 23: ("before_is_auto", "bool"),
         24: ("after_is_auto", "bool"), 25: ("contextual_spacing", "bool"),
+        26: ("word", "uint"),
     },
     "LineSpacing": {1: ("kind", LINE_KIND), 2: ("value", "int")},
     "TabStop": {1: ("position", "int"), 2: ("align", TAB_ALIGN),
@@ -153,7 +174,8 @@ SCHEMA = {
         10: ("repeat_header", "bool"), 11: ("keep_whole", "bool"),
         12: ("alt_title", "text"), 13: ("alt_description", "text"),
         14: ("float", "TableFloat"), 15: ("cell_spacing", "int"),
-        16: ("outline", "Borders"),
+        16: ("outline", "Borders"), 17: ("word", "uint"),
+        18: ("table_word", "uint"),
     },
     "RowHeight": {1: ("kind", ROW_HEIGHT), 2: ("value", "int")},
     "Cell": {
@@ -163,6 +185,7 @@ SCHEMA = {
         9: ("pad_right", "int"), 10: ("pad_bottom", "int"),
         11: ("diagonal_down", "BorderLine"),
         12: ("diagonal_up", "BorderLine"), 13: ("hide_mark", "bool"),
+        14: ("word", "uint"),
     },
     "TableFloat": {
         1: ("h", "FrameH"), 2: ("h_relative_to", FRAME_REL),
@@ -184,7 +207,7 @@ SCHEMA = {
         15: ("line_number_from_text", "int"),
         16: ("headers", "SectionHeaders"), 17: ("margins", "Margins"),
         18: ("page_number_start", "uint"),
-        19: ("page_borders", "PageBorders"),
+        19: ("page_borders", "PageBorders"), 20: ("word", "uint"),
     },
     "SectionHeaders": {1: ("header_footer", "HeaderSlot")},
     "Margins": {1: ("left", "int"), 2: ("right", "int"), 3: ("top", "int"),
@@ -212,6 +235,7 @@ SCHEMA = {
         22: ("citation_style", BIB_STYLE),
         23: ("bibliography", "Bibliography"), 24: ("template", "bool"),
         25: ("window", "Window"), 26: ("zotero_data", "text"),
+        27: ("word_mode", "uint"), 28: ("word", "uint"),
     },
     "Toc": {1: ("from_headings", "bool"), 2: ("page_numbers", "bool"),
             3: ("from_level", "uint"), 4: ("to_level", "uint"),
@@ -226,10 +250,10 @@ SCHEMA = {
         1: ("name", "text"), 2: ("based_on", "uint"), 3: ("next", "uint"),
         4: ("pap", "ParaProps"), 5: ("chp", "CharProps"),
         6: ("builtin", "bool"), 7: ("linked_character_style", "uint"),
-        8: ("own_chp", "CharProps"),
+        8: ("own_chp", "CharProps"), 9: ("word", "uint"),
     },
     "CharacterStyle": {1: ("name", "text"), 2: ("mask", "uint"),
-                       3: ("chp", "CharProps")},
+                       3: ("chp", "CharProps"), 4: ("word", "uint")},
     "ListDefinition": {
         1: ("name", "text"), 2: ("kind", LIST_KIND), 3: ("nsid", "uint"),
         4: ("template", "uint"), 5: ("style_link", "text"),
@@ -257,8 +281,17 @@ SCHEMA = {
         13: ("preview_file", "text"), 14: ("preview_pixel_width", "uint"),
         15: ("preview_pixel_height", "uint"), 16: ("description", "text"),
         17: ("caption", "text"), 18: ("link", "text"),
-        19: ("decorative", "bool"),
+        19: ("decorative", "bool"), 20: ("kept", "KeptObject"),
     },
+    "KeptObject": {
+        1: ("kind", KEPT_KIND), 2: ("xml", "text"), 3: ("link", "KeptLink"),
+        4: ("file", "KeptFile"), 5: ("floating", "bool"),
+        6: ("likeness", "bool"),
+    },
+    "KeptFile": {1: ("file", "text"), 2: ("content_type", "text"),
+                 3: ("link", "KeptLink")},
+    "KeptLink": {1: ("id", "text"), 2: ("type", "text"),
+                 3: ("outside", "text"), 4: ("file_number", "uint")},
     "NoteMark": {1: ("note_id", "uint"), 2: ("mark", "text")},
     "CommentInfo": {
         1: ("comment_id", "uint"), 2: ("initials", "text"),

@@ -31,6 +31,7 @@ mod page {
         pub fn window_present(id: u32, rgba: *const u8, w: u32, h: u32, top: u32, rows: u32);
         pub fn full_screen(on: u32);
         pub fn keyboard(show: u32);
+        pub fn typing_in(text: *const u8, len: usize);
         pub fn vibrate();
         pub fn unsaved(any: u32);
         pub fn local_time(out: *mut i32);
@@ -159,6 +160,13 @@ pub fn full_screen(on: bool) {
 /// while a touch is being handled.
 pub fn keyboard(show: bool) {
     unsafe { page::keyboard(show.into()) }
+}
+
+/// Say what is being typed in, for a screen reader: the field of a form, or
+/// nothing for the document's text.
+pub fn typing_in(field: &str) {
+    let (p, n) = text(field);
+    unsafe { page::typing_in(p, n) }
 }
 
 /// A short buzz, on devices that have one, for a long press.

@@ -70,6 +70,16 @@ pub struct Unit {
     /// The space before a paragraph's first line. It is dropped at the top
     /// of a page, as Word does.
     pub before: f32,
+    /// The room above a table row that keeps it clear of a floating table.
+    pub gap: Gap,
+}
+
+/// Room left above a table row, between the row before it and its top, for
+/// what floats on page `page`. On any other page it is not needed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gap {
+    pub height: f32,
+    pub page: usize,
 }
 
 /// A paragraph's lines as units, the paragraph's top at `top`.
@@ -98,6 +108,7 @@ pub fn line_units(para: usize, l: &ParaLayout, top: f32) -> Vec<Unit> {
             column_break: line.column_break,
             notes: 0.0,
             before: if li == 0 { l.space_before } else { 0.0 },
+            gap: Gap::default(),
         })
         .collect()
 }
@@ -134,6 +145,14 @@ pub struct SectionLayout {
     pub columns: usize,
     pub column_width: f32,
     pub spacing: f32,
+}
+
+impl SectionLayout {
+    fn same_columns(&self, other: &SectionLayout) -> bool {
+        self.columns.max(1) == other.columns.max(1)
+            && (self.column_width - other.column_width).abs() < 0.5
+            && (self.spacing - other.spacing).abs() < 0.5
+    }
 }
 
 impl Default for SectionLayout {
@@ -181,12 +200,24 @@ pub struct Band {
     pub line: usize,
     /// The band follows a manual page break.
     pub manual: bool,
+    /// Room at the top, left for what floats there. A repeated header goes
+    /// at the foot of it, on top of its row.
+    pub lead: f32,
     unit: usize,
 }
 
 impl Band {
     pub fn column_top(&self) -> f32 {
-        self.top - self.header.map_or(0.0, RepeatedHeader::height)
+        if self.lead > 0.0 {
+            self.top
+        } else {
+            self.header_top()
+        }
+    }
+
+    /// Where the repeated header goes, or the first line without one.
+    pub fn header_top(&self) -> f32 {
+        self.top + self.lead - self.header.map_or(0.0, RepeatedHeader::height)
     }
 }
 
@@ -232,6 +263,8 @@ struct ColumnFlags {
     /// The column starts a page, so its first paragraph's space before is
     /// not drawn and takes no room.
     drop_before: bool,
+    /// Room above the first unit that the column shows.
+    lead: f32,
 }
 
 fn column_end(
@@ -246,6 +279,7 @@ fn column_end(
     let ColumnFlags {
         next_section_on_new_page,
         drop_before,
+        lead,
     } = flags;
     let first_of = |i: usize| {
         let p = units[i].para;
@@ -255,7 +289,7 @@ fn column_end(
         }
         j
     };
-    let top = units[first].top
+    let top = units[first].top - lead
         + if drop_before {
             units[first].before
         } else {
@@ -371,6 +405,7 @@ struct BandSlot {
     top: f32,
     w: f32,
     header: Option<RepeatedHeader>,
+    lead: f32,
 }
 
 /// The moving position of pagination: the page, column and top, the
@@ -418,14 +453,14 @@ impl Pager<'_> {
     fn band(&self, i: usize, end: usize, slot: BandSlot) -> Band {
         let units = self.units;
         Band {
-            y: units[i].top
+            y: units[i].top - slot.lead
                 + if slot.top == 0.0 && self.drops_before(i) {
                     units[i].before
                 } else {
                     0.0
                 },
             end: if end < units.len() {
-                units[end].top
+                units[end].top - units[end].gap.height
             } else {
                 units[end - 1].bottom
             },
@@ -438,6 +473,7 @@ impl Pager<'_> {
             para: units[i].para,
             line: units[i].line,
             manual: i > 0 && units[i - 1].hard_break,
+            lead: slot.lead,
             unit: i,
         }
     }
@@ -490,7 +526,13 @@ impl Pager<'_> {
                     (pos.page, pos.top) = (pos.page + 1, 0.0);
                 }
             }
-            SectionStart::NewColumn if pos.col + 1 < cols => pos.col += 1,
+            // The next column is there to go on to only when the section
+            // before has the same ones; among others the text would overlap.
+            SectionStart::NewColumn
+                if pos.col + 1 < cols && sec.same_columns(&self.sections[s - 1]) =>
+            {
+                pos.col += 1;
+            }
             SectionStart::NewColumn | SectionStart::NewPage => {
                 (pos.page, pos.col, pos.top) = (pos.page + 1, 0, 0.0)
             }
@@ -520,7 +562,18 @@ impl Pager<'_> {
         loop {
             let room = body_height(pos.page, pos.page_section) - pos.top;
             let header = header_for(&units[i], self.headers, room, self.note_sep);
-            let header_height = header.map_or(0.0, RepeatedHeader::height);
+            // The room for a float on this page, unless the row would then
+            // not fit. It takes in the header's.
+            let Unit {
+                gap, top, bottom, ..
+            } = units[i];
+            let fits = gap.page == pos.page && gap.height + bottom - top <= room;
+            let lead = if fits { gap.height } else { 0.0 };
+            let header_height = if lead > 0.0 {
+                0.0
+            } else {
+                header.map_or(0.0, RepeatedHeader::height)
+            };
             let (next, why) = column_end(
                 units,
                 self.keeps,
@@ -531,6 +584,7 @@ impl Pager<'_> {
                 ColumnFlags {
                     next_section_on_new_page: run.next_on_new_page,
                     drop_before: pos.top == 0.0 && self.drops_before(i),
+                    lead,
                 },
             );
             let slot = BandSlot {
@@ -540,6 +594,7 @@ impl Pager<'_> {
                 top: pos.top + header_height,
                 w: self.sections[run.s].column_width,
                 header,
+                lead,
             };
             let mut placed = self.band(i, next, slot);
             if why == End::SectionMarkOverflow {
@@ -578,6 +633,7 @@ impl Pager<'_> {
                 para: 0,
                 line: 0,
                 manual: false,
+                lead: 0.0,
                 unit: 0,
             }];
         }
@@ -689,6 +745,7 @@ fn balance(
                 ColumnFlags {
                     next_section_on_new_page: false,
                     drop_before: false,
+                    lead: 0.0,
                 },
             );
             out.push((j, next, header));
@@ -729,6 +786,7 @@ fn balance(
         band.x = c as f32 * stride;
         band.top = top + header.map_or(0.0, RepeatedHeader::height);
         band.header = header;
+        band.lead = 0.0;
         band.para = units[a].para;
         band.line = units[a].line;
         band.manual = a > 0 && units[a - 1].hard_break;
@@ -780,6 +838,7 @@ mod tests {
                 top: 10.0 * k as f32,
                 height: 10.0,
                 spare: 0.0,
+                text: (0.0, 10.0),
                 baseline: 8.0,
                 end_x: 0.0,
                 left: 0.0,
@@ -1051,6 +1110,52 @@ mod tests {
         let b = sections(&paras, &[cols(0, SectionStart::NewPage, 2)], 40.0);
         let at: Vec<_> = b.iter().map(|b| (b.page, b.x, b.para)).collect();
         assert_eq!(at, [(0, 0.0, 0), (0, 120.0, 4), (1, 0.0, 8)]);
+    }
+
+    #[test]
+    fn the_room_above_a_row_counts_only_on_the_page_it_is_for() {
+        // Eight 10 pt rows, the fifth 5 pt further down for page `page`.
+        let bands = |page: usize| {
+            let units: Vec<_> = (0..8)
+                .flat_map(|i| {
+                    let gap = if i < 4 { 0.0 } else { 5.0 };
+                    let mut row = line_units(i, &para(1), 10.0 * i as f32 + gap);
+                    row[0].gap.height = if i == 4 { 5.0 } else { 0.0 };
+                    row[0].gap.page = page;
+                    row
+                })
+                .collect();
+            let bands = paginate_sections(&units, &[], &[SectionLayout::default()], &[40.0], 0.0);
+            let of = |b: &Band| (b.page, b.para, b.y, b.end, b.lead);
+            bands.iter().map(of).collect::<Vec<_>>()
+        };
+        // On page 2 the room is at its top, and a row goes over to page 3.
+        let on_two = [
+            (0, 0, 0.0, 40.0, 0.0),
+            (1, 4, 40.0, 75.0, 5.0),
+            (2, 7, 75.0, 85.0, 0.0),
+        ];
+        assert_eq!(bands(1), on_two);
+        // Meant for page 1, whose foot the row did not fit on.
+        let on_one = [(0, 0, 0.0, 40.0, 0.0), (1, 4, 45.0, 85.0, 0.0)];
+        assert_eq!(bands(0), on_one);
+    }
+
+    /// A section of three columns was drawn over the one column before it.
+    #[test]
+    fn a_new_column_section_with_other_columns_starts_a_page() {
+        let paras: Vec<_> = (0..4).map(|_| para(1)).collect();
+        let at = |before: usize, after: usize| -> Vec<_> {
+            let secs = [
+                cols(0, SectionStart::NewPage, before),
+                cols(2, SectionStart::NewColumn, after),
+            ];
+            let bands = sections(&paras, &secs, 100.0);
+            bands.iter().map(|b| (b.page, b.x, b.para)).collect()
+        };
+        assert_eq!(at(1, 3), [(0, 0.0, 0), (1, 0.0, 2)]);
+        assert_eq!(at(3, 2), [(0, 0.0, 0), (1, 0.0, 2)]);
+        assert_eq!(at(3, 3), [(0, 0.0, 0), (0, 120.0, 2)]);
     }
 
     #[test]

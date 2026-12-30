@@ -28,10 +28,15 @@
 //! repaired rather than trusted: run lengths that do not fit the text,
 //! and font, style and picture numbers that point nowhere.
 
+mod bookmarks;
+
 use quill_core::{APP_NAME, app_text};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use quill_core::bibstyle::BibStyle;
+use quill_core::control::{Anchors, Control, ControlId, Field, Lock, Look, is_for_field};
 use quill_core::document::{
     DocumentProps, FootnotePosition, LineNumbering, PageBorderDisplay, PageBorderLine, PageBorders,
     PageNumberFormat, SavedView, SavedWindow, SectionProps, SectionStart, SummaryInfo,
@@ -43,8 +48,9 @@ use quill_core::props::{
 };
 use quill_core::sources::{BibliographyOptions, Citation, CitationEntry, Name, Source, SourceKind};
 use quill_core::{
-    Align, CharProps, Crop, Document, ImageFormat, LineSpacing, Mark, Object, ParaProps, Paragraph,
-    Picture, Rgb, Run, Story, StoryId, Style, TabAlign, TabStop, Underline,
+    Align, CharProps, Crop, Document, ImageFormat, Kept, KeptFile, KeptKind, KeptLink, KeptTarget,
+    LineSpacing, Mark, Object, ParaProps, Paragraph, Picture, Rgb, Run, Story, StoryId, Style,
+    TabAlign, TabStop, Underline,
 };
 
 use crate::zip;
@@ -71,8 +77,16 @@ const MAJOR: u16 = 1;
 /// (tag 4). 1.17: a DOCX field boundary (CharProps tag 22). 1.18: Zotero's
 /// citations and bibliographies: their codes (Document tag 19), the text
 /// they show (CharProps tag 23) and Zotero's settings for the document
-/// (DocumentProps tag 26).
-const MINOR: u16 = 18;
+/// (DocumentProps tag 26). 1.19: the version of Word whose layout Word uses
+/// for the document (DocumentProps tag 27), highlighted text (CharProps tag
+/// 24), objects from Word kept as Word wrote them (Picture tag 20), and
+/// Word's settings that Quill has nothing for (Document tag 20, named by
+/// CharProps tag 25, ParaProps tag 26, Cell tag 14, Row tags 17 and 18,
+/// Section tag 20, DocumentProps tag 28, Style tag 9 and CharacterStyle tag
+/// 4), the fields of a form: what each is (Document tag 21) and the text in
+/// it (Paragraph tag 9), and the bookmarks of a DOCX: what each is (Document tag
+/// 22) and where it begins and ends (Paragraph tag 10).
+const MINOR: u16 = 19;
 
 /// Whether `bytes` is a `.qwp` file rather than some other ZIP (.docx).
 pub fn is_quill(bytes: &[u8]) -> bool {
@@ -83,6 +97,50 @@ pub fn is_quill(bytes: &[u8]) -> bool {
 }
 
 // ----- writing -----
+
+thread_local! {
+    /// The settings from Word named by the file being written.
+    static WORD_WRITTEN: RefCell<WordWritten> = Default::default();
+    /// Those of the file being read: its numbers and this process's.
+    static WORD_READ: RefCell<HashMap<u32, u32>> = Default::default();
+    /// The fields of a form in the file being written.
+    static CONTROLS_WRITTEN: RefCell<Vec<ControlId>> = Default::default();
+    /// Those of the file being read.
+    static CONTROLS_READ: RefCell<ControlsRead> = Default::default();
+}
+
+/// The fields of a form in a file being read.
+#[derive(Default)]
+struct ControlsRead {
+    /// The file's numbers and this process's. One that the file has twice stands
+    /// for nothing.
+    ids: HashMap<u32, Option<ControlId>>,
+    /// Something of them makes no sense. The text is there all the same.
+    are_damaged: bool,
+}
+
+/// The sets of settings from Word (`quill_core::word_settings`) a file names,
+/// numbered from one in the order it first names them, so that the same
+/// document is always the same file.
+#[derive(Default)]
+struct WordWritten {
+    numbers: HashMap<u32, u32>,
+    order: Vec<u32>,
+}
+
+impl WordWritten {
+    fn number(&mut self, id: u32) -> Option<u32> {
+        if quill_core::word_settings::get(id).is_empty() {
+            return None;
+        }
+        let next = self.order.len() as u32 + 1;
+        let number = *self.numbers.entry(id).or_insert(next);
+        if number == next {
+            self.order.push(id);
+        }
+        Some(number)
+    }
+}
 
 /// Fields being written.
 #[derive(Default)]
@@ -121,6 +179,14 @@ impl Out {
         self.uint(tag, v as u64);
     }
 
+    /// Word's settings numbered `id`, when there are any: the number they
+    /// have in this file's table of them (Document tag 20).
+    fn word(&mut self, tag: u32, id: u32) {
+        if let Some(number) = WORD_WRITTEN.with_borrow_mut(|w| w.number(id)) {
+            self.uint(tag, number.into());
+        }
+    }
+
     fn text(&mut self, tag: u32, s: &str) {
         self.bytes(tag, s.as_bytes());
     }
@@ -146,7 +212,15 @@ pub fn write_owned(doc: Document, secs: u64) -> Vec<u8> {
 /// and preview file names.
 struct PackedPictures {
     files: Vec<(String, Arc<[u8]>)>,
-    file_of: Vec<(String, Option<String>)>,
+    file_of: Vec<PictureFiles>,
+}
+
+/// The files of one picture.
+struct PictureFiles {
+    data: String,
+    preview: Option<String>,
+    /// Those of the object from Word it stands for, in the object's order.
+    kept: Vec<String>,
 }
 
 /// Name every object's picture and preview file, adding each file once;
@@ -154,7 +228,7 @@ struct PackedPictures {
 /// pictures.
 fn pack_pictures(doc: &Document) -> PackedPictures {
     let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
-    let mut file_of: Vec<(String, Option<String>)> = Vec::new();
+    let mut file_of = Vec::new();
     for o in &doc.objects {
         let Object::Picture(p) = o else {
             unreachable!("compact documents contain no vacant objects")
@@ -183,13 +257,34 @@ fn pack_pictures(doc: &Document) -> PackedPictures {
                 }
             }
         });
-        file_of.push((name, preview));
+        let mut kept = Vec::new();
+        for f in p.kept.iter().flat_map(|k| &k.files) {
+            let found = files
+                .iter()
+                .find(|(_, d)| Arc::ptr_eq(d, &f.data) || **d == *f.data);
+            kept.push(match found {
+                Some((n, _)) => n.clone(),
+                None => {
+                    let n = format!("kept/{}.{}", files.len() + 1, f.extension);
+                    files.push((n.clone(), f.data.clone()));
+                    n
+                }
+            });
+        }
+        file_of.push(PictureFiles {
+            data: name,
+            preview,
+            kept,
+        });
     }
     PackedPictures { files, file_of }
 }
 
 /// Every field of the model, in file order, written to `o`.
-fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<String>)]) {
+fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[PictureFiles]) {
+    WORD_WRITTEN.take();
+    CONTROLS_WRITTEN.take();
+    let bookmarks = bookmarks::number(doc);
     for f in &doc.fonts {
         o.text(1, f);
     }
@@ -207,6 +302,7 @@ fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<Str
             o.text(1, &s.name);
             o.uint(2, s.format.mask as u64);
             o.nest(3, |o| chp(o, &s.format.props));
+            o.word(4, s.word);
         });
     }
     let numbering = &doc.styles.numbering;
@@ -236,11 +332,11 @@ fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<Str
             o.nest(2, |o| story(o, doc.story(id)));
         });
     }
-    for (obj, (file, preview)) in doc.objects.iter().zip(file_of) {
+    for (obj, files) in doc.objects.iter().zip(file_of) {
         let Object::Picture(p) = obj else {
             unreachable!("compact documents contain no vacant objects")
         };
-        o.nest(10, |o| picture(o, p, file, preview.as_deref()));
+        o.nest(10, |o| picture(o, p, files));
     }
     let mut marks: Vec<_> = doc.note_marks.iter().collect();
     marks.sort();
@@ -295,6 +391,28 @@ fn write_body_fields(o: &mut Out, doc: &Document, file_of: &[(String, Option<Str
             }
         });
     }
+    for (i, id) in CONTROLS_WRITTEN.take().into_iter().enumerate() {
+        if let Some(c) = doc.control(id) {
+            o.nest(21, |o| control(o, i as u64 + 1, c));
+        }
+    }
+    bookmarks::write(o, doc, &bookmarks);
+    word_settings(o);
+}
+
+/// The sets of settings from Word, after all that names one.
+fn word_settings(o: &mut Out) {
+    for (i, id) in WORD_WRITTEN.take().order.into_iter().enumerate() {
+        o.nest(20, |o| {
+            o.uint(1, i as u64 + 1);
+            for (name, value) in quill_core::word_settings::get(id).iter() {
+                o.nest(2, |o| {
+                    o.text(1, name);
+                    o.text(2, value);
+                });
+            }
+        });
+    }
 }
 
 fn write_compact(doc: &Document, secs: u64) -> Vec<u8> {
@@ -342,6 +460,7 @@ fn chp(o: &mut Out, c: &CharProps) {
         hidden,
         field_marker,
         color,
+        highlight,
         position,
         script,
         spacing,
@@ -350,6 +469,7 @@ fn chp(o: &mut Out, c: &CharProps) {
         rev,
         comment,
         zotero,
+        word,
     } = *c;
     if character_style != 0 {
         o.uint(19, character_style as u64);
@@ -377,6 +497,9 @@ fn chp(o: &mut Out, c: &CharProps) {
         o.flag(22, true);
     }
     o.uint(12, color.0 as u64);
+    if let Some(color) = highlight {
+        o.uint(24, color.0 as u64);
+    }
     o.int(13, position as i64);
     o.int(14, spacing as i64);
     o.uint(15, object as u64);
@@ -396,6 +519,7 @@ fn chp(o: &mut Out, c: &CharProps) {
     if zotero != 0 {
         o.uint(23, zotero as u64);
     }
+    o.word(25, word);
     match script {
         Script::None => {}
         Script::Super => o.uint(21, 1),
@@ -565,6 +689,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
         frame: fr,
         list_back,
         list,
+        word,
     } = p;
     o.uint(1, *style as u64);
     o.uint(2, align(*al));
@@ -657,6 +782,7 @@ fn pap(o: &mut Out, p: &ParaProps) {
     if p.auto_after() {
         o.flag(24, true);
     }
+    o.word(26, *word);
 }
 
 fn list_definition(o: &mut Out, d: &quill_core::numbering::ListDefinition) {
@@ -762,6 +888,8 @@ fn row(o: &mut Out, r: &RowProps) {
         float,
         cell_spacing,
         outline,
+        word,
+        table_word,
     } = r;
     for c in cells {
         let CellProps {
@@ -774,6 +902,7 @@ fn row(o: &mut Out, r: &RowProps) {
             vmerge,
             pad,
             hide_mark,
+            word,
         } = c;
         o.nest(1, |o| {
             o.int(1, *width as i64);
@@ -812,6 +941,7 @@ fn row(o: &mut Out, r: &RowProps) {
             if *hide_mark {
                 o.uint(13, 1);
             }
+            o.word(14, *word);
         });
     }
     o.int(2, *gap as i64);
@@ -859,6 +989,8 @@ fn row(o: &mut Out, r: &RowProps) {
     if *outline != Borders::default() {
         o.nest(16, |o| borders(o, outline));
     }
+    o.word(17, *word);
+    o.word(18, *table_word);
 }
 
 fn page_borders(o: &mut Out, borders: &PageBorders) {
@@ -907,6 +1039,7 @@ fn section(o: &mut Out, s: &SectionProps) {
         headers,
         margins,
         page_borders: border,
+        word,
     } = s;
     o.uint(
         1,
@@ -977,6 +1110,7 @@ fn section(o: &mut Out, s: &SectionProps) {
     if let Some(border) = border {
         o.nest(19, |o| page_borders(o, border));
     }
+    o.word(20, *word);
 }
 
 fn document_props(o: &mut Out, p: &DocumentProps) {
@@ -1001,9 +1135,11 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
         citation_style,
         bibliography,
         zotero_data,
+        word_mode,
         view,
         template,
         window,
+        word,
     } = p;
     o.int(1, *page_width as i64);
     o.int(2, *page_height as i64);
@@ -1048,7 +1184,7 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
             },
         );
     }
-    o.uint(22, citation_style.code() as u64);
+    o.uint(22, style_code(*citation_style));
     if let Some(b) = bibliography {
         o.nest(23, |o| {
             o.text(1, &b.title);
@@ -1073,6 +1209,10 @@ fn document_props(o: &mut Out, p: &DocumentProps) {
     if !zotero_data.is_empty() {
         o.text(26, zotero_data);
     }
+    if *word_mode != DocumentProps::NEWEST_WORD_MODE {
+        o.uint(27, *word_mode as u64);
+    }
+    o.word(28, *word);
 }
 
 pub(crate) fn encode_source(s: &Source) -> Vec<u8> {
@@ -1087,11 +1227,53 @@ pub(crate) fn decode_source(bytes: &[u8]) -> Option<Source> {
     (!source.tag.is_empty()).then_some(source)
 }
 
-/// A source's fields, then its names. The text fields are numbered from 10
-/// in the order `Source::fields` lists them.
+// These numbers belong to the QWP wire format. Keep them independent of
+// the order of menus and the names in Word's bibliography XML.
+fn kind_code(value: SourceKind) -> u64 {
+    match value {
+        SourceKind::Book => 0,
+        SourceKind::JournalArticle => 1,
+        SourceKind::BookChapter => 2,
+        SourceKind::Conference => 3,
+        SourceKind::Report => 4,
+        SourceKind::Website => 5,
+        SourceKind::Misc => 6,
+    }
+}
+
+fn read_kind_code(code: u64) -> SourceKind {
+    match code {
+        1 => SourceKind::JournalArticle,
+        2 => SourceKind::BookChapter,
+        3 => SourceKind::Conference,
+        4 => SourceKind::Report,
+        5 => SourceKind::Website,
+        6 => SourceKind::Misc,
+        _ => SourceKind::Book,
+    }
+}
+
+fn style_code(value: BibStyle) -> u64 {
+    match value {
+        BibStyle::Apa => 0,
+        BibStyle::Mla => 1,
+        BibStyle::Chicago => 2,
+        BibStyle::Ieee => 3,
+    }
+}
+
+fn read_style_code(code: u64) -> BibStyle {
+    match code {
+        1 => BibStyle::Mla,
+        2 => BibStyle::Chicago,
+        3 => BibStyle::Ieee,
+        _ => BibStyle::Apa,
+    }
+}
+
 fn source(o: &mut Out, s: &Source) {
     o.text(1, &s.tag);
-    o.uint(2, s.kind.code() as u64);
+    o.uint(2, kind_code(s.kind));
     for (tag, list) in [(3, &s.authors), (4, &s.editors)] {
         for n in list {
             o.nest(tag, |o| match n {
@@ -1111,9 +1293,24 @@ fn source(o: &mut Out, s: &Source) {
             });
         }
     }
-    for (k, f) in s.fields().into_iter().enumerate() {
-        if !f.is_empty() {
-            o.text(10 + k as u32, f);
+    for (tag, value) in [
+        (10, &s.title),
+        (11, &s.container),
+        (12, &s.year),
+        (13, &s.month),
+        (14, &s.day),
+        (15, &s.volume),
+        (16, &s.issue),
+        (17, &s.pages),
+        (18, &s.edition),
+        (19, &s.publisher),
+        (20, &s.city),
+        (21, &s.url),
+        (22, &s.doi),
+        (23, &s.accessed),
+    ] {
+        if !value.is_empty() {
+            o.text(tag, value);
         }
     }
 }
@@ -1143,6 +1340,7 @@ fn style(o: &mut Out, s: &Style) {
         builtin,
         character,
         own_chp,
+        word,
     } = s;
     o.text(1, name);
     if let Some(b) = based_on {
@@ -1157,6 +1355,7 @@ fn style(o: &mut Out, s: &Style) {
         o.uint(7, *character as u64);
         o.nest(8, |o| chp(o, own_chp));
     }
+    o.word(9, *word);
 }
 
 fn paragraph(o: &mut Out, p: &Paragraph) {
@@ -1169,6 +1368,9 @@ fn paragraph(o: &mut Out, p: &Paragraph) {
         row: r,
         section: s,
         bibliography_entry,
+        identity: _,
+        bookmarks,
+        controls,
     } = p;
     o.text(1, text);
     for run in runs {
@@ -1198,6 +1400,43 @@ fn paragraph(o: &mut Out, p: &Paragraph) {
     if *bibliography_entry {
         o.flag(8, true);
     }
+    for Field { id, start, end } in controls.fields() {
+        // They are numbered from one, in the order of the text.
+        let number = CONTROLS_WRITTEN.with_borrow_mut(|written| {
+            written.push(id);
+            written.len()
+        });
+        o.nest(9, |o| {
+            o.uint(1, number as u64);
+            o.uint(2, start as u64);
+            o.uint(3, end as u64);
+        });
+    }
+    bookmarks::write_edges(o, bookmarks);
+}
+
+/// A field of a form, which the text knows by `number`.
+fn control(o: &mut Out, number: u64, c: &Control) {
+    let Control {
+        number: in_word,
+        name,
+        tag,
+        lock: Lock { stays, is_fixed },
+        look: Look(look),
+    } = c;
+    o.uint(1, number);
+    if let Some(in_word) = in_word {
+        o.int(2, (*in_word).into());
+    }
+    for (field, value) in [(3, name), (4, tag)] {
+        if !value.is_empty() {
+            o.text(field, value);
+        }
+    }
+    if *stays || *is_fixed {
+        o.uint(5, u64::from(*stays) | u64::from(*is_fixed) << 1);
+    }
+    o.nest(6, |o| chp(o, look));
 }
 
 fn story(o: &mut Out, s: &Story) {
@@ -1207,7 +1446,7 @@ fn story(o: &mut Out, s: &Story) {
     }
 }
 
-fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
+fn picture(o: &mut Out, p: &Picture, files: &PictureFiles) {
     let Picture {
         data: _,
         preview: _,
@@ -1221,6 +1460,7 @@ fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
         caption,
         link,
         decorative,
+        kept,
     } = p;
     o.uint(
         1,
@@ -1245,8 +1485,8 @@ fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
     o.int(9, top as i64);
     o.int(10, right as i64);
     o.int(11, bottom as i64);
-    o.text(12, file);
-    if let (Some(file), Some((w, h))) = (preview_file, preview_pixels) {
+    o.text(12, &files.data);
+    if let (Some(file), Some((w, h))) = (&files.preview, preview_pixels) {
         o.text(13, file);
         o.uint(14, *w as u64);
         o.uint(15, *h as u64);
@@ -1262,6 +1502,65 @@ fn picture(o: &mut Out, p: &Picture, file: &str, preview_file: Option<&str>) {
     }
     if *decorative {
         o.uint(19, 1);
+    }
+    if let Some(kept) = kept {
+        o.nest(20, |o| kept_object(o, kept, &files.kept));
+    }
+}
+
+/// An object from Word that Quill keeps but cannot show.
+fn kept_object(o: &mut Out, object: &Kept, names: &[String]) {
+    let Kept {
+        kind,
+        xml,
+        links,
+        files,
+        floating,
+        likeness,
+    } = object;
+    o.uint(
+        1,
+        match kind {
+            KeptKind::Shape => 0,
+            KeptKind::Chart => 1,
+            KeptKind::SmartArt => 2,
+            KeptKind::Picture => 3,
+        },
+    );
+    o.text(2, xml);
+    for link in links {
+        o.nest(3, |o| kept_link(o, link));
+    }
+    for (file, name) in files.iter().zip(names) {
+        let KeptFile {
+            extension: _,
+            content_type,
+            data: _,
+            links,
+        } = file;
+        o.nest(4, |o| {
+            o.text(1, name);
+            o.text(2, content_type);
+            for link in links {
+                o.nest(3, |o| kept_link(o, link));
+            }
+        });
+    }
+    if *floating {
+        o.flag(5, true);
+    }
+    if *likeness {
+        o.flag(6, true);
+    }
+}
+
+fn kept_link(o: &mut Out, link: &KeptLink) {
+    let KeptLink { id, kind, target } = link;
+    o.text(1, id);
+    o.text(2, kind);
+    match target {
+        KeptTarget::Outside(to) => o.text(3, to),
+        KeptTarget::File(n) => o.uint(4, *n as u64),
     }
 }
 
@@ -1349,6 +1648,159 @@ fn read_chp(b: &[u8]) -> Result<CharProps, Damaged> {
     read_chp_in(b, true)
 }
 
+/// The settings from Word the file numbers so (Document tag 20).
+fn read_word(b: &[u8]) -> Result<u32, Damaged> {
+    let number = u32_of(b)?;
+    Ok(WORD_READ.with_borrow(|w| w.get(&number).copied().unwrap_or(0)))
+}
+
+/// Tag 20: one set of settings from Word, and the number the rest of the
+/// file knows it by. A setting this Quill does not write to a .docx is left
+/// out: nothing else can use it.
+fn read_word_settings(b: &[u8]) -> Result<(), Damaged> {
+    let mut number = 0;
+    let mut settings = quill_core::word_settings::Settings::new();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => number = u32_of(f)?,
+            2 => {
+                let (mut name, mut value) = (String::new(), String::new());
+                for (tag, f) in fields(f)? {
+                    match tag {
+                        1 => name = text(f),
+                        2 => value = text(f),
+                        _ => {}
+                    }
+                }
+                if crate::docx::word_settings::is_sound(&name, &value) {
+                    settings.insert(name, value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let id = quill_core::word_settings::intern(settings);
+    WORD_READ.with_borrow_mut(|w| w.insert(number, id));
+    Ok(())
+}
+
+/// Note that something of the file's form fields makes no sense.
+fn note_damaged_controls() {
+    CONTROLS_READ.with_borrow_mut(|read| read.are_damaged = true);
+}
+
+/// Tag 21: what a field of a form is, and the number the text knows it by. A
+/// damaged one is no reason to refuse the text.
+fn read_control(doc: &mut Document, b: &[u8]) {
+    let Ok((number, control)) = control_of(b) else {
+        return note_damaged_controls();
+    };
+    let id = doc.add_control(control);
+    let is_twice = CONTROLS_READ.with_borrow_mut(|read| {
+        let is_twice = read.ids.contains_key(&number);
+        read.ids.insert(number, id.filter(|_| !is_twice));
+        is_twice
+    });
+    if is_twice || id.is_none() {
+        note_damaged_controls();
+    }
+}
+
+fn control_of(b: &[u8]) -> Result<(u32, Control), Damaged> {
+    let (mut number, mut control) = (None, Control::default());
+    let short = |f| {
+        let mut name = text(f);
+        let len = name.len();
+        quill_core::limits::clip_name(&mut name);
+        if name.len() < len {
+            note_damaged_controls();
+        }
+        name
+    };
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => number = Some(u32_of(f)?),
+            2 => control.number = Some(i32::try_from(int(f)?).map_err(|_| Damaged)?),
+            3 => control.name = short(f),
+            4 => control.tag = short(f),
+            5 => {
+                let lock = uint(f)?;
+                // A lock that is not known keeps all there is.
+                control.lock = Lock {
+                    stays: lock & 1 != 0 || lock > 3,
+                    is_fixed: lock & 2 != 0 || lock > 3,
+                };
+            }
+            6 => control.look = Look(read_chp_in(f, false)?),
+            _ => {}
+        }
+    }
+    Ok((number.ok_or(Damaged)?, control))
+}
+
+/// Paragraph tag 9: the bytes of `text` that are in a field of a form, each of
+/// whole characters that a field can have. One that is damaged is left out.
+fn read_control_ranges(ranges: &[&[u8]], text: &str) -> Anchors {
+    let mut controls = Anchors::default();
+    for b in ranges {
+        let is_kept = control_range_of(b).is_ok_and(|Field { id, start, end }| {
+            let value = text.get(start..end);
+            value.is_some_and(|value| value.chars().all(is_for_field))
+                && controls.push(id, start, end)
+        });
+        if !is_kept {
+            note_damaged_controls();
+        }
+    }
+    controls
+}
+
+fn control_range_of(b: &[u8]) -> Result<Field, Damaged> {
+    let (mut id, mut start, mut end) = (None, None, None);
+    let offset = |f| usize::try_from(uint(f)?).map_err(|_| Damaged);
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => {
+                let number = u32_of(f)?;
+                id = CONTROLS_READ.with_borrow(|read| read.ids.get(&number).copied().flatten());
+            }
+            2 => start = Some(offset(f)?),
+            3 => end = Some(offset(f)?),
+            _ => {}
+        }
+    }
+    Ok(Field {
+        id: id.ok_or(Damaged)?,
+        start: start.ok_or(Damaged)?,
+        end: end.ok_or(Damaged)?,
+    })
+}
+
+/// Keep the fields of a form that are as the rest of Quill has them: each in one
+/// place, in the main text. Returns whether any was not, or was damaged.
+fn settle_controls(doc: &mut Document) -> bool {
+    let ControlsRead { ids, are_damaged } = CONTROLS_READ.take();
+    if ids.is_empty() {
+        return are_damaged;
+    }
+    let mut is_sound = !are_damaged;
+    let paras = doc.main.paras.iter_mut();
+    let main: Vec<Anchors> = paras.map(|p| std::mem::take(&mut p.controls)).collect();
+    // What is left is in a note, a comment or a header.
+    doc.each_paragraph_mut(&mut |p| {
+        is_sound &= p.controls.is_empty();
+        p.controls = Anchors::default();
+    });
+    let mut seen = std::collections::HashSet::new();
+    for (p, controls) in doc.main.paras.iter_mut().zip(main) {
+        for Field { id, start, end } in controls.fields() {
+            is_sound &= seen.insert(id) && p.controls.push(id, start, end);
+        }
+    }
+    // One that is nowhere had a place.
+    !is_sound || seen.len() < ids.len()
+}
+
 /// A character format, with its tracked change only when `tracked`.
 fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
     let mut c = CharProps::default();
@@ -1373,6 +1825,7 @@ fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
             11 => c.hidden = flag(f)?,
             22 => c.field_marker = flag(f)?,
             12 => c.color = Rgb(u32_of(f)? & 0xFF_FFFF),
+            24 => c.highlight = Some(Rgb(u32_of(f)? & 0xFF_FFFF)),
             13 => c.position = i32_of(f)?,
             14 => c.spacing = i32_of(f)?,
             15 => c.object = u32_of(f)?,
@@ -1380,6 +1833,7 @@ fn read_chp_in(b: &[u8], tracked: bool) -> Result<CharProps, Damaged> {
             17 if tracked => c.rev = read_revision(f)?,
             18 => c.comment = u32_of(f)?,
             23 if tracked => c.zotero = u32_of(f)?,
+            25 => c.word = read_word(f)?,
             19 => c.character_style = u16_of(f)?,
             20 => c.direct_format = u16_of(f)? & quill_core::character_styles::CharacterFormat::ALL,
             21 => {
@@ -1617,7 +2071,7 @@ fn read_list_level(b: &[u8]) -> Result<quill_core::numbering::ListLevel, Damaged
             _ => {}
         }
     }
-    l.chp = quill_core::character_styles::CharacterFormat::new(props, mask);
+    l.chp = quill_core::character_styles::CharacterFormat::new(props, mask).with_word(props.word);
     Ok(l)
 }
 
@@ -1746,6 +2200,7 @@ fn read_pap(b: &[u8]) -> Result<ParaProps, Damaged> {
             23 => p.before_is_auto = flag(f)?,
             24 => p.after_is_auto = flag(f)?,
             25 => p.contextual_spacing = flag(f)?,
+            26 => p.word = read_word(f)?,
             _ => {}
         }
     }
@@ -1788,6 +2243,8 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
         float: None,
         cell_spacing: 0,
         outline: Default::default(),
+        word: 0,
+        table_word: 0,
     };
     let mut alt = quill_core::props::TableAlt::default();
     for (tag, f) in fields(b)? {
@@ -1825,6 +2282,7 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
                         11 => c.diagonal_down = read_border_line(f)?,
                         12 => c.diagonal_up = read_border_line(f)?,
                         13 => c.hide_mark = flag(f)?,
+                        14 => c.word = read_word(f)?,
                         _ => {}
                     }
                 }
@@ -1851,6 +2309,8 @@ fn read_row(b: &[u8], budget: &mut crate::ReadBudget) -> Result<RowProps, Damage
             14 => r.float = Some(read_float(f)?),
             15 => r.cell_spacing = i32_of(f)?.clamp(0, quill_core::props::MAX_CELL_SPACING),
             16 => r.outline = read_borders(f)?,
+            17 => r.word = read_word(f)?,
+            18 => r.table_word = read_word(f)?,
             _ => {}
         }
     }
@@ -1986,6 +2446,7 @@ fn read_section(b: &[u8], budget: &mut crate::ReadBudget) -> Result<SectionProps
                 s.margins = Some(m);
             }
             19 => s.page_borders = Some(Box::new(read_page_borders(f)?)),
+            20 => s.word = read_word(f)?,
             _ => {}
         }
     }
@@ -2042,7 +2503,7 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
                     _ => None,
                 }
             }
-            22 => p.citation_style = quill_core::bibstyle::BibStyle::from_code(uint(f)?),
+            22 => p.citation_style = read_style_code(uint(f)?),
             23 => {
                 let mut b = BibliographyOptions::default();
                 for (tag, g) in fields(f)? {
@@ -2057,6 +2518,13 @@ fn read_document_props(b: &[u8]) -> Result<DocumentProps, Damaged> {
             24 => p.template = flag(f)?,
             25 => p.window = Some(read_window(f)?),
             26 => p.zotero_data = text(f),
+            27 => {
+                p.word_mode = uint(f)?.clamp(
+                    DocumentProps::OLDEST_WORD_MODE.into(),
+                    DocumentProps::NEWEST_WORD_MODE.into(),
+                ) as u8;
+            }
+            28 => p.word = read_word(f)?,
             _ => {}
         }
     }
@@ -2116,18 +2584,27 @@ fn read_source(b: &[u8]) -> Result<Source, Damaged> {
     for (tag, f) in fields(b)? {
         match tag {
             1 => s.tag = text(f),
-            2 => s.kind = SourceKind::from_code(uint(f)?),
+            2 => s.kind = read_kind_code(uint(f)?),
             3 if s.authors.len() < quill_core::limits::MAX_SOURCE_NAMES => {
                 s.authors.push(read_name(f)?)
             }
             4 if s.editors.len() < quill_core::limits::MAX_SOURCE_NAMES => {
                 s.editors.push(read_name(f)?)
             }
-            10..=23 => {
-                if let Some(slot) = s.fields_mut().into_iter().nth(tag as usize - 10) {
-                    *slot = text(f);
-                }
-            }
+            10 => s.title = text(f),
+            11 => s.container = text(f),
+            12 => s.year = text(f),
+            13 => s.month = text(f),
+            14 => s.day = text(f),
+            15 => s.volume = text(f),
+            16 => s.issue = text(f),
+            17 => s.pages = text(f),
+            18 => s.edition = text(f),
+            19 => s.publisher = text(f),
+            20 => s.city = text(f),
+            21 => s.url = text(f),
+            22 => s.doi = text(f),
+            23 => s.accessed = text(f),
             _ => {}
         }
     }
@@ -2179,6 +2656,7 @@ fn read_style(b: &[u8]) -> Result<Style, Damaged> {
         builtin: false,
         character: 0,
         own_chp: CharProps::default(),
+        word: 0,
     };
     for (tag, f) in fields(b)? {
         match tag {
@@ -2190,6 +2668,7 @@ fn read_style(b: &[u8]) -> Result<Style, Damaged> {
             6 => s.builtin = flag(f)?,
             7 => s.character = u16_of(f)?,
             8 => s.own_chp = read_chp(f)?,
+            9 => s.word = read_word(f)?,
             _ => {}
         }
     }
@@ -2201,6 +2680,7 @@ fn read_style(b: &[u8]) -> Result<Style, Damaged> {
 
 fn read_paragraph(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Paragraph, Damaged> {
     let mut p = Paragraph::default();
+    let (mut controls, mut edges) = (Vec::new(), Vec::new());
     for (tag, f) in fields(b)? {
         match tag {
             1 => p.text = std::str::from_utf8(f).map_err(|_| Damaged)?.to_owned(),
@@ -2231,9 +2711,13 @@ fn read_paragraph(b: &[u8], budget: &mut crate::ReadBudget) -> Result<Paragraph,
             6 => p.row = Some(Box::new(read_row(f, budget)?)),
             7 => p.section = Some(Box::new(read_section(f, budget)?)),
             8 => p.bibliography_entry = uint(f)? != 0,
+            9 => controls.push(f),
+            10 => edges.push(f),
             _ => {}
         }
     }
+    p.controls = read_control_ranges(&controls, &p.text);
+    p.bookmarks = bookmarks::read_edges(&edges);
     Ok(p)
 }
 
@@ -2321,10 +2805,12 @@ pub fn read_reported(bytes: &[u8]) -> Result<(Document, crate::report::ImportRep
         report.note(crate::report::NEWER_QUILL);
     }
     let mut budget = crate::ReadBudget::default();
-    let doc = read_body(&rest[4..], &z, &mut budget).map_err(|_| match budget.too_large() {
-        Some(why) => format!("The document is too large for {APP_NAME}: {why}."),
-        None => "The document in the file is damaged.".to_string(),
-    })?;
+    let (doc, damaged) =
+        read_body(&rest[4..], &z, &mut budget).map_err(|_| match budget.too_large() {
+            Some(why) => format!("The document is too large for {APP_NAME}: {why}."),
+            None => "The document in the file is damaged.".to_string(),
+        })?;
+    damaged.into_iter().for_each(|what| report.note(what));
     Ok((doc, report))
 }
 
@@ -2399,11 +2885,13 @@ impl BodyFields {
     /// Tag 13: a named character style.
     fn character_style(&mut self, doc: &mut Document, f: &[u8]) -> Result<(), Damaged> {
         let (mut name, mut mask, mut props) = (String::new(), 0, CharProps::default());
+        let mut word = 0;
         for (tag, f) in fields(f)? {
             match tag {
                 1 => name = text(f),
                 2 => mask = u16_of(f)?,
                 3 => props = read_chp(f)?,
+                4 => word = read_word(f)?,
                 _ => {}
             }
         }
@@ -2412,11 +2900,15 @@ impl BodyFields {
             .add(
                 &mut doc.styles,
                 &name,
-                quill_core::character_styles::CharacterFormat::new(props, mask),
+                quill_core::character_styles::CharacterFormat::new(props, mask)
+                    .with_word(props.word),
             )
             .is_none()
         {
             return Err(Damaged);
+        }
+        if let Some(style) = doc.styles.characters.last_mut() {
+            style.word = word;
         }
         Ok(())
     }
@@ -2527,11 +3019,12 @@ impl BodyFields {
     }
 }
 
+/// The document, and what in it was damaged and left out.
 fn read_body(
     b: &[u8],
     z: &zip::Archive,
     budget: &mut crate::ReadBudget,
-) -> Result<Document, Damaged> {
+) -> Result<(Document, Vec<&'static str>), Damaged> {
     let mut doc = Document::for_import();
     let mut body = BodyFields {
         character_names: quill_core::character_styles::CharacterNames::of(&doc.styles),
@@ -2541,6 +3034,22 @@ fn read_body(
         loaded: HashMap::new(),
         zotero: HashMap::new(),
     };
+    // What the rest names by number comes first, wherever the file has it.
+    WORD_READ.take();
+    CONTROLS_READ.take();
+    bookmarks::begin();
+    for (tag, f) in fields(b)? {
+        if tag == 20 {
+            read_word_settings(f)?;
+        }
+    }
+    for (tag, f) in fields(b)? {
+        match tag {
+            21 => read_control(&mut doc, f),
+            22 => bookmarks::read(&mut doc, f),
+            _ => {}
+        }
+    }
     for (tag, f) in fields(b)? {
         body.field(&mut doc, tag, f, z, budget)?;
     }
@@ -2566,6 +3075,13 @@ fn read_body(
         s.own_chp.zotero = 0;
     }
     doc.renumber_zotero(&body.zotero);
+    let mut damaged = Vec::new();
+    if settle_controls(&mut doc) {
+        damaged.push(crate::report::DAMAGED_FIELDS);
+    }
+    if !bookmarks::settle(&mut doc) {
+        damaged.push(crate::report::DAMAGED_BOOKMARKS);
+    }
     repair(&mut doc);
     doc.styles.ensure_normal_character();
     doc.styles.ensure_title_styles();
@@ -2576,7 +3092,7 @@ fn read_body(
     }
     doc.forget_history();
     doc.mark_saved();
-    Ok(doc)
+    Ok((doc, damaged))
 }
 
 /// The header or footer story `id`, to fill in.
@@ -2601,6 +3117,7 @@ fn read_picture(
     let mut caption = String::new();
     let mut link = String::new();
     let mut decorative = false;
+    let mut kept = None;
     for (tag, f) in fields(b)? {
         match tag {
             1 => {
@@ -2628,40 +3145,15 @@ fn read_picture(
             17 => caption = text(f),
             18 => link = text(f),
             19 => decorative = uint(f)? != 0,
+            20 => kept = read_kept(f, z, loaded, budget)?.map(Arc::new),
             _ => {}
         }
     }
-    let bytes = z.entry_size(&file).ok_or(Damaged)?;
-    if !budget.add_picture(&file, bytes) || budget.full() {
-        return Err(Damaged);
-    }
-    let data = match loaded.get(&file) {
-        Some(d) => d.clone(),
-        None => {
-            let d: Arc<[u8]> = z.read(&file).map_err(|_| Damaged)?.ok_or(Damaged)?.into();
-            loaded.insert(file, d.clone());
-            d
-        }
-    };
+    let data = stored_file(file, z, loaded, budget)?;
     let preview = if preview_file.is_empty() {
         None
     } else {
-        let bytes = z.entry_size(&preview_file).ok_or(Damaged)?;
-        if !budget.add_picture(&preview_file, bytes) || budget.full() {
-            return Err(Damaged);
-        }
-        let d = match loaded.get(&preview_file) {
-            Some(d) => d.clone(),
-            None => {
-                let d: Arc<[u8]> = z
-                    .read(&preview_file)
-                    .map_err(|_| Damaged)?
-                    .ok_or(Damaged)?
-                    .into();
-                loaded.insert(preview_file, d.clone());
-                d
-            }
-        };
+        let d = stored_file(preview_file, z, loaded, budget)?;
         let (format, w, h, _, _) = quill_core::picture::image_info(&d).ok_or(Damaged)?;
         if format != ImageFormat::Png || preview_pixels != Some((w, h)) {
             return Err(Damaged);
@@ -2686,7 +3178,94 @@ fn read_picture(
         caption,
         link,
         decorative,
+        kept,
     }))
+}
+
+/// The bytes of a file in the document, shared by all that use it.
+fn stored_file(
+    name: String,
+    z: &zip::Archive,
+    loaded: &mut HashMap<String, Arc<[u8]>>,
+    budget: &mut crate::ReadBudget,
+) -> Result<Arc<[u8]>, Damaged> {
+    let bytes = z.entry_size(&name).ok_or(Damaged)?;
+    if !budget.add_picture(&name, bytes) || budget.full() {
+        return Err(Damaged);
+    }
+    if let Some(data) = loaded.get(&name) {
+        return Ok(data.clone());
+    }
+    let data: Arc<[u8]> = z.read(&name).map_err(|_| Damaged)?.ok_or(Damaged)?.into();
+    loaded.insert(name, data.clone());
+    Ok(data)
+}
+
+/// An object from Word. None for one that would break a .docx file, whose
+/// picture is then only a picture.
+fn read_kept(
+    b: &[u8],
+    z: &zip::Archive,
+    loaded: &mut HashMap<String, Arc<[u8]>>,
+    budget: &mut crate::ReadBudget,
+) -> Result<Option<Kept>, Damaged> {
+    let mut kept = Kept::default();
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => {
+                kept.kind = match uint(f)? {
+                    1 => KeptKind::Chart,
+                    2 => KeptKind::SmartArt,
+                    3 => KeptKind::Picture,
+                    _ => KeptKind::Shape,
+                }
+            }
+            2 => kept.xml = text(f),
+            3 => kept.links.push(read_kept_link(f)?),
+            4 => {
+                let mut name = String::new();
+                let mut content_type = String::new();
+                let mut links = Vec::new();
+                for (tag, f) in fields(f)? {
+                    match tag {
+                        1 => name = text(f),
+                        2 => content_type = text(f),
+                        3 => links.push(read_kept_link(f)?),
+                        _ => {}
+                    }
+                }
+                let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
+                kept.files.push(KeptFile {
+                    extension: crate::docx::kept::plain_extension(extension),
+                    content_type,
+                    data: stored_file(name, z, loaded, budget)?,
+                    links,
+                });
+            }
+            5 => kept.floating = uint(f)? != 0,
+            6 => kept.likeness = uint(f)? != 0,
+            _ => {}
+        }
+    }
+    Ok(crate::docx::kept::is_sound(&kept).then_some(kept))
+}
+
+fn read_kept_link(b: &[u8]) -> Result<KeptLink, Damaged> {
+    let mut link = KeptLink {
+        id: String::new(),
+        kind: String::new(),
+        target: KeptTarget::Outside(String::new()),
+    };
+    for (tag, f) in fields(b)? {
+        match tag {
+            1 => link.id = text(f),
+            2 => link.kind = text(f),
+            3 => link.target = KeptTarget::Outside(text(f)),
+            4 => link.target = KeptTarget::File(u32_of(f)?),
+            _ => {}
+        }
+    }
+    Ok(link)
 }
 
 /// Make what was read safe to use: every story has a paragraph, runs fit
@@ -2724,6 +3303,12 @@ fn repair(doc: &mut Document) {
         }
     }
     doc.styles.break_based_on_loops();
+    // A look has only what text typed in the field can have.
+    doc.mend_looks(|c| {
+        fix_chp(c);
+        (c.object, c.link, c.comment, c.field_marker) = (0, 0, 0, false);
+        c.keep_in_bounds();
+    });
     let fix_story = |story: &mut Story, keep_section_headers: bool| {
         if story.paras.is_empty() {
             story.paras.push(Paragraph::default());
@@ -2798,6 +3383,18 @@ fn repair(doc: &mut Document) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn source_and_style_codes_keep_their_qwp_meaning() {
+        for style in BibStyle::ALL {
+            assert_eq!(read_style_code(style_code(style)), style);
+        }
+        for kind in SourceKind::ALL {
+            assert_eq!(read_kind_code(kind_code(kind)), kind);
+        }
+        assert_eq!(read_style_code(200), BibStyle::Apa);
+        assert_eq!(read_kind_code(200), SourceKind::Book);
+    }
+
     fn field(tag: u32, body: &[u8]) -> Vec<u8> {
         let mut o = Out::default();
         o.bytes(tag, body);
@@ -2840,7 +3437,7 @@ mod tests {
         o.nest(6, |o| story(o, &doc.main));
         let bytes = write(&Document::new(), 0);
         let z = zip::Archive::open(&bytes).unwrap();
-        let back = read_body(&o.0, &z, &mut crate::ReadBudget::default())
+        let (back, _) = read_body(&o.0, &z, &mut crate::ReadBudget::default())
             .unwrap_or_else(|_| panic!("damaged"));
         let fields = back.zotero_fields();
         assert_eq!(fields.len(), 1);

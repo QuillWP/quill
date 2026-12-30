@@ -1,6 +1,7 @@
 //! Pagination, section geometry, headers, footers, and layout invalidation.
 
 use super::drawing::{Painter, draw_border_box, paint_paragraph};
+use super::floating_tables::TableClear;
 use super::{
     Block, BoxedRow, DocView, MAIN, MergedDiagonals, NestedRow, RowGeom, SECTION_PAD, TEXT_LEFT,
     comment_cards, drawing, fields, next_generation, notes,
@@ -25,16 +26,17 @@ pub(super) struct HfBasis {
 }
 
 /// What `place` builds while walking the paragraphs.
-struct PlaceBuild {
-    tops: Vec<f32>,
+pub(super) struct PlaceBuild {
+    pub tops: Vec<f32>,
     xs: Vec<f32>,
-    blocks: Vec<Block>,
+    pub blocks: Vec<Block>,
     frames: Vec<super::frames::FrameBox>,
     clears: Vec<quill_layout::Clear>,
-    /// Floating tables: their rows, and each one's clear area with where
-    /// it comes in the text.
+    /// Floating tables: their rows, and what each one keeps clear.
     floats: Vec<Vec<Block>>,
-    table_clears: Vec<(quill_layout::Clear, f32)>,
+    pub table_clears: Vec<TableClear>,
+    /// The first of `blocks` not yet moved clear of the floating tables.
+    pub unsettled: usize,
     want_wrap: Vec<Vec<quill_layout::Clear>>,
     /// The foot of the floating objects on the page being filled.
     floor: f32,
@@ -42,7 +44,7 @@ struct PlaceBuild {
     pads: Vec<f32>,
     spans: Vec<MergeSpan>,
     endnotes: Vec<notes::EndNotes>,
-    y: f32,
+    pub y: f32,
     pad_marks: bool,
 }
 
@@ -490,6 +492,24 @@ impl DocView {
         want
     }
 
+    /// Place the frames and floating tables on the pages worked out without
+    /// them. Rows moved out of a floating table's way can change the pages,
+    /// and with them where it is, so go on until they stay as they are.
+    fn place_page_frames(&mut self, fonts: &mut Fonts, opts: &LayoutOptions) {
+        for round in 0..6 {
+            let bands = self.pagination.bands.clone();
+            let clears = self.pagination.table_clears.clone();
+            self.place_and_wrap(fonts, opts);
+            self.repaginate();
+            if self.pagination.table_clears.is_empty() || bands == self.pagination.bands {
+                break;
+            }
+            if round > 1 {
+                self.hold_moving_tables(&clears);
+            }
+        }
+    }
+
     /// Place frames and wrap pages when the layout or frames changed,
     /// repaginate, then settle the header and footer heights.
     fn place_or_repaginate(&mut self, fonts: &mut Fonts, opts: &LayoutOptions, changed: bool) {
@@ -497,13 +517,13 @@ impl DocView {
             || self.frames_on() != self.pagination.placed_frames_on
             || self.page_view != self.layout_cache.placed_page_view
         {
+            self.pagination.held_clears.clear();
             self.place_and_wrap(fonts, opts);
             self.repaginate();
             self.toc_stale = true;
             // Frames placed by page need the new pages.
             if self.has_page_frames() {
-                self.place_and_wrap(fonts, opts);
-                self.repaginate();
+                self.place_page_frames(fonts, opts);
             }
         } else {
             let p = &self.doc.props;
@@ -905,7 +925,7 @@ impl DocView {
         let (y, index) = (pb.y, pb.floats.len());
         let float = self.place_floating_table(i, y, index, height, (&mut pb.tops, &mut pb.xs))?;
         pb.clears.push(float.clear);
-        pb.table_clears.push((float.clear, y));
+        pb.table_clears.push(self.table_clear(&float, y));
         pb.floor = pb.floor.max(self.foot_on_page(&float.frame, y));
         let next = float.frame.last + 1;
         pb.frames.push(float.frame);
@@ -953,6 +973,7 @@ impl DocView {
             top: pb.y,
             height: h,
             row: None,
+            gap: Default::default(),
         });
         pb.y += h;
         if pb.pad_marks && self.doc.main.paras[i].mark == Mark::SectionBreak && i + 1 < n {
@@ -990,6 +1011,7 @@ impl DocView {
             top: pb.y,
             height: h,
             row: None,
+            gap: Default::default(),
         });
         pb.y += h;
         // Normal view: room under a section's last paragraph for
@@ -1026,6 +1048,7 @@ impl DocView {
             clears: Vec::new(),
             floats: Vec::new(),
             table_clears: Vec::new(),
+            unsettled: 0,
             want_wrap: vec![Vec::new(); n],
             floor: 0.0,
             want_break_pad: Vec::new(),
@@ -1056,6 +1079,10 @@ impl DocView {
                 &mut pb.tops,
                 &mut pb.y,
             );
+            // Rows joined by a merge move together.
+            if pb.spans.is_empty() {
+                self.settle_rows(&mut pb);
+            }
             // A floating table: its rows go where it floats, and the text
             // after it flows round it.
             let height = |k: usize| self.place_height(k, n);
@@ -1091,12 +1118,6 @@ impl DocView {
                 i = self.place_plain_row(i, n, &mut pb);
                 continue;
             };
-            // A table that does not float starts below one that is in its
-            // way.
-            if i == 0 || !paras[i - 1].pap.in_table {
-                let y = pb.y;
-                pb.y = self.below_floats(i, &row, y, &pb.table_clears);
-            }
             let out = RowOut {
                 y: &mut pb.y,
                 tops: &mut pb.tops,
@@ -1115,6 +1136,7 @@ impl DocView {
             &mut pb.tops,
             &mut pb.y,
         );
+        self.settle_rows(&mut pb);
         self.place_end_notes(&mut pb, n - 1, &end_groups);
         pb.tops[n] = pb.y;
         wrap_text_above(&mut pb.want_wrap, &pb.blocks, &pb.table_clears);
@@ -1125,6 +1147,7 @@ impl DocView {
         self.layout_cache.blocks = pb.blocks;
         self.layout_cache.floats = pb.floats;
         self.pagination.frames = pb.frames;
+        self.pagination.table_clears = pb.table_clears;
         self.pagination.want_wrap = pb.want_wrap;
         self.pagination.want_break_pad = pb.want_break_pad;
         self.pagination.placed_frames_on = frames_on;
@@ -1163,29 +1186,6 @@ impl DocView {
         }
         end_merges(&mut spans, |_| false, &mut blocks, tops, &mut y);
         blocks
-    }
-
-    /// Where the table starting with `row` at paragraph `i` can start, at
-    /// or below `y`: past any floating table that reaches into its first
-    /// row.
-    fn below_floats(
-        &self,
-        i: usize,
-        row: &table::Row,
-        mut y: f32,
-        clears: &[(quill_layout::Clear, f32)],
-    ) -> f32 {
-        let width = self.column_twips(i);
-        let props = table::row_props(&self.doc.main.paras, row, width);
-        let left = props.lefts(width).first().copied().unwrap_or(0) as f32 / 20.0;
-        let right = left + props.width() as f32 / 20.0;
-        for (c, _) in clears {
-            // One line's height is the least a row can take.
-            if c.top < y + 12.0 && c.bottom > y && c.left < right && c.right > left {
-                y = c.bottom;
-            }
-        }
-        y
     }
 
     /// The left edges (in points) of the cells in `row` that continue a
@@ -1315,6 +1315,7 @@ impl DocView {
             last: row.end,
             top: *y,
             height: row_height,
+            gap: Default::default(),
             row: Some(RowGeom {
                 cells,
                 props,
@@ -1471,6 +1472,11 @@ impl DocView {
                 column_break: false,
                 notes: 0.0,
                 before: 0.0,
+                gap: if edge[0] == 0.0 {
+                    rows[0].gap
+                } else {
+                    Default::default()
+                },
             });
         }
         units
@@ -2390,9 +2396,9 @@ fn tied_rows(blocks: &[Block]) -> usize {
 fn wrap_text_above(
     want_wrap: &mut [Vec<quill_layout::Clear>],
     blocks: &[Block],
-    clears: &[(quill_layout::Clear, f32)],
+    clears: &[TableClear],
 ) {
-    for &(clear, anchor) in clears.iter().filter(|(c, anchor)| c.top < *anchor) {
+    for &TableClear { clear, anchor, .. } in clears.iter().filter(|c| c.clear.top < c.anchor) {
         for b in blocks.iter().filter(|b| b.row.is_none() && b.top < anchor) {
             want_wrap[b.first].extend(clears_over(&[clear], b.top, b.height));
         }

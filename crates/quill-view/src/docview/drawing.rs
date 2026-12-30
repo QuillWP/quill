@@ -245,6 +245,44 @@ fn draw_caption(
     }
 }
 
+/// The box shown for an object from Word that Quill keeps but cannot show,
+/// with what it is written in the middle where that fits. One that floats
+/// over the text in Word is a small mark, on screen only.
+fn draw_stand_in(paint: &mut Painter, look: &CaptionLook, kept: &quill_core::Kept, at: Rect) {
+    const SIZE: f32 = 10.0;
+    if kept.floating {
+        if paint.c.screen() {
+            paint.c.frame(at, color::GRAY_DARK);
+            paint.c.fill(at.inset(2.5), color::GRAY_DARK);
+        }
+        return;
+    }
+    // A line drawn as a shape, or too thin for a frame to be seen.
+    if at.w < 4.0 || at.h < 4.0 {
+        paint.c.fill(at, color::GRAY_DARK);
+        return;
+    }
+    paint.c.frame(at, color::GRAY_DARK);
+    let look = CaptionLook {
+        size: SIZE,
+        color: color::GRAY_DARK,
+        ..*look
+    };
+    let label = kept.kind.label();
+    let fits = look.face.is_some_and(|face| {
+        let advance = |ch| {
+            paint
+                .fonts
+                .advance(face, paint.fonts.glyph_in(face, ch), SIZE)
+        };
+        label.chars().map(advance).sum::<f32>() + 6.0 <= at.w
+    });
+    if fits && at.h >= SIZE + 4.0 {
+        let base = at.y + at.h / 2.0 + SIZE * 0.35;
+        draw_caption(paint, &look, label, at.x, at.w, base);
+    }
+}
+
 /// How a view draws its paragraphs: with or without the formatting marks
 /// and ligatures, with the document's pictures and the look of their
 /// captions.
@@ -253,6 +291,28 @@ pub struct ParaLook<'a> {
     pub ligatures: bool,
     pub objects: &'a [quill_core::Object],
     pub caption: &'a CaptionLook,
+    /// The text selected and the color behind it, which shows through a
+    /// highlight.
+    pub selected: Selected,
+}
+
+/// The text selected in a paragraph, and the color drawn behind it.
+#[derive(Clone, Default)]
+pub struct Selected {
+    chars: std::ops::Range<usize>,
+    color: u32,
+}
+
+impl Selected {
+    /// `highlight` as it shows at the character at `at`: half and half with
+    /// the selection's color when it is selected.
+    fn over(&self, highlight: u32, at: usize) -> u32 {
+        if !self.chars.contains(&at) {
+            return highlight;
+        }
+        let half = |c: u32| (c >> 1) & 0x7F7F7F;
+        half(highlight) + half(self.color)
+    }
 }
 
 pub fn paint_paragraph(
@@ -282,6 +342,7 @@ pub fn paint_paragraph(
             }
             shade_comments(paint, l, line, ox, py, strong_comment);
         }
+        paint_highlights(paint, l, li, (ox, py), &look.selected);
         shade_changes(paint, l, line, ox, base, strong_rev);
         if li == l.label_line {
             paint_label(paint, l, ox, base);
@@ -355,6 +416,47 @@ fn shade_comments(
             );
         }
     }
+}
+
+/// Fills behind highlighted text as Word does: the height of the line with
+/// single spacing, and not the space a line wraps at. Neighbors in one color
+/// are one fill, so no seam shows between letters.
+fn paint_highlights(
+    paint: &mut Painter,
+    l: &ParaLayout,
+    li: usize,
+    (ox, py): (f32, f32),
+    selected: &Selected,
+) {
+    let line = &l.lines[li];
+    let (top, bottom) = line.text;
+    let mut open: Option<(f32, f32, u32)> = None;
+    let mut fill = |(x0, x1, color): (f32, f32, u32)| {
+        let r = Rect::new(ox + x0, py + line.top + top, x1 - x0, bottom - top);
+        paint.c.fill(r, color);
+    };
+    let mut glyphs = l.line_glyphs(line);
+    if li + 1 < l.lines.len() {
+        while let [rest @ .., g] = glyphs
+            && g.kind == Kind::Space
+        {
+            glyphs = rest;
+        }
+    }
+    for g in glyphs.iter().filter(|g| g.advance > 0.0) {
+        let color = l.styles[g.style as usize].chp.highlight;
+        let color = color.map(|c| selected.over(c.0, g.offset as usize));
+        open = match (open, color) {
+            (Some((x0, x1, was)), Some(c)) if was == c && (g.x - x1).abs() < 0.1 => {
+                Some((x0, g.x + g.advance, c))
+            }
+            (last, now) => {
+                last.into_iter().for_each(&mut fill);
+                now.map(|c| (g.x, g.x + g.advance, c))
+            }
+        };
+    }
+    open.into_iter().for_each(&mut fill);
 }
 
 /// Shades tracked changes in their author's color.
@@ -491,6 +593,7 @@ fn paint_glyphs(
         ligatures,
         objects,
         caption,
+        ..
     } = look;
     let glyphs = l.line_glyphs(line);
     let mut ligature_end = 0;
@@ -548,7 +651,13 @@ fn paint_glyphs(
             {
                 Some(quill_core::Object::Picture(pic)) => {
                     let (w, h) = (pic.size.0 as f32 / 20.0, pic.size.1 as f32 / 20.0);
-                    paint.c.picture(pic, Rect::new(ox + g.x, base - h, w, h));
+                    let at = Rect::new(ox + g.x, base - h, w, h);
+                    match &pic.kept {
+                        Some(kept) if pic.is_stand_in() => {
+                            draw_stand_in(paint, caption, kept, at);
+                        }
+                        _ => paint.c.picture(pic, at),
+                    }
                     if !pic.caption.is_empty() {
                         draw_caption(
                             paint,
@@ -1517,6 +1626,7 @@ impl DocView {
             }
         }
 
+        self.draw_fields(c, focused);
         if focused && self.is_composing() {
             self.draw_composing(&mut Painter { c, fonts, cache });
         } else if focused && self.sel.is_empty() && self.caret_visible() {
@@ -1608,7 +1718,7 @@ impl DocView {
         // the page and clipped to its band.
         for b in self.page_bands(k) {
             if let Some(header) = b.header {
-                let y = top + mt + b.column_top();
+                let y = top + mt + b.header_top();
                 paint.c.push_clip(Rect::new(left, y, pw, header.height()));
                 self.draw_text(
                     paint,
@@ -1698,8 +1808,15 @@ impl DocView {
         hl: u32,
     ) {
         let (ox, oy) = span.origin;
-        for b in blocks {
+        for (i, b) in blocks.iter().enumerate() {
             if let Some(row) = &b.row {
+                // Rows a floating table has parted draw their own lines, as
+                // at the edge of a page.
+                let parted_below = blocks.get(i + 1).is_some_and(|n| n.gap.height > 0.0);
+                // The page before drew this one's last line.
+                if parted_below && span.on_page && b.top + b.height <= span.top + 0.01 {
+                    continue;
+                }
                 let (y0, y1) = span.row_span(b, self.page_view);
                 let selected = cells.and_then(|block| {
                     let r = block.rows.iter().find(|r| r.first == b.first)?;
@@ -1713,8 +1830,8 @@ impl DocView {
                         visible: (y0, y1.max(y0)),
                         full: (b.top, b.top + b.height),
                         page_edges: (
-                            span.on_page && b.top <= span.top + 0.01,
-                            span.on_page && b.top + b.height >= span.bottom - 0.01,
+                            b.gap.height > 0.0 || span.on_page && b.top <= span.top + 0.01,
+                            parted_below || span.on_page && b.top + b.height >= span.bottom - 0.01,
                         ),
                     },
                     gridlines,
@@ -1783,6 +1900,7 @@ impl DocView {
                 }
                 #[cfg(target_os = "macos")]
                 self.draw_grammar_mark(paint.c, para, l, px, py);
+                let mut selected = Selected::default();
                 if paint.c.screen()
                     && !self.sel.is_empty()
                     && !text.cells
@@ -1790,9 +1908,10 @@ impl DocView {
                     && para >= s.para
                     && para <= e.para
                 {
-                    self.draw_selection(paint.c, para, l, (px, py), (s, e), text.focused);
+                    selected =
+                        self.draw_selection(paint.c, para, l, (px, py), (s, e), text.focused);
                 }
-                self.draw_paragraph(paint, para, l, px, py);
+                self.draw_paragraph(paint, para, l, (px, py), selected);
                 if self.outline
                     && b.row.is_none()
                     && let Some(line) = l.lines.first()
@@ -2005,6 +2124,8 @@ impl DocView {
             .unwrap_or(self.layout_cache.laid_out_width)
     }
 
+    /// Fills behind the selection from `s` to `e` in `para`, and says what of
+    /// the paragraph that is.
     pub(super) fn draw_selection(
         &self,
         c: &mut dyn Surface,
@@ -2013,7 +2134,7 @@ impl DocView {
         (ox, py): (f32, f32),
         (s, e): (Position, Position),
         focused: bool,
-    ) {
+    ) -> Selected {
         let text_len = self.doc.main.paras[para].len();
         let from = if para == s.para { s.offset } else { 0 };
         let to = if para == e.para {
@@ -2035,6 +2156,10 @@ impl DocView {
             self.para_width(para),
             hl,
         );
+        Selected {
+            chars: from..to,
+            color: hl,
+        }
     }
 
     /// The font ids to mark on screen: those not installed, when Highlight
@@ -2155,6 +2280,7 @@ impl DocView {
             ligatures: self.ligatures(),
             objects: &self.doc.objects,
             caption: &self.caption_look,
+            selected: Selected::default(),
         }
     }
 
@@ -2163,8 +2289,8 @@ impl DocView {
         paint: &mut Painter,
         para: usize,
         l: &ParaLayout,
-        ox: f32,
-        py: f32,
+        (ox, py): (f32, f32),
+        selected: Selected,
     ) {
         paint_paragraph(
             paint,
@@ -2172,7 +2298,10 @@ impl DocView {
             l,
             ox,
             py,
-            &self.para_look(self.show_marks),
+            &ParaLook {
+                selected,
+                ..self.para_look(self.show_marks)
+            },
         );
         self.draw_spelling(paint.c, para, l, ox, py);
         if !self.page_view && paint.c.screen() {

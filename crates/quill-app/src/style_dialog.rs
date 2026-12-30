@@ -1103,10 +1103,10 @@ mod tests {
         v.type_text("Hello");
         let loud = v.doc.styles.find("Loud").unwrap();
         v.set_style(loud);
-        v.set_selection(quill_core::Selection {
-            anchor: quill_core::Position::new(0, 0),
-            focus: quill_core::Position::new(0, 5),
-        });
+        v.set_selection(quill_core::Selection::new(
+            quill_core::Position::new(0, 0),
+            quill_core::Position::new(0, 5),
+        ));
         v.format_chars("Italic", |c| c.italic = true);
         v.doc.begin("t", v.sel);
         v.doc
@@ -1137,10 +1137,10 @@ mod tests {
             .format_paras(quill_core::StoryId::Main, 0, 0, |p| p.left = 720);
         v.doc.commit(v.sel);
         let select = |v: &mut DocView, end: usize| {
-            v.set_selection(quill_core::Selection {
-                anchor: quill_core::Position::new(0, 0),
-                focus: quill_core::Position::new(0, end),
-            })
+            v.set_selection(quill_core::Selection::new(
+                quill_core::Position::new(0, 0),
+                quill_core::Position::new(0, end),
+            ))
         };
         select(&mut v, 11);
         v.format_chars("Italic", |c| c.italic = true);

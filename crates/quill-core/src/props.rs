@@ -85,6 +85,8 @@ pub struct CharProps {
     /// A boundary imported from a DOCX field, never ordinary hidden text.
     pub field_marker: bool,
     pub color: Rgb,
+    /// The color behind the text, as a highlighter leaves it.
+    pub highlight: Option<Rgb>,
     /// Raise (positive) or lower (negative) the baseline, in twips.
     pub position: Twips,
     /// Superscript or subscript, as Word keeps them: `size` stays the
@@ -110,6 +112,9 @@ pub struct CharProps {
     /// Non-zero when the run is part of a citation or bibliography Zotero
     /// made: its number in `crate::zotero`.
     pub zotero: u32,
+    /// Word's settings for the text that Quill has nothing for: their number
+    /// in `crate::word_settings`, or zero.
+    pub word: u32,
 }
 
 impl Default for CharProps {
@@ -128,6 +133,7 @@ impl Default for CharProps {
             hidden: false,
             field_marker: false,
             color: Rgb::BLACK,
+            highlight: None,
             position: 0,
             script: Script::None,
             spacing: 0,
@@ -136,8 +142,36 @@ impl Default for CharProps {
             rev: 0,
             comment: 0,
             zotero: 0,
+            word: 0,
         }
     }
+}
+
+/// The colors Word can highlight text in: its name for each in a file, the
+/// name people see, and the color. White is last, since Word reads it but does
+/// not offer it.
+pub const HIGHLIGHTS: [(&str, &str, Rgb); 16] = [
+    ("yellow", "Yellow", Rgb(0xFFFF00)),
+    ("green", "Bright Green", Rgb(0x00FF00)),
+    ("cyan", "Turquoise", Rgb(0x00FFFF)),
+    ("magenta", "Pink", Rgb(0xFF00FF)),
+    ("blue", "Blue", Rgb(0x0000FF)),
+    ("red", "Red", Rgb(0xFF0000)),
+    ("darkBlue", "Dark Blue", Rgb(0x000080)),
+    ("darkCyan", "Teal", Rgb(0x008080)),
+    ("darkGreen", "Green", Rgb(0x008000)),
+    ("darkMagenta", "Violet", Rgb(0x800080)),
+    ("darkRed", "Dark Red", Rgb(0x800000)),
+    ("darkYellow", "Dark Yellow", Rgb(0x808000)),
+    ("darkGray", "Gray 50%", Rgb(0x808080)),
+    ("lightGray", "Gray 25%", Rgb(0xC0C0C0)),
+    ("black", "Black", Rgb(0x000000)),
+    ("white", "White", Rgb(0xFFFFFF)),
+];
+
+/// The highlight colors to choose from.
+pub fn highlight_choices() -> &'static [(&'static str, &'static str, Rgb)] {
+    &HIGHLIGHTS[..HIGHLIGHTS.len() - 1]
 }
 
 impl CharProps {
@@ -159,6 +193,14 @@ impl CharProps {
         self.position = 0;
         self.script = Script::None;
         self.spacing = 0;
+    }
+
+    /// Take off what Word filled the letters with (`word_settings::TEXT_FILL`)
+    /// if they had it `before` and have another color now.
+    pub(crate) fn settle_fill(&mut self, before: &CharProps) {
+        if self.color != before.color {
+            self.word = crate::word_settings::recolored(before.word, self.word);
+        }
     }
 }
 
@@ -592,6 +634,9 @@ pub struct CellProps {
     /// holds nothing but the end of the cell (Word's `hideMark`): an empty
     /// last paragraph, or the line after a line break that ends it.
     pub hide_mark: bool,
+    /// Word's settings for the cell that Quill has nothing for: their number
+    /// in `crate::word_settings`, or zero.
+    pub word: u32,
 }
 
 /// A cell's own padding on each side. A side left as None takes the table's:
@@ -698,6 +743,11 @@ pub struct RowProps {
     /// spacing (top, bottom, left and right; the rest is unused). Without
     /// spacing the cells along the edge carry them, and this is empty.
     pub outline: Borders,
+    /// Word's settings for the row that Quill has nothing for: their number
+    /// in `crate::word_settings`, or zero.
+    pub word: u32,
+    /// The same for the whole table. Every row of it carries the same.
+    pub table_word: u32,
 }
 
 /// A table taken out of the text and placed on the page, as a frame is.
@@ -779,6 +829,8 @@ impl RowProps {
             float: None,
             cell_spacing: 0,
             outline: Default::default(),
+            word: 0,
+            table_word: 0,
         }
     }
 
@@ -947,6 +999,9 @@ pub struct ParaProps {
     /// The list the paragraph is in, and its level (Word's `w:numPr`).
     /// The list's number or bullet is drawn, not typed.
     pub list: Option<crate::numbering::ListRef>,
+    /// Word's settings for the paragraph that Quill has nothing for: their
+    /// number in `crate::word_settings`, or zero.
+    pub word: u32,
 }
 
 /// Where a frame sits across the page.
@@ -1051,6 +1106,7 @@ impl Default for ParaProps {
             frame: None,
             list_back: 0,
             list: None,
+            word: 0,
         }
     }
 }

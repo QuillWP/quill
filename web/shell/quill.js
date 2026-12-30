@@ -345,6 +345,7 @@ function imports() {
       change?.catch((e) => console.warn("Quill could not change to full screen:", e));
     },
     keyboard: (show) => typing.keyboard(show !== 0),
+    typing_in: (at, len) => typing.describe(text(at, len)),
     vibrate: () => navigator.vibrate?.(12),
     unsaved(any) {
       unsaved = any !== 0;

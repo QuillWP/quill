@@ -4,6 +4,7 @@
 use crate::docx::read::empty_level;
 use crate::report::{self as notes, ImportReport};
 use crate::xml::{Element, Node};
+use quill_core::character_styles::CharacterFormat;
 use quill_core::limits::MAX_TABLE_LEVEL;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
@@ -162,6 +163,8 @@ struct State {
     /// `\cbpat` color it goes over. Together they make its flat fill.
     shd_tenths: u16,
     shd_base: Option<Rgb>,
+    /// The colors of `\highlight` and `\chcbpat`. The first covers the other.
+    behind_text: [Option<Rgb>; 2],
     /// Which border `\brdr...` words apply to.
     border: Option<u8>,
     /// The tracked change the text is part of.
@@ -418,6 +421,7 @@ fn read_into(data: &[u8], report: &mut ImportReport) -> Result<Document, String>
             tab_leader: TabLeader::None,
             shd_tenths: 0,
             shd_base: None,
+            behind_text: [None; 2],
             border: None,
             rev: RevWords::default(),
             list_text: false,
@@ -790,6 +794,7 @@ impl Reader {
                 name: "t".into(),
                 attrs: Vec::new(),
                 children: vec![Node::Text(text)],
+                ..Default::default()
             }));
         } else if !has_elements && !text.is_empty() {
             // A property such as {\\mbegChr [}: its value.
@@ -834,7 +839,9 @@ impl Reader {
                     name: "sty".into(),
                     attrs: vec![("val".into(), "p".into())],
                     children: Vec::new(),
+                    ..Default::default()
                 })],
+                ..Default::default()
             }));
         }
     }
@@ -1923,21 +1930,23 @@ fn level_text(raw: &str) -> String {
 
 fn rtf_character_mask(word: &str) -> u16 {
     match word {
-        "f" => 1,
-        "fs" => 2,
-        "b" => 1 << 2,
-        "i" => 1 << 3,
-        "ul" | "ulnone" | "ulw" | "uldb" | "uld" => 1 << 4,
-        "strike" | "striked" => 1 << 5,
+        "f" => CharacterFormat::FONT,
+        "fs" => CharacterFormat::SIZE,
+        "b" => CharacterFormat::BOLD,
+        "i" => CharacterFormat::ITALIC,
+        "ul" | "ulnone" | "ulw" | "uldb" | "uld" => CharacterFormat::UNDERLINE,
+        "strike" | "striked" => CharacterFormat::STRIKE,
+        // Quill has no field for these two, but knows the words.
         "outl" => 1 << 6,
         "shad" => 1 << 7,
-        "scaps" => 1 << 8,
-        "caps" => 1 << 9,
-        "v" => 1 << 10,
-        "cf" => 1 << 11,
-        "up" | "dn" => 1 << 12,
-        "super" | "sub" | "nosupersub" => 1 << 14,
-        "expnd" | "expndtw" => 1 << 13,
+        "scaps" => CharacterFormat::SMALL_CAPS,
+        "caps" => CharacterFormat::ALL_CAPS,
+        "v" => CharacterFormat::HIDDEN,
+        "cf" => CharacterFormat::COLOR,
+        "up" | "dn" => CharacterFormat::POSITION,
+        "super" | "sub" | "nosupersub" => CharacterFormat::SCRIPT,
+        "expnd" | "expndtw" => CharacterFormat::SPACING,
+        "highlight" | "chcbpat" => CharacterFormat::HIGHLIGHT,
         _ => 0,
     }
 }
@@ -2305,6 +2314,8 @@ impl StdRow {
                 pad_bottom: done.padding.side(3).unwrap_or(0),
                 ..Default::default()
             },
+            word: 0,
+            table_word: 0,
         })
     }
 }
@@ -2447,6 +2458,7 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
                 Some(2) => quill_core::props::VMerge::Continue,
                 _ => quill_core::props::VMerge::None,
             },
+            word: 0,
         });
     }
     if cells.is_empty() {
@@ -2465,6 +2477,8 @@ fn parse_row_data(data: &str) -> Option<RowProps> {
         float: None,
         cell_spacing: 0,
         outline: Default::default(),
+        word: 0,
+        table_word: 0,
     })
 }
 

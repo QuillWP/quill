@@ -1,6 +1,7 @@
 //! Named character formatting layered over a paragraph's character defaults.
 
 use crate::para::Paragraph;
+use crate::word_settings;
 use crate::{CharProps, Document, Position, StoryId};
 
 /// Formatting fields, excluding object, hyperlink, revision and comment identity.
@@ -12,44 +13,62 @@ pub struct CharacterFormat {
 
 macro_rules! fields {
     ($apply:ident) => {
-        $apply!(font, 0);
-        $apply!(size, 1);
-        $apply!(bold, 2);
-        $apply!(italic, 3);
-        $apply!(underline, 4);
-        $apply!(strike, 5);
-        $apply!(small_caps, 8);
-        $apply!(all_caps, 9);
-        $apply!(hidden, 10);
-        $apply!(color, 11);
-        $apply!(position, 12);
-        $apply!(spacing, 13);
-        $apply!(script, 14);
+        $apply!(font, FONT);
+        $apply!(size, SIZE);
+        $apply!(bold, BOLD);
+        $apply!(italic, ITALIC);
+        $apply!(underline, UNDERLINE);
+        $apply!(strike, STRIKE);
+        $apply!(small_caps, SMALL_CAPS);
+        $apply!(all_caps, ALL_CAPS);
+        $apply!(hidden, HIDDEN);
+        $apply!(color, COLOR);
+        $apply!(position, POSITION);
+        $apply!(spacing, SPACING);
+        $apply!(script, SCRIPT);
+        $apply!(highlight, HIGHLIGHT);
     };
 }
 
 impl CharacterFormat {
+    // Each field's bit in a mask. Files hold masks, so the bits keep their
+    // numbers.
+    pub const FONT: u16 = 1 << 0;
+    pub const SIZE: u16 = 1 << 1;
+    pub const BOLD: u16 = 1 << 2;
+    pub const ITALIC: u16 = 1 << 3;
+    pub const UNDERLINE: u16 = 1 << 4;
+    pub const STRIKE: u16 = 1 << 5;
+    pub const SMALL_CAPS: u16 = 1 << 8;
+    pub const ALL_CAPS: u16 = 1 << 9;
+    pub const HIDDEN: u16 = 1 << 10;
+    pub const COLOR: u16 = 1 << 11;
+    pub const POSITION: u16 = 1 << 12;
+    pub const SPACING: u16 = 1 << 13;
+    pub const SCRIPT: u16 = 1 << 14;
+    pub const HIGHLIGHT: u16 = 1 << 15;
+
     /// Every field's bit. Bits 6 and 7 were Outline and Shadow, which are
-    /// gone; they stay unused so the other bits keep their numbers.
-    pub const ALL: u16 = ((1 << 15) - 1) & !(0b11 << 6);
+    /// gone; they stay unused.
+    pub const ALL: u16 = !(0b11 << 6);
 
     pub fn difference(a: CharProps, b: CharProps) -> u16 {
         let mut mask = 0;
         macro_rules! compare {
-            ($field:ident, $bit:expr) => {
+            ($field:ident, $bit:ident) => {
                 if a.$field != b.$field {
-                    mask |= 1 << $bit;
+                    mask |= Self::$bit;
                 }
             };
         }
         fields!(compare);
-        mask
+        mask | word_settings::details_changed(a.word, b.word)
     }
 
     pub fn copy_fields(target: &mut CharProps, source: CharProps, mask: u16) {
         macro_rules! copy {
-            ($field:ident, $bit:expr) => {
-                if mask & (1 << $bit) != 0 {
+            ($field:ident, $bit:ident) => {
+                if mask & Self::$bit != 0 {
                     target.$field = source.$field;
                 }
             };
@@ -67,6 +86,18 @@ impl CharacterFormat {
         }
     }
 
+    /// This format with `word` as its own settings from Word
+    /// (`crate::word_settings`), which no bit of the mask stands for.
+    pub fn with_word(mut self, word: u32) -> Self {
+        self.props.word = word;
+        self
+    }
+
+    /// This format with everything its mask does not name taken out.
+    pub fn tidied(self) -> Self {
+        Self::new(self.props, self.mask).with_word(self.props.word)
+    }
+
     pub fn from_selection(mut props: CharProps, paragraph: CharProps) -> Self {
         let mask = Self::difference(props, paragraph);
         macro_rules! toggle { ($($field:ident),*) => { $(props.$field ^= paragraph.$field;)* }; }
@@ -79,8 +110,9 @@ impl CharacterFormat {
     pub fn resolved(self, paragraph: CharProps) -> CharProps {
         let mut out = paragraph;
         Self::copy_fields(&mut out, self.props, self.mask);
-        macro_rules! toggle { ($($field:ident, $bit:expr);*) => { $(if self.mask & (1 << $bit) != 0 { out.$field ^= paragraph.$field; })* }; }
-        toggle!(bold, 2; italic, 3; strike, 5; small_caps, 8; all_caps, 9; hidden, 10);
+        macro_rules! toggle { ($($field:ident, $bit:ident);*) => { $(if self.mask & Self::$bit != 0 { out.$field ^= paragraph.$field; })* }; }
+        toggle!(bold, BOLD; italic, ITALIC; strike, STRIKE; small_caps, SMALL_CAPS; all_caps, ALL_CAPS; hidden, HIDDEN);
+        out.word = word_settings::in_style(paragraph.word, self.props.word, self.mask);
         out
     }
 }
@@ -89,6 +121,8 @@ impl CharacterFormat {
 pub struct CharacterStyle {
     pub name: String,
     pub format: CharacterFormat,
+    /// Word's settings for the style itself; see `Style::word`.
+    pub word: u32,
 }
 
 const DEFAULT_CHARACTER_NAME: &str = "Normal Character";
@@ -118,8 +152,12 @@ impl crate::StyleSheet {
         }
         if normal == 0 {
             let props = self.get(crate::styles::NORMAL).chp;
+            let basic = CharacterFormat::FONT
+                | CharacterFormat::SIZE
+                | CharacterFormat::BOLD
+                | CharacterFormat::ITALIC;
             let Some(id) =
-                self.add_character(DEFAULT_CHARACTER_NAME, CharacterFormat::new(props, 0b1111))
+                self.add_character(DEFAULT_CHARACTER_NAME, CharacterFormat::new(props, basic))
             else {
                 return;
             };
@@ -168,7 +206,8 @@ impl crate::StyleSheet {
         }
         self.characters.push(CharacterStyle {
             name: name.into(),
-            format: CharacterFormat::new(format.props, format.mask),
+            format: format.tidied(),
+            word: 0,
         });
         Some(self.characters.len() as u16)
     }
@@ -225,6 +264,7 @@ impl crate::StyleSheet {
         if id != 0 && self.character(id).is_none() {
             return c;
         }
+        let before = c;
         if c.character_style == 0 {
             c.direct_format = CharacterFormat::difference(c, paragraph);
         }
@@ -238,7 +278,13 @@ impl crate::StyleSheet {
         } else {
             c.direct_format = 0;
         }
+        let layered = |id| match self.character(id) {
+            Some(style) => style.format.resolved(paragraph).word,
+            None => paragraph.word,
+        };
+        c.word = word_settings::carry(c.word, layered(c.character_style), layered(id));
         c.character_style = id;
+        c.settle_fill(&before);
         c
     }
 
@@ -293,7 +339,7 @@ impl Document {
         undoable: bool,
     ) -> u16 {
         let mut format = source.format;
-        if format.mask & 1 != 0 {
+        if format.mask & CharacterFormat::FONT != 0 {
             format.props.font = fonts
                 .get(format.props.font as usize)
                 .map_or(0, |name| self.font_id(name));
@@ -302,7 +348,9 @@ impl Document {
         let mut suffix = 0;
         loop {
             if let Some(id) = self.styles.find_character(&name) {
-                if self.styles.character(id).unwrap().format == format {
+                // Settings only Word uses do not make it another style.
+                let own = self.styles.character(id).unwrap().format;
+                if own.with_word(format.props.word) == format {
                     return id;
                 }
                 suffix += 1;
@@ -319,6 +367,7 @@ impl Document {
         }
     }
 
+    /// `import_story` with the character styles the text has.
     pub fn import_styled_story(
         &mut self,
         id: StoryId,
@@ -327,6 +376,19 @@ impl Document {
         fonts: &[String],
         objects: &[crate::Object],
     ) {
+        let story = self.styled_story(source, styles, fonts, objects);
+        self.set_story(id, story);
+    }
+
+    /// `source` with this document's numbers for its character styles, which
+    /// are added if it has none like them, and for its fonts and pictures.
+    pub(crate) fn styled_story(
+        &mut self,
+        source: &crate::Story,
+        styles: &crate::StyleSheet,
+        fonts: &[String],
+        objects: &[crate::Object],
+    ) -> crate::Story {
         let mut map = std::collections::BTreeMap::new();
         for p in &source.paras {
             for c in std::iter::once(&p.mark_chp).chain(p.runs.iter().map(|r| &r.chp)) {
@@ -349,7 +411,7 @@ impl Document {
             p.format_range(0, p.len(), &mut |c| remap(c));
             remap(&mut p.mark_chp);
         }
-        self.import_story(id, &story, fonts, objects);
+        self.own_story(story, fonts, objects)
     }
 
     pub fn add_character_style(&mut self, name: &str, format: CharacterFormat) -> Option<u16> {
@@ -435,7 +497,8 @@ impl Document {
         let Some(old) = self.styles.character(id).cloned() else {
             return false;
         };
-        let format = CharacterFormat::new(format.props, format.mask);
+        let mut format = format.tidied();
+        format.props.settle_fill(&old.format.props);
         if old.format == format {
             return false;
         }
@@ -495,6 +558,11 @@ impl Document {
                                 new.format.resolved(base),
                                 new.format.mask & !c.direct_format,
                             );
+                            c.word = word_settings::carry(
+                                c.word,
+                                old.resolved(base).word,
+                                new.format.resolved(base).word,
+                            );
                         }
                     } else if delete && c.character_style > id {
                         c.character_style -= 1;
@@ -532,6 +600,33 @@ impl Document {
 mod tests {
     use super::*;
     use crate::{Rgb, Selection};
+
+    /// The masks are in .qwp and .rtf files, so a field never gets another bit.
+    #[test]
+    fn each_field_keeps_its_bit() {
+        type F = CharacterFormat;
+        let bits = [
+            (F::FONT, 0),
+            (F::SIZE, 1),
+            (F::BOLD, 2),
+            (F::ITALIC, 3),
+            (F::UNDERLINE, 4),
+            (F::STRIKE, 5),
+            (F::SMALL_CAPS, 8),
+            (F::ALL_CAPS, 9),
+            (F::HIDDEN, 10),
+            (F::COLOR, 11),
+            (F::POSITION, 12),
+            (F::SPACING, 13),
+            (F::SCRIPT, 14),
+            (F::HIGHLIGHT, 15),
+        ];
+        for (field, bit) in bits {
+            assert_eq!(field, 1 << bit);
+        }
+        let all = bits.iter().fold(0, |all, (field, _)| all | field);
+        assert_eq!(all, F::ALL);
+    }
     const MAIN: StoryId = StoryId::Main;
 
     /// A document with a heading paragraph and a Callout style (Bold, 18 pt).

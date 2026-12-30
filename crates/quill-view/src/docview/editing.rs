@@ -48,16 +48,13 @@ impl DocView {
         }
         let heading = self.outline_heading_to_come();
         self.doc.begin_typing(self.sel);
-        let at = self.delete_selection();
+        let (at, mut chp) = self.delete_for_text();
         if let Some(h) = heading {
             self.doc.apply_style(MAIN, 0, 0, h);
             self.editing.typing_chp = None;
+            chp = self.doc.main.paras[at.para].chp_at(at.offset);
         }
         self.outline_state.outline_start = false;
-        let chp = self
-            .editing
-            .typing_chp
-            .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
         let text = if quill_base::settings::with(|s| s.smart_quotes) {
             let before = self.doc.main.paras[at.para].text[..at.offset]
                 .chars()
@@ -75,7 +72,9 @@ impl DocView {
         };
         let end = self.doc.insert_text(MAIN, at, &text, chp);
         self.editing.caret_formats.clear();
-        self.finish_edit(Selection::caret(end));
+        if !self.finish_edit(Selection::caret(end)) {
+            return;
+        }
         if capital != text {
             self.doc.begin("Capitalization", self.sel);
             self.doc.delete(MAIN, at, end);
@@ -115,8 +114,10 @@ impl DocView {
             return;
         };
         let (s, e) = (start + range.start, start + range.end);
+        let (from, to) = (Position::new(end.para, s), Position::new(end.para, e));
         if p.run_bounds()
             .any(|(a, b, c)| c.link != 0 && a < e && b > s)
+            || self.doc.has_control_in(MAIN, from, to)
         {
             return;
         }
@@ -133,13 +134,7 @@ impl DocView {
                     .resolved(self.doc.styles.get(self.current_pap().style).chp)
                     .color
             });
-        self.doc.set_link(
-            MAIN,
-            Position::new(end.para, s),
-            Position::new(end.para, e),
-            id,
-            color,
-        );
+        self.doc.set_link(MAIN, from, to, id, color);
         self.editing.typing_chp = None;
         self.finish_edit(sel);
     }
@@ -160,6 +155,7 @@ impl DocView {
             pictures: now.pictures.saturating_add(extra.pictures),
             picture_bytes: now.picture_bytes.saturating_add(extra.picture_bytes),
             headers: now.headers.saturating_add(extra.headers),
+            word_settings: now.word_settings.saturating_add(extra.word_settings),
         };
         match after.too_large() {
             Some(why) => {
@@ -207,7 +203,72 @@ impl DocView {
             return self.clear_cells(&block);
         }
         let (s, e) = self.sel.range();
-        if s != e { self.delete_range(s, e) } else { s }
+        if s != e {
+            self.delete_range(s, e)
+        } else {
+            // What comes here goes after the mark of a note.
+            self.doc.past_own_mark(MAIN, s)
+        }
+    }
+
+    /// Delete the selection for text to take its place: where that goes,
+    /// and its format (see `format_to_type`).
+    pub(super) fn delete_for_text(&mut self) -> (Position, CharProps) {
+        let replaced = self.replaced_format();
+        let at = self.delete_selection();
+        (at, self.format_to_type(at, replaced))
+    }
+
+    /// The look text typed over the selection takes: its first character's,
+    /// as the toolbar shows. None with nothing selected, or where that look
+    /// is not the text's own: a link's or citation's, a picture's or note
+    /// mark's, or that of hidden text the person cannot see.
+    pub(super) fn replaced_format(&self) -> Option<CharProps> {
+        let (s, _) = self.sel.range();
+        let p = &self.doc.main.paras[s.para];
+        if self.sel.is_empty() || s.offset >= p.len() || self.cell_block().is_some() {
+            return None;
+        }
+        let chp = p.chp_of_char(s.offset);
+        let own = chp.link == 0
+            && chp.zotero == 0
+            && chp.object == 0
+            && !chp.field_marker
+            && (!chp.hidden || self.hidden_text_shown());
+        own.then_some(chp)
+    }
+
+    /// The format of text typed at `at`: one chosen for it at the insertion
+    /// point, or else as `format_in_place`.
+    pub(super) fn format_to_type(&self, at: Position, replaced: Option<CharProps>) -> CharProps {
+        self.editing
+            .typing_chp
+            .unwrap_or_else(|| self.format_in_place(at, replaced))
+    }
+
+    /// The format of text put at `at`: that of the text it replaced, or
+    /// else of the text around it. What the text belongs to (a link, a
+    /// comment) always comes from around it.
+    fn format_in_place(&self, at: Position, replaced: Option<CharProps>) -> CharProps {
+        let around = || self.doc.main.paras[at.para].chp_at(at.offset);
+        let here = self.doc.look_in_control(at).unwrap_or_else(around);
+        match replaced {
+            Some(look) if here.link == 0 && here.zotero == 0 => CharProps {
+                comment: here.comment,
+                rev: here.rev,
+                ..look
+            },
+            _ => here,
+        }
+    }
+
+    /// Paste `text` without formatting in place of the selection.
+    /// Returns the end of it.
+    pub(super) fn paste_plain(&mut self, text: &str) -> Position {
+        let replaced = self.replaced_format();
+        let at = self.delete_selection();
+        let chp = self.format_in_place(at, replaced);
+        self.doc.insert_plain(MAIN, at, text, chp)
     }
 
     /// Delete `s..e`, keeping tables in shape: across cell or row marks,
@@ -325,15 +386,35 @@ impl DocView {
         }
     }
 
-    pub(super) fn finish_edit(&mut self, sel: Selection) {
+    /// Finish the step, or take it back if a form field does not allow it: then the
+    /// selection is what it was, the status line says why, and this returns
+    /// false.
+    pub(super) fn commit_edit(&mut self, sel: Selection) -> bool {
+        self.doc.commit(sel);
+        let Some((why, before)) = self.doc.take_refusal() else {
+            return true;
+        };
+        self.sel = before;
+        self.clamp_selection();
+        self.editing.typing_chp = None;
+        self.status = Some(why.text().into());
+        false
+    }
+
+    /// `commit_edit`, with the insertion point where the edit left it.
+    pub(super) fn finish_edit(&mut self, sel: Selection) -> bool {
         self.status = None;
         let sel = self.renumber_list_near(sel);
-        self.note_edit(sel.focus);
+        let sel = self.doc.placed(sel);
         self.sel = sel;
-        self.doc.commit(sel);
+        let is_done = self.commit_edit(sel);
+        if is_done {
+            self.note_edit(sel.focus);
+        }
         self.upstream = false;
         self.editing.goal_x = None;
         self.reset_blink();
+        is_done
     }
 
     /// Whether a run takes no room because what it is isn't shown: deleted
@@ -380,6 +461,9 @@ impl DocView {
     }
 
     fn move_character(&mut self, forward: bool, extend: bool) {
+        if !extend && self.step_over_edge(forward) {
+            return;
+        }
         let from = self.revision_edge(self.sel.focus, true);
         let next = if forward {
             self.doc.main.next_char(from)
@@ -392,6 +476,9 @@ impl DocView {
             self.sel.anchor = self.revision_edge(self.sel.anchor, true);
         }
         self.set_caret(next, extend);
+        if !extend {
+            self.stop_at_edge(forward);
+        }
     }
 
     pub(super) fn set_caret(&mut self, pos: Position, extend: bool) {
@@ -415,7 +502,7 @@ impl DocView {
         self.sel = if extend {
             Selection::new(self.sel.anchor, pos)
         } else {
-            Selection::caret(pos)
+            self.doc.moved_to(pos, self.sel)
         };
         self.editing.typing_chp = None;
         self.doc.break_typing();
@@ -527,24 +614,21 @@ impl DocView {
 
     pub(super) fn type_special(&mut self, c: char) {
         let at = self.type_text_raw(&c.to_string());
-        if c == chars::TAB || c == chars::LINE_BREAK {
+        if let Some(at) = at
+            && (c == chars::TAB || c == chars::LINE_BREAK)
+        {
             let at = self.autocorrect(at);
             self.auto_link(at);
         }
     }
 
     /// Like `type_text` but keeps control characters such as line breaks.
-    /// Returns where the text went in.
-    pub(super) fn type_text_raw(&mut self, text: &str) -> Position {
+    /// Returns where the text went in, if it did.
+    pub(super) fn type_text_raw(&mut self, text: &str) -> Option<Position> {
         self.doc.begin_typing(self.sel);
-        let at = self.delete_selection();
-        let chp = self
-            .editing
-            .typing_chp
-            .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
+        let (at, chp) = self.delete_for_text();
         let end = self.doc.insert_text(MAIN, at, text, chp);
-        self.finish_edit(Selection::caret(end));
-        at
+        self.finish_edit(Selection::caret(end)).then_some(at)
     }
 
     /// Text from a Mac text service such as Dictation or Emoji & Symbols.
@@ -559,11 +643,7 @@ impl DocView {
         }
         self.doc.break_typing();
         self.doc.begin("Insert Text", self.sel);
-        let at = self.delete_selection();
-        let chp = self
-            .editing
-            .typing_chp
-            .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
+        let (at, chp) = self.delete_for_text();
         let end = self.doc.insert_plain(MAIN, at, &text, chp);
         self.editing.caret_formats.clear();
         self.finish_edit(Selection::caret(end));
@@ -636,7 +716,8 @@ impl DocView {
         let s = self.sel.start();
         let p = &self.doc.main.paras[s.para];
         if self.sel.is_empty() {
-            p.chp_at(s.offset)
+            let own = self.doc.look_at_edge(self.sel);
+            own.unwrap_or_else(|| p.chp_at(s.offset))
         } else {
             p.chp_of_char(s.offset)
         }
@@ -926,6 +1007,10 @@ impl DocView {
 
     pub fn set_color(&mut self, color: quill_core::props::Rgb) {
         self.format_chars("Formatting", move |c| c.color = color);
+    }
+
+    pub fn set_highlight(&mut self, color: Option<quill_core::props::Rgb>) {
+        self.format_chars("Highlight", move |c| c.highlight = color);
     }
 
     pub fn set_style(&mut self, style: u16) {

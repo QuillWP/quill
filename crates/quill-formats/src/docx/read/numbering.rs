@@ -72,10 +72,9 @@ impl Reader<'_, '_> {
             if let Some(link) = &d.num_style_link {
                 links.insert(index, link.clone());
             }
-            definitions.insert(
-                a.attr("abstractNumId").unwrap_or_default().to_string(),
-                index,
-            );
+            let id = a.attr("abstractNumId").unwrap_or_default().to_string();
+            self.definition_ids.push(id.clone());
+            definitions.insert(id, index);
             self.doc.styles.numbering.definitions.push(d);
         }
         let abstract_of: HashMap<String, String> = e
@@ -217,7 +216,8 @@ impl Reader<'_, '_> {
                 })
                 .and_then(|t| t.int("pos")),
             style: val("pStyle").and_then(|s| self.styles.get(s).copied()),
-            chp: quill_core::character_styles::CharacterFormat::new(props, mask),
+            chp: quill_core::character_styles::CharacterFormat::new(props, mask)
+                .with_word(props.word),
         }
     }
 

@@ -98,7 +98,8 @@ impl DocView {
 
     /// Make `target`'s text into `link`, shown in `color` and underlined.
     /// Text the dialog changed replaces the old; text it left alone keeps
-    /// its own formatting apart from the link's color and underline.
+    /// its own formatting apart from the link's color and underline. A link
+    /// that only goes somewhere else now keeps all of its formatting.
     pub fn apply_link(&mut self, target: &LinkTarget, text: &str, link: Link, color: Rgb) {
         let id = quill_core::link::intern(link);
         self.doc.begin(Cmd::Hyperlink.title(), self.sel);
@@ -118,7 +119,13 @@ impl DocView {
                 .collect();
             end = self.doc.insert_text(MAIN, at, &text, chp);
         }
-        self.doc.set_link(MAIN, start, end, id, color);
+        let keeps_look = target.link != 0 && text == target.text && color == target.color;
+        if keeps_look && id != 0 {
+            let mut relink = |look: &mut quill_core::CharProps| look.link = id;
+            self.doc.format_chars(MAIN, start, end, &mut relink);
+        } else {
+            self.doc.set_link(MAIN, start, end, id, color);
+        }
         self.editing.typing_chp = None;
         self.finish_edit(Selection::caret(end));
     }
@@ -554,6 +561,39 @@ mod tests {
         assert_eq!(p.chp_of_char(1).color, red);
         assert_eq!(p.chp_of_char(1).underline, Underline::Double);
         assert_eq!(p.chp_of_char(10).underline, Underline::None);
+    }
+
+    /// Another address alone leaves the look and the styles as they were.
+    /// Another color is a change of the look.
+    #[test]
+    fn another_address_changes_nothing_else() {
+        let mut v = view("a link");
+        let old = quill_core::link::intern(Link::new("https://example.com/old"));
+        let (s, e) = (Position::new(0, 2), Position::new(0, 6));
+        v.doc.begin("Set Up", v.sel);
+        v.doc.format_chars(MAIN, s, e, |look| look.link = old);
+        v.doc
+            .format_chars(MAIN, s, Position::new(0, 4), |look| look.bold = true);
+        v.doc.commit(v.sel);
+        v.sel = Selection::caret(Position::new(0, 3));
+        let (before, t) = (v.doc.clone(), v.link_target());
+        let new = Link::new("https://example.com/new");
+        v.apply_link(&t, "link", new.clone(), t.color);
+        let id = v.doc.main.paras[0].chp_of_char(2).link;
+        assert_eq!(quill_core::link::url(id), new.url);
+        assert_eq!(v.doc.styles, before.styles);
+        let mut expected = before.main.paras[0].clone();
+        expected.format_range(2, 6, &mut |look| look.link = id);
+        assert_eq!(v.doc.main.paras[0], expected);
+        assert!(v.doc.undo().is_some());
+        assert_eq!(v.doc.main, before.main);
+
+        v.apply_link(&t, "link", new, Rgb(0xAA0000));
+        let look = v.doc.main.paras[0].chp_of_char(5);
+        assert_eq!(
+            (look.color, look.underline),
+            (Rgb(0xAA0000), Underline::Single)
+        );
     }
 
     #[test]

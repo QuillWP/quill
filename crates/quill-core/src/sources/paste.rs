@@ -138,6 +138,10 @@ impl Document {
         if ids.is_empty() {
             return;
         }
+        let story = match story {
+            StoryId::Main => self.main_is,
+            _ => story,
+        };
         let live = matches!(story, StoryId::Main | StoryId::Notes);
         let tags = if live {
             self.adopt_sources(sources)

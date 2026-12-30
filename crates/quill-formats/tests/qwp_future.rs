@@ -129,6 +129,30 @@ fn the_decoder_reads_every_baseline_file_and_what_quill_writes_now() {
     doc.insert_zotero_field(quill_core::StoryId::Main, at, chp, id, false)
         .unwrap();
     doc.set_zotero_data("<data/>");
+    // And a locked field of a form.
+    let field = quill_core::control::Control {
+        number: Some(-5),
+        name: "Name".into(),
+        tag: "name".into(),
+        lock: quill_core::control::Lock::of(None),
+        ..Default::default()
+    };
+    let field = doc.add_control(field).unwrap();
+    assert!(doc.main.paras[0].controls.push(field, 0, 2));
+    // And a bookmark.
+    let bookmark = quill_core::bookmark::Bookmark {
+        part: "word/document.xml".into(),
+        number: "4".into(),
+        name: "One".into(),
+        owner: quill_core::bookmark::Owner::Body,
+    };
+    let bookmark = doc.add_bookmark(bookmark).unwrap();
+    for (at, side) in [
+        (0, quill_core::bookmark::Side::Start),
+        (2, quill_core::bookmark::Side::End),
+    ] {
+        assert!(doc.main.paras[0].bookmarks.push(at, side, bookmark));
+    }
     let dir = std::env::temp_dir().join(format!("quill-decoder-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let written = dir.join("written.qwt");

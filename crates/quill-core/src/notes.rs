@@ -10,6 +10,7 @@ use crate::document::{Document, StoryId};
 use crate::para::{Paragraph, chars};
 use crate::props::CharProps;
 use crate::story::{Position, Story};
+use crate::word_settings::{self, OTHER_SIZE};
 use std::collections::HashMap;
 
 /// Which kind of note.
@@ -180,6 +181,7 @@ impl Document {
         if let Some(r) = self.styles.find("footnote reference") {
             let st = self.styles.get(r).chp;
             c.size = st.size;
+            c.word = word_settings::take(c.word, st.word, OTHER_SIZE);
             c.position = st.position;
         }
         c.object = 0;
@@ -723,6 +725,18 @@ fn renumber_notes(p: &mut Paragraph, map: &HashMap<u32, u32>) {
     }
 }
 
+/// Take the references to `notes` out of `p`.
+pub(crate) fn remove_references(p: &mut Paragraph, notes: &[NoteCopy]) {
+    let is_reference = |(at, c): &(usize, char)| {
+        let id = p.chp_of_char(*at).object;
+        notes.iter().any(|n| n.kind.mark() == *c && n.id == id)
+    };
+    let found: Vec<_> = p.text.char_indices().filter(is_reference).collect();
+    for (at, c) in found.into_iter().rev() {
+        p.remove(at, at + c.len_utf8());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,5 +1174,26 @@ mod tests {
         // Pasted outside it, it stays without one.
         d.insert_fragment(Main, Position::new(3, 0), &outside);
         assert!(comments(&d.main.paras[3]).iter().all(|(_, c)| *c == 0));
+    }
+
+    /// Text typed after a note has the look of its mark but is not the note,
+    /// and is one run however many letters it takes.
+    #[test]
+    fn text_typed_after_a_note_does_not_have_its_number() {
+        let mut d = Document::new();
+        let mark = CharProps {
+            object: 7,
+            ..CharProps::default()
+        };
+        let at = Position::new(0, 0);
+        let mut at = d.insert_text(Main, at, &chars::FOOTNOTE.to_string(), mark);
+        for letter in ["a", "b", "c"] {
+            at = d.insert_text(Main, at, letter, mark);
+        }
+        d.insert_plain(Main, at, "d\ne", mark);
+        let p = &d.main.paras[0];
+        assert_eq!(p.chp_of_char(0).object, 7);
+        assert_eq!((p.runs.len(), p.chp_at(p.len()).object), (2, 0));
+        assert_eq!(d.main.paras[1].chp_at(1).object, 0);
     }
 }

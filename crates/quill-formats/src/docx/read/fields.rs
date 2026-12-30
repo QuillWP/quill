@@ -5,6 +5,7 @@ use super::runs::{flush, insert_object};
 use super::{Part, Reader, descendant};
 use crate::report as notes;
 use crate::xml::Element;
+use quill_core::character_styles::CharacterFormat;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{CharProps, StyleId};
 
@@ -29,9 +30,6 @@ pub(super) struct FieldState {
     /// The outermost field is a hyperlink: its number, for the runs of
     /// its result.
     pub(super) link: u32,
-    /// The outermost field is a citation or bibliography of Zotero's: its
-    /// code's number, for the runs of its result.
-    pub(super) zotero: u32,
     /// A field directly inside a hyperlink's result (a page number in a
     /// link, as Word nests them): its instruction, whether it is one Quill
     /// keeps as its own character, and whether it is locked or has a
@@ -45,10 +43,36 @@ pub(super) struct FieldState {
     /// The outermost field is an index or contents entry Quill also wrote
     /// as its own hidden text (quill:inText), so it is skipped.
     pub(super) entry_in_text: bool,
-    /// The outermost field began in this paragraph and is a TOC.
-    pub(super) contents: bool,
-    /// The outermost field is kept as marked text (see `keeps_field`).
-    pub(super) foreign: bool,
+    /// Whether the inner field is an entry Quill also wrote as text.
+    pub(super) inner_in_text: bool,
+    /// The fields round this one whose results Quill keeps, outermost
+    /// first: a table of contents round a link, say. Fields in such a
+    /// result are read as if they stood alone.
+    pub(super) around: Vec<Around>,
+}
+
+/// A field whose result is being read as ordinary text.
+#[derive(Clone, Copy)]
+pub(super) struct Around {
+    /// Kept as marked text (see `keeps_field`), so its end needs a mark.
+    foreign: bool,
+    /// It is a table of contents.
+    contents: bool,
+    /// It is a citation or bibliography of Zotero's.
+    zotero: bool,
+}
+
+impl FieldState {
+    /// The outermost field's result is text like any other from here to its
+    /// end, which `around` says what to do at.
+    fn result_is_text(&mut self, around: Around) {
+        let mut open = std::mem::take(&mut self.around);
+        open.push(around);
+        *self = FieldState {
+            around: open,
+            ..Default::default()
+        };
+    }
 }
 
 /// A field starting (w:fldChar begin).
@@ -58,6 +82,7 @@ pub(super) fn field_begin(x: &Element, field: &mut FieldState) {
         field.inner.clear();
         field.inner_known = None;
         field.inner_separated = false;
+        field.inner_in_text = x.attr("inText") == Some("1");
         field.inner_locked = x
             .attr("fldLock")
             .is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -69,7 +94,6 @@ pub(super) fn field_begin(x: &Element, field: &mut FieldState) {
         field.placed = false;
         field.separated = false;
         field.entry_in_text = x.attr("inText") == Some("1");
-        field.foreign = false;
         field.locked = x
             .attr("fldLock")
             .is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -88,12 +112,12 @@ impl Reader<'_, '_> {
     ) {
         if field.depth == 1 {
             field.separated = true;
-            field.contents = field
+            let contents = field
                 .instr
                 .split_whitespace()
                 .next()
                 .is_some_and(|w| w.eq_ignore_ascii_case("TOC"));
-            self.in_contents |= field.contents;
+            self.in_contents |= contents;
             // A locked field keeps the result Word stored.
             field.known = known_field(&field.instr).filter(|_| !field.locked);
             field.link = hyperlink_field(&field.instr).map_or(0, quill_core::link::intern);
@@ -106,21 +130,36 @@ impl Reader<'_, '_> {
                 flush(p, text, *chp);
                 insert_object(p, chars::CITATION, id, *chp);
             }
-            field.zotero = self.zotero_field(&field.instr);
-            if field.zotero != 0 {
+            let zotero = self.zotero_field(&field.instr);
+            if zotero != 0 {
                 flush(p, text, *chp);
-                chp.zotero = field.zotero;
-                self.zotero_open = field.zotero;
+                chp.zotero = zotero;
+                self.zotero_open = zotero;
+                // A link in it is a link, as it is in any other text.
+                field.result_is_text(Around {
+                    foreign: false,
+                    contents,
+                    zotero: true,
+                });
+                return;
             } else if field.link != 0 {
                 chp.link = field.link;
             } else if field.known.is_none() && field.cite.is_none() {
                 let instr = field.instr.clone();
-                if self.keeps_field(&instr) {
+                let foreign = self.keeps_field(&instr);
+                if foreign {
                     flush(p, text, *chp);
                     self.mark_field_start(p, *chp, &instr, field.locked);
-                    field.foreign = true;
                 } else {
                     self.note_field(&instr);
+                }
+                if crate::docx::write::marked_entry(&instr).is_none() {
+                    field.result_is_text(Around {
+                        foreign,
+                        contents,
+                        zotero: false,
+                    });
+                    return;
                 }
             }
         }
@@ -145,11 +184,28 @@ impl Reader<'_, '_> {
         text: &mut String,
         field: &mut FieldState,
     ) {
+        // The end of a field whose result was kept as text.
+        if field.depth == 0
+            && let Some(around) = field.around.pop()
+        {
+            if around.contents {
+                self.in_contents = false;
+            }
+            if around.foreign {
+                flush(p, text, *chp);
+                self.mark_field_end(p, *chp);
+            }
+            if around.zotero {
+                flush(p, text, *chp);
+                chp.zotero = 0;
+                self.zotero_open = 0;
+            }
+            return;
+        }
         // A TOC usually ends paragraphs after it began, where this
         // paragraph's state has no field open.
-        if field.depth == 0 || (field.depth == 1 && field.contents) {
+        if field.depth == 0 {
             self.in_contents = false;
-            field.contents = false;
         }
         // The end of a table of contents or index that began in an earlier
         // paragraph.
@@ -158,16 +214,10 @@ impl Reader<'_, '_> {
             self.mark_field_end(p, *chp);
         }
         // So does a bibliography of Zotero's.
-        if field.depth == 0 && self.zotero_open != 0 || field.depth == 1 && field.zotero != 0 {
+        if field.depth == 0 && self.zotero_open != 0 {
             flush(p, text, *chp);
             chp.zotero = 0;
-            field.zotero = 0;
             self.zotero_open = 0;
-        }
-        if field.depth == 1 && field.foreign {
-            flush(p, text, *chp);
-            self.mark_field_end(p, *chp);
-            field.foreign = false;
         }
         if field.depth == 1 {
             // An index entry becomes Quill's hidden entry, unless Quill
@@ -175,20 +225,16 @@ impl Reader<'_, '_> {
             if let Some(entry) = crate::docx::write::marked_entry(&field.instr) {
                 if !field.entry_in_text {
                     flush(p, text, *chp);
-                    let at = p.len();
-                    p.insert(
-                        at,
-                        &entry,
-                        CharProps {
-                            hidden: true,
-                            ..*chp
-                        },
-                    );
+                    insert_entry(p, &entry, *chp);
                 }
             // A field with no stored result.
             } else if let Some(c) = field_kind(&field.instr).filter(|_| !field.separated) {
                 text.push(c);
-            } else if let Some(id) = self.citation_for(&field.instr).filter(|_| !field.separated) {
+            // Not asked for one with a result, which made its own there: asking
+            // adds a citation to the document.
+            } else if !field.separated
+                && let Some(id) = self.citation_for(&field.instr)
+            {
                 flush(p, text, *chp);
                 insert_object(p, chars::CITATION, id, *chp);
             } else if !field.separated {
@@ -206,13 +252,42 @@ impl Reader<'_, '_> {
             }
         }
         if field.depth == 2 && field.link != 0 {
-            if !field.inner_separated {
+            // An entry marked in a link's text is the hidden entry it is
+            // anywhere else.
+            if let Some(entry) = crate::docx::write::marked_entry(&field.inner) {
+                if !field.inner_in_text {
+                    flush(p, text, *chp);
+                    insert_entry(p, &entry, *chp);
+                }
+            } else if !field.inner_separated {
                 text.extend(field_kind(&field.inner));
             }
             field.inner_known = None;
         }
         field.depth = field.depth.saturating_sub(1);
         field.showing = field.showing.min(field.depth);
+    }
+}
+
+/// Adds the hidden text of an index or contents entry whose field's runs
+/// looked like `chp`.
+fn insert_entry(p: &mut Paragraph, entry: &str, chp: CharProps) {
+    let at = p.len();
+    p.insert(at, entry, hidden_by_quill(chp));
+}
+
+/// `chp`, a field's look, for the hidden text that stands for the field.
+/// The field itself is never hidden, so whether its character style hides it
+/// says nothing: that is left for `settle_direct_formats` to work out.
+fn hidden_by_quill(chp: CharProps) -> CharProps {
+    let other = CharProps {
+        hidden: !chp.hidden,
+        ..chp
+    };
+    CharProps {
+        hidden: true,
+        direct_format: chp.direct_format & !CharacterFormat::difference(chp, other),
+        ..chp
     }
 }
 
@@ -386,11 +461,11 @@ impl Reader<'_, '_> {
         crate::docx::zotero::field_code(instr)
     }
 
-    /// A field Quill keeps as its current text.
     /// A new citation for a CITATION field instruction, if the file's
-    /// sources have the one it names.
+    /// sources have the one it names. The main text and the notes can hold
+    /// one. Elsewhere it stays the text Word stored.
     pub(super) fn citation_for(&mut self, instr: &str) -> Option<u32> {
-        if !self.citing || self.part != Part::Main {
+        if !self.citing || !matches!(self.part, Part::Main | Part::Note) {
             return None;
         }
         let c = crate::docx::sources::parse_citation(instr)?;
@@ -424,9 +499,11 @@ impl Reader<'_, '_> {
             mark_field_entries(&mut doc.main.paras[first..], entry);
         }
         let paras = &doc.main.paras;
-        let title = first
-            .checked_sub(1)
-            .map(|i| &paras[i])
+        // A blank paragraph can come between them: Word starts the field in
+        // one when the entries are in a table.
+        let title = paras[..first]
+            .iter()
+            .rfind(|p| !p.is_empty())
             .filter(|h| {
                 doc.styles.heading_level(h.pap.style).is_some()
                     || doc.styles.find("bibliography heading") == Some(h.pap.style)
@@ -515,10 +592,9 @@ impl Reader<'_, '_> {
             at,
             &quill_core::contents::field_start_marker(&instr, locked),
             CharProps {
-                hidden: true,
                 field_marker: true,
                 link: 0,
-                ..chp
+                ..hidden_by_quill(chp)
             },
         );
         self.foreign_depth += 1;
@@ -526,18 +602,21 @@ impl Reader<'_, '_> {
 
     /// The hidden mark for the end of a kept field's result.
     pub(super) fn mark_field_end(&mut self, p: &mut Paragraph, chp: CharProps) {
+        // A stray end inside it, in a text box or ruby text, already did.
+        let Some(depth) = self.foreign_depth.checked_sub(1) else {
+            return;
+        };
+        self.foreign_depth = depth;
         let at = p.len();
         p.insert(
             at,
             quill_core::contents::FIELD_END_MARKER,
             CharProps {
-                hidden: true,
                 field_marker: true,
                 link: 0,
-                ..chp
+                ..hidden_by_quill(chp)
             },
         );
-        self.foreign_depth -= 1;
     }
 
     pub(super) fn note_field(&mut self, instr: &str) {

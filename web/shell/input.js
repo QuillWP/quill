@@ -27,7 +27,7 @@ export class Typing {
     this.composing = false;
     this.field = el("textarea", { id: "typing", autocapitalize: "off", autocomplete: "off", spellcheck: false, value: FILLER });
     this.field.setAttribute("autocorrect", "off");
-    this.field.setAttribute("aria-label", "Document text");
+    this.describe("");
     this.field.inputMode = "none";
     document.body.append(this.field);
     const on = (name, handler) => this.field.addEventListener(name, handler);
@@ -74,6 +74,12 @@ export class Typing {
 
   focus() {
     if (!document.querySelector("dialog[open]")) this.field.focus({ preventScroll: true });
+  }
+
+  /** Say what is typed in: `name`, or the document's text. */
+  describe(name) {
+    const label = name || "Document text";
+    if (this.field.getAttribute("aria-label") !== label) this.field.setAttribute("aria-label", label);
   }
 
   /** Bring up the on-screen keyboard, or put it away. */

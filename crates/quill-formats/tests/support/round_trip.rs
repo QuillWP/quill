@@ -1,7 +1,7 @@
 use quill_core::Document;
 
 #[path = "../common/mod.rs"]
-mod common;
+pub mod common;
 
 /// Arbitrary imported documents may contain intentionally unsupported exchange
 /// features. Every export must reopen; native saves must preserve the full model.
@@ -159,11 +159,7 @@ pub fn check_supported(doc: &Document) {
     // Quill exports each comment as a continuous first-to-last range. Edits
     // can leave gaps in its internal per-character tags; that representation
     // is lossless in native saves but not an exchange-format feature.
-    let mut expected = doc.clone();
-    let edges = comment_spans(doc);
-    for (id, start, end) in edges {
-        expected.set_comment_range(start, end, id);
-    }
+    let expected = with_whole_comments(doc);
     let docx = quill_formats::docx::read(&quill_formats::docx::write(doc, 0)).unwrap();
     assert_same_exchange(&expected, &docx, "DOCX");
     let rtf = quill_formats::rtf::read(&quill_formats::rtf::write(doc)).unwrap();
@@ -197,6 +193,18 @@ fn assert_same_exchange(doc: &Document, back: &Document, format: &str) {
 #[allow(dead_code)]
 pub fn snapshot(doc: &Document) -> std::collections::BTreeMap<String, String> {
     common::describe(doc)
+}
+
+/// `doc` with each comment about one stretch of text, as files hold it.
+#[allow(dead_code)]
+pub fn with_whole_comments(doc: &Document) -> Document {
+    let mut whole = doc.clone();
+    for (id, start, end) in comment_spans(doc) {
+        whole.set_comment_range(start, end, id);
+    }
+    // Changing a range works out again what is direct formatting.
+    whole.settle_direct_formats();
+    whole
 }
 
 fn comment_spans(doc: &Document) -> Vec<(u32, quill_core::Position, quill_core::Position)> {

@@ -150,7 +150,7 @@ impl DocView {
             }
             Position::new(p.para, off)
         };
-        Selection::new(shift(sel.anchor, before[0]), shift(sel.focus, before[1]))
+        Selection::new(shift(sel.anchor, before[0]), shift(sel.focus, before[1])).within(sel.inside)
     }
 
     /// The list paragraph `para` is in, as Word's lists are: its number is
@@ -466,6 +466,9 @@ impl DocView {
         else {
             return;
         };
+        if self.doc.has_control_in(MAIN, Position::new(at.para, 0), at) {
+            return;
+        }
         let sel = self.sel;
         self.doc.begin("Automatic List", sel);
         self.doc

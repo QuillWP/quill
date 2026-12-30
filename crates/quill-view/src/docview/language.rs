@@ -142,11 +142,7 @@ impl DocView {
     /// line, as one undoable step.
     pub fn insert_plain_text(&mut self, label: &'static str, text: &str) {
         self.doc.begin(label, self.sel);
-        let at = self.delete_selection();
-        let chp = self
-            .editing
-            .typing_chp
-            .unwrap_or_else(|| self.doc.main.paras[at.para].chp_at(at.offset));
+        let (at, chp) = self.delete_for_text();
         let end = self.doc.insert_plain(MAIN, at, text, chp);
         self.finish_edit(Selection::caret(end));
     }
@@ -362,7 +358,7 @@ impl DocView {
             .insert_text(MAIN, pos, &chars::OPTIONAL_HYPHEN.to_string(), chp);
         if self.hyph_job.is_none() {
             let sel = self.sel;
-            self.doc.commit(sel);
+            self.commit_edit(sel);
         }
     }
 
@@ -386,6 +382,10 @@ impl DocView {
         match self.next_hyphenation(job.from, job.end, job.capitals) {
             Some(spot) => {
                 self.insert_hyphen(&spot, spot.proposed);
+                if self.doc.is_refused() {
+                    self.hyph_job = None;
+                    return self.commit_edit(self.sel);
+                }
                 let end = job.end.map(|e| {
                     if e.para == spot.start.para {
                         Position::new(e.para, e.offset + chars::OPTIONAL_HYPHEN.len_utf8())
@@ -403,8 +403,9 @@ impl DocView {
             None => {
                 self.hyph_job = None;
                 let sel = Selection::caret(self.sel.range().0);
-                self.doc.commit(sel);
-                self.set_selection(sel);
+                if self.commit_edit(sel) {
+                    self.set_selection(sel);
+                }
                 false
             }
         }

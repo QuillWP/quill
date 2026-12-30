@@ -90,7 +90,12 @@ fn formatting_pop_ups_are_handed_to_the_system_menu_on_the_mac() {
     state.width = 900.0;
     state.height = 700.0;
     state.ui = 1.5;
-    for hit in [Hit::FontPopup, Hit::SizePopup, Hit::StylePopup] {
+    for hit in [
+        Hit::FontPopup,
+        Hit::SizePopup,
+        Hit::HighlightPopup,
+        Hit::StylePopup,
+    ] {
         state.open_popup(hit, &mut label, &env);
         let rect = state.menu.as_ref().expect("a pop-up opens").open.rect;
         let (menu, _, at) = state.take_popup_menu().expect("the pop-up's menu");
@@ -2339,6 +2344,7 @@ fn a_color_renamed_or_changed_in_settings_shows_that_way_in_the_palette() {
 #[test]
 fn reset_list_waits_for_save_and_cancel_keeps_the_ignored_words() {
     let word = "zzquillreset";
+    let _alone = super::dialog_tests::NoIgnoredWords::but(word);
     let panel = crate::prefs_dialog::SPELLING_PANEL;
     let open = || {
         let mut state = WinState::new(DocView::new(Document::new(), "Doc".into()));
@@ -3023,6 +3029,44 @@ fn the_hyperlink_dialog_picks_each_of_its_colors_from_the_palette() {
     let (_, link, color) = crate::link_dialog::read(d, st).unwrap();
     assert_eq!(color, Rgb(0x112233));
     assert_eq!((link.hover, link.visited), (Rgb(0x445566), Rgb(0x778899)));
+}
+
+#[test]
+fn the_hyperlink_dialog_asks_before_it_uses_an_http_address() {
+    let mut view = DocView::new(Document::new(), "Doc".into());
+    view.type_text("site");
+    view.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
+    let (mut d, st) = crate::link_dialog::dialog(&view);
+    d.set_field("url", "http://example.com");
+    let mut state = WinState::new(view);
+    state.dialogs.push((Which::Hyperlink(st), d));
+    let mut clip = Clipboard::without_system();
+    let url = |s: &WinState| quill_core::link::url(s.view.doc.main.paras[0].chp_of_char(0).link);
+    // Cancel goes back to the dialog, with what was typed and no link made.
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(matches!(
+        state.dialogs[1].0,
+        Which::Alert(format_dialogs::Alert::NotSecure)
+    ));
+    state.dialog_outcome(Outcome::Cancel, &mut clip);
+    assert_eq!(state.dialogs.len(), 1);
+    assert_eq!(state.dialogs[0].1.field_text("url"), "http://example.com");
+    assert_eq!(url(&state), "");
+    // The question's own button makes the link and closes both.
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    state.dialog_outcome(Outcome::Ok, &mut clip);
+    assert!(state.dialogs.is_empty());
+    assert_eq!(url(&state), "http://example.com");
+    // Nothing is asked for the address it has, or for https.
+    for new in ["http://example.com", "https://example.com"] {
+        state.view.sel = Selection::caret(Position::new(0, 2));
+        let (mut d, st) = crate::link_dialog::dialog(&state.view);
+        d.set_field("url", new);
+        state.dialogs.push((Which::Hyperlink(st), d));
+        state.dialog_outcome(Outcome::Ok, &mut clip);
+        assert!(state.dialogs.is_empty(), "{new}");
+        assert_eq!(url(&state), new);
+    }
 }
 
 #[test]

@@ -191,7 +191,7 @@ fn table(doc: &Document, input: &mut Input, level: u8, out: &mut Vec<Paragraph>)
 /// Every row's level, place between the margins, cell widths and the room
 /// above and below it, and the padding each of its cells asks for, in order.
 /// With `defaults`, the table's own top and bottom padding too.
-fn rows(doc: &Document, defaults: bool) -> Vec<String> {
+fn rows(doc: &Document, defaults: bool, omit_outer: bool) -> Vec<String> {
     doc.main
         .paras
         .iter()
@@ -201,6 +201,9 @@ fn rows(doc: &Document, defaults: bool) -> Vec<String> {
                 .map(|c| row.padding_wanted(c))
                 .collect();
             let mut spacing = row.spacing;
+            if omit_outer {
+                (spacing.before, spacing.after) = (0, 0);
+            }
             if !defaults {
                 (spacing.pad_top, spacing.pad_bottom) = (0, 0);
             }
@@ -286,7 +289,10 @@ pub fn exercise(data: &[u8]) {
         // ODT has padding on cells only, so a table's default comes back
         // as whatever its first cell has. Every cell is padded the same.
         let defaults = format != "ODT";
-        let (before, after) = (rows(&doc, defaults), rows(&back, defaults));
+        let (before, after) = (
+            rows(&doc, defaults, format == "DOCX"),
+            rows(&back, defaults, false),
+        );
         assert_eq!(before.len(), after.len(), "{format} rows");
         for (i, (was, is)) in before.iter().zip(&after).enumerate() {
             assert_eq!(was, is, "{format} row {i}");

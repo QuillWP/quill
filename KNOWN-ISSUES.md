@@ -84,7 +84,18 @@ what is missing or different today, so you do not have to find it yourself.
   resolved in Quill opens unresolved in Word from an RTF file (.docx and ODT
   keep it). An ODT comment about nothing but a picture anchored to a
   character can come back about the text after the picture as well.
-- Some RTF features are dropped on import: shapes and text boxes, highlight,
+- Charts, SmartArt, shapes without text and EMF or WMF pictures in a .docx
+  show as labeled boxes, on screen and in print. Quill keeps them in .docx and
+  .qwp but cannot edit, resize or draw them. One that floats over the text is a
+  small mark on screen and does not print. Text boxes become frames, and
+  embedded objects such as spreadsheets are kept only as their picture.
+- Formatting in a .docx that Quill has nothing for is kept in .docx and .qwp but
+  not shown, or shown as the nearest Quill has. Right to left paragraphs are laid
+  out left to right, and one aligned left or right in Quill has the other side
+  in Word. Editing restrictions are kept but do not apply in Quill. Colors and
+  fonts from the file's theme are saved as plain ones, and text effects that use
+  them are left out.
+- Some RTF features are dropped on import: shapes and text boxes,
   bookmarks, nested tables (flattened) and double-byte code pages (list text in
   a Traditional Chinese RTF opens garbled). Old `.doc`
   files are refused.
@@ -105,8 +116,8 @@ what is missing or different today, so you do not have to find it yourself.
   Update it in Word. The same goes for a table of contents that is locked,
   is inside a table, or uses a bookmark or chapter numbers.
 - A table of contents from Word can list paragraphs by an outline level set
-  on the paragraph. Quill does not keep that level, and asks before an
-  update leaves those lines out.
+  on the paragraph. Quill keeps that level for Word but does not use it, and
+  asks before an update leaves those lines out.
 
 ## Different from other Mac apps
 

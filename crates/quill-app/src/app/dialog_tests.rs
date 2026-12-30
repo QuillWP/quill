@@ -11,6 +11,7 @@ use quill_core::{Document, Position, Selection, StoryId};
 use quill_view::docview::DialogId;
 use quill_widgets::dialog::{DKey, Dialog, Kind, Outcome, PopItem};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 macro_rules! dialog_ids {
     ($($id:ident),* $(,)?) => {
@@ -192,11 +193,42 @@ const OVER: [Over; 6] = [
     Over::Letter,
 ];
 
+/// Held by the tests here that press Ignore All, each with words of its own, and
+/// alone by one that needs the list of all words to be empty.
+static IGNORED_WORDS: RwLock<()> = RwLock::new(());
+const WORDS: [&str; 4] = ["Zzqxbutton", "Zzqxdialog", "Zzqxwindow", "Zzqxcancel"];
+
+fn with_ignored_words() -> RwLockReadGuard<'static, ()> {
+    IGNORED_WORDS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the tests here from ignoring words. Those that one left are taken back, and
+/// so is `word` in the end, however the test goes.
+pub(super) struct NoIgnoredWords {
+    word: &'static str,
+    _alone: RwLockWriteGuard<'static, ()>,
+}
+
+impl NoIgnoredWords {
+    pub fn but(word: &'static str) -> NoIgnoredWords {
+        let _alone = IGNORED_WORDS.write().unwrap_or_else(|e| e.into_inner());
+        WORDS
+            .iter()
+            .for_each(|word| quill_view::language::stop_ignoring(word));
+        NoIgnoredWords { word, _alone }
+    }
+}
+
+impl Drop for NoIgnoredWords {
+    fn drop(&mut self) {
+        quill_view::language::stop_ignoring(self.word);
+    }
+}
+
 /// The misspelled word of this test's documents. Ignore All is kept for the
 /// whole program, so tests running at the same time each have their own.
 fn unknown_word() -> &'static str {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    const WORDS: [&str; 4] = ["Zzqxbutton", "Zzqxdialog", "Zzqxwindow", "Zzqxcancel"];
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     thread_local! {
         static WORD: &'static str = WORDS[NEXT.fetch_add(1, Ordering::Relaxed) % WORDS.len()];
@@ -576,6 +608,7 @@ const DO_NOTHING_HERE: &[(&str, &str)] = &[
 
 #[test]
 fn every_dialog_button_does_something() {
+    let _words = with_ignored_words();
     // Whether each button did something in any state, and where it was seen.
     let mut pressed: BTreeMap<_, (bool, String)> = BTreeMap::new();
     let mut reached = BTreeSet::new();
@@ -607,6 +640,7 @@ fn every_dialog_button_does_something() {
 /// above, so the ones whose work is in the document are checked there.
 #[test]
 fn replace_buttons_change_the_document() {
+    let _words = with_ignored_words();
     for (id, mode) in [
         (DialogId::Replace, None),
         (DialogId::RegexSearch, Some("mode")),
@@ -707,6 +741,7 @@ const CHANGES_AT_ONCE: &[(&str, &str)] = &[
 
 #[test]
 fn cancel_closes_every_dialog_and_changes_nothing() {
+    let _words = with_ignored_words();
     let mut wrong = BTreeMap::new();
     let mut reached = BTreeSet::new();
     each_dialog(|path| {

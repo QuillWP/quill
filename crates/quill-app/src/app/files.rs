@@ -1,6 +1,7 @@
 //! Opening, saving, backup creation, and close confirmation.
 
 use super::doc_windows::{file_name, strip_ext};
+use super::docx_guard::{self, Consent};
 use super::{App, alert, warn};
 use crate::build_info::{APP_NAME, app_text};
 use crate::format_dialogs::Which;
@@ -110,7 +111,7 @@ fn bullet_list(lost: &[&str]) -> String {
 }
 
 /// Whether two paths name one file, however each was written.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || match (quill_core::real_path(a), quill_core::real_path(b)) {
             (Ok(a), Ok(b)) => a == b,
@@ -126,7 +127,13 @@ fn load_for_open(
 ) -> Option<(quill_core::Document, quill_formats::report::ImportReport)> {
     let rtf = quill_base::settings::with(|s| s.interpret_rtf);
     quill_base::ev!("reading {path:?}");
-    let (mut doc, mut report) = match quill_formats::load_reported(path, rtf) {
+    let opening = quill_formats::Opening {
+        interpret_rtf: rtf,
+        reads_fields: reads_fields(),
+        reads_bookmarks: reads_bookmarks(),
+        ..quill_formats::Opening::default()
+    };
+    let (mut doc, mut report) = match quill_formats::load_as(path, opening) {
         Ok(d) => d,
         // A file named as a document that holds plain text can
         // still be read, as text.
@@ -189,6 +196,18 @@ fn load_for_open(
         (doc, report) = retry(true)?;
     }
     Some((doc, report))
+}
+
+/// Whether the fields of a form in a .docx stay fields. Not for everyone yet.
+/// For a test, start Quill with `QUILL_FORM_FIELDS=1`.
+pub fn reads_fields() -> bool {
+    std::env::var_os("QUILL_FORM_FIELDS").is_some_and(|value| value == "1")
+}
+
+/// Whether the bookmarks of a .docx stay in the text. Not for everyone yet. For a
+/// test, start Quill with `QUILL_BOOKMARKS=1`.
+pub fn reads_bookmarks() -> bool {
+    std::env::var_os("QUILL_BOOKMARKS").is_some_and(|value| value == "1")
 }
 
 /// A grant can take long enough for the document to disappear or change.
@@ -292,6 +311,7 @@ impl App {
             let mut wide = Vec::new();
             if let Some((_, w)) = self.windows.get_mut(i) {
                 let v = w.st.main_view_mut();
+                docx_guard::remember_origin(v, path, &report);
                 if !copy {
                     v.path = Some(path.clone());
                     v.opened_as = report.source;
@@ -595,14 +615,28 @@ impl App {
                 .path
                 .clone()
                 .filter(|path| Format::from_path(path).is_some());
-        let (direct, initial) = save_policy(
+        let (mut direct, mut initial) = save_policy(
             known.as_ref().and_then(|p| Format::from_path(p)),
             ask,
             w.st.main_view().path_chosen,
-            quill_base::settings::with(|s| s.foreign_as_quill),
+            quill_base::settings::with(|s| s.save_imports_as_copies),
+            super::save_format::for_unsaved(w.st.main_view().path.as_deref()),
         );
         let mut chosen = false;
+        let (mut consent, mut planned) = (Consent::NotAsked, None);
         let own_path = w.st.main_view().path.clone();
+        // A .docx that would lose something is left as it is, whatever its
+        // name says: the changes can go into a copy.
+        if let Some(path) = known.as_ref().filter(|_| direct) {
+            let format = Format::from_path(path).unwrap_or(Format::Docx);
+            match docx_guard::settle_own_file(w.st.main_view(), path, format, &mut Dialogs) {
+                Ok(Some(plan)) => planned = Some(plan),
+                Ok(None) => {
+                    (direct, initial, consent) = (false, Format::Docx, Consent::Given);
+                }
+                Err(SaveStop::Cancelled) => return false,
+            }
+        }
         // A name that says one format over contents read as another would
         // replace the file with a different kind of file: confirm first.
         if let Some(path) = known.as_ref().filter(|_| direct)
@@ -611,66 +645,89 @@ impl App {
         {
             return false;
         }
-        let path = match known {
-            Some(path) if direct => path,
-            _ => {
-                chosen = true;
-                let Some(path) = self.ask_save_path(i, initial) else {
-                    return false;
-                };
-                // Save As over the file this window opened is a replacement
-                // too: ask if its contents were read as another format.
-                if own_path.as_deref().is_some_and(|own| same_file(own, &path))
-                    && let Some((asked, detail)) =
-                        format_mismatch(&path, self.windows[i].1.st.main_view().opened_as)
-                    && !crate::app::ask(&asked, &detail, "Save")
-                {
-                    return false;
+        let (path, format, plan, confirmed) = loop {
+            let path = match &known {
+                Some(path) if direct => path.clone(),
+                _ => {
+                    chosen = true;
+                    let Some(path) = self.ask_save_path(i, initial, consent) else {
+                        return false;
+                    };
+                    // Save As over the file this window opened is a replacement
+                    // too: ask if its contents were read as another format.
+                    if own_path.as_deref().is_some_and(|own| same_file(own, &path))
+                        && let Some((asked, detail)) =
+                            format_mismatch(&path, self.windows[i].1.st.main_view().opened_as)
+                        && !crate::app::ask(&asked, &detail, "Save")
+                    {
+                        return false;
+                    }
+                    path
                 }
-                path
+            };
+            if self.open_elsewhere(i, &path) {
+                return false;
             }
+            let w = &mut self.windows[i].1;
+            let format = Format::from_path(&path).unwrap_or(Format::Docx);
+            let main = w.st.main_view();
+            let plan = match planned.take() {
+                Some(plan) => plan,
+                None => {
+                    match docx_guard::settle_destination(main, &path, format, consent, &mut Dialogs)
+                    {
+                        Ok(plan) => plan,
+                        Err(SaveStop::Cancelled) => return false,
+                    }
+                }
+            };
+            match docx_guard::protect_original(main, &path, &plan, || {
+                quill_widgets::alerts::ask_include(
+                    &format!("Protect your original document “{}”", file_name(&path)),
+                    &format!(
+                        "{APP_NAME}’s DOCX editing is in beta. Saving may change formatting or other features. We recommend working on a copy."
+                    ),
+                    "Save a Copy…",
+                    "Save Anyway",
+                )
+            }) {
+                Ok(true) => {
+                    (direct, initial, consent) = (false, Format::Docx, Consent::ProtectOriginal);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(SaveStop::Cancelled) => return false,
+            }
+            let confirmed = if plan.keeps_everything() {
+                Confirmed::default()
+            } else {
+                match confirm_save(main, &path, format, chosen, &mut Dialogs) {
+                    Ok(confirmed) => confirmed,
+                    Err(SaveStop::Cancelled) => return false,
+                }
+            };
+            break (path, format, plan, confirmed);
         };
-        // Two windows on one file would overwrite each other's saves, as
-        // Open already prevents.
-        let elsewhere = self.windows.iter().enumerate().any(|(k, (_, w))| {
-            k != i
-                && w.st
-                    .main_view()
-                    .path
-                    .as_deref()
-                    .is_some_and(|other| same_file(other, &path))
-        });
-        if elsewhere {
-            alert(
-                &format!(
-                    "{APP_NAME} could not save \u{201c}{}\u{201d}.",
-                    file_name(&path)
-                ),
-                "That document is open in another window. Close it first, or save under another name.",
-            );
+        self.write_confirmed(i, path, format, plan, confirmed, chosen)
+    }
+
+    /// All questions about the destination have been answered. Back up and
+    /// write only that file, then adopt it if the write succeeded.
+    fn write_confirmed(
+        &mut self,
+        i: usize,
+        path: PathBuf,
+        format: Format,
+        plan: docx_guard::Plan,
+        confirmed: Confirmed,
+        chosen: bool,
+    ) -> bool {
+        if quill_base::settings::with(|settings| settings.make_backup)
+            && (self.backup_is_open(&path) || !backed_up(&path))
+        {
             return false;
         }
         let w = &mut self.windows[i].1;
-        let format = Format::from_path(&path).unwrap_or(Format::Quill);
-        let confirmed = match confirm_save(w.st.main_view(), &path, format, chosen, &mut Dialogs) {
-            Ok(confirmed) => confirmed,
-            Err(SaveStop::Cancelled) => return false,
-        };
-        if quill_base::settings::with(|settings| settings.make_backup)
-            && path.exists()
-            && let Err(error) = make_backup(&path)
-        {
-            alert(
-                &format!(
-                    "{APP_NAME} could not make a backup of \u{201c}{}\u{201d}.",
-                    file_name(&path)
-                ),
-                &format!(
-                    "{error}\n\nThe document was not saved, so its previous saved version is unchanged."
-                ),
-            );
-            return false;
-        }
         // The next time it opens, it opens in this view, and a .qwp or .qwt
         // in this window: where it is, its size and its zoom. Other formats
         // have nowhere to keep the window.
@@ -684,7 +741,9 @@ impl App {
         view.doc.props.view = Some(view.current_view());
         view.doc.props.window = window;
         quill_base::ev!("writing {path:?} as {format:?}");
-        let write = |view: &DocView| quill_formats::save_checked(&view.doc, &path, format);
+        let write = |view: &DocView| {
+            docx_guard::write(view, &path, format, &plan, confirmed.replace_changed)
+        };
         let mut saved = write(w.st.main_view());
         // In the App Sandbox a Markdown file's pictures folder needs the
         // person's leave, asked for once. Only a refusal at that folder asks:
@@ -696,12 +755,17 @@ impl App {
             saved = write(w.st.main_view());
         }
         quill_base::ev!("written: {:?}", saved.as_ref().map(|_| ()));
-        if let Err(error) = saved
-            && !self.save_anyway(i, &path, format, error)
-        {
-            return false;
-        }
+        let written = match saved {
+            Ok(written) => written,
+            Err(error) => {
+                if !self.save_anyway(i, &path, format, error) {
+                    return false;
+                }
+                None
+            }
+        };
         let w = &mut self.windows[i].1;
+        docx_guard::record(w.st.main_view_mut(), &path, &plan, written);
         record_saved_file(w.st.main_view_mut(), &path, chosen);
         confirmed.remember(w.st.main_view_mut());
         w.window.request_redraw();
@@ -711,14 +775,55 @@ impl App {
         true
     }
 
+    /// Whether a window other than `i` has the file at `path`, having said
+    /// so. Two windows on one file would overwrite each other's saves, as
+    /// Open already prevents.
+    fn open_elsewhere(&self, i: usize, path: &Path) -> bool {
+        let elsewhere = self.windows.iter().enumerate().any(|(k, (_, w))| {
+            k != i
+                && w.st
+                    .main_view()
+                    .path
+                    .as_deref()
+                    .is_some_and(|other| same_file(other, path))
+        });
+        if elsewhere {
+            alert(
+                &format!(
+                    "{APP_NAME} could not save \u{201c}{}\u{201d}.",
+                    file_name(path)
+                ),
+                "That document is open in another window. Close it first, or save under another name.",
+            );
+        }
+        elsewhere
+    }
+
+    /// Whether the backup of the file at `path` is open in any window, having
+    /// said so. A new backup would replace what that window shows.
+    fn backup_is_open(&self, path: &Path) -> bool {
+        let windows = self.windows.iter();
+        let mut open = windows.filter_map(|(_, w)| w.st.main_view().path.as_deref());
+        let is_open = backup_is_among(path, &mut open);
+        if is_open {
+            Dialogs.backup_is_open(&file_name(path));
+        }
+        is_open
+    }
+
     /// Asks where to save window `i`, starting from the `initial` format.
     /// `None` when the person cancels or declines the format Quill would
-    /// save in.
-    fn ask_save_path(&mut self, i: usize, initial: Format) -> Option<PathBuf> {
+    /// save in. A converted copy starts from a name of its own.
+    fn ask_save_path(&mut self, i: usize, initial: Format, consent: Consent) -> Option<PathBuf> {
         let w = &mut self.windows[i].1;
         let filename = format!(
-            "{}.{}",
+            "{}{}.{}",
             strip_ext(&w.st.main_view().title),
+            match consent {
+                Consent::Given => " (converted)",
+                Consent::ProtectOriginal => " (copy)",
+                Consent::NotAsked => "",
+            },
             initial.extensions()[0]
         );
         let directory =
@@ -760,7 +865,7 @@ impl App {
                 // The Mac's panel allows only the format's own
                 // extensions, so this is for the other systems'
                 // dialogs; the App Sandbox would refuse the new name.
-                let renamed = path.with_extension("qwp");
+                let renamed = path.with_extension(initial.extensions()[0]);
                 let replaces = if renamed.exists() {
                     " That file already exists and will be replaced."
                 } else {
@@ -772,7 +877,7 @@ impl App {
                         file_name(&path)
                     ),
                     &format!(
-                        "It will be saved in {APP_NAME}'s own format as \u{201c}{}\u{201d}.{replaces}",
+                        "It will be saved as \u{201c}{}\u{201d}.{replaces}",
                         file_name(&renamed)
                     ),
                     "Save",
@@ -848,15 +953,9 @@ impl App {
         }
         // Keep the old file even when backups are off, since this save
         // knowingly changes something.
-        let backed_up = quill_base::settings::with(|settings| settings.make_backup);
-        if !backed_up
-            && path.exists()
-            && let Err(error) = make_backup(path)
+        if !quill_base::settings::with(|settings| settings.make_backup)
+            && (self.backup_is_open(path) || !backed_up(path))
         {
-            alert(
-                &format!("{APP_NAME} could not make a backup of \u{201c}{name}\u{201d}."),
-                &format!("{error}\n\nThe document was not saved, so the file is unchanged."),
-            );
             return false;
         }
         let w = &mut self.windows[i].1;
@@ -875,7 +974,11 @@ impl App {
             // Undo cannot take this back, so the window reopens the
             // file as it is now.
             w.st.close_pane();
+            let origin = w.st.view.docx_origin.take();
+            let recovered = w.st.view.recovered;
             w.st.view = DocView::new(back, name.clone());
+            w.st.view.docx_origin = origin;
+            w.st.view.recovered = recovered;
             w.st.view.open_in_its_view();
         }
         let view = w.st.main_view_mut();
@@ -934,7 +1037,17 @@ impl App {
 /// Warn before adopting a format that cannot keep the whole document.
 /// The questions a save asks before it writes anything. The app shows
 /// dialogs; tests answer from a script. Each returns true to go on.
-trait SavePrompts {
+pub(super) trait SavePrompts {
+    /// Whether to save a converted copy of the .docx called `name`, with
+    /// what its reader could not keep.
+    fn convert_docx(&mut self, name: &str, notes: &[&'static str]) -> bool;
+    /// Say that the chosen file, `name`, was left alone.
+    fn original_is_protected(&mut self, name: &str);
+    /// Say that `name` was left alone, as its backup is an open document.
+    fn backup_is_open(&mut self, name: &str);
+    /// Say that something else changed the file, `name`, and it was left
+    /// alone.
+    fn source_was_changed(&mut self, name: &str);
     fn docx_losses(&mut self, losses: &[&'static str]) -> bool;
     fn markdown_losses(&mut self, lost: &[&'static str]) -> bool;
     fn format_warning(&mut self, warning: String) -> bool;
@@ -945,12 +1058,51 @@ trait SavePrompts {
 struct Dialogs;
 
 impl SavePrompts for Dialogs {
+    fn convert_docx(&mut self, name: &str, notes: &[&'static str]) -> bool {
+        let (message, detail) = docx_guard::convert_question(name, notes);
+        super::ask(&message, &detail, "Save Converted Copy")
+    }
+
+    fn original_is_protected(&mut self, name: &str) {
+        alert(
+            &format!("{APP_NAME} did not replace \u{201c}{name}\u{201d}."),
+            app_text!(
+                "That file holds something ",
+                " does not keep, and replacing it would remove it. Save again under \
+                 another name."
+            ),
+        );
+    }
+
+    fn backup_is_open(&mut self, name: &str) {
+        alert(
+            &format!("{APP_NAME} did not replace \u{201c}{name}\u{201d}."),
+            "The file would be backed up first, and the new backup would replace one that is open \
+             or that this document came from. Close that backup if it is in another window, or \
+             save under another name.",
+        );
+    }
+
+    fn source_was_changed(&mut self, name: &str) {
+        alert(
+            &format!(
+                "\u{201c}{name}\u{201d} has been changed by something else since you opened or \
+                 saved it."
+            ),
+            app_text!(
+                "",
+                " did not replace it. To keep what is in this window, use File > Save As and \
+                 choose another name."
+            ),
+        );
+    }
+
     fn docx_losses(&mut self, losses: &[&'static str]) -> bool {
         super::message_box(
             rfd::MessageLevel::Warning,
             "Some Settings May Be Lost",
             format!(
-                "Microsoft Word may remove these {APP_NAME}-only settings when it resaves this file:\n\n{}\n\nSave a .qwp copy to preserve them. Save as a Word document anyway?",
+                "These settings may change or disappear when you save as DOCX or resave in Word:\n\n{}\n\nSave a .qwp copy to preserve them. Save as a Word document anyway?",
                 losses.join("\n")
             ),
             rfd::MessageButtons::YesNo,
@@ -990,13 +1142,17 @@ impl SavePrompts for Dialogs {
 }
 
 /// Why a save stopped before writing.
-enum SaveStop {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SaveStop {
     /// The person said no to one of the questions.
     Cancelled,
 }
 
 /// What a save settled before writing.
+#[derive(Default)]
 struct Confirmed {
+    /// The person agreed to lose what something else wrote to the file.
+    replace_changed: bool,
     /// What Markdown cannot carry that the person has now been told of. Kept
     /// here until the file is written: a save that is cancelled later, or
     /// fails, has told the person nothing that should stop the next warning.
@@ -1031,7 +1187,7 @@ fn confirm_save(
     prompts: &mut dyn SavePrompts,
 ) -> Result<Confirmed, SaveStop> {
     let mut md_warned = None;
-    if chosen && format == Format::Docx {
+    if format == Format::Docx {
         let losses = docx_word_rewrite_losses(&view.doc);
         if !losses.is_empty() && !prompts.docx_losses(&losses) {
             return Err(SaveStop::Cancelled);
@@ -1094,10 +1250,12 @@ fn confirm_save(
     {
         return Err(SaveStop::Cancelled);
     }
-    if changed_on_disk(view, path) && !prompts.replace_changed_file(&file_name(path)) {
+    let replace_changed = changed_on_disk(view, path) || docx_guard::was_changed(view, path);
+    if replace_changed && !prompts.replace_changed_file(&file_name(path)) {
         return Err(SaveStop::Cancelled);
     }
     Ok(Confirmed {
+        replace_changed,
         md_warned,
         rtf_citations_warned: rtf_citations,
         odt_warned_headers: odt_headers_changed.then(|| {
@@ -1122,7 +1280,7 @@ fn select_paragraph(view: &mut DocView, para: usize) {
 
 /// Copy `document` to its backup beside it (Report.qwp-backup) before a
 /// save replaces it. A document that is itself a backup gets none.
-fn make_backup(document: &Path) -> Result<(), String> {
+pub(super) fn make_backup(document: &Path) -> Result<(), String> {
     let Some(backup) = quill_formats::backup_path(document) else {
         return Ok(());
     };
@@ -1134,7 +1292,34 @@ fn make_backup(document: &Path) -> Result<(), String> {
     quill_formats::copy_atomic(document, &backup)
 }
 
-fn record_saved_file(view: &mut DocView, path: &Path, chosen: bool) {
+/// Whether the backup that a save to `path` makes would replace one of `open`.
+fn backup_is_among<'a>(path: &Path, open: &mut impl Iterator<Item = &'a Path>) -> bool {
+    let backup = quill_formats::backup_path(path).filter(|_| path.exists());
+    backup.is_some_and(|backup| open.any(|other| same_file(other, &backup)))
+}
+
+/// Back up the file a save is about to replace, if there is one. False,
+/// having said why, when that failed and the save must not go on.
+fn backed_up(path: &Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let Err(error) = make_backup(path) else {
+        return true;
+    };
+    alert(
+        &format!(
+            "{APP_NAME} could not make a backup of \u{201c}{}\u{201d}.",
+            file_name(path)
+        ),
+        &format!(
+            "{error}\n\nThe document was not saved, so its previous saved version is unchanged."
+        ),
+    );
+    false
+}
+
+pub(super) fn record_saved_file(view: &mut DocView, path: &Path, chosen: bool) {
     view.doc.mark_saved();
     view.title = file_name(path);
     view.path = Some(path.to_path_buf());
@@ -1183,20 +1368,24 @@ fn format_mismatch(path: &Path, opened_as: Option<Format>) -> Option<(String, St
     })
 }
 
+/// Whether Save writes straight to the document's file, and the format to
+/// suggest when it asks: `unsaved` for a document with no format yet.
 fn save_policy(
     format: Option<Format>,
     ask: bool,
     chosen: bool,
-    native_default: bool,
+    save_copy: bool,
+    unsaved: Format,
 ) -> (bool, Format) {
-    let foreign = format.is_some_and(|f| !f.is_native());
-    let direct = format.is_some() && !ask && (!foreign || chosen || !native_default);
-    let initial = if foreign && native_default && !chosen {
-        Format::Quill
-    } else {
-        format.unwrap_or(Format::Quill)
-    };
-    (direct, initial)
+    match format {
+        None => (false, unsaved),
+        // Treat opening an old document as an import. An explicit Save As
+        // still lets someone keep editing a .qwp in place.
+        Some(Format::Quill) if !chosen => (false, Format::Docx),
+        Some(Format::Docx) => (!ask, Format::Docx),
+        Some(f) if !f.is_native() && save_copy && !chosen => (false, Format::Docx),
+        Some(f) => (!ask, f),
+    }
 }
 
 /// The fonts a document's text uses that are not installed, each with the
@@ -1475,34 +1664,51 @@ mod tests {
         use super::save_policy;
         use quill_formats::Format;
         assert_eq!(
-            save_policy(Some(Format::Docx), false, false, true),
-            (false, Format::Quill)
+            save_policy(Some(Format::Docx), false, false, true, Format::Odt),
+            (true, Format::Docx)
         );
+        for ask in [true, false] {
+            for native in [true, false] {
+                assert_eq!(
+                    save_policy(Some(Format::Quill), ask, false, native, Format::Odt),
+                    (false, Format::Docx)
+                );
+            }
+        }
         assert_eq!(
-            save_policy(Some(Format::Rtf), false, false, false),
+            save_policy(Some(Format::Rtf), false, false, false, Format::Quill),
             (true, Format::Rtf)
         );
-        assert!(save_policy(Some(Format::Docx), false, true, true).0);
         assert_eq!(
-            save_policy(Some(Format::Docx), true, true, false),
+            save_policy(Some(Format::Rtf), false, false, true, Format::Quill),
+            (false, Format::Docx)
+        );
+        assert!(save_policy(Some(Format::Docx), false, true, true, Format::Quill).0);
+        assert_eq!(
+            save_policy(Some(Format::Docx), true, true, false, Format::Quill),
             (false, Format::Docx)
         );
         assert_eq!(
-            save_policy(None, false, false, true),
+            save_policy(None, false, false, true, Format::Quill),
             (false, Format::Quill)
+        );
+        // A new document starts from the default the person chose.
+        assert_eq!(
+            save_policy(None, false, false, true, Format::Docx),
+            (false, Format::Docx)
         );
     }
 
     #[test]
     fn every_explicit_save_as_format_becomes_the_save_destination() {
         for format in Format::ALL {
-            for native_default in [false, true] {
+            for save_copy in [false, true] {
                 assert_eq!(
-                    save_policy(Some(format), false, true, native_default),
+                    save_policy(Some(format), false, true, save_copy, Format::Quill),
                     (true, format)
                 );
                 assert_eq!(
-                    save_policy(Some(format), true, true, native_default),
+                    save_policy(Some(format), true, true, save_copy, Format::Quill),
                     (false, format)
                 );
             }
@@ -1528,7 +1734,7 @@ mod tests {
     fn save_as_adopts_each_former_export_and_keeps_the_original_file_unchanged() {
         let root = std::env::temp_dir().join(format!("quill-save-as-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        for format in [Format::Text, Format::Odt, Format::Html] {
+        for format in [Format::Docx, Format::Text, Format::Odt, Format::Html] {
             let original = root.join(format!("Original-{}.qwp", format.extensions()[0]));
             let destination = root.join(format!("Saved.{}", format.extensions()[0]));
             let mut view = DocView::new(Document::new(), "Original.qwp".into());
@@ -1568,7 +1774,7 @@ mod tests {
                 view.doc.is_modified(),
                 "editing the saved file must ask to save again"
             );
-            assert!(save_policy(Some(format), false, view.path_chosen, true).0);
+            assert!(save_policy(Some(format), false, view.path_chosen, true, Format::Quill).0);
             quill_formats::save(&view.doc, view.path.as_ref().unwrap(), format).unwrap();
             record_saved_file(&mut view, &destination, false);
             assert!(!view.doc.is_modified());
@@ -1579,9 +1785,37 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A backup open in any window, by any name, is not replaced by a new one.
+    #[test]
+    fn a_backup_open_in_a_window_is_found() {
+        let root = std::env::temp_dir().join(format!("quill-open-backup-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for ext in ["docx", "qwp", "rtf"] {
+            let path = root.join(format!("Report.{ext}"));
+            let backup = root.join(format!("Report.{ext}-backup"));
+            std::fs::write(&backup, "old").unwrap();
+            let is_open = |open: &[&std::path::Path]| {
+                super::backup_is_among(&path, &mut open.iter().copied())
+            };
+            // Nothing is backed up while there is no file to replace.
+            assert!(!is_open(&[&backup]));
+            std::fs::write(&path, "now").unwrap();
+            assert!(is_open(&[&root.join("Other.docx"), &backup]));
+            let other_name = root.join(format!("sub/../Report.{ext}-backup"));
+            assert!(is_open(&[&other_name]));
+            assert!(!is_open(&[&path, &root.join("Other.docx-backup")]));
+            assert!(!super::backup_is_among(
+                &backup,
+                &mut [backup.as_path()].into_iter()
+            ));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Answers a save's questions from a script and counts each question.
     #[derive(Default)]
     struct Script {
+        docx: std::collections::VecDeque<bool>,
         markdown: std::collections::VecDeque<bool>,
         replace: std::collections::VecDeque<bool>,
         format: std::collections::VecDeque<bool>,
@@ -1592,8 +1826,22 @@ mod tests {
     }
 
     impl super::SavePrompts for Script {
+        fn convert_docx(&mut self, _: &str, _: &[&'static str]) -> bool {
+            panic!("no question about a converted copy expected");
+        }
+        fn source_was_changed(&mut self, _: &str) {
+            panic!("no changed file expected")
+        }
+        fn original_is_protected(&mut self, _: &str) {
+            panic!("no protected file expected");
+        }
+        fn backup_is_open(&mut self, _: &str) {
+            panic!("no open backup expected");
+        }
         fn docx_losses(&mut self, _: &[&'static str]) -> bool {
-            panic!("no Word question expected");
+            self.docx
+                .pop_front()
+                .expect("an answer for the Word question")
         }
         fn markdown_losses(&mut self, _: &[&'static str]) -> bool {
             self.markdown_asked += 1;
@@ -1613,6 +1861,56 @@ mod tests {
             self.replace
                 .pop_front()
                 .expect("an answer for Replace File")
+        }
+    }
+
+    /// A bookmark that the new file cannot have is one of the losses that are asked
+    /// about. Cancel stops the save.
+    #[test]
+    fn a_lost_bookmark_can_cancel_a_save() {
+        use quill_core::bookmark::{Bookmark, Owner, Side};
+        let mut doc = quill_core::text::from_plain_text("My .i.Cats; and");
+        doc.main.paras[0].format_range(3, 11, &mut |chp| chp.hidden = true);
+        let mark = Bookmark {
+            part: "word/document.xml".into(),
+            number: "4".into(),
+            name: "One".into(),
+            owner: Owner::Body,
+        };
+        let id = doc.add_bookmark(mark).unwrap();
+        // It ends in the middle of the index entry.
+        for (at, side) in [(0, Side::Start), (7, Side::End)] {
+            assert!(doc.main.paras[0].bookmarks.push(at, side, id));
+        }
+        let view = DocView::new(doc, "Draft.docx".into());
+        for (answer, chosen) in [(false, false), (false, true), (true, true)] {
+            let mut prompts = Script::default();
+            prompts.docx.push_back(answer);
+            let path = std::path::Path::new("Draft.docx");
+            let asked = super::confirm_save(&view, path, Format::Docx, chosen, &mut prompts);
+            assert_eq!(asked.is_ok(), answer);
+            assert!(prompts.docx.is_empty());
+        }
+    }
+
+    #[test]
+    fn docx_loss_can_cancel_both_save_and_save_as() {
+        let mut view = DocView::new(Document::new(), "Draft.docx".into());
+        view.doc.section.margin_page_numbers = true;
+        for chosen in [false, true] {
+            let mut prompts = Script::default();
+            prompts.docx.push_back(false);
+            assert!(matches!(
+                super::confirm_save(
+                    &view,
+                    std::path::Path::new("Draft.docx"),
+                    Format::Docx,
+                    chosen,
+                    &mut prompts
+                ),
+                Err(super::SaveStop::Cancelled)
+            ));
+            assert!(prompts.docx.is_empty());
         }
     }
 
@@ -1786,9 +2084,8 @@ mod tests {
         let mut ask = Script::default();
         ask.markdown.push_back(true);
         ask.replace.push_back(true);
-        let confirmed = super::confirm_save(&view, &path, md, false, &mut ask)
-            .ok()
-            .expect("accepted both");
+        let confirmed =
+            super::confirm_save(&view, &path, md, false, &mut ask).expect("accepted both");
         assert_eq!(
             (ask.markdown_asked, ask.replace_asked),
             (1, 1),

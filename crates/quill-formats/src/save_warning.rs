@@ -16,6 +16,26 @@ pub const RTF_CITATIONS: &str = "RTF keeps the text a citation shows, not the ci
      reopens as plain text and can no longer be edited as a citation. Use .qwp, .docx or .odt \
      to keep citations.";
 
+/// What becomes of objects kept from Word in the other formats.
+const KEPT_OBJECTS: &str = concat!(
+    "Charts, SmartArt, shapes and pictures that show as labeled boxes become gray ",
+    "boxes or are left out. Use .qwp or .docx to keep them."
+);
+
+/// What becomes of the fields of a form in the other formats.
+const FORM_FIELDS: &str = "Form fields become plain text. Use .qwp or .docx to keep them.";
+
+/// What becomes of bookmarks in the other formats.
+const BOOKMARKS: &str = "Bookmarks are left out. Use .qwp or .docx to keep them.";
+
+/// Whether `doc` has a bookmark that someone would miss: not the one that Word puts
+/// where the last edit was.
+pub(crate) fn has_bookmarks(doc: &Document) -> bool {
+    let all = doc.bookmarks_in_text().into_iter();
+    all.filter_map(|id| doc.bookmark(id))
+        .any(|own| !own.name.eq_ignore_ascii_case("_GoBack"))
+}
+
 /// The question to ask before saving `doc` as `format`, if the file will leave
 /// something out. `chosen` is true when the person just picked the format, as
 /// in Save As, rather than saving again to the same file.
@@ -35,6 +55,8 @@ pub fn save_format_warning(doc: &Document, format: Format, chosen: bool) -> Opti
     } else {
         ""
     };
+    let has_fields = !doc.controls_in_text().is_empty();
+    let has_marks = has_bookmarks(doc);
     if chosen && format == Format::Rtf {
         let mut notes = Vec::new();
         if doc.annotation_info.values().any(|info| info.done) {
@@ -45,6 +67,15 @@ pub fn save_format_warning(doc: &Document, format: Format, chosen: bool) -> Opti
         }
         if doc.has_citations() {
             notes.push(RTF_CITATIONS.to_owned());
+        }
+        if doc.has_kept_objects() {
+            notes.push(KEPT_OBJECTS.to_owned());
+        }
+        if has_fields {
+            notes.push(FORM_FIELDS.to_owned());
+        }
+        if has_marks {
+            notes.push(BOOKMARKS.to_owned());
         }
         if !notes.is_empty() {
             return Some(format!("{}{link}\n\nSave as RTF anyway?", notes.join(" ")));
@@ -70,7 +101,19 @@ pub fn save_format_warning(doc: &Document, format: Format, chosen: bool) -> Opti
     } else {
         ""
     };
-    let limits = format!("{limits}{revisions}{link}");
+    let kept = match format {
+        Format::Odt | Format::Html if doc.has_kept_objects() => format!(" {KEPT_OBJECTS}"),
+        _ => String::new(),
+    };
+    let fields = match format {
+        Format::Text | Format::Odt | Format::Html if has_fields => format!(" {FORM_FIELDS}"),
+        _ => String::new(),
+    };
+    let marks = match format {
+        Format::Text | Format::Odt | Format::Html if has_marks => format!(" {BOOKMARKS}"),
+        _ => String::new(),
+    };
+    let limits = format!("{limits}{kept}{fields}{marks}{revisions}{link}");
     let limits = limits.trim_start();
     Some(format!(
         "{limits}\n\nThe saved file will become the document you're editing. Features left out of the file remain on screen until you close it, but will be gone when you reopen it. Save a .qwp copy first to keep them.\n\nSave as {} anyway?",
@@ -78,13 +121,35 @@ pub fn save_format_warning(doc: &Document, format: Format, chosen: bool) -> Opti
     ))
 }
 
-/// Settings Quill can keep in DOCX only as private ignorable XML. Current
-/// Microsoft Word removes that XML when it rewrites the document.
+/// Settings lost in plain DOCX or when Word rewrites the file.
 pub fn docx_word_rewrite_losses(doc: &Document) -> Vec<&'static str> {
     use quill_core::props::{FrameRel, FrameV};
     use quill_core::{Align, StoryId};
 
     let mut settings = Vec::new();
+    if doc.props.live_toc.is_some() && doc.existing_toc().is_none() {
+        settings.push("• Table of contents settings without a generated table");
+    }
+    if doc
+        .props
+        .bibliography
+        .as_ref()
+        .is_some_and(|b| b.cited_only)
+    {
+        settings.push("• Limiting the bibliography to cited sources");
+    }
+    let custom_tabs = |pap: &quill_core::props::ParaProps| {
+        use quill_core::props::{TabAlign, TabLeader};
+        pap.tabs.iter().any(|tab| {
+            matches!(tab.leader, TabLeader::Char(_))
+                || (tab.align == TabAlign::Decimal && tab.on != '.')
+        })
+    };
+    let mut tabs = doc
+        .styles
+        .styles
+        .iter()
+        .any(|style| custom_tabs(&style.pap));
     if doc
         .section_props_iter()
         .any(|section| section.margin_page_numbers)
@@ -99,7 +164,21 @@ pub fn docx_word_rewrite_losses(doc: &Document) -> Vec<&'static str> {
         .chain(doc.stored_header_stories());
     let paragraphs = stories.flat_map(|story| story.paras.iter());
     let (mut margin_frame, mut latent_table_indent) = (false, false);
+    let mut avoid_body = false;
+    let mut table_space = false;
+    let mut incomplete_entry = false;
     for paragraph in paragraphs {
+        tabs |= custom_tabs(&paragraph.pap);
+        if !incomplete_entry && (paragraph.text.contains(".i") || paragraph.text.contains(".c")) {
+            incomplete_entry = quill_core::contents::marked_entry_spans(paragraph)
+                .iter()
+                .any(|mark| !crate::docx::write::whole_mark(paragraph, mark));
+        }
+        avoid_body |= paragraph.pap.frame.is_some_and(|frame| frame.avoid_body);
+        table_space |= paragraph
+            .row
+            .as_ref()
+            .is_some_and(|row| row.spacing.before > 0 || row.spacing.after > 0);
         margin_frame |= paragraph
             .pap
             .frame
@@ -108,6 +187,24 @@ pub fn docx_word_rewrite_losses(doc: &Document) -> Vec<&'static str> {
             .row
             .as_ref()
             .is_some_and(|row| row.align != Align::Left && row.indent != row.gap / 2);
+    }
+    if crate::docx::write_fields::leaves_any_out(doc) {
+        settings.push("• Form fields with a citation, a picture or an index entry in them");
+    }
+    if crate::docx::write_bookmarks::leaves_any_out(doc) {
+        settings.push("• Some bookmarks, such as ones with an end inside an index entry");
+    }
+    if incomplete_entry {
+        settings.push("• Index or contents entries that Word cannot update");
+    }
+    if tabs {
+        settings.push("• Custom tab leaders and decimal alignment characters");
+    }
+    if avoid_body {
+        settings.push("• Extra room above the body for header drawings");
+    }
+    if table_space {
+        settings.push("• Extra space above or below tables");
     }
     if margin_frame {
         settings.push("• Frame positions relative to the vertical margin");
@@ -177,6 +274,63 @@ mod tests {
         });
         assert!(save_format_warning(&doc, Format::Rtf, true).is_none());
         assert!(save_format_warning(&doc, Format::Rtf, false).is_none());
+    }
+
+    #[test]
+    fn a_format_without_bookmarks_says_so() {
+        use quill_core::bookmark::{Bookmark, Owner, Side};
+        for (name, is_asked) in [("One", true), ("_Toc4", true), ("_GoBack", false)] {
+            let mut doc = quill_core::text::from_plain_text("Ada Grace");
+            let own = Bookmark {
+                part: "word/document.xml".into(),
+                number: "4".into(),
+                name: name.into(),
+                owner: Owner::Body,
+            };
+            let id = doc.add_bookmark(own).unwrap();
+            for (at, side) in [(0, Side::Start), (3, Side::End)] {
+                assert!(doc.main.paras[0].bookmarks.push(at, side, id));
+            }
+            for format in [Format::Rtf, Format::Odt, Format::Html, Format::Text] {
+                let warning = save_format_warning(&doc, format, true).unwrap_or_default();
+                assert_eq!(warning.contains(BOOKMARKS), is_asked, "{format:?} {name}");
+                assert_eq!(warning.is_empty(), format == Format::Rtf && !is_asked);
+            }
+            let paper = quill_core::DocumentProps::default();
+            let lost = crate::markdown::losses(&doc, &paper);
+            assert_eq!(lost.contains(&"Bookmarks"), is_asked);
+            for format in [Format::Quill, Format::Docx] {
+                assert!(save_format_warning(&doc, format, true).is_none());
+            }
+            assert!(docx_word_rewrite_losses(&doc).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_format_without_form_fields_says_so() {
+        use quill_core::control::Control;
+        let mut doc = quill_core::text::from_plain_text("Ada Grace");
+        let id = doc.add_control(Control::default()).unwrap();
+        assert!(doc.main.paras[0].controls.push(id, 0, 3));
+        for format in [Format::Rtf, Format::Odt, Format::Html, Format::Text] {
+            let warning = save_format_warning(&doc, format, true).unwrap();
+            assert!(warning.contains(FORM_FIELDS), "{format:?}");
+        }
+        let paper = quill_core::DocumentProps::default();
+        let lost = crate::markdown::losses(&doc, &paper);
+        assert!(lost.contains(&"Form fields (their text is kept)"));
+        // Word keeps one, unless something in it goes on outside it.
+        assert!(save_format_warning(&doc, Format::Docx, true).is_none());
+        assert!(docx_word_rewrite_losses(&doc).is_empty());
+        let mut picture = doc.main.paras[0].chp_at(0);
+        picture.object = 7;
+        doc.main.paras[0].remove(1, 2);
+        doc.main.paras[0].insert(1, "d", picture);
+        let lost = docx_word_rewrite_losses(&doc);
+        assert!(
+            lost.iter().any(|loss| loss.contains("Form fields")),
+            "{lost:?}"
+        );
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Writing Rich Text Format, in the dialect the original wrote and every word
 //! processor since reads.
 
+use quill_core::character_styles::CharacterFormat;
 use quill_core::document::SavedView;
 use quill_core::numbering::{LevelAlign, LevelSuffix, ListKind, ListLabel, ListLevel};
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, CharProps, LineSpacing, ParaProps, Rgb, RowHeight, RowProps,
-    TabAlign, TabLeader, Underline, VMerge,
+    Align, BorderLine, BorderStyle, CharProps, HIGHLIGHTS, LineSpacing, ParaProps, Rgb, RowHeight,
+    RowProps, TabAlign, TabLeader, Underline, VMerge,
 };
 use quill_core::{Document, StoryId};
 use std::fmt::Write as _;
@@ -97,6 +98,11 @@ impl Tables {
             .map_or(0, |i| i + 1)
     }
 
+    /// Index in the color table of the color behind text; 0 is none.
+    fn highlight(&self, c: Option<Rgb>) -> usize {
+        c.map_or(0, |c| self.index(c))
+    }
+
     /// Index in the revision table.
     fn author(&self, name: &str) -> usize {
         self.authors.iter().position(|a| a == name).unwrap_or(0)
@@ -104,38 +110,39 @@ impl Tables {
 }
 
 fn chp(out: &mut String, c: &CharProps, tables: &Tables) {
-    character_values(
-        out,
-        c,
-        quill_core::character_styles::CharacterFormat::ALL,
-        tables,
-    );
+    // Most text has no highlight, and saying nothing says so.
+    let highlight = if c.highlight.is_some() {
+        0
+    } else {
+        CharacterFormat::HIGHLIGHT
+    };
+    character_values(out, c, CharacterFormat::ALL & !highlight, tables);
     revision_words(out, c, tables);
 }
 
 fn character_values(out: &mut String, c: &CharProps, mask: u16, tables: &Tables) {
-    if mask & 1 != 0 {
+    if mask & CharacterFormat::FONT != 0 {
         let _ = write!(out, "\\f{}", c.font);
     }
-    if mask & 2 != 0 {
+    if mask & CharacterFormat::SIZE != 0 {
         let _ = write!(out, "\\fs{}", c.size);
     }
     for (on, word, bit) in [
-        (c.bold, "\\b", 2),
-        (c.italic, "\\i", 3),
-        (c.strike, "\\strike", 5),
-        (c.small_caps, "\\scaps", 8),
-        (c.all_caps, "\\caps", 9),
-        (c.hidden, "\\v", 10),
+        (c.bold, "\\b", CharacterFormat::BOLD),
+        (c.italic, "\\i", CharacterFormat::ITALIC),
+        (c.strike, "\\strike", CharacterFormat::STRIKE),
+        (c.small_caps, "\\scaps", CharacterFormat::SMALL_CAPS),
+        (c.all_caps, "\\caps", CharacterFormat::ALL_CAPS),
+        (c.hidden, "\\v", CharacterFormat::HIDDEN),
     ] {
-        if mask & (1 << bit) != 0 {
+        if mask & bit != 0 {
             out.push_str(word);
             if !on {
                 out.push('0');
             }
         }
     }
-    if mask & (1 << 4) != 0 {
+    if mask & CharacterFormat::UNDERLINE != 0 {
         out.push_str(match c.underline {
             Underline::None => "\\ulnone",
             Underline::Single => "\\ul",
@@ -144,18 +151,33 @@ fn character_values(out: &mut String, c: &CharProps, mask: u16, tables: &Tables)
             Underline::Dotted => "\\uld",
         });
     }
-    if mask & (1 << 11) != 0 {
+    if mask & CharacterFormat::COLOR != 0 {
         let _ = write!(out, "\\cf{}", tables.index(c.color));
     }
-    if mask & (1 << 12) != 0 {
+    if mask & CharacterFormat::POSITION != 0 {
         let _ = write!(out, "\\up{}", crate::half_points(c.position));
     }
-    if mask & (1 << 13) != 0 {
+    if mask & CharacterFormat::SPACING != 0 {
         let _ = write!(out, "\\expndtw{}", c.spacing);
     }
-    if mask & (1 << 14) != 0 {
+    if mask & CharacterFormat::SCRIPT != 0 {
         out.push_str(script_word(c.script));
     }
+    if mask & CharacterFormat::HIGHLIGHT != 0 {
+        highlight_words(out, c, tables);
+    }
+}
+
+/// The color behind text: shading, which can be any color, and Word's
+/// highlighter for the colors it has.
+fn highlight_words(out: &mut String, c: &CharProps, tables: &Tables) {
+    let at = tables.highlight(c.highlight);
+    let marker = HIGHLIGHTS.iter().any(|(_, _, h)| c.highlight == Some(*h));
+    let _ = write!(
+        out,
+        "\\chcbpat{at}\\highlight{}",
+        if marker { at } else { 0 }
+    );
 }
 
 /// RTF's word for a superscript, subscript or neither.
@@ -247,6 +269,7 @@ fn explicit_chp(out: &mut String, c: &CharProps, tables: &Tables) {
         Underline::Dotted => "\\uld",
     });
     let _ = write!(out, "\\cf{}", tables.index(c.color));
+    highlight_words(out, c, tables);
     let shift = crate::half_points(c.position);
     if shift < 0 {
         let _ = write!(out, "\\dn{}", -shift);
@@ -647,6 +670,8 @@ fn paragraph(
             .picture(c.object)
             .filter(|_| run.contains(chars::OBJECT))
         {
+            // Only .docx can hold what floats over the text.
+            Some(pic) if pic.is_floating_mark() => {}
             Some(pic) => {
                 // The picture's own link is a field around it, unless its
                 // run is already inside one.
@@ -1380,6 +1405,7 @@ pub fn write(doc: &Document) -> Vec<u8> {
 /// color and revision tables list, and the comment and annotation order.
 fn collect_tables(doc: &Document) -> Tables {
     let mut colors: Vec<Rgb> = Vec::new();
+    let mut behind: Vec<Rgb> = Vec::new();
     let mut authors = vec!["Unknown".to_string()];
     let mut note = |c: &CharProps| {
         let mut add = |c: Rgb| {
@@ -1388,6 +1414,12 @@ fn collect_tables(doc: &Document) -> Tables {
             }
         };
         add(c.color);
+        let mut add_behind = |c: Option<Rgb>| {
+            if let Some(c) = c.filter(|c| !behind.contains(c)) {
+                behind.push(c);
+            }
+        };
+        add_behind(c.highlight);
         // A tracked change's authors, and the color a format change
         // came from.
         if let Some(r) = quill_core::revision::get(c.rev) {
@@ -1402,6 +1434,7 @@ fn collect_tables(doc: &Document) -> Tables {
             }
             if let Some((_, old)) = &r.formatted {
                 add(old.color);
+                add_behind(old.highlight);
             }
         }
     };
@@ -1444,6 +1477,12 @@ fn collect_tables(doc: &Document) -> Tables {
         .for_each(|s| note(&s.format.props));
     line_colors.extend(doc.styles.styles.iter().filter_map(|s| s.pap.shading_color));
     for c in line_colors {
+        if !colors.contains(&c) {
+            colors.push(c);
+        }
+    }
+    // Black too, since 0 behind text is no color.
+    for c in behind {
         if !colors.contains(&c) {
             colors.push(c);
         }

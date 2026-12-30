@@ -5,6 +5,7 @@
 
 use crate::report::{self as notes, ImportReport};
 use crate::xml::{Element, Node};
+use quill_core::character_styles::CharacterFormat;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::{
     Align, BorderLine, BorderStyle, Borders, CellProps, CharProps, LineSpacing, ParaProps, Rgb,
@@ -22,6 +23,12 @@ enum Size {
 }
 
 /// The format an element gives what is in it.
+/// Elements that are part of a line of text.
+const INLINE: [&str; 22] = [
+    "span", "font", "mark", "a", "b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "sub",
+    "sup", "small", "big", "code", "tt", "kbd", "samp", "cite",
+];
+
 #[derive(Clone)]
 struct Frame {
     chp: CharProps,
@@ -747,6 +754,7 @@ fn parse(html: &str, limits: &Limits) -> Result<Element, String> {
                 attributes(&body[name_end..])
             },
             children: Vec::new(),
+            ..Default::default()
         };
         if RAW.contains(&tag.as_str()) && !raw.ends_with('/') {
             let stop = find_ascii_case_insensitive(&html[i..], &format!("</{tag}"))
@@ -1292,6 +1300,7 @@ impl<'a> Reader<'a> {
                     f.chp.underline = Underline::Single;
                 }
             }
+            "mark" => f.pap.shading_color = Some(quill_core::props::HIGHLIGHTS[0].2),
             "s" | "strike" | "del" => f.chp.strike = true,
             "sup" => f.chp.script = quill_core::Script::Super,
             "sub" => f.chp.script = quill_core::Script::Sub,
@@ -1361,6 +1370,14 @@ impl<'a> Reader<'a> {
             }
         }
         self.style_element(e, &mut f);
+        if INLINE.contains(&e.name.as_str()) {
+            // Behind text, a background is a highlight. White is what most
+            // pages put there, and shows nothing.
+            let behind = std::mem::replace(&mut f.pap.shading_color, parent.pap.shading_color);
+            if behind != parent.pap.shading_color {
+                f.chp.highlight = behind.filter(|c| c.0 != 0xFF_FFFF);
+            }
+        }
         if let Some(name) = e.attr("data-quill-character") {
             if let Some(id) = self.doc.styles.find_character(name) {
                 f.chp.character_style = id;
@@ -1833,6 +1850,7 @@ impl<'a> Reader<'a> {
             name: "span".into(),
             attrs: vec![("class".into(), "run".into())],
             children: Vec::new(),
+            ..Default::default()
         };
         self.path.push(e);
         let chp = self.frame_for(&run, f).chp;
@@ -1984,6 +2002,8 @@ impl<'a> Reader<'a> {
             float: t.float,
             cell_spacing: t.spacing,
             outline: t.outline,
+            word: 0,
+            table_word: 0,
         }));
         out.push(end);
     }
@@ -2081,6 +2101,7 @@ impl<'a> Reader<'a> {
             } else {
                 VMerge::None
             },
+            word: 0,
         });
         if rows_spanned > 1 {
             if t.down.len() < at + 1 {
@@ -2339,7 +2360,7 @@ fn build(html: &str, limits: &Limits, file: bool) -> Result<(Document, ImportRep
                 continue;
             }
             if let Some(mut format) = crate::character_styles::decode(encoded, 0) {
-                if format.mask & 1 != 0 {
+                if format.mask & CharacterFormat::FONT != 0 {
                     if r.doc.fonts.len() >= u16::MAX as usize {
                         r.report.note(notes::CHARACTER_STYLES);
                         continue;

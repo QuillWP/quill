@@ -501,7 +501,7 @@ pub fn save_file(window: &Window, name: &str, directory: Option<&Path>) -> Optio
                     NSString::from_str(&format!("{} (.{})", format.name(), format.extensions()[0]));
                 let _: () = msg_send![popup, addItemWithTitle: &*title];
             }
-            let initial = Format::from_path(Path::new(name)).unwrap_or(Format::Quill);
+            let initial = Format::from_path(Path::new(name)).unwrap_or(Format::Docx);
             let index = Format::SAVE_AS
                 .iter()
                 .position(|f| *f == initial)

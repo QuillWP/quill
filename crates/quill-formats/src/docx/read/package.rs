@@ -4,7 +4,9 @@
 
 use super::sections::{header_refs, page_setup};
 use super::styles::Theme;
-use super::{Part, Reader, XmlParts, has_unkept_changes, inline_notes, load_images, load_links};
+use super::{
+    AsideNotes, Origin, Part, Reader, XmlParts, has_unkept_changes, load_images, load_links,
+};
 use crate::report as notes;
 use crate::report::ImportReport;
 use crate::xml::Element;
@@ -71,8 +73,15 @@ impl Reader<'_, '_> {
         // So are notes and comments, made once the styles have their lists.
         self.doc.notes = quill_core::document::blank_notes(&self.doc.styles);
         self.doc.annotations = quill_core::document::blank_annotations(&self.doc.styles);
+        // The main text is still a new document's, in Quill's own Normal.
+        self.doc.main = self.doc.annotations.clone();
+        let fonts = self.doc.settle_imported_fonts(&self.declared_fonts);
+        let default = &mut self.defaults.1.font;
+        *default = fonts.get(usize::from(*default)).copied().unwrap_or(0);
         if let Some(settings) = parts.get(&format!("{dir}settings.xml"))? {
             self.read_settings(&settings);
+        } else {
+            self.doc.props.word_mode = quill_core::DocumentProps::UNNAMED_WORD_MODE;
         }
         if let Some(core) = parts.get("docProps/core.xml")? {
             self.read_core(&core);
@@ -126,7 +135,7 @@ impl Reader<'_, '_> {
                     .attr("name")
                     .filter(|n| !n.is_empty() && n.len() <= 255)
                 {
-                    self.doc.font_id(name);
+                    self.declared_fonts.push(name.to_string());
                 }
                 if let (Some(name), Some(alternate)) = (
                     font.attr("name"),
@@ -197,9 +206,18 @@ impl Reader<'_, '_> {
     fn use_relationships_of(&mut self, parts: &mut XmlParts, path: &str) -> Result<(), String> {
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
         let rels = parts.get(&format!("{dir}/_rels/{file}.rels"))?;
+        self.keeper.part = path.to_string();
         self.images = load_images(rels.as_ref(), &format!("{dir}/"));
         self.links = load_links(rels.as_ref());
         Ok(())
+    }
+
+    /// The origins noted so far, in the order of the file: a text box is
+    /// read before the paragraph it is in is done.
+    pub(super) fn take_origins(&mut self) -> Vec<Origin> {
+        let mut origins = std::mem::take(&mut self.origins);
+        origins.sort_by_key(|origin| origin.at);
+        origins
     }
 
     /// Each section's headers and footers, from the parts its sectPr names.
@@ -224,10 +242,12 @@ impl Reader<'_, '_> {
                         .and_then(|x| x.attr("Target"))
                         .map(str::to_string)
                 });
-                let Some(target) = target else {
+                let path = target.map(|target| part_path(dir, &target));
+                let part = path.clone().unwrap_or_default();
+                self.header_origins.parts.push(((k, *story), part));
+                let Some(path) = path else {
                     continue;
                 };
-                let path = part_path(dir, &target);
                 if let Some(cached) = header_parts.get(&path) {
                     if self.doc.story(*story) != cached.as_ref() {
                         self.doc.set_story(*story, cached.as_ref().clone());
@@ -238,11 +258,11 @@ impl Reader<'_, '_> {
                     self.use_relationships_of(parts, &path)?;
                     let mut hparas = Vec::new();
                     self.read_story(&root, &mut hparas);
+                    let origins = self.take_origins();
+                    self.header_origins.paragraphs.insert(path.clone(), origins);
                     if !hparas.is_empty() {
                         let header = Arc::new(quill_core::Story { paras: hparas });
-                        if self.doc.story(*story) != header.as_ref() {
-                            self.doc.set_story(*story, header.as_ref().clone());
-                        }
+                        self.doc.set_own_story(*story, header.as_ref().clone());
                         header_parts.insert(path, header);
                     }
                 }
@@ -264,6 +284,8 @@ impl Reader<'_, '_> {
             return Ok(());
         }
         let mut notes: HashMap<u32, Vec<Paragraph>> = HashMap::new();
+        // Where the paragraphs of each note began, by its number.
+        let mut began: Vec<(u32, Vec<Origin>)> = Vec::new();
         for (kind, end) in [("footnotes", false), ("endnotes", true)] {
             let Some(target) = target_of_type(main_rels, &format!("/{kind}")) else {
                 continue;
@@ -273,6 +295,9 @@ impl Reader<'_, '_> {
                 continue;
             };
             self.use_relationships_of(parts, &path)?;
+            // Both are parts of one text.
+            let place = (usize::from(end), StoryId::Notes);
+            self.header_origins.parts.push((place, path.clone()));
             for note in root.elements() {
                 let key = (end, note.attr("id").unwrap_or_default().to_string());
                 let Some(&id) = self.note_ids.get(&key) else {
@@ -284,23 +309,34 @@ impl Reader<'_, '_> {
                 self.reading_note = id;
                 let mut paras = Vec::new();
                 self.read_story(note, &mut paras);
+                began.push((id, self.take_origins()));
+                self.header_origins.notes.insert(id, place);
                 self.custom_mark = None;
                 if let Some(first) = paras.first_mut()
                     && quill_core::notes::note_start(first) != Some(id)
                 {
                     // A note with a mark of its own: put our mark first in
-                    // place of the mark's text.
-                    if let Some(m) = self.doc.note_marks.get(&id)
+                    // place of the mark's text, looking as that did.
+                    let was = first.len();
+                    let chp = if let Some(m) = self.doc.note_marks.get(&id)
+                        && !m.is_empty()
                         && first.text.starts_with(m.as_str())
                     {
+                        let chp = first.chp_of_char(0);
                         first.remove(0, m.len());
-                    }
-                    let chp = self.doc.note_mark_chp(first.chp_at(0));
+                        chp
+                    } else {
+                        self.doc.note_mark_chp(first.chp_at(0))
+                    };
                     first.insert(
                         0,
                         &chars::FOOTNOTE.to_string(),
                         CharProps { object: id, ..chp },
                     );
+                    let origin = began.last_mut().and_then(|(_, all)| all.first_mut());
+                    if let Some(origin) = origin.filter(|origin| origin.para == 0) {
+                        origin.move_shown(was, first.len());
+                    }
                 }
                 notes.insert(id, paras);
             }
@@ -311,7 +347,7 @@ impl Reader<'_, '_> {
                 && self.note_ids.keys().any(|(is_end, _)| *is_end)
                 && self.note_ids.keys().any(|(is_end, _)| !*is_end)
             {
-                self.report.note(notes::ENDNOTES);
+                self.report.note(notes::FOOTNOTES);
             }
             if end && self.note_ids.keys().any(|(is_end, _)| *is_end) {
                 self.doc.props.footnote_position = match self.doc.props.footnote_position {
@@ -320,12 +356,27 @@ impl Reader<'_, '_> {
                 };
             }
         }
-        for story in &mut self.doc.headers {
-            for p in &mut story.paras {
-                if inline_notes(p, &notes) {
-                    self.report.note(notes::ASIDE_NOTES);
+        let own_marks = self.doc.note_marks.clone().into_iter().collect();
+        let labels = self.labels_with(&notes);
+        let mut aside = AsideNotes::of(&notes, own_marks, &labels);
+        self.doc.for_each_story(&mut |_, story, paras| {
+            if story == StoryId::Header {
+                for p in paras {
+                    aside.put_in(p, None);
                 }
             }
+        });
+        // A note can refer to another one, though Word offers no way to.
+        // In order, so that the same file always reads the same.
+        let mut in_order: Vec<_> = notes.iter_mut().collect();
+        in_order.sort_unstable_by_key(|(id, _)| **id);
+        for (&id, paras) in in_order {
+            for (i, p) in paras.iter_mut().enumerate() {
+                aside.put_in(p, Some((id, i == 0)));
+            }
+        }
+        if aside.any {
+            self.report.note(notes::ASIDE_NOTES);
         }
         for &(note, comment) in &self.note_comments {
             let mark = self.doc.main.paras.iter_mut().find_map(|p| {
@@ -356,7 +407,58 @@ impl Reader<'_, '_> {
             self.doc.set_notes(quill_core::Story { paras: story });
         }
         self.doc.reconcile_notes();
+        self.place_notes(began);
         Ok(())
+    }
+
+    /// What each citation shows, with those of `notes`, which the document
+    /// does not have yet.
+    fn labels_with(&mut self, notes: &HashMap<u32, Vec<Paragraph>>) -> HashMap<u32, String> {
+        if self.doc.citations.is_empty() {
+            return HashMap::new();
+        }
+        let mut in_order: Vec<_> = notes.iter().collect();
+        in_order.sort_unstable_by_key(|(id, _)| **id);
+        let paras = in_order.into_iter().flat_map(|(_, paras)| paras.clone());
+        let story = quill_core::Story {
+            paras: paras.collect(),
+        };
+        let blank = std::mem::replace(&mut self.doc.notes, story);
+        let labels = self.doc.citation_labels();
+        self.doc.notes = blank;
+        labels
+    }
+
+    /// Note where the paragraphs that `began` at some place in a part with
+    /// notes, each note by its number, are in the text of all notes.
+    fn place_notes(&mut self, began: Vec<(u32, Vec<Origin>)>) {
+        let ranges = self.doc.note_ranges();
+        let mut times: HashMap<u32, usize> = HashMap::new();
+        for (id, _) in &began {
+            *times.entry(*id).or_default() += 1;
+        }
+        // Which of two with one number is meant is not known.
+        let is_one = |id: &u32| times.get(id) == Some(&1) && ranges.contains_key(id);
+        let origins = &mut self.header_origins;
+        origins.notes.retain(|id, _| is_one(id));
+        let mut placed: HashMap<(usize, StoryId), Vec<Origin>> = HashMap::new();
+        for (id, all) in began {
+            let (Some(place), Some(range)) = (origins.notes.get(&id), ranges.get(&id)) else {
+                continue;
+            };
+            let all = all.into_iter().map(|origin| Origin {
+                para: range.start + origin.para,
+                ..origin
+            });
+            placed.entry(*place).or_default().extend(all);
+        }
+        for (place, mut all) in placed {
+            all.sort_by_key(|origin| origin.at);
+            let mut parts = origins.parts.iter();
+            if let Some((_, path)) = parts.find(|(at, _)| *at == place) {
+                origins.paragraphs.insert(path.clone(), all);
+            }
+        }
     }
 
     /// Annotations, from comments.xml, with their replies and resolved
@@ -446,11 +548,22 @@ impl Reader<'_, '_> {
         }
         let mut story = Vec::new();
         for id in quill_core::notes::annotation_ids(&self.doc.main.paras) {
-            story.extend(notes.remove(&id).unwrap_or_default());
+            let mut paras = notes.remove(&id).unwrap_or_default();
+            if quill_core::tracking::any_changes(&paras) {
+                // One comment at a time: a deleted mark at the end of one
+                // must not join the next one to it.
+                paras = quill_core::tracking::accepted(&paras);
+                self.report.note(notes::COMMENT_CHANGES);
+            }
+            story.extend(paras);
         }
         if !story.is_empty() {
             crate::comments::finish_annotations(&mut story, &mut self.report);
             self.doc.set_annotations(quill_core::Story { paras: story });
+        }
+        // A mark whose comment is not in the file still gets a blank one.
+        for id in quill_core::notes::annotation_ids(&self.doc.main.paras) {
+            self.doc.annotation_info.entry(id).or_default();
         }
         self.doc.reconcile(quill_core::notes::NoteKind::Annotation);
         Ok(())
@@ -465,9 +578,13 @@ impl Reader<'_, '_> {
             .filter_map(|(key, &prov)| Some((prov, *self.comment_ids.get(key)?)))
             .collect();
         crate::comments::settle(&mut self.doc, &real);
+        self.doc.drop_loose_field_marks();
         self.settle_generated_fields();
+        // Those of notes that were not kept, or are only words in a header.
+        self.doc.forget_unused_citations();
         self.doc.styles.ensure_normal_character();
         self.doc.move_picture_links();
+        self.doc.settle_direct_formats();
         self.doc.forget_history();
         if let Some(why) = self.budget.too_large() {
             return Err(format!("the document is too large for {APP_NAME}: {why}"));

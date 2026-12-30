@@ -1,8 +1,8 @@
-# The .qwp file format, version 1.18
+# The .qwp file format, version 1.19
 
 This is the technical specification of `.qwp`, Quill's own document format.
 It is meant for people writing programs that read, write or repair Quill
-documents. It describes format 1.18 as Quill's code reads and writes it.
+documents. It describes format 1.19 as Quill's code reads and writes it.
 A Quill template (`.qwt`) is the same format, marked with the template flag
 (5.22, 8.1).
 
@@ -41,9 +41,12 @@ The rules were first written from the source of 2026-12-11, between Quill
 as in Quill 0.35.0, and updated for format 1.15 on 2026-12-13, for
 what a row height measures (5.19) on 2026-12-16, for format 1.16 on
 2026-12-17, for format 1.17 on 2026-12-21, which adds the field marker in
-section 5.7, and for format 1.18 on 2026-12-23, which adds Zotero's codes
-(5.38). Section 12
-says what was verified and when.
+section 5.7, for format 1.18 on 2026-12-23, which adds Zotero's codes
+(5.38), and for format 1.19 on 2026-12-28, which adds Word's layout version
+(5.22), the objects kept from Word (5.39), highlighted text (5.7), Word's
+settings that Quill has nothing for (5.40), on 2026-12-29 the fields of a
+form (5.41) and on 2026-12-30 bookmarks (5.42).
+Section 12 says what was verified and when.
 
 ### 1.2 File names used in citations
 
@@ -56,7 +59,7 @@ A citation's first part names the file; `quill_formats` is
 | `zip.rs` | `crates/quill-formats/src/zip.rs` |
 | `lib.rs` | `crates/quill-formats/src/lib.rs` |
 | `report.rs` | `crates/quill-formats/src/report.rs` |
-| `props.rs`, `para.rs`, `document.rs`, `styles.rs`, `character_styles.rs`, `numbering.rs`, `sources.rs`, `bibstyle.rs`, `revision.rs`, `notes.rs`, `link.rs`, `limits.rs`, `picture.rs`, `contents.rs`, `table.rs`, `merge.rs` | `crates/quill-core/src/` |
+| `props.rs`, `para.rs`, `document.rs`, `styles.rs`, `character_styles.rs`, `numbering.rs`, `sources.rs`, `bibstyle.rs`, `revision.rs`, `notes.rs`, `link.rs`, `limits.rs`, `picture.rs`, `contents.rs`, `table.rs`, `merge.rs`, `control.rs` | `crates/quill-core/src/` |
 | `sections.rs`, `objects.rs` | `crates/quill-core/src/document/` |
 | `qwp-compatibility.md` | `docs/qwp-compatibility.md` |
 
@@ -86,6 +89,7 @@ A `.qwp` file is a ZIP archive (the module comment of `native.rs`).
 | `document.bin` | yes | The document, section 3 (`native::read_reported`) |
 | `objects/N.png`, `objects/N.jpeg` | when a picture names it | Picture files (`native::write_compact`, `picture::ImageFormat::extension`) |
 | `previews/N.png` | when a picture names it | Smaller display copies of pictures (`native::write_compact`) |
+| `kept/N.EXT` | when a kept object names it | Files of objects kept from Word (5.39), with the extension each had (`native::pack_pictures`). Since 1.19 |
 
 Quill writes them in this order: `mimetype`, `meta.txt`, `document.bin`,
 then the picture and preview files (`native::write_compact`).
@@ -93,15 +97,15 @@ then the picture and preview files (`native::write_compact`).
 `meta.txt` is two lines, each ending in a newline (`native::write_compact`):
 
 ```
-Quill document, format 1.18
+Quill document, format 1.19
 Written by Quill 0.40.1
 ```
 
 (A file from Quill 0.35.0 or 0.36.0 says format 1.14. The second line is
 whichever Quill wrote the file.)
 
-`N` in picture names is one counter shared by `objects/` and `previews/`,
-starting at 1, so a file may hold `objects/1.png` and `previews/2.png`
+`N` in picture names is one counter shared by `objects/`, `previews/` and
+`kept/`, starting at 1, so a file may hold `objects/1.png` and `previews/2.png`
 (`native::write_compact`). Two pictures with identical bytes share one entry
 (`native::write_compact`). The reader does not depend on these names: it
 reads whatever entry a picture record names (`native::read_picture`).
@@ -270,7 +274,7 @@ How to read the tables:
   does not mention the field; treat it as part of the format.
 - "W:" says when the writer leaves a field out. With no "W:" it is always
   written.
-- Tags not listed for a structure are unused in 1.18.
+- Tags not listed for a structure are unused in 1.19.
 
 The history, as the code gives it: 1.1 sections' own headers and footers;
 1.2 picture previews; 1.3 hyperlinks; 1.4 tracked changes, and comments'
@@ -285,7 +289,9 @@ template flag, the window a document was saved from, the thin-thick
 border line styles, table rows' cell spacing and outline, and cells'
 hidden end marks; 1.16 tab stops' own fill character and the character a
 Decimal tab lines up on; 1.17 imported DOCX field boundaries; 1.18 Zotero's citations and
-bibliographies.
+bibliographies; 1.19 the version of Word whose layout Word uses,
+objects from Word that Quill keeps but cannot show, highlighted text, Word's
+settings that Quill has nothing for, the fields of a form, and bookmarks.
 
 ### 5.1 Document
 
@@ -318,12 +324,15 @@ that value.
 | 17 | Citation | Citation (5.36) | yes | none | 1.13 |
 | 18 | Alternative font name | FontAlternate (5.4) | yes | none | - |
 | 19 | Zotero code | ZoteroCode (5.38) | yes | none | 1.18 |
+| 20 | A set of Word's settings | WordSettings (5.40) | yes, one per set | none | 1.19 |
+| 21 | A field of a form | Control (5.41) | yes, one per field | none | 1.19 |
+| 22 | A bookmark of a .docx | Bookmark (5.42) | yes, one per bookmark | none | 1.19 |
 
 (Defaults for 6, 7, 8 and 9 come from
 `document::Document::with_default_font`.)
 
-The writer emits them in the order 1, 18, 2, 13, 14, 15, 3, 4, 5, 6, 7, 8,
-9 (all six slots), 10, 11, 12, 16, 17. Tags 11, 12 and 17 are sorted by id
+The writer emits them in the order 1, 18, 2, 13, 14, 15, 19, 3, 4, 5, 6, 7, 8,
+9 (all six slots), 10, 11, 12, 16, 17, 21, 20. Tags 11, 12 and 17 are sorted by id
 (`native::write_compact`).
 
 ### 5.2 Story
@@ -378,6 +387,8 @@ Writer: `native::paragraph`. Reader: `native::read_paragraph`. Model:
 | 6 | row | Row (5.18) | none | - | On a row's end mark, the row's settings. W: only when present |
 | 7 | section | Section (5.15) | none | - | On a section break, the settings of the section it ends. W: only when present |
 | 8 | bibliography_entry | bool | false | 1.14 | The paragraph is an entry of the generated bibliography. W: only when true |
+| 9 | control_range | ControlRange (5.41), repeated | none | 1.19 | The text of a field of a form, in order. W: one per field |
+| 10 | bookmark_edge | BookmarkEdge (5.42), repeated | none | 1.19 | Where a bookmark begins or ends, in order. W: two per bookmark, in one paragraph or two |
 
 ### 5.6 Run
 
@@ -415,10 +426,12 @@ Writer: `native::chp`. Reader: `native::read_chp_in`. Defaults:
 | 17 | revision | Revision (5.9) | none | 1.4 | Tracked change. W: only when there is one |
 | 18 | comment | uint (u32) | 0 | 1.4 | This text is what comment N is about. W: only when non-zero |
 | 19 | character_style | uint (u16) | 0 | 1.7 | Character style id, from 1. W: only when non-zero |
-| 20 | direct_format | uint (u16) | 0 | 1.7 | Bit mask of fields set directly, over the character style. Masked with `0x7F3F` (`native::read_chp_in`). W: only with tag 19 |
+| 20 | direct_format | uint (u16) | 0 | 1.7 | Bit mask of fields set directly, over the character style. Masked with `0xFF3F` (`native::read_chp_in`). W: only with tag 19 |
 | 21 | script | enum (u16) | 0 | 1.10 | 0 normal, 1 superscript, 2 subscript. Unknown: normal. W: only when 1 or 2 |
 | 22 | field_marker | bool | false | 1.17 | Imported DOCX field boundary. W: only when true |
 | 23 | zotero | uint (u32) | 0 | 1.18 | This text is shown by the Zotero citation or bibliography whose code has this number (5.38). A number with no code reads as 0. Read only on text: ignored in styles, on paragraph marks and in a tracked change's old format. W: only when non-zero |
+| 24 | highlight | color | none | 1.19 | The color behind the text, as tall as its line is with single spacing. Not there: no highlight, and white is a color like any other. Names of the colors Word's highlighter has: `props::HIGHLIGHTS`. W: only when highlighted (`native::chp`) |
+| 25 | word | uint (u32) | 0 | 1.19 | The set of Word's settings (5.40) this text has, for a .docx. In a style, those the style gives. W: only when non-zero |
 
 A hidden boundary run contains `.quill-field.begin.INSTRUCTION;` or
 `.quill-field.locked.INSTRUCTION;` and its paired end is `.quill-field.end;`.
@@ -447,9 +460,13 @@ levels (`character_styles::ALL`):
 | 3 | italic | 12 | position |
 | 4 | underline | 13 | spacing |
 | 5 | strike | 14 | script |
-| 8 | small_caps | 6, 7 | unused |
+| 8 | small_caps | 15 | highlight (since 1.19) |
+| 6, 7 | unused | | |
 
-A run's tags 1 to 14 and 21 hold the **final** appearance. Tags 19 and 20
+Before 1.19, bit 15 was not used and a reader clears it. A file from then has it
+clear, so its styles say nothing about highlighting.
+
+A run's tags 1 to 14, 21, 24 and 25 hold the **final** appearance. Tags 19 and 20
 only record where it came from; the reader does not rebuild a run's
 appearance from its character style.
 
@@ -530,6 +547,7 @@ Writer: `native::pap`. Reader: `native::read_pap`. Defaults:
 | 23 | before_is_auto | bool | false | 1.12 | Automatic space before. Holds only while `before` is 280. W: only when in force (`native::pap`, `props::AUTO_SPACING`, `props::ParaProps::auto_before`) |
 | 24 | after_is_auto | bool | false | 1.12 | The same for space after |
 | 25 | contextual_spacing | bool | false | - | No space between paragraphs of the same style |
+| 26 | word | uint (u32) | 0 | 1.19 | The paragraph's set of Word's settings (5.40). W: only when non-zero |
 
 ### 5.11 LineSpacing
 
@@ -674,6 +692,7 @@ Writer: `native::section`. Reader: `native::read_section`. Defaults:
 | 17 | margins | Margins (5.16) | none (use document margins) | - | W: only when set |
 | 18 | page_number_start | uint | 1 | - | At least 1; on open at most 99999. W: only when not 1 |
 | 19 | page_borders | PageBorders (5.17) | none | - | W: only when set |
+| 20 | word | uint (u32) | 0 | 1.19 | The section's set of Word's settings (5.40). W: only when non-zero |
 
 Tags 1 to 11, 13 and 14 are always written.
 
@@ -750,8 +769,10 @@ Writer: `native::row`. Reader: `native::read_row`.
 | 14 | float | TableFloat (5.21) | none (in the text) | Text flows around the table. Every row carries the same |
 | 15 | cell_spacing | int | 0 | Since 1.15. Word's cell spacing, in twips, 0 to 2880 (a larger value reads as 2880): each cell stands in a box of its own, twice this far from its neighbors and from the table's outline. 0 is none, the cells sharing their edges. W: only when non-zero |
 | 16 | outline | Borders (5.13) | none | Since 1.15. The table's outside lines, drawn round its cells when tag 15 is set: top, bottom, left and right (tags 5 and 6 of Borders unused). Every row of the table carries the same; the first row draws the top line and the last the bottom. W: only when a line is set |
+| 17 | word | uint (u32) | 0 | Since 1.19. The row's set of Word's settings (5.40). W: only when non-zero |
+| 18 | table_word | uint (u32) | 0 | Since 1.19. The table's set (5.40). Every row of the table carries the same; the first row's is used. W: only when non-zero |
 
-The history beside `MINOR` mentions none of these but 15 and 16.
+The history beside `MINOR` mentions none of these but 15 to 18.
 
 ### 5.19 RowHeight
 
@@ -789,6 +810,7 @@ row with top or bottom padding drew shorter there.
 | 11 | diagonal_down | BorderLine | none | - | From top left. W: only when not the default line |
 | 12 | diagonal_up | BorderLine | none | - | From top right. W: only when not the default line |
 | 13 | hide_mark | bool | false | 1.15 | Word's `hideMark`: the row's height leaves out the cell's last line when that line holds nothing (an empty last paragraph, or the line a closing line break leaves), with that paragraph's space after; even a cell's only line, except in a row that starts the document. W: only when true |
+| 14 | word | uint (u32) | 0 | 1.19 | The cell's set of Word's settings (5.40). W: only when non-zero |
 
 A merge-continuation cell stays in its row but is empty
 (`props::VMerge`).
@@ -842,11 +864,13 @@ Defaults: `document::DocumentProps::default`.
 | 18 | track_changes | bool | false | - | Changes are being tracked |
 | 19 | live_toc | Toc (5.23) | none | 1.5 | A table of contents Quill keeps up to date. W: only when there is one |
 | 20 | view | enum | none | - | View to open in: 0 normal, 1 outline, 2 page layout. Unknown: none. W: only when set |
-| 22 | citation_style | enum | 0 | 1.13 | 0 APA 7, 1 MLA 9, 2 Chicago author-date, 3 IEEE. Unknown: APA (`bibstyle::BibStyle`, `bibstyle::ALL`, `bibstyle::BibStyle::from_code`) |
+| 22 | citation_style | enum | 0 | 1.13 | 0 APA 7, 1 MLA 9, 2 Chicago author-date, 3 IEEE. Unknown: APA (`bibstyle::BibStyle`, `native::style_code`, `native::read_style_code`) |
 | 23 | bibliography | Bibliography (5.24) | none | 1.13 | The document has a generated bibliography. W: only when it has |
 | 24 | template | bool | false | 1.15 | The file is a template: opening it opens a new untitled copy, and the file is left as it was. Written only in a `.qwt` (8.1). W: only when true (`native::document_props`, `native::read_document_props`) |
 | 25 | window | Window | none | 1.15 | The window the document was saved from, to open it in again. W: only when set; Quill sets it on every save to .qwp or .qwt, so a file Quill wrote has it (`document::SavedWindow`) |
 | 26 | zotero_data | text | empty | 1.18 | Zotero's settings for the document (its citation style and preferences), as Zotero gave them. Quill does not read them. Over 65,536 bytes: dropped on open (`zotero::MAX_DATA_BYTES`). W: only when not empty |
+| 27 | word_mode | uint | 15 | 1.19 | The version of Word whose layout rules Word follows for the document, `compatibilityMode` in a .docx: 11 Word 2003, 12 Word 2007, 14 Word 2010, 15 Word 2013 and later. Kept from a .docx so that a .docx made from this file lays out in Word as the first one did. Quill's own layout does not use it. Below 11 reads as 11, above 15 as 15. W: only when not 15 (`DocumentProps::word_mode` in `document.rs`) |
+| 28 | word | uint (u32) | 0 | 1.19 | The whole document's set of Word's settings (5.40). W: only when non-zero |
 
 Tags 1 to 11, 14 to 18 and 22 are always written. Tag 24 is written only
 when true. A file another program writes may leave out tag 25, and then
@@ -924,6 +948,7 @@ Writer: `native::style`. Reader: `native::read_style`. Model:
 | 6 | builtin | bool | false | - | One of Quill's automatic styles |
 | 7 | character | uint (u16) | 0 | 1.8 | Linked character style id. W: only when non-zero |
 | 8 | own_chp | CharProps | = chp when tag 7 is 0 or missing | 1.8 | The style's own format under the linked one. W: only with tag 7 |
+| 9 | word | uint (u32) | 0 | 1.19 | What Word's list of styles says of this one (5.40), such as where it is listed. What its text and paragraphs have is in tags 4, 5 and 8. W: only when non-zero |
 
 Styles are numbered by position, from 0. Style 0 is Normal. Styles are not
 resolved through `based_on` on reading: each record is complete. When a
@@ -948,8 +973,9 @@ Subtitle, 35 Caption, 36 List Paragraph.
 | Tag | Field | Type | Default | Rules |
 |---|---|---|---|---|
 | 1 | name | text | empty | Trimmed. Must be non-empty, at most 255 characters, and unique ignoring ASCII case, or **the whole file is refused** (`character_styles::StyleSheet::push_character`, `character_styles::CharacterNames::add`) |
-| 2 | mask | uint (u16) | 0 | Which fields of tag 3 the style sets (bits in 5.7). Masked with `0x7F3F` |
+| 2 | mask | uint (u16) | 0 | Which fields of tag 3 the style sets (bits in 5.7). Masked with `0xFF3F` |
 | 3 | chp | CharProps | defaults | Only the fields named in the mask are kept (`character_styles::CharacterFormat::new`) |
+| 4 | word | uint (u32) | 0 | Since 1.19. As tag 9 of a paragraph style (5.26). What its text has is in tag 3, whatever the mask says. W: only when non-zero |
 
 When applied over a paragraph's format, the boolean fields bold, italic,
 strike, small_caps, all_caps and hidden **toggle** the paragraph's value
@@ -1051,6 +1077,7 @@ record is object id N.
 | 17 | caption | text | empty | - | Cut to 1000 characters. W: only when non-empty |
 | 18 | link | text | empty | - | Address opened by clicking; dropped if over 16,384 bytes. W: only when non-empty |
 | 19 | decorative | bool | false | - | Screen readers skip it. W: only when true |
+| 20 | kept | KeptObject | none | 1.19 | The object from Word this picture stands for (5.39). W: only with one (the `kept` field of `picture::Picture`) |
 
 Tags 1 to 12 are always written.
 
@@ -1122,8 +1149,7 @@ All default to empty. Tags 10 to 23 are written only when non-empty.
 
 kind: 0 book, 1 journal article, 2 book chapter, 3 conference paper, 4
 report, 5 website, 6 other. Missing or unknown: book (`sources::SourceKind`,
-`sources::ALL`, `sources::SourceKind::code`,
-`sources::SourceKind::from_code`).
+`native::kind_code`, `native::read_kind_code`).
 
 On reading: a source whose tag is empty or only spaces is dropped; so is a
 second source with the same tag; tag is cut to 255 characters, other fields
@@ -1168,9 +1194,9 @@ At most 250,000 citations; each text field is cut to 4,096 characters
 The bibliography settings are DocumentProps tags 22 and 23 (5.22, 5.24) and
 its entries are paragraphs flagged with Paragraph tag 8.
 
-### 5.37 Tags not used in 1.18
+### 5.37 Tags not used in 1.19
 
-Earlier builds (before the 0.35.0 baseline) wrote these. A 1.18 reader
+Earlier builds (before the 0.35.0 baseline) wrote these. A 1.19 reader
 skips them. Do not reuse them. This list comes from the repository history,
 not from the current source.
 
@@ -1205,6 +1231,171 @@ number, not counting text a tracked change deleted. A bibliography carries
 on over a paragraph mark when the text on both sides of the mark has its
 number; its paragraph marks do not hold the number themselves. Each code is
 written once however many runs use it, and one no text uses is not written.
+
+### 5.39 KeptObject, KeptFile and KeptLink
+
+An object from a .docx that Quill cannot show or edit, such as a chart,
+SmartArt, a shape or an EMF picture, kept so that a .docx made from this file
+has it as Word wrote it. It belongs to a Picture record (tag 20), which gives
+its size in the text and what to show in its place. Writer:
+`native::kept_object`, `native::kept_link`. Reader: `native::read_kept`,
+`native::read_kept_link`. Model: `crates/quill-core/src/kept.rs`. Since 1.19.
+
+KeptObject:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | kind | enum | 0 | 0 shape, 1 chart, 2 SmartArt, 3 picture; anything else reads as a shape. Only for the word in the box |
+| 2 | xml | text | empty | The object's element: `w:drawing`, `w:pict` or `mc:AlternateContent`. It declares every namespace it uses. Relationship ids in it are ids of its links |
+| 3 | link | KeptLink, repeated | none | The relationships the element uses |
+| 4 | file | KeptFile, repeated | none | The files it needs, numbered from 0 in this order |
+| 5 | floating | bool | false | It floats over or under the text in Word and takes no room: a small mark here, which does not print. W: only when true |
+| 6 | likeness | bool | false | The Picture's image shows what the object looks like. Without it Quill draws a box with the kind's name. W: only when true |
+
+KeptFile:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | file | text | empty | ZIP entry name of its bytes. **Must exist** or the file is refused |
+| 2 | content type | text | empty | Its type in the .docx package |
+| 3 | link | KeptLink, repeated | none | Its own relationships, whose ids its bytes use |
+
+KeptLink:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | id | text | empty | The relationship id |
+| 2 | type | text | empty | The relationship type's address |
+| 3 | outside | text | empty | A target outside the document. Quill never opens it. W: only without 4 |
+| 4 | file number | uint (u32) | none | The KeptFile it leads to. W: only without 3 |
+
+An object that would break a .docx is dropped on reading, and its Picture is
+then an ordinary picture: one whose element is of another kind, is not well
+formed, uses a namespace it does not declare or a link it does not have, or
+whose link leads to a file it does not have (`is_sound` in
+`crates/quill-formats/src/docx/kept.rs`).
+
+### 5.40 WordSettings and WordSetting
+
+Formatting from a .docx that Quill has nothing for, kept so that a .docx saved
+again still has it. Each different set is in the file once, at Document tag 20,
+and what has it gives the set's number. Writer: `native::write_compact`.
+Reader: `native::read_word_settings`. Model:
+`crates/quill-core/src/word_settings.rs`. Since 1.19.
+
+WordSettings:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | number | uint (u32) | 0 | What the rest of the file calls this set. Quill numbers them from 1 in the order the file first names them. A number with no set reads as 0, no settings |
+| 2 | setting | WordSetting, repeated | none | Its settings, in order of their names |
+
+WordSetting:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | name | text | empty | Which setting |
+| 2 | value | text | empty | What it is |
+
+A set is complete, like the format it belongs to: text has what its paragraph
+style and character style give it as well as its own. A setting is one of these:
+
+- An element, by its name in WordprocessingML, whose value is the element
+  written with the prefix `w`: `kern` is `<w:kern w:val="28"/>`. A name from
+  another namespace has its prefix, `w14` or `m`, and so has the element.
+- One attribute, as `element@attribute`, whose value is the attribute's:
+  `lang@eastAsia` is `ja-JP`.
+- What text in other scripts has where it differs from what Quill shows for
+  all text: `bCs`, `iCs`, `szCs`, `rFonts@cs` and `rFonts@hAnsi`. The value is
+  that, `|`, and Quill's own value when it was read, as a .docx has them:
+  `szCs` is `28|24` for 14 point beside 12 point. It counts only while
+  Quill's value is still that one, or whatever that is where the file has `*`
+  after the `|`, in a character style that does not set Quill's.
+
+The settings `u`, `dstrike`, `shd`, `jc`, `cols` and `pgNumType@fmt` say more of
+something Quill does have, such as a wavy underline, which it shows as a plain
+one. They count only while the format in the file is what Quill shows for them.
+
+The settings Quill keeps are listed in `RUN`, `PARAGRAPH`, `CELL`, `ROW`,
+`TABLE`, `SECTION`, `STYLE`, `DOCUMENT`, `RUN_ATTRIBUTES` and
+`SECTION_ATTRIBUTES` in `crates/quill-formats/src/docx/word_settings.rs`. On
+reading, any other is dropped, and so is one whose value is not that element
+alone, names a color or font of the document's theme, or is longer than 4 KB
+(256 KB for a setting of the whole document), since it would go into a .docx as
+it is (`is_sound` there). A set over 256 KB is dropped whole.
+
+### 5.41 Control and ControlRange
+
+The fields of a form: Word's plain text content controls with a line of text in
+them. What each is comes at Document tag 21, and the text in it is said by the
+paragraph, at Paragraph tag 9, so a field is still that field when all its text
+is replaced. Writer: `native::control`, `native::paragraph`. Reader:
+`native::read_control`, `native::read_control_ranges`,
+`native::settle_controls`. Model: `crates/quill-core/src/control.rs`. Since 1.19.
+
+Control:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | number | uint (u32) | required | What the paragraphs of this file call it. Quill numbers them from 1 in the order of the text. It says nothing outside the file |
+| 2 | word_id | int (i32) | none | The number a .docx gives it (`w:id`). W: only when it has one |
+| 3 | name | text | empty | The name people see (`w:alias`). W: only when not empty |
+| 4 | tag | text | empty | The name for programs (`w:tag`). W: only when not empty |
+| 5 | lock | uint | 0 | Bit 0: the field cannot be taken out. Bit 1: what is in it cannot be changed. Any other bit set: both. W: only when non-zero |
+| 6 | look | CharProps (5.7) | 5.7 defaults | How text looks that is typed in the field while it is empty. Its tracked change, object, link, comment, field marker and Zotero number are not used |
+
+All the fields of a ControlRange are required.
+
+ControlRange:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | control | uint (u32) | required | The number of the Control |
+| 2 | start | uint | required | Where its text begins, in **bytes** of the paragraph's text |
+| 3 | end | uint | required | Where it ends. The same as the start: a field with nothing in it |
+
+The ranges of a paragraph are in the order of the text, and none begins before
+the last one ends. Where two are at one place their order in the file counts.
+Only paragraphs of the main text have them. Section 7.1 says what happens
+otherwise.
+
+### 5.42 Bookmark and BookmarkEdge
+
+The bookmarks of a .docx that Quill keeps in place while the text is edited. What
+each is comes at Document tag 22, and the paragraphs say where it begins and
+ends, at Paragraph tag 10. They can cross, be in one another, hold nothing and go
+over paragraphs. Nothing shows them. As of 1.19 no window reads them from a .docx,
+so only a document of Quill's tests has any. Writer: `native::write_body_fields`,
+in the module `native/bookmarks.rs`. Reader: `native::read_body`, in the same
+module. Model: `bookmark::Bookmark`, `bookmark::Edge`. Since 1.19.
+
+Bookmark:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | number | uint (u32) | required | What the paragraphs of this file call it. Quill numbers them from 1 in the order of the text. It says nothing outside the file |
+| 2 | part | text | required | The part of the .docx that it was in, such as `word/document.xml`. It says where the bookmark came from, and is no file to save to |
+| 3 | word_id | text | required | The number that part gave it (`w:id`), in decimal digits |
+| 4 | name | text | required | Its name (`w:name`) |
+| 5 | owner | uint | 0 | The text it is in: 0 the main text, 1 a header or footer, 2 a footnote, 3 an endnote of the .docx |
+| 6 | note | text | none | The number the .docx gave the note. Required with owner 2 and 3, and not there with 0 and 1 |
+
+BookmarkEdge:
+
+| Tag | Field | Type | Default | Meaning |
+|---|---|---|---|---|
+| 1 | bookmark | uint (u32) | required | The number of the Bookmark |
+| 2 | at | uint | required | Where it begins or ends, in **bytes** of the paragraph's text |
+| 3 | ends | bool | false | It ends here. W: only when true |
+
+The edges of a paragraph are in the order of the text. Where some are at one place
+their order in the file counts: text typed there can be in one and not in another.
+Each bookmark has one edge that begins it and, after that, one that ends it, both in
+one story, and for notes in one note. Section 7.1 says what happens otherwise.
+
+Saving leaves out what Undo alone has, and a bookmark without both of its
+edges. A header that a section got as a copy of another has none
+(`bookmark::Document::settle_bookmarks`).
 
 ## 6. The text
 
@@ -1355,6 +1546,11 @@ A writer that sets tag 19 should put the contents in a section of its own.
 | Headers owned by a section outside the main story | Discarded |
 | Sources with empty or duplicate tags, over-long fields | Dropped or cut (5.35) |
 | No "Normal Character", Title, Subtitle, Caption or List Paragraph style | Added (`native::read_body`, `styles::StyleSheet::ensure_title_styles`) |
+| A Control that cannot be read or has no number, two with one number, or more than 100,000 (`control::MAX_CONTROLS`) | Left out, with a warning (`native::read_control`) |
+| A ControlRange that cannot be read, lacks a field, names no Control, ends outside the text or inside a character, begins before the last one ends, or has a line break, page break, picture or date in it | Left out, with a warning (`native::read_control_ranges`) |
+| A second range for one Control, a range outside the main text, or a Control with no range | Left out, with a warning (`native::settle_controls`) |
+| A Bookmark that cannot be read, lacks a field, has an owner not in 5.42, a text that is empty, over 1,024 bytes (`bookmark::MAX_BYTES`) or has a control character, U+FFFE or U+FFFF, two with one number, or more than 100,000 (`bookmark::MAX_BOOKMARKS`) | All bookmarks of the file left out, with a warning (`native::read_body`) |
+| A BookmarkEdge that cannot be read, lacks a field, names no Bookmark, is outside the text, inside a character or before the last one; a Bookmark that does not begin once and then end once in one story and one note, or is not in the kind of story its owner says | The same (`bookmark::Document::settle_bookmarks`) |
 | A live bibliography whose paragraphs are not flagged | Flagged, if they can be identified (`native::read_body`, `sources::Document::existing_bibliography`, `sources::parse_names`) |
 
 **Not repaired.** These are kept as they are:
@@ -1363,6 +1559,12 @@ A writer that sets tag 19 should put the contents in a section of its own.
 - a footnote, comment or citation id with no record;
 - a list id with no list, or a `list_back` style out of range;
 - ids inside `own_chp`, list level formats and tracked old formats.
+
+The text of a form field that is left out stays, as ordinary text
+(`report::DAMAGED_FIELDS`), and so does all text when bookmarks are left out
+(`report::DAMAGED_BOOKMARKS`). A recovery file read with any warning is kept beside
+the new one, with the ending `.damaged`. One with damaged bookmarks is not
+recovered at all: the file is kept, and can be opened as a document.
 
 Saving drops unused lists, and lists that paragraphs name but that do not
 exist (`numbering::Document::prune_lists`), and sets a missing picture's id
@@ -1385,6 +1587,7 @@ picture id of 77 and no pictures: the id survived.
 | Page width and height | 1440 .. 31680 |
 | Document margins and gutter | 0 .. 31680, then shrunk in proportion to leave 720 of text each way |
 | Default tab | 36 .. 31680 |
+| Word's layout version | 11 .. 15 |
 | Section columns | 1 .. 45 |
 | Section margins | +/-31680; gutter 0 .. 31680 |
 | Page number start | 1 .. 99999 |
@@ -1418,7 +1621,7 @@ complete rows become ordinary paragraphs, keeping their text
 - A field that does not parse, anywhere the reader looks.
 - Stories nested more than 8 deep.
 - A picture or preview entry that is missing; a preview that does not match
-  (5.32).
+  (5.32); a kept object's file that is missing (5.39).
 - An empty, over-long or duplicate character style name.
 - A list naming a missing definition; too many definitions, lists, levels or
   overrides.
@@ -1442,7 +1645,7 @@ together**.
 | Characters (code points) | 33,554,432 | refused | `limits::MAX_CHARACTERS` |
 | Runs | 1,000,000 | refused | `limits::MAX_RUNS` |
 | Table cells in all Row records | 250,000 | refused | `limits::MAX_CELLS` |
-| Picture files, previews included | 4,000 | refused | `limits::MAX_PICTURES` |
+| Picture files, previews and the files of kept objects included | 4,000 | refused | `limits::MAX_PICTURES` |
 | Picture data bytes | 268,435,456 (256 MiB) | refused | `limits::MAX_PICTURE_DATA_BYTES` |
 | Header and footer stories | 4,800 | refused on open | `limits::MAX_HEADERS`, `quill_formats::load_reported` |
 | List definitions | 32,768 | refused | `limits::MAX_LIST_DEFINITIONS` |
@@ -1456,6 +1659,8 @@ together**.
 | Authors or editors per source | 100 | extra ignored | `limits::MAX_SOURCE_NAMES` |
 | Font or style name | 255 characters | cut on open | `limits::MAX_NAME` |
 | Picture description, caption | 1,000 characters | cut | `limits::MAX_PICTURE_TEXT` |
+| Form fields | 100,000 | extra dropped, with a warning | `control::MAX_CONTROLS` |
+| Form field name, tag | 255 characters | cut, with a warning | `limits::MAX_NAME` |
 | List level text | 255 characters | cut | `numbering::MAX_LEVEL_TEXT` |
 | Link address | 16,384 bytes | link dropped, with a warning on open | `link::MAX_URL_BYTES`, `quill_formats::load_reported` |
 | Distinct links | 500,000, and 64 MiB of them | further links dropped | `link::MAX_LINKS`, `link::MAX_TABLE_BYTES` |
@@ -1512,6 +1717,7 @@ they will be lost.
 | 1.16 | 0.38.0 | TabStop leader 4 with tag 5, a tab's own fill character, and TabStop tag 4, the character a decimal tab lines up on (5.12) |
 | 1.17 | 0.40.0 | CharProps tag 22 identifies imported DOCX field boundaries |
 | 1.18 | 0.42.0 | Zotero's codes, Document tag 19 (5.38), the text each shows, CharProps tag 23 (5.7), and Zotero's settings for the document, DocumentProps tag 26 (5.22) |
+| 1.19 | 0.43.0 | The version of Word whose layout Word uses for the document, DocumentProps tag 27 (5.22), objects kept from Word, Picture tag 20 (5.32, 5.39), highlighted text, CharProps tag 24 and bit 15 of the format masks (5.7), and Word's settings that Quill has nothing for, Document tag 20 (5.40) and the tags that name one: CharProps 25, ParaProps 26, Cell 14, Row 17 and 18, Section 20, DocumentProps 28, Style 9 and CharacterStyle 4, the fields of a form, Document tag 21 and Paragraph tag 9 (5.41), and the bookmarks of a .docx, Document tag 22 and Paragraph tag 10 (5.42) |
 
 Every file a Quill writes carries that Quill's minor version, whether or
 not it uses the new fields. So Quill 0.36.0, which knows 1.14, opens every
@@ -1527,6 +1733,15 @@ mark, so such a row is a line taller there.
 Quill 0.37.0, which knows 1.15, opens a 1.16 file with the same warning.
 It reads a tab's own fill character as no leader and lines every decimal tab up
 on a period.
+
+Quill 0.42.0, which knows 1.18, opens a 1.19 file with the same warning and
+shows all of it but the highlights: it skips CharProps tag 24 and clears bit 15
+of the format masks. It skips tag 27, so a .docx it saves from the file asks Word
+for its newest layout. It skips Picture tag 20 too: a kept object is a gray
+picture there, with nothing written in it, and a file it saves has only that.
+Word's settings (5.40) it skips and does not save. It shows the same without them. The fields of a form (5.41) are
+ordinary text there: a locked one can be changed, and a file it saves has none.
+Bookmarks (5.42) it skips and does not save.
 
 **Templates.** A `.qwt` file is a `.qwp` file in every byte (the same
 `mimetype` too, `application/x-quillwp`), with DocumentProps tag 24 set.
@@ -1639,7 +1854,7 @@ Appendix A does steps 1 to 5 with `--salvage`.
 
 **Step 4. Parse `document.bin` leniently.**
 
-1. Check the magic. If only the version bytes are damaged, assume 1.18.
+1. Check the magic. If only the version bytes are damaged, assume 1.19.
 2. Walk the fields. If a field's length runs past the end of its structure,
    take the bytes that remain as its body, parse them the same way, and stop
    that level. This recovers the first part of a cut-off story, paragraph or
@@ -1873,7 +2088,29 @@ What these cannot check is whether each table row's description (its
 default, meaning and "W:" rule) is right. That is checked by reading the
 row against `native.rs` when the format changes.
 
-### 12.2 Verified for 1.18, on 2026-12-23
+### 12.2 Verified for 1.19, on 2026-12-28 to 2026-12-30
+
+By `cargo test`, on a Mac: .docx files that name Word's layout version 11, 12,
+14 and 15, one out of range each way and one that names none save as .qwp and
+read back with the version 5.22 gives, the .docx saved from each names the
+same version, and the decoder reads the files Quill writes with no unknown
+tags. A chart with its workbook, an EMF picture and shapes from .docx files
+save as .qwp and read back the same, and the .docx saved from each is the same,
+byte for byte, as one saved without the .qwp between. Text highlighted in each
+of the 16 colors of `props::HIGHLIGHTS` and in one other, and a character style
+that sets a highlight, read back the same. Each setting of text and paragraphs
+in 5.40, with several of cells, rows, tables, sections, styles and documents, read
+from a .docx, saves as .qwp and makes the same .docx from it. Settings Quill does
+not keep, and ones with anything else in them, are dropped. A file from an older
+Quill reads as version 15. Four fields of a form, two that touch, one that is empty and
+each kind of lock, save and read back the same, and the files damaged in each way
+7.1 names keep all their text and warn. Bookmarks in the main text, a header, a footer,
+a footnote and an endnote, some empty, crossing or over two paragraphs, save and
+read back in the same places, and the files damaged in each way 7.1 names keep their
+text, have no bookmark and warn. The permanent 1.19
+baseline is still to be written, by the first release that writes 1.19.
+
+### 12.3 Verified for 1.18, on 2026-12-23
 
 By `cargo test`, on a Mac: a document with a citation in the text, one in a
 footnote, a bibliography of several paragraphs and Zotero's settings saves
@@ -1889,7 +2126,7 @@ The permanent 1.18 baselines are `tests/qwp-baseline/zotero.qwp` and
 citations in footnotes. Both open with no warning, and save and reopen the
 same.
 
-### 12.3 Verified for 1.17, on 2026-12-21
+### 12.4 Verified for 1.17, on 2026-12-21
 
 With the debug build of the code that became Quill 0.40.0, and its
 `convert` example:
@@ -1912,7 +2149,7 @@ With the debug build of the code that became Quill 0.40.0, and its
   0.35.0 opening it without one, were not run again; they follow from the
   version rules in 8.
 
-### 12.4 Verified for 1.15, on 2026-12-13
+### 12.5 Verified for 1.15, on 2026-12-13
 
 On a Mac, with the release build of the code that became Quill 0.37.0, run
 with its own scratch settings:
@@ -1933,7 +2170,7 @@ with its own scratch settings:
   "toc 1" paragraph is not in a section of its own, loses tag 19 when it is
   opened in the window and saved.
 
-### 12.5 Verified for 1.14, on 2026-12-11
+### 12.6 Verified for 1.14, on 2026-12-11
 
 With the decoder in Appendix A and helper scripts:
 
@@ -1957,14 +2194,14 @@ With the decoder in Appendix A and helper scripts:
   paragraph mark. The current reader rejects invalid paragraph text even
   when the archive checksum is valid.
 
-### 12.6 Not verified, and open questions
+### 12.7 Not verified, and open questions
 
 - The rebuilt descriptions cannot check what the `.txt` files do not
   contain: font alternates, list definitions and lists, sources, citations
   and picture alt text are not listed in them.
 - Most clamps and limits in section 7 are taken from the code and were not
   exercised.
-- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.4,
+- Nothing was run on Windows or Linux, or on an Intel Mac. Apart from 12.5,
   "Quill opens it" means the library's reader accepted it.
 - What Quill displays for the unrepaired dangling ids in 7.1.
 - What happens with a "row end" paragraph that has no Row record, or whose

@@ -650,13 +650,13 @@ fn zotero_menu(b: &mut Builder) -> Item {
 /// Format: character, paragraph and document formatting, and tables.
 fn format_menu(b: &mut Builder, v: &DocView) -> Menu {
     let sep = Item::separator;
-    let chp = v.current_chp();
-    let mut plain = chp;
-    plain.clear_styles();
+    let mut highlight = Item::new("Highlight", 0);
+    highlight.submenu = Some(highlight_menu(b, v));
     Menu {
         title: "Format".into(),
         items: vec![
             b.cmd(Cmd::CharacterDialog),
+            highlight,
             b.cmd(Cmd::ParagraphDialog),
             b.cmd(Cmd::BulletsAndNumbering),
             b.cmd(Cmd::StyleDialog),
@@ -771,7 +771,7 @@ pub fn context_menu(view: &DocView, can_paste: bool, can_paste_text: bool) -> (M
         actions: vec![Action::None],
     };
     let selected = !view.sel.is_empty();
-    let picture = view.selected_picture().is_some();
+    let picture = view.selected_editable_picture().is_some();
     // Breaks can't go inside a table, so a table cell's menu leaves them out.
     let in_table = view.current_pap().in_table;
     let insert = Menu {
@@ -1044,6 +1044,31 @@ pub fn size_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
         },
         b.actions,
     )
+}
+
+/// The colors to highlight text in, with the selection's checked.
+fn highlight_menu(b: &mut Builder, v: &DocView) -> Menu {
+    let current = v.current_chp().highlight;
+    let mut choice = |name: &str, color| {
+        b.item(name, Action::Highlight(color))
+            .checked(current == color)
+    };
+    let mut items = vec![choice("None", None), Item::separator()];
+    let colors = quill_core::props::highlight_choices();
+    items.extend(colors.iter().map(|(_, name, c)| choice(name, Some(*c))));
+    Menu {
+        title: String::new(),
+        items,
+    }
+}
+
+/// The ribbon's highlight popup.
+pub fn highlight_popup(cx: &MenuContext) -> (Menu, Vec<Action>) {
+    let mut b = Builder {
+        actions: vec![Action::None],
+    };
+    let menu = highlight_menu(&mut b, cx.view);
+    (menu, b.actions)
 }
 
 /// The ruler's style popup: styles in use in the document plus Normal and
@@ -1956,5 +1981,28 @@ mod tests {
             .map(|i| i.label.clone())
             .collect();
         assert_eq!(checked, ["Next Page"]);
+    }
+
+    #[test]
+    fn the_highlight_menu_checks_the_color_the_text_has() {
+        let checked = |menu: &Menu| -> Vec<String> {
+            let on = menu.items.iter().filter(|i| i.checked);
+            on.map(|i| i.label.clone()).collect()
+        };
+        let mut view = DocView::new(quill_core::text::from_plain_text("Words"), String::new());
+        view.sel = Selection::new(Position::new(0, 0), Position::new(0, 5));
+        for (color, name) in [
+            (None, "None"),
+            (Some(quill_core::Rgb(0x00FFFF)), "Turquoise"),
+        ] {
+            view.set_highlight(color);
+            let mut b = Builder {
+                actions: vec![Action::None],
+            };
+            let menu = highlight_menu(&mut b, &view);
+            assert_eq!(checked(&menu), [name]);
+            let item = menu.items.iter().find(|i| i.label == name).unwrap();
+            assert!(b.actions[item.id as usize] == Action::Highlight(color));
+        }
     }
 }

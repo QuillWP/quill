@@ -108,6 +108,17 @@ pub fn read(d: &Dialog, _st: &LinkState) -> Option<(String, Link, Rgb)> {
     Some((text, link, color("color")))
 }
 
+/// Whether `link` goes to a plain http address that the dialog did not open
+/// with, so the window asks first.
+pub fn asks_first(link: &Link, st: &LinkState) -> bool {
+    let scheme = link.url.get(.."http://".len());
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://")) && link.url != st.url
+}
+
+/// What it asks then.
+pub const NOT_SECURE: &str = "This address begins with http://, so the connection to it is not \
+secure: others could see or change what is sent. If the site has an https:// address, use that.";
+
 /// Insert stays dimmed until there is both text and an address. Stretching
 /// a link keeps its address; asking for a new one empties the field once.
 pub fn changed(d: &mut Dialog, st: &LinkState) {
@@ -158,6 +169,30 @@ mod tests {
         assert_eq!(d.field_text("url"), "https://example.com");
         assert_eq!(d.radio_on(1), "new");
         assert_ne!(st.target.link, 0);
+    }
+
+    #[test]
+    fn only_a_new_http_address_is_asked_about() {
+        let opened_with = |url: &str| {
+            let (_, mut st) = dialog(&DocView::new(Document::new(), "Link".into()));
+            st.url = url.into();
+            st
+        };
+        for (old, new, asks) in [
+            ("", "http://example.com", true),
+            ("https://example.com", "HTTP://example.com", true),
+            ("http://example.com", "http://example.com/other", true),
+            ("http://example.com", "http://example.com", false),
+            ("http://example.com", "https://example.com", false),
+            ("", "mailto:a@example.com", false),
+            ("", "http:/\u{e9}", false),
+        ] {
+            assert_eq!(
+                asks_first(&Link::new(new), &opened_with(old)),
+                asks,
+                "{new}"
+            );
+        }
     }
 
     #[test]

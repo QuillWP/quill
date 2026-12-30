@@ -256,6 +256,9 @@ impl WinState {
         }
         self.focus_main();
         self.sync_pane();
+        if self.pane.is_some() {
+            self.view.doc.end_visit();
+        }
         // A header edited in place gives the comments pane back.
         if let Some(p) = self.pane.take()
             && p.on_page.is_some()
@@ -267,24 +270,16 @@ impl WinState {
 
     /// Give the pane the keyboard: swap its view into `view`.
     pub(super) fn focus_pane(&mut self) {
+        if self.pane.as_ref().is_none_or(|p| p.focused) {
+            return;
+        }
+        // The document may have changed meanwhile; bring the pane's copy up
+        // to date.
+        self.sync_pane();
         let Some(p) = &mut self.pane else {
             return;
         };
-        if p.focused {
-            return;
-        }
-        // The main text may have gained fonts or changed styles and
-        // settings meanwhile; bring the pane's copy up to date.
-        self.view.doc.header_section = p.section;
         let main = &self.view.doc;
-        if p.other.doc.fonts != main.fonts || p.other.doc.styles != main.styles {
-            let pd = &mut p.other.doc;
-            pd.fonts = main.fonts.clone();
-            pd.main = main.story(p.story).clone();
-            pd.forget_history();
-            p.other.invalidate_layout();
-            p.other.clamp_selection();
-        }
         let pd = &mut p.other.doc;
         pd.styles = main.styles.clone();
         pd.props = main.props.clone();
@@ -324,14 +319,13 @@ impl WinState {
         // changes to header text. It must not copy an older version back.
         if !p.focused {
             view.doc.header_section = section;
-            let story = view.doc.story(story);
-            if p.other.doc.main != *story
+            if !view.doc.has_pane_story(story, &p.other.doc)
                 || p.other.doc.styles != view.doc.styles
-                || p.other.doc.fonts != view.doc.fonts
                 || p.other.doc.font_alternates != view.doc.font_alternates
-                || p.other.doc.objects != view.doc.objects
             {
-                p.other.doc.main = story.clone();
+                p.other.doc.main = view.doc.story(story).clone();
+                p.other.doc.sources = view.doc.sources.clone();
+                p.other.doc.citations = view.doc.citations.clone();
                 p.other.doc.fonts = view.doc.fonts.clone();
                 p.other.doc.font_alternates = view.doc.font_alternates.clone();
                 p.other.doc.styles = view.doc.styles.clone();
@@ -346,18 +340,9 @@ impl WinState {
         }
         let (pane_v, main_v) = (view, &mut p.other);
         main_v.doc.header_section = section;
-        let identical = main_v.doc.fonts == pane_v.doc.fonts
-            && main_v.doc.objects == pane_v.doc.objects
-            && main_v.doc.story(story) == &pane_v.doc.main;
-        if !identical {
-            main_v.doc.import_styled_story(
-                story,
-                &pane_v.doc.main,
-                &pane_v.doc.styles,
-                &pane_v.doc.fonts,
-                &pane_v.doc.objects,
-            );
-        }
+        // A save can have numbered the letters since the pane was opened.
+        pane_v.doc.main.take_numbers_of(main_v.doc.story(story));
+        main_v.doc.take_pane_story(story, &pane_v.doc, main_v.sel);
         // Track Changes stays off in the annotations' copy, without
         // turning it off in the document.
         let mut props = pane_v.doc.props.clone();

@@ -91,6 +91,8 @@ not include them.
   are kept when it is saved as .qwp or .docx, so they still work on the
   desktop.
 - Reading files a document names on the device.
+- Noticing that another program changed a file on the device since it was
+  opened. Save writes over it.
 - Work done in the background on the desktop, such as writing a recovery copy
   or a PDF, briefly stops the page.
 

@@ -5,7 +5,6 @@
 use super::DocView;
 use super::drawing::Painter;
 use quill_base::canvas::{PlacedGlyph, Rect, color};
-use quill_core::props::CharProps;
 use quill_layout::Fonts;
 use quill_layout::{FaceKey, GlyphId};
 use std::time::Instant;
@@ -26,12 +25,7 @@ impl DocView {
             return;
         }
         let at = self.sel.focus;
-        let chp = self.editing.typing_chp.unwrap_or_else(|| {
-            let story = &self.doc.main.paras;
-            story
-                .get(at.para)
-                .map_or_else(CharProps::default, |p| p.chp_at(at.offset))
-        });
+        let chp = self.format_to_type(at, self.replaced_format());
         let size = chp.size as f32 / 2.0;
         let face = fonts.resolve(self.doc.font_name(chp.font), chp.bold, chp.italic);
         let mut glyphs = Vec::new();

@@ -6,11 +6,27 @@ use super::fields::{
     FieldState, button_text, field_begin, field_kind, hyperlink_field, known_field, ruby_brackets,
 };
 use super::sections::{header_refs, page_setup, section_settings};
-use super::{Part, Reader, descendant, wrapped};
+use super::{Origin, Part, Reader, descendant, wrapped};
+use crate::docx::controls::Known;
+use crate::docx::spans::is_tracked;
+use crate::docx::word_settings;
 use crate::report as notes;
 use crate::xml::Element;
+use quill_core::control::{Control, Look};
+use quill_core::limits::MAX_NAME;
 use quill_core::para::{Mark, Paragraph, chars};
 use quill_core::props::CharProps;
+
+/// Text from the file, without the characters Quill keeps for its own marks
+/// (a page number, a note, a picture). They are private characters a font may
+/// give any meaning to, so in a file they are only characters: left in, they
+/// would turn into fields and notes that nobody put there.
+fn plain_text(text: &str) -> String {
+    text.replace(
+        |c| matches!(c, chars::FIELD_PAGE..=chars::FIELD_PAGES | chars::OBJECT),
+        "\u{FFFD}",
+    )
+}
 
 impl Reader<'_, '_> {
     /// Apply an rPr element on top of `c`.
@@ -37,13 +53,34 @@ impl Reader<'_, '_> {
             }
             match child.name.as_str() {
                 "p" => {
+                    // One in a text box is read in the middle of another.
+                    let around = std::mem::take(&mut self.shown);
+                    let is_plain =
+                        e.name == "body" || self.plain_cells.contains(&std::ptr::from_ref(e));
+                    let in_body = std::mem::replace(&mut self.in_body, is_plain);
                     let p = self.read_paragraph(child, in_table);
+                    self.in_body = in_body;
+                    let shown = std::mem::replace(&mut self.shown, around);
                     self.budget.add_paragraph(&p);
                     out.append(&mut self.floating);
+                    // The body itself, a header or a note, and cells fill the text
+                    // directly.
+                    let is_direct = matches!(
+                        e.name.as_str(),
+                        "body" | "hdr" | "ftr" | "footnote" | "endnote" | "tc"
+                    );
+                    if is_direct && matches!(self.part, Part::Main | Part::Header | Part::Note) {
+                        self.origins.push(Origin {
+                            para: out.len(),
+                            at: child.at.0,
+                            under: self.cell_under.filter(|_| in_table),
+                            shown,
+                        });
+                    }
                     out.push(p);
                     out.append(&mut self.pending);
                 }
-                "tbl" => self.read_table(child, out),
+                "tbl" => self.read_table(child, e.name == "body", out),
                 "sdt" => {
                     self.note_control(child);
                     if let Some(c) = child.child("sdtContent") {
@@ -90,13 +127,16 @@ impl Reader<'_, '_> {
         let st = self.doc.styles.get(style);
         let mut pap = st.pap.clone();
         let mut base_chp = st.chp;
-        if in_table && !self.cell_layers.is_empty() {
-            self.table_style_under(&mut pap, &mut base_chp);
+        if in_table && let Some(under) = self.cell_under.and_then(|k| self.unders.get(k)) {
+            under.apply(&self.doc, &mut pap, &mut base_chp);
         }
         let mut mark_chp = base_chp;
         if let Some(ppr) = ppr {
             let ppr = ppr.clone();
             self.apply_ppr(&ppr, &mut pap);
+            if self.doc.styles.in_outline(pap.style) {
+                pap.word = word_settings::with_body_level(pap.word, &ppr);
+            }
             if let Some(rpr) = ppr.child("rPr") {
                 self.apply_rpr(rpr, &mut mark_chp);
                 mark_chp.rev = 0;
@@ -263,8 +303,12 @@ impl Reader<'_, '_> {
         field: &mut FieldState,
     ) {
         for child in e.elements() {
+            let start = p.len();
             match child.name.as_str() {
-                "r" => self.read_run(child, p, base, field),
+                "r" => {
+                    self.read_run(child, p, base, field);
+                    continue;
+                }
                 "fldSimple" => self.read_simple_field(child, p, base, field),
                 "hyperlink" => {
                     let target = child.attr("id").and_then(|id| self.links.get(id));
@@ -274,8 +318,11 @@ impl Reader<'_, '_> {
                     }
                     let link = target.map(|url| {
                         let mut url = url.clone();
-                        if let Some(anchor) = child.attr("anchor") {
-                            url = format!("{url}#{anchor}");
+                        // Word writes the place in a page here, apart from the
+                        // address. One that the address has comes first.
+                        let place = child.attr("anchor").filter(|place| !place.is_empty());
+                        if let Some(place) = place.filter(|_| !url.contains('#')) {
+                            url = format!("{url}#{place}");
                         }
                         quill_core::link::intern(quill_core::Link {
                             new_window: child.attr("tgtFrame") == Some("_blank"),
@@ -301,6 +348,7 @@ impl Reader<'_, '_> {
                         _ => chars::LINE_BREAK,
                     };
                     let at = p.len();
+                    let base = self.in_open_ranges(base, field);
                     p.insert(at, &c.to_string(), base);
                 }
                 "smartTag" | "customXml" | "bdo" | "dir" => self.read_runs(child, p, base, field),
@@ -310,13 +358,28 @@ impl Reader<'_, '_> {
                     self.read_runs(child, p, base, field)
                 }
                 "sdt" => {
-                    self.note_control(child);
+                    let mut is_field = false;
                     if let Some(c) = child.child("sdtContent") {
-                        self.read_runs(c, p, base, field);
+                        let known = self.form_field(e, child, base, field);
+                        let (control, is_blank) = known.unzip();
+                        if is_blank != Some(true) {
+                            self.read_runs(c, p, base, field);
+                        }
+                        let is_kept = control.is_some_and(|c| self.keep_form_field(p, start, c));
+                        is_field = is_kept;
+                        // What Word shows in a field with nothing in it is not its
+                        // text, but it is text in anything else.
+                        if is_blank == Some(true) && !is_kept {
+                            self.read_runs(c, p, base, field);
+                        }
+                    }
+                    if !is_field {
+                        self.note_control(child);
                     }
                 }
                 "oMath" | "oMathPara" => {
                     self.report.note(notes::EQUATIONS);
+                    let base = self.in_open_ranges(base, field);
                     crate::math::omml(child, p, base);
                 }
                 // Ruby keeps its base text; the reading guide above it goes.
@@ -342,7 +405,143 @@ impl Reader<'_, '_> {
                 }
                 _ => {}
             }
+            self.shown.push((child.at.0, start..p.len()));
         }
+    }
+
+    /// What the field of a form `sdt` in the element `around` is, if it is one that
+    /// Quill keeps: plain text of one look in a paragraph of the main text or of an
+    /// ordinary cell of a table there, and nothing that says where the text comes
+    /// from or what becomes of it. Also whether it has no text, as Word writes
+    /// that: no run, or one of spaces that it calls a placeholder.
+    fn form_field(
+        &mut self,
+        around: &Element,
+        sdt: &Element,
+        base: CharProps,
+        field: &FieldState,
+    ) -> Option<(Control, bool)> {
+        let is_plain = around.name == "p" && self.in_body;
+        let is_open = field.depth > 0
+            || self.foreign_depth > 0
+            || self.zotero_open != 0
+            || !self.open_comments.is_empty();
+        if !self.reads_fields || self.part != Part::Main || !is_plain || is_open {
+            return None;
+        }
+        // The names here have lost their namespaces, so what counts is what the save
+        // sees in the same control.
+        let known = self.known_controls.as_ref().map(|all| all.get(&sdt.at.0));
+        let known = known.map_or(Some(Known::LOCKED), |known| known.copied())?;
+        if !known.is_plain {
+            return None;
+        }
+        // Word writes `w:sdtEndPr`, the look of its end, for every one.
+        let mut parts = sdt.elements().peekable();
+        let props = parts.next()?;
+        parts.next_if(|e| e.name == "sdtEndPr");
+        let content = parts.next()?;
+        if parts.next().is_some() || props.name != "sdtPr" || content.name != "sdtContent" {
+            return None;
+        }
+        let is_known = |e: &Element| {
+            matches!(
+                e.name.as_str(),
+                "id" | "alias"
+                    | "tag"
+                    | "placeholder"
+                    | "showingPlcHdr"
+                    | "rPr"
+                    | "text"
+                    | "appearance"
+                    | "color"
+            )
+        };
+        let one = |name| props.child(name);
+        let is_one = |e: &Element| {
+            e.name == "lock" || is_known(e) && props.children_named(&e.name).count() == 1
+        };
+        let text = one("text")?;
+        let placeholder = one("showingPlcHdr");
+        // Any value it has could say that it is not one.
+        if placeholder.is_some_and(|e| !e.attrs.is_empty()) {
+            return None;
+        }
+        let mut lines = text.attrs.iter().filter(|(name, _)| name == "multiLine");
+        let is_line = lines.all(|(_, value)| matches!(value.as_str(), "0" | "false" | "off"));
+        if !props.elements().all(is_one) || !is_line {
+            return None;
+        }
+        // Marks of the spelling check say nothing.
+        let mut runs = content.elements().filter(|e| e.name != "proofErr");
+        let run = runs.next();
+        let mut rpr = one("rPr");
+        let is_blank = if let Some(run) = run {
+            let mut inside = run.elements().peekable();
+            let own = inside.next_if(|e| e.name == "rPr");
+            let text = inside.next().filter(|e| e.name == "t")?;
+            // Others that `is_plain` allows have the same properties.
+            let is_one = |run: &Element| run.name == "r" && run.children_named("t").count() == 1;
+            let is_placeholder = placeholder.is_some();
+            if !is_one(run) || inside.next().is_some() || !runs.all(is_one) {
+                return None;
+            }
+            // Words in the place of a value are not read as one.
+            if is_placeholder && !text.text().trim_matches(' ').is_empty() {
+                return None;
+            }
+            if !is_placeholder {
+                rpr = own;
+            }
+            is_placeholder
+        } else {
+            true
+        };
+        let mut look = base;
+        if let Some(rpr) = rpr {
+            if rpr.elements().any(|e| is_tracked(&e.name)) {
+                return None;
+            }
+            self.apply_rpr(rpr, &mut look);
+        }
+        if ["placeholder", "appearance", "color"]
+            .iter()
+            .any(|name| one(name).is_some())
+        {
+            self.report.note(notes::FIELD_SETTINGS);
+        }
+        let value = |name| one(name).and_then(|e| e.attr("val"));
+        // A longer name could not be kept in a .qwp.
+        let is_short = |name| value(name).is_none_or(|v| v.chars().count() <= MAX_NAME);
+        if !["alias", "tag"].into_iter().all(is_short) {
+            return None;
+        }
+        let control = Control {
+            number: value("id").and_then(|id| id.parse().ok()),
+            name: value("alias").unwrap_or_default().to_string(),
+            tag: value("tag").unwrap_or_default().to_string(),
+            lock: known.lock,
+            look: Look(look),
+        };
+        Some((control, is_blank))
+    }
+
+    /// Say that the text of `p` from `start` on is in `control`, if it is as plain
+    /// as it was to be, and whether it was.
+    fn keep_form_field(&mut self, p: &mut Paragraph, start: usize, control: Control) -> bool {
+        let is_plain = |look: &CharProps| {
+            let kinds = (look.link, look.rev, look.comment, look.zotero, look.object);
+            kinds == (0, 0, 0, 0, 0) && !look.hidden && !look.field_marker
+        };
+        let is_plain = is_plain(&control.look.0)
+            && p.run_bounds()
+                .all(|(_, end, look)| end <= start || is_plain(look))
+            && !p.text[start..].contains(char::is_control);
+        let id = is_plain.then(|| self.doc.add_control(control)).flatten();
+        if let Some(id) = id {
+            p.controls.push(id, start, p.len());
+        }
+        id.is_some()
     }
 
     /// Ruby text: the base characters, then the guide that goes above
@@ -368,13 +567,29 @@ impl Reader<'_, '_> {
         }
         let (open, close) = ruby_brackets(&guide.text);
         let at = p.len();
-        p.insert(at, open, p.chp_at(at));
+        p.insert(at, open, look_of_last(p, base));
         for (s, e, chp) in guide.run_bounds() {
             let at = p.len();
             p.insert(at, &guide.text[s..e], *chp);
         }
         let at = p.len();
-        p.insert(at, close, p.chp_at(at));
+        p.insert(at, close, look_of_last(p, base));
+    }
+
+    /// `chp` with the comment, link and Zotero field open at this place.
+    fn in_open_ranges(&self, mut chp: CharProps, field: &FieldState) -> CharProps {
+        // The text a comment is about, in the main text.
+        chp.comment = match self.part {
+            Part::Main => self.open_comments.last().copied().unwrap_or(0),
+            _ => 0,
+        };
+        if field.link != 0 {
+            chp.link = field.link;
+        }
+        if self.zotero_open != 0 {
+            chp.zotero = self.zotero_open;
+        }
+        chp
     }
 
     fn read_run(
@@ -391,20 +606,11 @@ impl Reader<'_, '_> {
             chp.rev = base.rev;
             self.read_format_change(&rpr, base, &mut chp);
         }
-        // The text a comment is about, in the main text.
-        chp.comment = match self.part {
-            Part::Main => self.open_comments.last().copied().unwrap_or(0),
-            _ => 0,
-        };
-        if field.link != 0 {
-            chp.link = field.link;
-        }
-        if self.zotero_open != 0 {
-            chp.zotero = self.zotero_open;
-        }
+        chp = self.in_open_ranges(chp, field);
         let mut text = String::new();
         for x in r.elements() {
             let text = &mut text;
+            let start = p.len() + text.len();
             match x.name.as_str() {
                 "fldChar" => match x.attr("fldCharType") {
                     Some("begin") => field_begin(x, field),
@@ -428,13 +634,19 @@ impl Reader<'_, '_> {
                 // So is a citation's: Quill works out what it shows.
                 _ if field.cite.is_some() && field.depth > 0 => {}
                 _ if field.inner_known.is_some() && field.depth > 1 => {}
-                "t" if self.custom_mark.is_some() => {
+                // A note's own mark, after its reference: words, deleted
+                // ones, or a character of a symbol font.
+                "t" | "delText" | "sym" if self.custom_mark.is_some() => {
                     let id = self.custom_mark.take().unwrap_or(0);
-                    if self.reading_note == 0 {
-                        self.doc.note_marks.insert(id, x.text());
+                    let mark = match symbol_char(x) {
+                        Some(c) => c.to_string(),
+                        None => x.text(),
+                    };
+                    if self.reading_note == 0 && !mark.is_empty() {
+                        self.doc.note_marks.insert(id, plain_text(&mark));
                     }
                 }
-                "t" | "delText" => text.push_str(&x.text()),
+                "t" | "delText" => text.push_str(&plain_text(&x.text())),
                 "ruby" => {
                     flush(p, text, chp);
                     self.read_ruby(x, p, chp, field);
@@ -468,7 +680,7 @@ impl Reader<'_, '_> {
                     if self.read_text_boxes(x) {
                         self.report.note(notes::TEXT_BOXES);
                     } else {
-                        self.note_drawing(x);
+                        self.keep_drawing(x, p, chp, text);
                     }
                 }
                 "drawing"
@@ -480,6 +692,9 @@ impl Reader<'_, '_> {
                 "noBreakHyphen" => text.push(chars::NONBREAKING_HYPHEN),
                 "sym" => self.symbol(x, p, chp, text),
                 _ => {}
+            }
+            if !matches!(x.name.as_str(), "t" | "rPr") {
+                self.shown.push((x.at.0, start..p.len() + text.len()));
             }
         }
         // Stray carriage returns or newlines inside text are line breaks.
@@ -526,6 +741,9 @@ impl Reader<'_, '_> {
             let next = (self.note_ids.len() + self.comment_ids.len()) as u32 + 1;
             *self.comment_ids.entry(key).or_insert(next)
         };
+        if id == 0 {
+            return;
+        }
         flush(p, text, chp);
         insert_object(p, chars::ANNOTATION, id, chp);
     }
@@ -541,6 +759,9 @@ impl Reader<'_, '_> {
     ) {
         let id = if x.name.ends_with("Ref") {
             self.reading_note
+        } else if self.part == Part::Comment {
+            // The notes are read by now, and a comment cannot hold one.
+            return;
         } else {
             let key = (
                 x.name.starts_with("end"),
@@ -549,6 +770,10 @@ impl Reader<'_, '_> {
             let next = (self.note_ids.len() + self.comment_ids.len()) as u32 + 1;
             *self.note_ids.entry(key).or_insert(next)
         };
+        if id == 0 {
+            // A note's own mark outside any note marks nothing.
+            return;
+        }
         if x.attr("customMarkFollows")
             .is_some_and(|v| v == "1" || v == "true")
         {
@@ -587,7 +812,9 @@ impl Reader<'_, '_> {
                 let id = self.doc.add_object(quill_core::Object::Picture(pic));
                 insert_object(p, chars::OBJECT, id, chp);
             }
-            None if descendant(x, "txbxContent").is_none() => self.note_drawing(x),
+            None if descendant(x, "txbxContent").is_none() => {
+                self.keep_drawing(x, p, chp, text);
+            }
             None => {}
         }
     }
@@ -611,7 +838,7 @@ impl Reader<'_, '_> {
             Some(_) if x.child("anchor").is_some() => self.report.note(notes::ANCHORED),
             Some(_) => {}
             None if boxes => {}
-            None => self.note_drawing(x),
+            None => self.keep_drawing(x, p, chp, text),
         }
         if let Some(pic) = picture {
             // The picture is its own character in its own run.
@@ -621,17 +848,23 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// A w:sym character.
-    fn symbol(&mut self, x: &Element, p: &mut Paragraph, chp: CharProps, text: &mut String) {
-        let Some(c) = x.attr("char").and_then(|h| u32::from_str_radix(h, 16).ok()) else {
+    /// An object Quill cannot show, kept as it is to be written back, or
+    /// noted as left out.
+    fn keep_drawing(&mut self, x: &Element, p: &mut Paragraph, chp: CharProps, text: &mut String) {
+        let Some(object) = self.kept_object(x) else {
+            self.note_drawing(x);
             return;
         };
-        // Symbol font characters sit at F0xx; the low byte is the classic
-        // Symbol code.
-        let c = if (0xF000..0xF100).contains(&c) {
-            c - 0xF000
-        } else {
-            c
+        self.report.note(notes::KEPT);
+        flush(p, text, chp);
+        let id = self.doc.add_object(quill_core::Object::Picture(object));
+        insert_object(p, chars::OBJECT, id, chp);
+    }
+
+    /// A w:sym character.
+    fn symbol(&mut self, x: &Element, p: &mut Paragraph, chp: CharProps, text: &mut String) {
+        let Some(c) = symbol_char(x) else {
+            return;
         };
         // The symbol is in its own font (w:font), whatever the run's font
         // is: "J" in Wingdings is a smiley, in the run's font only a J.
@@ -639,15 +872,42 @@ impl Reader<'_, '_> {
             Some(font) => {
                 flush(p, text, chp);
                 let font = self.doc.font_id(font);
+                let mut symbol = CharProps { font, ..chp };
+                symbol.word = word_settings::settled(&self.doc, &symbol);
+                if symbol.character_style != 0 {
+                    // Its font is its own, not the character style's.
+                    symbol.direct_format |=
+                        quill_core::character_styles::CharacterFormat::difference(symbol, chp);
+                }
                 let at = p.len();
-                p.insert(
-                    at,
-                    &char::from_u32(c).map(String::from).unwrap_or_default(),
-                    CharProps { font, ..chp },
-                );
+                p.insert(at, &plain_text(&c.to_string()), symbol);
             }
-            None => text.extend(char::from_u32(c)),
+            None => text.push_str(&plain_text(&c.to_string())),
         }
+    }
+}
+
+/// The character a `w:sym` names. Symbol font characters sit at F0xx; the
+/// low byte is the classic Symbol code.
+fn symbol_char(x: &Element) -> Option<char> {
+    let c = u32::from_str_radix(x.attr("char")?, 16).ok()?;
+    char::from_u32(if (0xF000..0xF100).contains(&c) {
+        c - 0xF000
+    } else {
+        c
+    })
+}
+
+/// The look of the last character in `p`, or `base` in an empty one, for a
+/// bracket after it. Unlike typed text, it belongs to the same link.
+fn look_of_last(p: &Paragraph, base: CharProps) -> CharProps {
+    match p.text.char_indices().next_back() {
+        Some((at, _)) => CharProps {
+            object: 0,
+            field_marker: false,
+            ..p.chp_of_char(at)
+        },
+        None => base,
     }
 }
 

@@ -62,15 +62,24 @@ fn describe_pap(doc: &Document, p: &ParaProps) -> String {
 fn describe_chp(doc: &Document, notes: &[u32], c: &CharProps, ch: Option<char>) -> String {
     let object = match ch {
         Some(chars::FOOTNOTE | chars::ANNOTATION) => note_name(notes, c.object),
+        // By its place: a reader numbers citations afresh.
+        Some(chars::CITATION) => {
+            let ids = doc.citation_ids();
+            format!("citation {:?}", ids.iter().position(|&id| id == c.object))
+        }
         Some(chars::OBJECT) => match doc.object(c.object) {
             Some(Object::Picture(p)) => format!(
-                "picture {:?} {:?} {:?} {:?} {:?} {} bytes",
+                "picture {:?} {:?} {:?} {:?} {:?} {} bytes, text {:?} caption {:?} goes to {:?} decorative {}",
                 p.format,
                 p.pixels,
                 p.size,
                 p.crop,
                 p.natural,
-                p.data.len()
+                p.data.len(),
+                p.description,
+                p.caption,
+                p.link,
+                p.decorative
             ),
             Some(Object::Vacant) | None => "missing picture".into(),
         },
@@ -159,6 +168,26 @@ fn describe_paragraph(
         ),
     );
     out.insert(key("pap"), describe_pap(doc, &p.pap));
+    // Named by what they are, and only where there are some.
+    for (k, edge) in p.bookmarks.all().iter().enumerate() {
+        out.insert(
+            key(&format!("bookmark edge {k:02}")),
+            format!("{:?} at {} {:?}", edge.side, edge.at, doc.bookmark(edge.id)),
+        );
+    }
+    for (k, field) in p.controls.fields().enumerate() {
+        let what = doc.control(field.id).map(|c| {
+            let look = describe_chp(doc, notes, &c.look.0, None);
+            format!(
+                "{:?} {:?} {:?} {:?} {look}",
+                c.number, c.name, c.tag, c.lock
+            )
+        });
+        out.insert(
+            key(&format!("form field {k:02}")),
+            format!("{} to {} {what:?}", field.start, field.end),
+        );
+    }
     if let Some(r) = &p.row {
         out.insert(key("row"), format!("{r:?}"));
     }
@@ -190,6 +219,29 @@ fn describe_story(
 /// renumbered on reading (fonts, styles, notes, pictures) replaced by what
 /// they stand for.
 pub fn describe(doc: &Document) -> BTreeMap<String, String> {
+    let mut out = describe_by_number(doc);
+    for line in out.values_mut() {
+        put_word_settings(line, |id| {
+            format!("{:?}", quill_core::word_settings::get(id))
+        });
+    }
+    out
+}
+
+/// Put what `say` gives in place of each number of settings kept for Word.
+fn put_word_settings(line: &mut String, say: impl Fn(u32) -> String) {
+    let mut at = 0;
+    while let Some(n) = line[at..].find("word: ") {
+        let start = at + n + "word: ".len();
+        let digits = line[start..].bytes().take_while(u8::is_ascii_digit).count();
+        let id = line[start..start + digits].parse().unwrap_or(0);
+        let settings = say(id);
+        line.replace_range(start..start + digits, &settings);
+        at = start + settings.len();
+    }
+}
+
+fn describe_by_number(doc: &Document) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let notes: Vec<u32> = note_ids(&doc.main.paras)
         .into_iter()
@@ -285,19 +337,88 @@ pub fn describe(doc: &Document) -> BTreeMap<String, String> {
 
 /// Every line that differs between the document and its copy, read back.
 pub fn differences(doc: &Document, back: &Document) -> Vec<String> {
-    let (a, b) = (describe(doc), describe(back));
+    compare(&describe(doc), &describe(back))
+}
+
+/// The same, but for the settings kept for Word, which only .docx and .qwp
+/// can hold.
+pub fn differences_but_word(doc: &Document, back: &Document) -> Vec<String> {
+    let plain = |doc: &Document| {
+        let mut doc = doc.clone();
+        // Runs only the settings keep apart are one.
+        let join = |story: &mut Story| {
+            for p in &mut story.paras {
+                p.format_range(0, p.len(), &mut |c| c.word = 0);
+            }
+        };
+        doc.for_each_stored_header_story_mut(join);
+        join(&mut doc.main);
+        join(&mut doc.notes);
+        join(&mut doc.annotations);
+        let mut out = describe_by_number(&doc);
+        for line in out.values_mut() {
+            put_word_settings(line, |_| "0".to_string());
+        }
+        out
+    };
+    compare(&plain(doc), &plain(back))
+}
+
+fn compare(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> Vec<String> {
     let mut diffs = Vec::new();
-    for (k, v) in &a {
+    for (k, v) in a {
         match b.get(k) {
             None => diffs.push(format!("lost      {k}: {v}")),
             Some(w) if w != v => diffs.push(format!("changed   {k}:\n  was {v}\n  now {w}")),
             _ => {}
         }
     }
-    for (k, w) in &b {
+    for (k, w) in b {
         if !a.contains_key(k) {
             diffs.push(format!("appeared  {k}: {w}"));
         }
     }
     diffs
+}
+
+/// Tables with nothing between them are one table to Quill, whose settings
+/// for Word are its first row's.
+pub fn settle_table_settings(doc: &mut Document) {
+    doc.for_each_story(&mut |_, _, paras| {
+        let mut above: [Option<u32>; 256] = [None; 256];
+        for p in paras {
+            let nest = usize::from(p.pap.nest);
+            let level = if p.pap.in_table { nest + 1 } else { 0 };
+            if let Some(row) = &mut p.row {
+                row.table_word = *above[level].get_or_insert(row.table_word);
+            }
+            above[level + 1..].fill(None);
+        }
+    });
+}
+
+// Only the settings with no plain Word equivalent change. Keep the
+// comparison of PAGE fields, cell padding and all other formatting.
+pub fn expected_docx(doc: &Document) -> Document {
+    let mut expected = doc.clone();
+    expected.for_each_story(&mut |_, _, paras| {
+        for p in paras {
+            if let Some(row) = &mut p.row {
+                row.spacing.before = 0;
+                row.spacing.after = 0;
+            }
+        }
+    });
+    for section in std::iter::once(&mut expected.section).chain(
+        expected
+            .main
+            .paras
+            .iter_mut()
+            .filter_map(|p| p.section.as_deref_mut()),
+    ) {
+        section.margin_page_numbers = false;
+        section.page_number_from_top = 720;
+        section.page_number_from_right = 720;
+    }
+    expected
 }

@@ -63,7 +63,7 @@ fn lone_picture(frag: &Fragment) -> Option<&quill_core::Picture> {
         return None;
     }
     match frag.objects.as_slice() {
-        [(_, quill_core::Object::Picture(pic))] => Some(pic),
+        [(_, quill_core::Object::Picture(pic))] if !pic.is_stand_in() => Some(pic),
         _ => None,
     }
 }

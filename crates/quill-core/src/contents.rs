@@ -170,11 +170,19 @@ fn entry_spans(p: &Paragraph, kind: char) -> Vec<EntrySpan> {
     let mut out = Vec::new();
     let text = &p.text;
     let marker = format!(".{kind}");
+    // The hidden marks round a kept field are no part of an entry: one left
+    // open before such a mark ends there.
+    let field_marks: Vec<usize> = p
+        .run_bounds()
+        .filter(|(_, _, c)| c.field_marker)
+        .map(|(s, _, _)| s)
+        .collect();
     let mut from = 0;
     while let Some(k) = text[from..].find(&marker) {
         let at = from + k;
         from = at + marker.len();
-        if !p.chp_of_char(at).hidden {
+        let chp = p.chp_of_char(at);
+        if !chp.hidden || chp.field_marker {
             continue;
         }
         // Flags between the letter and the next '.', such as "2", "b", "(".
@@ -186,12 +194,17 @@ fn entry_spans(p: &Paragraph, kind: char) -> Vec<EntrySpan> {
             continue;
         }
         let start = from + dot + 1;
-        let end = text[start..].find(';').map_or(text.len(), |e| start + e);
+        let mark = field_marks.partition_point(|&m| m < at);
+        let limit = field_marks.get(mark).copied().unwrap_or(text.len());
+        if start > limit {
+            continue;
+        }
+        let end = text[start..limit].find(';').map_or(limit, |e| start + e);
         let entry: String = text[start..end]
             .chars()
             .filter(|c| !matches!(*c, chars::FOOTNOTE | chars::OBJECT))
             .collect();
-        let stop = if end < text.len() { end + 1 } else { end };
+        let stop = if end < limit { end + 1 } else { end };
         out.push(EntrySpan {
             kind,
             flags,
@@ -229,6 +242,7 @@ pub struct FieldPair {
 
 /// Only fully hidden, complete pairs in the same story are structural.
 /// A partial copy or an edit can leave either boundary as literal text.
+/// Neither is one inside a Zotero field, whose text is Zotero's to replace.
 pub fn field_pairs(paras: &[Paragraph]) -> Vec<FieldPair> {
     let mut open = Vec::new();
     let mut pairs = Vec::new();
@@ -253,7 +267,7 @@ pub fn field_pairs(paras: &[Paragraph]) -> Vec<FieldPair> {
             }
             let mut valid = true;
             while let Some(&(_, b, c)) = runs.peek() {
-                valid &= c.hidden && c.field_marker;
+                valid &= c.hidden && c.field_marker && c.zotero == 0;
                 if b >= end {
                     break;
                 }
@@ -300,7 +314,55 @@ pub fn field_pairs(paras: &[Paragraph]) -> Vec<FieldPair> {
     pairs
 }
 
+/// Hidden field marks in `paras` that are not part of a pair: each one's
+/// paragraph, and where it starts and ends there. A field cut short in a
+/// file leaves one, and so does an edit that takes only one end of a field.
+/// They mean nothing on their own, so they are not kept.
+pub fn loose_field_marks(paras: &[Paragraph]) -> Vec<(usize, usize, usize)> {
+    let marked = |p: &Paragraph| p.runs.iter().any(|r| r.chp.field_marker);
+    if !paras.iter().any(marked) {
+        return Vec::new();
+    }
+    let mut paired = std::collections::HashMap::<usize, Vec<(usize, usize)>>::new();
+    for pair in field_pairs(paras) {
+        for (para, mark) in [(pair.first, pair.start), (pair.last, pair.end)] {
+            paired.entry(para).or_default().push((mark.start, mark.end));
+        }
+    }
+    let mut out = Vec::new();
+    for (i, p) in paras.iter().enumerate().filter(|(_, p)| marked(p)) {
+        let mut kept = paired.remove(&i).unwrap_or_default();
+        kept.sort_unstable();
+        for (start, end, _) in p.run_bounds().filter(|(_, _, c)| c.field_marker) {
+            let mut from = start;
+            for &(s, e) in kept.iter().filter(|&&(s, e)| s < end && e > start) {
+                if s > from {
+                    out.push((i, from, s));
+                }
+                from = from.max(e);
+            }
+            if from < end {
+                out.push((i, from, end));
+            }
+        }
+    }
+    out
+}
+
+/// Take the marks `loose_field_marks` finds out of `paras`.
+fn drop_loose_field_marks(paras: &mut [Paragraph]) {
+    for (para, start, end) in loose_field_marks(paras).into_iter().rev() {
+        paras[para].remove(start, end);
+    }
+}
+
 impl Document {
+    /// Take out every hidden field mark whose other end is missing, in every
+    /// story. Readers call this; saving leaves such marks out.
+    pub fn drop_loose_field_marks(&mut self) {
+        self.for_each_story(&mut |_, _, paras| drop_loose_field_marks(paras));
+    }
+
     /// The paragraphs of a table of contents made earlier: the first
     /// section that holds nothing but contents paragraphs and has text
     /// after it, wherever it is in the document.
@@ -326,10 +388,13 @@ impl Document {
     }
 
     /// The same while a file is being read, when a blank paragraph that
-    /// closes the index still holds the hidden mark for the end of its field.
+    /// opens or closes the index still holds the hidden mark for that end of
+    /// its field.
     pub fn existing_index_with_field(&self) -> Option<std::ops::Range<usize>> {
         self.end_section(&|name| name.starts_with("index "), &|p| {
-            p.is_empty() || p.text == FIELD_END_MARKER
+            p.is_empty()
+                || p.text == FIELD_END_MARKER
+                || p.text == field_start_marker("INDEX", false)
         })
     }
 

@@ -801,6 +801,7 @@ impl Reader {
             "plain" => {
                 self.st.font = self.default_font;
                 self.st.rev = RevWords::default();
+                self.st.behind_text = [None; 2];
                 // \plain resets formatting, not the link it is inside.
                 self.st.chp = CharProps {
                     font: self.font(self.default_font),
@@ -832,6 +833,14 @@ impl Reader {
             "uld" | "uldash" | "uldashd" => self.st.chp.underline = Underline::Dotted,
             "ulnone" => self.st.chp.underline = Underline::None,
             "cf" => self.st.chp.color = self.colors.get(v as usize).copied().unwrap_or(Rgb::BLACK),
+            "highlight" | "chcbpat" => {
+                let color = (v > 0)
+                    .then(|| self.colors.get(v as usize).copied())
+                    .flatten();
+                self.st.behind_text[usize::from(w == "chcbpat")] = color;
+                let [marker, shading] = self.st.behind_text;
+                self.st.chp.highlight = marker.or(shading);
+            }
             "up" => self.st.chp.position = if p.is_none() { 60 } else { v * 10 },
             "dn" => self.st.chp.position = -(if p.is_none() { 60 } else { v * 10 }),
             "super" => self.st.chp.script = quill_core::Script::Super,

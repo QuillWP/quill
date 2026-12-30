@@ -13,7 +13,7 @@ pub fn encode(format: CharacterFormat) -> String {
         quill_core::Underline::Dotted => 4,
     };
     format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         format.mask,
         c.size,
         u8::from(c.bold),
@@ -30,7 +30,8 @@ pub fn encode(format: CharacterFormat) -> String {
             quill_core::Script::None => 0,
             quill_core::Script::Super => 1,
             quill_core::Script::Sub => 2,
-        }
+        },
+        c.highlight.map_or(-1, |c| i64::from(c.0))
     )
 }
 
@@ -43,8 +44,9 @@ pub fn decode(text: &str, font: u16) -> Option<CharacterFormat> {
         .map(str::parse)
         .collect::<Result<_, _>>()
         .ok()?;
-    // A 13th value, superscript or subscript, is newer.
-    if !(12..=13).contains(&values.len())
+    // A 13th value, superscript or subscript, is newer, and a 14th, the
+    // highlight, newer still.
+    if !(12..=14).contains(&values.len())
         || [2, 3, 5, 6, 7, 8]
             .iter()
             .any(|&i| !(0..=1).contains(&values[i]))
@@ -76,6 +78,10 @@ pub fn decode(text: &str, font: u16) -> Option<CharacterFormat> {
             Some(2) => quill_core::Script::Sub,
             _ => quill_core::Script::None,
         },
+        highlight: values
+            .get(13)
+            .and_then(|&v| u32::try_from(v).ok())
+            .map(|v| quill_core::Rgb(v & 0xFF_FFFF)),
         ..Default::default()
     };
     Some(CharacterFormat::new(props, u16::try_from(values[0]).ok()?))

@@ -509,10 +509,10 @@ mod tests {
     fn clicking_rows_applies_the_style() {
         let mut st = state();
         click(&mut st, Hit::Tab(Tab::Character));
-        st.view.set_selection(quill_core::Selection {
-            anchor: quill_core::Position::new(0, 0),
-            focus: quill_core::Position::new(0, 4),
-        });
+        st.view.set_selection(quill_core::Selection::new(
+            quill_core::Position::new(0, 0),
+            quill_core::Position::new(0, 4),
+        ));
         // Row 0 is No Style, row 1 is Clear Formatting, row 2 is Strong.
         click(&mut st, Hit::Row(2));
         assert_eq!(st.view.doc.main.paras[0].chp_at(2).character_style, 1);
@@ -539,10 +539,10 @@ mod tests {
         let mut st = state();
         let heading = st.view.doc.styles.find("heading 1").unwrap();
         st.view.set_style(heading);
-        st.view.set_selection(quill_core::Selection {
-            anchor: quill_core::Position::new(0, 0),
-            focus: quill_core::Position::new(0, 4),
-        });
+        st.view.set_selection(quill_core::Selection::new(
+            quill_core::Position::new(0, 0),
+            quill_core::Position::new(0, 4),
+        ));
         st.view.set_character_style(1);
         assert_eq!(st.view.doc.main.paras[0].chp_at(2).character_style, 1);
         // Row 0 of the Paragraph tab is No Style.

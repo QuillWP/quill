@@ -159,6 +159,10 @@ fn text_profile(doc: &Document, p: &mut Profile) {
     let mut count: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut links = std::collections::BTreeSet::new();
     each_char(doc, |c, chp| {
+        // The hidden marks round a kept field are not the document's words.
+        if chp.field_marker {
+            return;
+        }
         let kind = match c {
             chars::FIELD_PAGE => Some("page fields"),
             chars::FIELD_PAGES => Some("pages fields"),
@@ -604,11 +608,12 @@ fn random_edit(doc: &mut Document, rng: &mut Lcg) -> String {
 /// (`existing_bibliography` will not take the text between them), so it is
 /// saved as plain text, with no BIBLIOGRAPHY field round it.
 fn as_saved(doc: &Document) -> std::borrow::Cow<'_, Document> {
-    if doc.props.bibliography.is_none() || doc.existing_bibliography().is_some() {
-        return std::borrow::Cow::Borrowed(doc);
-    }
     let mut d = doc.clone();
-    d.props.bibliography = None;
+    // Nor is one end of a kept field whose other end was edited away.
+    d.drop_loose_field_marks();
+    if d.existing_bibliography().is_none() {
+        d.props.bibliography = None;
+    }
     std::borrow::Cow::Owned(d)
 }
 
@@ -767,8 +772,8 @@ const EXPECTED: &[Expected] = &[
             ("sections", "3"),
             ("columns", "1 2 1"),
         ],
-        warns: &[report::ENDNOTES],
-        never_warns: &[],
+        warns: &[report::FOOTNOTES],
+        never_warns: &[report::ENDNOTES],
     },
     Expected {
         file: "09-tracked-changes",
@@ -908,4 +913,57 @@ fn opens_with_its_features_and_warnings() {
         }
         out
     });
+}
+
+/// Quill has one kind of note in a document. What it says of a file with both is
+/// what a converted copy has.
+#[test]
+fn footnotes_beside_endnotes_are_said_to_become_endnotes() {
+    use quill_formats::{docx, zip::Archive};
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let note = |kind: &str| {
+        format!(
+            r#"<w:{kind}s xmlns:w="{W}"><w:{kind} w:id="1"><w:p><w:r><w:t>The {kind}</w:t></w:r></w:p></w:{kind}></w:{kind}s>"#
+        )
+    };
+    for kinds in [&["endnote"][..], &["footnote"], &["footnote", "endnote"]] {
+        let mut file = quill_formats::zip::Writer::new(0);
+        let (mut marks, mut links) = (String::new(), String::new());
+        for kind in kinds {
+            marks += &format!(r#"<w:r><w:{kind}Reference w:id="1"/></w:r>"#);
+            links += &format!(
+                r#"<Relationship Id="{kind}" Type="{OFFICE}/{kind}s" Target="{kind}s.xml"/>"#
+            );
+            file.add(&format!("word/{kind}s.xml"), note(kind).as_bytes());
+        }
+        let main = format!(
+            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Ada</w:t></w:r>{marks}</w:p></w:body></w:document>"#
+        );
+        let links = format!(r#"<Relationships xmlns="{RELS}">{links}</Relationships>"#);
+        file.add("word/document.xml", main.as_bytes());
+        file.add("word/_rels/document.xml.rels", links.as_bytes());
+        let path = std::env::temp_dir().join(format!("quill-notes-{}.docx", std::process::id()));
+        std::fs::write(&path, file.finish()).unwrap();
+        let (doc, said) = quill_formats::load_reported(&path, true).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!said.notes().contains(&report::ENDNOTES));
+        let has_both = kinds.len() == 2;
+        assert_eq!(said.notes().contains(&report::FOOTNOTES), has_both);
+        let copy = docx::write(&doc, 0);
+        let copy = Archive::open(&copy).unwrap();
+        let part = |name: &str| {
+            let bytes = copy.read(name).unwrap().unwrap_or_default();
+            String::from_utf8(bytes).unwrap()
+        };
+        let (last, other) = match kinds {
+            ["footnote"] => ("word/footnotes.xml", "word/endnotes.xml"),
+            _ => ("word/endnotes.xml", "word/footnotes.xml"),
+        };
+        for kind in kinds {
+            assert!(part(last).contains(&format!("The {kind}")), "{kinds:?}");
+        }
+        assert!(!part(other).contains("The "), "{kinds:?}");
+    }
 }

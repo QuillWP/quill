@@ -54,16 +54,6 @@ impl BibStyle {
             .into_iter()
             .find(|s| s.key() == key.trim().to_ascii_lowercase())
     }
-
-    /// The number .qwp files keep it as.
-    pub fn code(self) -> u8 {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(0) as u8
-    }
-
-    /// An unknown number (a style a newer Quill added) is APA.
-    pub fn from_code(n: u64) -> BibStyle {
-        Self::ALL.get(n as usize).copied().unwrap_or_default()
-    }
 }
 
 /// A piece of a bibliography entry: text, in italics or not.
@@ -1141,13 +1131,9 @@ mod tests {
     }
 
     #[test]
-    fn style_codes_round_trip() {
-        for s in BibStyle::ALL {
-            assert_eq!(BibStyle::from_code(s.code() as u64), s);
-        }
-        assert_eq!(BibStyle::from_code(200), BibStyle::Apa);
-        for k in SourceKind::ALL {
-            assert_eq!(SourceKind::from_code(k.code() as u64), k);
+    fn word_source_types_round_trip() {
+        for kind in SourceKind::ALL {
+            assert_eq!(SourceKind::from_docx_name(kind.docx_name()), kind);
         }
     }
 

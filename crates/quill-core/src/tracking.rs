@@ -3,6 +3,7 @@
 //! changes themselves live in `crate::revision`.
 
 use crate::document::{Document, StoryId};
+use crate::identity::Identity;
 use crate::para::{Mark, Paragraph};
 use crate::props::CharProps;
 use crate::revision::{self, Revision, Stamp};
@@ -138,6 +139,7 @@ impl Document {
                 prev.pap = p.pap.clone();
                 prev.mark = p.mark;
                 prev.mark_chp = p.mark_chp;
+                prev.identity.take_mark(&p.identity);
                 prev.row = p.row.clone();
                 prev.section = p.section.clone();
                 p = prev;
@@ -268,6 +270,11 @@ impl Document {
                 }
             }
             p.normalize();
+            // A copy, so not the letters it was made from.
+            p.identity = Identity::new(p.text.len());
+            // The text of content controls, and not another of each.
+            p.controls = Default::default();
+            p.bookmarks = Default::default();
             let mark_goes = revision::is_deleted(p.mark_chp.rev)
                 && k + 1 < paras.len()
                 && !matches!(p.mark, Mark::CellEnd | Mark::RowEnd);
@@ -278,6 +285,7 @@ impl Document {
                 prev.pap = p.pap.clone();
                 prev.mark = p.mark;
                 prev.mark_chp = p.mark_chp;
+                prev.identity.take_mark(&p.identity);
                 prev.row = p.row.clone();
                 prev.section = p.section.clone();
                 p = prev;

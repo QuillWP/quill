@@ -28,6 +28,8 @@ import shutil
 import subprocess
 import time
 
+import smoketest
+
 PROFILE = "Quill Interop"
 # System-owned or destructive menu commands: they open panels in other
 # processes, print, or leave the app.
@@ -51,6 +53,7 @@ class App:
     def start(self):
         self.home.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "HOME": str(self.home), "QUILL_PROFILE": PROFILE}
+        smoketest.choose_save_format(env)
         self.proc = subprocess.Popen([str(self.exe), str(self.doc)], env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

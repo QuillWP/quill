@@ -2,6 +2,7 @@
 //! page setup, headers and footers and note settings.
 
 use super::{Reader, twips_or};
+use crate::docx::word_settings::{self, Place};
 use crate::xml::Element;
 use quill_core::document::{
     FootnotePosition, PageBorderDisplay, PageBorderLine, PageBorders, SavedView,
@@ -122,8 +123,31 @@ pub(super) fn read_note_properties(e: &Element, p: &mut quill_core::DocumentProp
         if let Some(n) = start {
             p.footnote_start = n.clamp(1, 32767) as u16;
         }
-        p.footnote_restart_each_page = restart.and_then(|x| x.attr("val")) == Some("eachPage");
+        // Endnotes cannot start again on each page, and say nothing of it.
+        if el == "footnotePr" || restart.is_some() {
+            p.footnote_restart_each_page = restart.and_then(|x| x.attr("val")) == Some("eachPage");
+        }
     }
+}
+
+/// The version of Word whose layout settings.xml asks Word to use. Word takes
+/// a file that names none for one from Word 2007.
+fn word_mode(settings: &Element) -> u8 {
+    use quill_core::DocumentProps as Props;
+    settings
+        .child("compat")
+        .and_then(|c| {
+            c.elements()
+                .filter(|s| s.name == "compatSetting")
+                .find(|s| s.attr("name") == Some("compatibilityMode"))
+        })
+        .and_then(|s| s.int("val"))
+        .map_or(Props::UNNAMED_WORD_MODE, |v| {
+            v.clamp(
+                Props::OLDEST_WORD_MODE.into(),
+                Props::NEWEST_WORD_MODE.into(),
+            ) as u8
+        })
 }
 
 /// A sectPr's header and footer references: the kind and relationship id.
@@ -181,12 +205,7 @@ pub(super) fn section_settings(
         }
     }
     if let Some(c) = e.child("cols") {
-        sec.columns = c
-            .attr("num")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1u16)
-            .max(1);
-        sec.column_spacing = twips_or(c, "space", sec.column_spacing);
+        (sec.columns, sec.column_spacing) = columns(c);
     }
     sec.page_borders = read_page_borders(e);
     sec.different_first_page = e.child("titlePg").is_some_and(|t| t.on());
@@ -211,7 +230,16 @@ pub(super) fn section_settings(
         sec.page_number_from_top = twips_or(m, "top", sec.page_number_from_top);
         sec.page_number_from_right = twips_or(m, "right", sec.page_number_from_right);
     }
+    s.word = word_settings::read(Place::Section, e, 0);
+    s.word = word_settings::settled_section(&s);
     s
+}
+
+/// How many columns a w:cols has, and the space between them.
+pub(crate) fn columns(cols: &Element) -> (u16, quill_core::Twips) {
+    let count = cols.attr("num").and_then(|v| v.parse().ok());
+    let space = SectionProps::default().column_spacing;
+    (count.unwrap_or(1u16).max(1), twips_or(cols, "space", space))
 }
 
 impl Reader<'_, '_> {
@@ -230,6 +258,9 @@ impl Reader<'_, '_> {
         self.doc.props.even_odd_headers = e.child("evenAndOddHeaders").is_some_and(|x| x.on());
         self.doc.props.mirror_margins = e.child("mirrorMargins").is_some_and(|x| x.on());
         self.doc.props.track_changes = e.child("trackRevisions").is_some_and(|x| x.on());
+        self.doc.props.word_mode = word_mode(e);
+        self.doc.props.word =
+            quill_core::word_settings::merge(self.doc.props.word, word_settings::read_document(e));
         read_note_properties(e, &mut self.doc.props);
     }
 

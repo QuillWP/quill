@@ -32,6 +32,8 @@ fn map_text(
     out.row = p.row.clone();
     let mut prev = p.text[..start].chars().next_back();
     let mut new_end = end;
+    // Where letters are longer or shorter than they were.
+    let mut grown: Vec<(usize, isize)> = Vec::new();
     let mut at = 0;
     for (s, e, chp) in p.run_bounds() {
         let mut piece = String::new();
@@ -40,6 +42,9 @@ fn map_text(
             if pos >= start && pos < end {
                 let mapped = f(c, prev);
                 new_end = new_end + mapped.len() - c.len_utf8();
+                if mapped.len() != c.len_utf8() {
+                    grown.push((pos, mapped.len() as isize - c.len_utf8() as isize));
+                }
                 piece.push_str(&mapped);
             } else {
                 piece.push(c);
@@ -49,6 +54,16 @@ fn map_text(
         out.insert(at, &piece, *chp);
         at += piece.len();
     }
+    if out.len() == p.len() {
+        // The same letters, small or capital.
+        out.identity = p.identity.clone();
+        out.bookmarks = p.bookmarks.clone();
+    }
+    out.controls = p.controls.clone();
+    out.controls.map(|at| {
+        let before = grown.iter().take_while(|(pos, _)| *pos < at);
+        at.saturating_add_signed(before.map(|(_, by)| by).sum())
+    });
     (out, new_end)
 }
 

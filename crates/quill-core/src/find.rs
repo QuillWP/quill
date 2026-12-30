@@ -20,6 +20,8 @@ pub struct CharSpec {
     pub all_caps: Option<bool>,
     pub hidden: Option<bool>,
     pub color: Option<Rgb>,
+    /// `Some(None)` is no highlight, over a paragraph that has one.
+    pub highlight: Option<Option<Rgb>>,
     pub position: Option<Twips>,
     pub spacing: Option<Twips>,
     pub script: Option<Script>,

@@ -58,7 +58,7 @@ impl WinState {
                 }
                 Effect::None
             }
-            Hit::ColorPopup | Hit::StylePopup => {
+            Hit::ColorPopup | Hit::HighlightPopup | Hit::StylePopup => {
                 self.open_popup(hit, label, env);
                 Effect::None
             }

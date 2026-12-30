@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn canceling_preferences_discards_the_draft() {
-        let before = quill_base::settings::get().foreign_as_quill;
+        let before = quill_base::settings::get().save_imports_as_copies;
         let mut preferences = ApplicationPreferences::new(&[], &[]);
         let mut clip = Clipboard::without_system();
         preferences
@@ -151,16 +151,16 @@ mod tests {
             .last_mut()
             .unwrap()
             .1
-            .set_on("foreign_quill", !before);
+            .set_on("save_imports_as_copies", !before);
         preferences
             .state
-            .dialog_outcome(Outcome::Changed("foreign_quill"), &mut clip);
-        assert_eq!(quill_base::settings::get().foreign_as_quill, before);
+            .dialog_outcome(Outcome::Changed("save_imports_as_copies"), &mut clip);
+        assert_eq!(quill_base::settings::get().save_imports_as_copies, before);
         preferences.state.dialog_outcome(Outcome::Cancel, &mut clip);
         assert!(preferences.is_closed());
-        assert_eq!(quill_base::settings::get().foreign_as_quill, before);
+        assert_eq!(quill_base::settings::get().save_imports_as_copies, before);
         assert!(!preferences.state.view.doc.is_modified());
-        quill_base::settings::update(|s| s.foreign_as_quill = before);
+        quill_base::settings::update(|s| s.save_imports_as_copies = before);
     }
     fn change(
         preferences: &mut ApplicationPreferences,

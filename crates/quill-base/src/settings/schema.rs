@@ -4,8 +4,8 @@
 use super::{
     Appearance, AutosaveAlert, DEFAULT_AUTOSAVE_SECS, DEFAULT_FONT_LEVELS, DefaultView, FontFolder,
     MAX_ACCEPTED_DOCUMENTS, MAX_ALLOWED_FOLDERS, MAX_FONT_FOLDERS, MAX_FONT_LEVELS,
-    MAX_NAMED_COLORS, MAX_RECENT_DOCUMENTS, Reopen, RibbonSize, Settings, Unit, Warning,
-    escape_path, escape_text, unescape_path, unescape_text,
+    MAX_NAMED_COLORS, MAX_RECENT_DOCUMENTS, Reopen, RibbonSize, SaveFormat, Settings, Unit,
+    Warning, escape_path, escape_text, unescape_path, unescape_text,
 };
 use quill_core::{PageNumberFormat, SectionStart, Twips, document::FootnotePosition};
 
@@ -265,7 +265,14 @@ static ENTRIES: &[Entry] = &[
     heading!("Open and Save", Some("Settings > Open And Save")),
     flag!("interpret_rtf", interpret_rtf),
     flag!("make_backup", make_backup),
-    flag!("foreign_as_quill", foreign_as_quill),
+    // Keep the old key so an explicit choice to save in place survives.
+    flag!("foreign_as_quill", save_imports_as_copies),
+    // Blank, or anything not listed, makes Quill ask when it starts.
+    scalar!(
+        "save_format",
+        |s| s.save_format.map_or("", |f| f.key()).into(),
+        |s, v| s.save_format = SaveFormat::ALL.into_iter().find(|f| f.key() == v)
+    ),
     scalar!("reopen_documents", |s| s.reopen.key().into(), |s, v| {
         s.reopen = Reopen::ALL
             .into_iter()

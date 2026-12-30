@@ -47,6 +47,8 @@ import time
 import zipfile
 from pathlib import Path
 
+import smoketest
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_APP = ROOT / "target/debug/Quill Debug.app/Contents/MacOS/quill"
 PROFILE = "Quill Debug"
@@ -80,6 +82,7 @@ class Run:
     # Processes.
     def launch(self, *args):
         env = dict(os.environ, HOME=str(self.home), QUILL_PROFILE=PROFILE)
+        smoketest.choose_save_format(env)
         log = open(self.work / "quill.log", "ab")
         self.proc = subprocess.Popen(
             [str(self.app), *map(str, args)], env=env, stdout=log, stderr=log

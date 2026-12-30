@@ -362,6 +362,7 @@ def open_quill(app, zotero):
         os.makedirs(home)
         env = smoketest.scratch_env(home)
         env.update(QUILL_PROFILE="Quill Zotero Test", QUILL_ZOTERO_PORT=str(zotero.port))
+        smoketest.choose_save_format(env)
         quill = subprocess.Popen([smoketest.find_binary(app), document], env=env)
         print(f"Quill is running, process {quill.pid}, on {document}", flush=True)
         try:

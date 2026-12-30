@@ -49,13 +49,31 @@ impl SourceKind {
         SourceKind::Misc,
     ];
 
-    /// The number .qwp files keep it as.
-    pub fn code(self) -> u8 {
-        Self::ALL.iter().position(|&k| k == self).unwrap_or(0) as u8
+    /// The value of b:SourceType in a Word bibliography.
+    pub fn docx_name(self) -> &'static str {
+        match self {
+            SourceKind::Book => "Book",
+            SourceKind::JournalArticle => "JournalArticle",
+            SourceKind::BookChapter => "BookSection",
+            SourceKind::Conference => "ConferenceProceedings",
+            SourceKind::Report => "Report",
+            SourceKind::Website => "InternetSite",
+            SourceKind::Misc => "Misc",
+        }
     }
 
-    pub fn from_code(n: u64) -> SourceKind {
-        Self::ALL.get(n as usize).copied().unwrap_or_default()
+    /// The kind Quill has for one of Word's source types. Types Quill has no
+    /// kind for are "Other".
+    pub fn from_docx_name(name: &str) -> SourceKind {
+        match name {
+            "Book" => SourceKind::Book,
+            "JournalArticle" | "ArticleInAPeriodical" => SourceKind::JournalArticle,
+            "BookSection" => SourceKind::BookChapter,
+            "ConferenceProceedings" => SourceKind::Conference,
+            "Report" => SourceKind::Report,
+            "InternetSite" | "DocumentFromInternetSite" => SourceKind::Website,
+            _ => SourceKind::Misc,
+        }
     }
 }
 
@@ -125,26 +143,7 @@ impl Source {
         }
     }
 
-    /// The text fields, in a fixed order the .qwp format relies on.
-    pub fn fields(&self) -> [&String; 14] {
-        [
-            &self.title,
-            &self.container,
-            &self.year,
-            &self.month,
-            &self.day,
-            &self.volume,
-            &self.issue,
-            &self.pages,
-            &self.edition,
-            &self.publisher,
-            &self.city,
-            &self.url,
-            &self.doi,
-            &self.accessed,
-        ]
-    }
-
+    /// Text fields in the order used by the source editor.
     pub fn fields_mut(&mut self) -> [&mut String; 14] {
         [
             &mut self.title,
@@ -197,7 +196,7 @@ fn clip(s: &mut String, max_chars: usize) {
 }
 
 /// One source named by a citation, with what this citation adds to it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CitationEntry {
     pub tag: String,
     /// Text before the citation, such as "see".
@@ -221,7 +220,7 @@ impl CitationEntry {
 }
 
 /// A citation in the text: one or more sources shown together.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Citation {
     pub entries: Vec<CitationEntry>,
 }

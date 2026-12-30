@@ -4,7 +4,7 @@
 use crate::build_info::app_text;
 use quill_base::canvas::Rect;
 use quill_base::commands::Cmd;
-use quill_base::settings::{self, Unit};
+use quill_base::settings::{self, SaveFormat, Unit};
 use quill_widgets::dialog::{Dialog, Heading};
 
 /// The categories in the Settings sidebar, each with its system symbol on
@@ -395,12 +395,38 @@ fn open_save_panel(p: &mut Rows, s: &settings::Settings) {
         POPUP_W,
     );
     p.section("Saving");
+    save_format_row(p, s);
     p.toggle("backup", "Always Make Backup", &[], s.make_backup);
     p.toggle(
-        "foreign_quill",
-        "Save Foreign Files in Quill Format by Default",
-        &[("foreign_help", "Highly recommended.")],
-        s.foreign_as_quill,
+        "save_imports_as_copies",
+        "Suggest a DOCX Copy for Other Imports",
+        &[(
+            "foreign_help",
+            "Applies to RTF, ODT, HTML, Markdown and text.",
+        )],
+        s.save_imports_as_copies,
+    );
+}
+
+/// An unset preference follows the default without recording a choice.
+fn save_format_row(p: &mut Rows, s: &settings::Settings) {
+    let names: Vec<String> = SaveFormat::ALL.map(|f| f.label().to_owned()).into();
+    let at = SaveFormat::ALL
+        .iter()
+        .position(|f| *f == s.save_format.unwrap_or_default());
+    p.popup(
+        "save_format",
+        "Default Save Format",
+        &[
+            (
+                "",
+                "For new documents. Word and OpenDocument files can lose some formatting,",
+            ),
+            ("", "but other programs open them."),
+        ],
+        names,
+        at.unwrap_or(0),
+        POPUP_W + 20.0,
     );
 }
 
@@ -506,7 +532,7 @@ fn advanced_panel(p: &mut Rows, s: &settings::Settings) {
             ),
             (
                 "reset_warnings_help2",
-                "and the missing-font warning for documents whose fonts were kept.",
+                "and missing-font warnings for kept fonts.",
             ),
         ],
         130.0,
@@ -956,7 +982,10 @@ pub fn changed_in(panel: usize, d: &mut Dialog, id: &str, s: &mut settings::Sett
         2 => {
             s.interpret_rtf = on("rtf");
             s.make_backup = on("backup");
-            s.foreign_as_quill = on("foreign_quill");
+            s.save_imports_as_copies = on("save_imports_as_copies");
+            if id == "save_format" {
+                s.save_format = SaveFormat::ALL.get(d.selected("save_format")).copied();
+            }
             s.reopen = settings::Reopen::ALL
                 .get(d.selected("reopen"))
                 .copied()
@@ -1141,7 +1170,8 @@ pub fn save(original: &mut settings::Settings, draft: &settings::Settings) {
             recent_files,
             interpret_rtf,
             make_backup,
-            foreign_as_quill,
+            save_imports_as_copies,
+            save_format,
             reopen,
             view_toolbar,
             ribbon_size,
@@ -1481,10 +1511,29 @@ mod tests {
         changed(ADVANCED_PANEL, &mut d, "recent_count");
         assert_eq!(settings::get().recent_count, 25);
         let mut d = preferences(2, &[]);
-        assert!(d.is_on("foreign_quill"));
-        d.set_on("foreign_quill", false);
-        changed(2, &mut d, "foreign_quill");
-        assert!(!settings::get().foreign_as_quill);
+        assert!(d.is_on("save_imports_as_copies"));
+        d.set_on("save_imports_as_copies", false);
+        changed(2, &mut d, "save_imports_as_copies");
+        assert!(!settings::get().save_imports_as_copies);
+        settings::update(|s| *s = settings::Settings::default());
+    }
+
+    #[test]
+    fn unset_save_format_shows_word_until_changed() {
+        settings::update(|s| *s = settings::Settings::default());
+        let mut d = preferences(2, &[]);
+        assert_eq!(d.selected_text("save_format"), "Word (.docx)");
+        // Another change on the panel leaves it that way.
+        changed(2, &mut d, "backup");
+        assert_eq!(settings::get().save_format, None);
+        d.set_selected("save_format", 0);
+        changed(2, &mut d, "save_format");
+        assert_eq!(settings::get().save_format, Some(SaveFormat::Quill));
+        let mut d = preferences(2, &[]);
+        assert_eq!(d.selected_text("save_format"), "Quill (.qwp)");
+        assert_eq!(d.options("save_format").len(), SaveFormat::ALL.len());
+        changed(2, &mut d, "backup");
+        assert_eq!(settings::get().save_format, Some(SaveFormat::Quill));
         settings::update(|s| *s = settings::Settings::default());
     }
 
@@ -1829,11 +1878,13 @@ mod tests {
         assert!(!d.is_enabled("reset_warnings"), "nothing is turned off");
         draft.suppressed.insert(settings::Warning::FontLink);
         draft.accepted_fonts = vec![("/a.qwp".into(), vec!["Gone".into()])];
+        draft.save_format = Some(SaveFormat::Word);
         let mut d = preferences_with(ADVANCED_PANEL, &[], &draft);
         assert!(d.is_enabled("reset_warnings"));
         let mut original = draft.clone();
         reset_warnings(&mut d, &mut draft);
         assert!(draft.suppressed.is_empty() && draft.accepted_fonts.is_empty());
+        assert_eq!(draft.save_format, Some(SaveFormat::Word));
         assert!(!d.is_enabled("reset_warnings"));
         for item in &d.items {
             assert!(item.rect.right() <= d.width, "{} is too wide", item.id);
@@ -1842,8 +1893,10 @@ mod tests {
         settings::update(|s| {
             s.suppressed.insert(settings::Warning::FontLink);
             s.suppressed.insert(settings::Warning::MissingFontReminder);
+            s.save_format = Some(SaveFormat::Word);
         });
         save(&mut original, &draft);
+        assert_eq!(settings::get().save_format, Some(SaveFormat::Word));
         assert!(settings::shows(settings::Warning::FontLink));
         settings::update(|s| *s = before);
     }

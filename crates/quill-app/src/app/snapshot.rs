@@ -385,7 +385,7 @@ fn insert_table(st: &mut WinState, r: usize, c: usize) {
 /// check what a save keeps.
 fn save(st: &WinState, arg: &str) {
     let path = std::path::Path::new(arg);
-    let format = quill_formats::Format::from_path(path).unwrap_or(quill_formats::Format::Quill);
+    let format = quill_formats::Format::from_path(path).unwrap_or(quill_formats::Format::Docx);
     if let Err(e) = quill_formats::save(&st.main_view().doc, path, format) {
         eprintln!("quill: cannot save {arg}: {e}");
     }

@@ -1,11 +1,16 @@
 //! Undo, redo and the record of changes: the steps each edit keeps,
 //! what they cost, and whether the document differs from its saved state.
 
+use super::pane::Visit;
 use super::{Change, Document, DocumentProps, SectionProps, StoryId, SummaryInfo, TYPING};
+use crate::bookmark::close_gaps;
+use crate::control::Handled;
+use crate::identity::Since;
 use crate::para::{Paragraph, chars};
 use crate::picture::{Object, Picture};
 use crate::story::{Selection, Story};
 use crate::styles::StyleSheet;
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub(super) struct Record {
@@ -27,6 +32,12 @@ pub(super) struct Record {
     pub(super) refs: Option<Box<Refs>>,
     /// For a header or footer: the section whose it is.
     pub(super) hf_section: usize,
+    /// The paragraphs replaced, or those put in their place, had a section
+    /// break among them.
+    pub(super) has_break: bool,
+    /// A later section, and the headers and footers of its own that it had,
+    /// if a visit to the pane of one changed them.
+    pub(super) headers: Option<(usize, Option<std::sync::Arc<Vec<Story>>>)>,
 }
 
 impl Record {
@@ -44,7 +55,19 @@ impl Record {
             summary: None,
             refs: None,
             hf_section: 0,
+            has_break: false,
+            headers: None,
         }
+    }
+
+    /// Whether it is of paragraphs.
+    fn is_text(&self) -> bool {
+        self.sheet.is_none()
+            && self.section.is_none()
+            && self.props.is_none()
+            && self.summary.is_none()
+            && self.refs.is_none()
+            && self.headers.is_none()
     }
 }
 
@@ -65,19 +88,63 @@ pub(super) struct Step {
     pub(super) after: Selection,
     /// Identifies the document state this step produces, for "modified".
     pub(super) id: u64,
+    /// When it began, to tell the letters it typed (`identity`).
+    pub(super) since: Since,
+    /// While it is open: it goes on with the last step, and is part of that once
+    /// it is done.
+    pub(super) joins: bool,
+    /// While it is open: what it did to content controls.
+    pub(super) handled: Handled,
+}
+
+impl Step {
+    pub(super) fn new(label: &'static str, sel: Selection) -> Step {
+        Step {
+            label,
+            records: Vec::new(),
+            before: sel,
+            after: sel,
+            id: 0,
+            since: Since::now(),
+            joins: false,
+            handled: Handled::default(),
+        }
+    }
+
+    /// Keep what a change replaced. If it only touches paragraphs the step
+    /// already replaced, the step's saved originals still cover it, and just
+    /// their size is new.
+    pub(super) fn add(&mut self, rec: Record) {
+        if let Some(last) = self.records.last_mut()
+            && last.is_text()
+            && rec.is_text()
+            && last.story == rec.story
+            && last.hf_section == rec.hf_section
+            && rec.first >= last.first
+            && rec.first + rec.old.len() <= last.first + last.new_len
+        {
+            last.new_len = last.new_len - rec.old.len() + rec.new_len;
+            last.has_break |= rec.has_break;
+        } else {
+            self.records.push(rec);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct History {
     pub(super) undo: Vec<Step>,
-    redo: Vec<Step>,
+    pub(super) redo: Vec<Step>,
     pub(super) open: Option<Step>,
+    /// The visit to a pane that will be the next step. Never while a step
+    /// is open, and only while it changes something.
+    pub(super) visit: Option<Visit>,
     /// The top undo step may be extended by more typing.
     can_coalesce: bool,
     next_id: u64,
     /// State before the oldest retained undo step. This stops a document
-    /// whose early history was trimmed from looking like a new empty file
-    /// after every remaining step is undone.
+    /// whose early history was trimmed or forgotten from looking like a new
+    /// empty file after every remaining step is undone.
     pub(super) base_id: u64,
 }
 
@@ -108,15 +175,19 @@ fn section_owned_bytes(section: &SectionProps) -> usize {
                 .map(|side| side.style.capacity())
                 .sum::<usize>()
     });
-    borders
-        + section.headers.as_ref().map_or(0, |headers| {
-            headers.capacity() * std::mem::size_of::<Story>()
-                + headers.iter().map(story_owned_bytes).sum::<usize>()
-        })
+    borders + section.headers.as_deref().map_or(0, headers_owned_bytes)
+}
+
+fn headers_owned_bytes(headers: &Vec<Story>) -> usize {
+    headers.capacity() * std::mem::size_of::<Story>()
+        + headers.iter().map(story_owned_bytes).sum::<usize>()
 }
 
 fn paragraph_owned_bytes(p: &Paragraph) -> usize {
     p.text.capacity()
+        + p.identity.owned_bytes()
+        + p.controls.owned_bytes()
+        + p.bookmarks.owned_bytes()
         + p.runs.capacity() * std::mem::size_of::<crate::para::Run>()
         + p.pap.tabs.capacity() * std::mem::size_of::<crate::props::TabStop>()
         + p.row.as_ref().map_or(0, |row| {
@@ -159,6 +230,9 @@ fn step_owned_bytes(step: &Step) -> usize {
                     + record.section.as_ref().map_or(0, |section| {
                         std::mem::size_of::<SectionProps>() + section_owned_bytes(section)
                     })
+                    + (record.headers.as_ref())
+                        .and_then(|(_, headers)| headers.as_deref())
+                        .map_or(0, headers_owned_bytes)
                     + record.summary.as_ref().map_or(0, |summary| {
                         summary.title.capacity()
                             + summary.subject.capacity()
@@ -184,10 +258,15 @@ fn visit_object_ids(paras: &[Paragraph], ids: &mut std::collections::BTreeSet<u3
 }
 
 fn visit_section_object_ids(section: &SectionProps, ids: &mut std::collections::BTreeSet<u32>) {
-    if let Some(headers) = &section.headers {
-        for story in headers.iter() {
-            visit_object_ids(&story.paras, ids);
-        }
+    visit_header_object_ids(section.headers.as_deref(), ids);
+}
+
+fn visit_header_object_ids(
+    headers: Option<&Vec<Story>>,
+    ids: &mut std::collections::BTreeSet<u32>,
+) {
+    for story in headers.into_iter().flatten() {
+        visit_object_ids(&story.paras, ids);
     }
 }
 
@@ -197,7 +276,45 @@ fn visit_step_object_ids(step: &Step, ids: &mut std::collections::BTreeSet<u32>)
         if let Some(section) = &record.section {
             visit_section_object_ids(section, ids);
         }
+        if let Some((_, headers)) = &record.headers {
+            visit_header_object_ids(headers.as_deref(), ids);
+        }
     }
+}
+
+/// A record and the paragraphs that it is about now.
+type Placed<'a> = (&'a Record, Option<Range<usize>>);
+
+/// The records of `step` that changed text, each with where the paragraphs
+/// that it put there are once the step is done, or None if later ones went over
+/// their ends. Nothing for a step with too many records that move others.
+fn places_now(step: &Step) -> Option<Vec<Placed<'_>>> {
+    const MOST: usize = 64;
+    let text = |r: &&Record| r.new_len > 0 || !r.old.is_empty();
+    let moves = |r: &&Record| r.new_len != r.old.len();
+    let records: Vec<&Record> = step.records.iter().filter(text).collect();
+    if records.iter().copied().filter(moves).count() > MOST {
+        return None;
+    }
+    let place = |(i, r): (usize, &&Record)| {
+        let (mut first, mut len) = (r.first, r.new_len);
+        let is_here = |later: &&&Record| {
+            later.story == r.story && later.hf_section == r.hf_section && moves(later)
+        };
+        for later in records[i + 1..].iter().filter(is_here) {
+            let (start, end) = (later.first, later.first + later.old.len());
+            if end <= first && start < first {
+                first = first - later.old.len() + later.new_len;
+            } else if first <= start && end <= first + len {
+                len = len - later.old.len() + later.new_len;
+            } else if start < first + len {
+                return None;
+            }
+        }
+        Some(first..first + len)
+    };
+    let places: Vec<_> = records.iter().enumerate().map(place).collect();
+    Some(records.into_iter().zip(places).collect())
 }
 
 impl Document {
@@ -219,6 +336,9 @@ impl Document {
         }
         self.commit_open();
         self.begin(label, sel);
+        // The file is a new one, which has the text of controls and not them.
+        let is_plain = self.controls.is_empty();
+        self.let_controls_go();
         if saved.styles != self.styles {
             self.record_sheet();
             self.styles = saved.styles.clone();
@@ -233,11 +353,19 @@ impl Document {
             .into_iter()
             .chain(StoryId::HEADERS.into_iter().take(saved.headers.len()));
         for id in stories {
+            let mut plain;
             let want = match id {
                 StoryId::Main => &saved.main,
                 StoryId::Notes => &saved.notes,
                 StoryId::Annotations => &saved.annotations,
                 _ => &saved.headers[id.header_index()],
+            };
+            let want = if is_plain || id != StoryId::Main {
+                want
+            } else {
+                plain = want.clone();
+                (plain.paras.iter_mut()).for_each(|p| p.controls = Default::default());
+                &plain
             };
             let have = &self.story(id).paras;
             let same = |(a, b): &(&Paragraph, &Paragraph)| a == b;
@@ -285,14 +413,32 @@ impl Document {
         if self.history.open.is_some() {
             return;
         }
+        self.end_visit();
+        self.close_last_gaps();
         self.history.can_coalesce = false;
-        self.history.open = Some(Step {
-            label,
-            records: Vec::new(),
-            before: sel,
-            after: sel,
-            id: 0,
-        });
+        self.open(Step::new(label, sel), sel);
+    }
+
+    fn open(&mut self, mut step: Step, sel: Selection) {
+        self.refusal = None;
+        step.handled.destination = self.destination_of(sel);
+        self.history.open = Some(step);
+    }
+
+    /// Open a step that goes on with the last one. That stays as it is until
+    /// this is done, so this can be taken back alone.
+    fn join_last(&mut self, sel: Selection) {
+        if let Some(last) = self.history.undo.last() {
+            let step = Step {
+                id: last.id,
+                since: last.since,
+                before: last.before,
+                after: last.after,
+                joins: true,
+                ..Step::new(last.label, sel)
+            };
+            self.open(step, sel);
+        }
     }
 
     /// Start a typing step, joining the previous one if the user has kept
@@ -301,6 +447,7 @@ impl Document {
         if self.history.open.is_some() {
             return;
         }
+        self.end_visit();
         let joins = self.history.can_coalesce
             && self
                 .history
@@ -308,21 +455,36 @@ impl Document {
                 .last()
                 .is_some_and(|s| s.label == TYPING && s.after == sel);
         if joins {
-            self.history.open = self.history.undo.pop();
+            self.join_last(sel);
         } else {
             self.begin(TYPING, sel);
         }
     }
 
-    /// Finish the open step. Steps that changed nothing are dropped.
+    /// Finish the open step. Steps that changed nothing are dropped, and one that
+    /// did what content controls do not allow is taken back (`take_refusal`).
     pub fn commit(&mut self, sel: Selection) {
         let Some(mut step) = self.history.open.take() else {
             return;
         };
+        if let Some(why) = step.handled.why_not() {
+            let before = if step.joins { step.after } else { step.before };
+            self.apply_inverse(step);
+            self.history.can_coalesce = false;
+            self.refusal = Some((why, before));
+            return;
+        }
+        if step.joins {
+            let joined = std::mem::take(&mut step.records);
+            step = self.history.undo.pop().unwrap_or(step);
+            joined.into_iter().for_each(|record| step.add(record));
+        }
         if step.records.is_empty() {
             return;
         }
+        step.handled = Handled::default();
         step.after = sel;
+        self.set_origins(&step);
         let continuing_typing = step.id != 0;
         if step.id == 0 {
             self.history.next_id += 1;
@@ -344,6 +506,61 @@ impl Document {
                 reclaim_redo_objects,
             );
         }
+    }
+
+    /// Say of the letters that `step` typed where that was (`identity`).
+    fn set_origins(&mut self, step: &Step) {
+        let section = self.header_section;
+        // The first record of a paragraph has it as it was before the step,
+        // so its word is the last.
+        for (r, place) in places_now(step).into_iter().flatten().rev() {
+            let Some(place) = place else {
+                continue;
+            };
+            if r.story.header_index_checked().is_some() {
+                self.header_section = r.hf_section;
+            }
+            // A header that is another section's has no letters of this step.
+            let now = self.story(r.story).paras.get(place.clone());
+            if now.is_some_and(|now| now.iter().any(|p| step.since.has_typed(p))) {
+                let now = &mut self.story_mut(r.story).paras[place];
+                crate::identity::set_origins(&r.old, now, step.since);
+            }
+        }
+        self.header_section = section;
+    }
+
+    /// The last step is over, so what is typed now is not in place of what that
+    /// took out.
+    fn close_last_gaps(&mut self) {
+        if !self.has_bookmarks() {
+            return;
+        }
+        let Some(step) = self.history.undo.pop() else {
+            return;
+        };
+        let section = self.header_section;
+        let mut close = |r: &Record, place: Range<usize>| {
+            if r.story.header_index_checked().is_some() {
+                self.header_section = r.hf_section;
+            }
+            // To change a story can give a section one of its own.
+            let all = &self.story(r.story).paras;
+            let end = place.end.min(all.len());
+            let place = place.start.min(end)..end;
+            if all[place.clone()].iter().any(|p| p.bookmarks.has_gap()) {
+                close_gaps(&mut self.story_mut(r.story).paras[place]);
+            }
+        };
+        match places_now(&step) {
+            Some(places) => {
+                let all = places.into_iter();
+                all.for_each(|(r, place)| close(r, place.unwrap_or(0..usize::MAX)));
+            }
+            None => step.records.iter().for_each(|r| close(r, 0..usize::MAX)),
+        }
+        self.header_section = section;
+        self.history.undo.push(step);
     }
 
     /// Bound history by both action count and owned memory. The newest
@@ -398,6 +615,10 @@ impl Document {
         if let Some(step) = &self.history.open {
             visit_step_object_ids(step, &mut ids);
         }
+        if let Some(visit) = &self.history.visit {
+            visit_object_ids(&visit.story.paras, &mut ids);
+            visit_header_object_ids(visit.headers.as_deref(), &mut ids);
+        }
         ids
     }
 
@@ -411,7 +632,7 @@ impl Document {
         let history_ids = self.history_object_ids();
         let mut allocated = std::collections::HashSet::<(usize, usize)>::new();
         let mut remember = |picture: &Picture| {
-            for bytes in std::iter::once(&picture.data).chain(picture.preview.iter()) {
+            for bytes in picture.stored_bytes() {
                 let allocation = (bytes.as_ptr() as usize, bytes.len());
                 if allocated.insert(allocation) {
                     total = total.saturating_add(bytes.len());
@@ -444,14 +665,20 @@ impl Document {
 
     /// How many steps Undo can take back.
     pub fn undo_depth(&self) -> usize {
-        self.history.undo.len()
+        self.history.undo.len() + usize::from(self.history.visit.is_some())
     }
 
     pub fn undo_label(&self) -> Option<&'static str> {
-        self.history.undo.last().map(|s| s.label)
+        match &self.history.visit {
+            Some(visit) => Some(visit.label()),
+            None => self.history.undo.last().map(|s| s.label),
+        }
     }
 
     pub fn redo_label(&self) -> Option<&'static str> {
+        if self.history.visit.is_some() {
+            return None;
+        }
         self.history.redo.last().map(|s| s.label)
     }
 
@@ -462,20 +689,23 @@ impl Document {
         if self.history.open.is_some() {
             return;
         }
+        self.end_visit();
         // A follow-up edit must leave the saved state reachable by Undo.
         if self.state_id() == self.saved_state {
             self.begin(label, sel);
             return;
         }
-        match self.history.undo.pop() {
-            Some(step) => self.history.open = Some(step),
-            None => self.begin(label, sel),
+        if self.history.undo.is_empty() {
+            self.begin(label, sel);
+        } else {
+            self.join_last(sel);
         }
     }
 
     /// Undo the last step and return the selection from before it.
     pub fn undo(&mut self) -> Option<Selection> {
         self.commit_open();
+        self.end_visit();
         let step = self.history.undo.pop()?;
         let sel = step.before;
         let inverse = self.apply_inverse(step);
@@ -487,6 +717,7 @@ impl Document {
     /// Redo the last undone step and return the selection after it.
     pub fn redo(&mut self) -> Option<Selection> {
         self.commit_open();
+        self.end_visit();
         let step = self.history.redo.pop()?;
         let inverse = self.apply_inverse(step);
         let sel = inverse.after;
@@ -510,9 +741,8 @@ impl Document {
 
     /// Take back everything in the open step and drop it, leaving Undo
     /// and Redo as they were before `begin`. For a change that turns out
-    /// not to be allowed partway through. A typing step that joined the
-    /// last one is taken back whole, so call this only on a step begun
-    /// with `begin`.
+    /// not to be allowed partway through. A step that goes on with the last one
+    /// leaves that as it was.
     pub fn abandon(&mut self) {
         if let Some(step) = self.history.open.take() {
             self.apply_inverse(step);
@@ -575,6 +805,14 @@ impl Document {
                 });
                 continue;
             }
+            if let Some((k, headers)) = r.headers {
+                let now = self.swap_headers(k, headers);
+                records.push(Record {
+                    headers: Some((k, now)),
+                    ..Record::about(r.story)
+                });
+                continue;
+            }
             // A header or footer goes back into the section it came from.
             if r.story != StoryId::Main && r.story.header_index_checked().is_some() {
                 self.header_section = r.hf_section;
@@ -602,6 +840,8 @@ impl Document {
                 summary: None,
                 refs: None,
                 hf_section: r.hf_section,
+                has_break: r.has_break,
+                headers: None,
             });
         }
         self.header_section = shown;
@@ -611,12 +851,16 @@ impl Document {
             before: step.before,
             after: step.after,
             id: step.id,
+            since: step.since,
+            joins: step.joins,
+            handled: step.handled,
         }
     }
 
     /// Drop all undo history and count the document as unmodified. Used
     /// after loading a file.
     pub fn forget_history(&mut self) {
+        self.close_last_gaps();
         self.history = History::default();
         self.saved_state = 0;
         self.changes.clear();
@@ -636,6 +880,8 @@ impl Document {
 
     pub fn mark_saved(&mut self) {
         self.commit_open();
+        // The saved text is one that Undo comes back to.
+        self.end_visit();
         // Further typing must have its own state, rather than reuse the
         // saved typing step's identity and appear unchanged.
         self.break_typing();
@@ -643,14 +889,15 @@ impl Document {
     }
 
     /// Which state of its history the document is in. An open step counts
-    /// as another state once it has changed something.
+    /// as another state once it has changed something, and so does a visit
+    /// to a pane.
     pub fn state_id(&self) -> u64 {
         let open = self
             .history
             .open
             .as_ref()
             .is_some_and(|s| !s.records.is_empty());
-        if open {
+        if open || self.history.visit.is_some() {
             return u64::MAX;
         }
         self.history

@@ -44,6 +44,22 @@ impl Document {
         let mut count = 0;
         for i in 0..self.main.paras.len() {
             let p = &self.main.paras[i];
+            let edge = |w: &crate::spell::SeenWord| {
+                let mut fields = p.controls.fields();
+                w.text == word
+                    && fields.any(|f| {
+                        let is_fixed = self.control(f.id).is_none_or(|c| c.lock.is_fixed);
+                        let holds = f.holds(w.start, w.end);
+                        !f.is_beside(w.start, w.end) && (is_fixed || !holds)
+                    })
+            };
+            if !p.controls.is_empty() && seen_words(p, shown).any(|w| edge(&w)) {
+                return Err(
+                    "a match is in a locked form field or goes over the edge of one".into(),
+                );
+            }
+            // Where each match was and is.
+            let mut moved: Vec<[usize; 4]> = Vec::new();
             let mut matches = seen_words(p, shown).filter(|w| w.text == word).peekable();
             if matches.peek().is_none() {
                 continue;
@@ -53,6 +69,7 @@ impl Document {
             let mut out = p.clone();
             out.text.clear();
             out.runs.clear();
+            out.identity = Default::default();
             let mut start = 0;
             for (mut a, b, c) in p.run_bounds() {
                 while a < b {
@@ -93,12 +110,19 @@ impl Document {
                                 out.len() + (pos.offset - old_end)
                             };
                         }
+                        moved.push([m.start, m.end, start, out.len()]);
                         count += 1;
                         matches.next();
                     }
                 }
             }
             drop(matches);
+            out.controls
+                .map(|at| match moved.iter().rfind(|[start, ..]| *start <= at) {
+                    None => at,
+                    Some([was, .., start, _]) if *was == at => *start,
+                    Some([_, was, _, end]) => end + at.saturating_sub(*was),
+                });
             self.splice(StoryId::Main, i, 1, vec![out]);
         }
         Ok(count)

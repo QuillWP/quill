@@ -67,6 +67,9 @@ pub struct Element {
     pub name: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
+    /// Where the element is in the bytes it was read from: its first byte
+    /// and the one after its last.
+    pub at: (u32, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -124,13 +127,30 @@ fn start(
             .unescape_value()
             .map_err(|e| format!("XML attribute value error: {e}"))?
             .into_owned();
-        attrs.push((local(attr.key.as_ref()), value));
+        // A namespace's name is no attribute, though it would look like one
+        // without its prefix.
+        let key: &str = attr.key.as_ref();
+        if key != "xmlns" && !key.starts_with("xmlns:") {
+            attrs.push((local(key), value));
+        }
     }
     Ok(Element {
         name: local(e.name().as_ref()),
         attrs,
         children: Vec::new(),
+        at: (0, 0),
     })
+}
+
+/// `data` without the byte order mark some programs begin a part with, so
+/// that places in it (`Element::at`) count from the first character.
+pub fn without_mark(data: &[u8]) -> &[u8] {
+    data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)
+}
+
+/// A place in a part, which `MAX_XML_BYTES` keeps well inside a u32.
+fn place(at: u64) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
 }
 
 /// Parse a whole document into a tree. Returns the root element.
@@ -153,7 +173,7 @@ fn parse_with_limits(
     if data.len() > max_bytes {
         return Err("XML part is too large".into());
     }
-    let mut reader = Reader::from_reader(data);
+    let mut reader = Reader::from_reader(without_mark(data));
     let mut stack: Vec<Element> = vec![Element::default()];
     let mut buf = Vec::new();
     let mut nodes = 0usize;
@@ -179,26 +199,30 @@ fn parse_with_limits(
         Ok(())
     };
     loop {
+        let from = place(reader.buffer_position());
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 if stack.len() > max_depth {
                     return Err("XML document is nested too deeply".into());
                 }
-                let el = start(&e, &mut nodes, max_nodes, &mut attribute_bytes, budget)?;
+                let mut el = start(&e, &mut nodes, max_nodes, &mut attribute_bytes, budget)?;
+                el.at.0 = from;
                 stack.push(el);
             }
             Ok(Event::Empty(e)) => {
                 if stack.len() > max_depth {
                     return Err("XML document is nested too deeply".into());
                 }
-                let el = start(&e, &mut nodes, max_nodes, &mut attribute_bytes, budget)?;
+                let mut el = start(&e, &mut nodes, max_nodes, &mut attribute_bytes, budget)?;
+                el.at = (from, place(reader.buffer_position()));
                 stack.last_mut().unwrap().children.push(Node::Element(el));
             }
             Ok(Event::End(_)) => {
                 if stack.len() == 1 {
                     return Err("XML document has an unexpected closing tag".into());
                 }
-                let el = stack.pop().unwrap();
+                let mut el = stack.pop().unwrap();
+                el.at.1 = place(reader.buffer_position());
                 stack.last_mut().unwrap().children.push(Node::Element(el));
             }
             Ok(Event::Text(t)) => {

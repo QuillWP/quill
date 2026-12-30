@@ -58,8 +58,20 @@ fn quill_text(doc: &Document) -> String {
         .chain(sections.into_iter().flatten());
     for story in stories {
         // Word's text is the document with its tracked changes accepted.
-        for p in &quill_core::tracking::accepted(&story.paras) {
+        let paras = quill_core::tracking::accepted(&story.paras);
+        let numbers = quill_core::numbering::labels(&doc.styles.numbering, &paras);
+        for (p, number) in paras.iter().zip(&numbers) {
+            // Word writes each list item's number or bullet before its text.
+            if let Some(number) = number {
+                out.push_str(&number.text);
+                out.push('\t');
+            }
             for (s, e, chp) in p.run_bounds() {
+                // A field's code, which Quill keeps as hidden text, is not
+                // text Word would write.
+                if chp.field_marker {
+                    continue;
+                }
                 let mut run = String::new();
                 for c in p.text[s..e].chars() {
                     match c {
@@ -218,14 +230,39 @@ type Reader = fn(&[u8]) -> Result<Document, String>;
 const FORMATS: [(&str, Writer, Reader); 3] = [
     ("docx", |d| docx::write(d, 0), docx::read),
     ("rtf", rtf::write, rtf::read),
+    // A .qwp save drops unused pictures and lists and renumbers the rest,
+    // which is no change to what the document holds.
     ("quill", |d| native::write(d, 0), native::read),
 ];
 
 /// Save `doc` with `write`, read it back with `read`, and list what
 /// changed: each paragraph's text, runs and settings, the styles and the
-/// document's own settings, as round_trip.rs compares them.
-fn round_trip(doc: &Document, write: Writer, read: Reader) -> Result<Vec<String>, &'static str> {
-    guarded(|| read(&write(doc)).map(|back| common::differences(doc, &back)))
+/// document's own settings, as round_trip.rs compares them. RTF has nowhere
+/// to say which Word a document is laid out for, so that is not compared.
+/// Nor can it hold Word's settings that Quill has nothing for, or objects kept
+/// from Word: a document with objects is compared from what RTF makes of it.
+fn round_trip(
+    name: &str,
+    doc: &Document,
+    write: Writer,
+    read: Reader,
+) -> Result<Vec<String>, &'static str> {
+    guarded(|| {
+        let without_kept;
+        let doc = if name == "rtf" && doc.has_kept_objects() {
+            without_kept = read(&write(doc))?;
+            &without_kept
+        } else {
+            doc
+        };
+        read(&write(doc)).map(|mut back| {
+            if name == "rtf" {
+                back.props.word_mode = doc.props.word_mode;
+                return common::differences_but_word(doc, &back);
+            }
+            common::differences(doc, &back)
+        })
+    })
 }
 
 /// One file's results, in `COLUMNS` order.
@@ -256,8 +293,10 @@ fn check(docx_path: &Path) -> Vec<String> {
         ];
     };
     let mut row = vec!["ok".into(), share(&text)];
-    for (_, write, read) in FORMATS {
-        row.push(match round_trip(&doc, write, read) {
+    let saved = doc.compact_for_save();
+    for (name, write, read) in FORMATS {
+        let doc = if name == "quill" { &saved } else { &doc };
+        row.push(match round_trip(name, doc, write, read) {
             Ok(changes) => changes.len().to_string(),
             Err(e) => e.into(),
         });
@@ -270,8 +309,10 @@ fn show_changes(path: &Path) {
     let Ok(doc) = guarded(|| docx::read(&std::fs::read(path).map_err(|e| e.to_string())?)) else {
         return;
     };
+    let saved = doc.compact_for_save();
     for (name, write, read) in FORMATS {
-        let Ok(changes) = round_trip(&doc, write, read) else {
+        let doc = if name == "quill" { &saved } else { &doc };
+        let Ok(changes) = round_trip(name, doc, write, read) else {
             continue;
         };
         if !changes.is_empty() {

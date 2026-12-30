@@ -5,6 +5,8 @@
 //! and a tab, as the original's Renumber would leave them) or are dropped
 //! (comments, content controls' chrome). Text is never dropped on purpose.
 
+use super::cells::{Under, Unders};
+use super::controls::Known;
 use crate::report::ImportReport;
 use crate::xml::{self, Element};
 use crate::zip::Archive;
@@ -12,6 +14,7 @@ use quill_core::para::{Paragraph, chars};
 use quill_core::props::{CharProps, ParaProps, StyleId};
 use quill_core::{Document, StoryId};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 mod drawings;
@@ -25,9 +28,10 @@ mod styles;
 mod tables;
 
 pub(crate) use fields::{button_text, hyperlink_field, known_field, ruby_brackets};
+pub(crate) use formatting::{alignment, read_shading, underline};
 pub(crate) use numbering::empty_level;
+pub(crate) use sections::columns;
 use styles::Theme;
-use tables::StyleLayer;
 
 struct XmlParts<'a> {
     zip: &'a Archive<'a>,
@@ -61,9 +65,19 @@ pub fn read(data: &[u8]) -> Result<Document, String> {
     read_reported(data).map(|(doc, _)| doc)
 }
 
+/// Like `read`, with the fields of forms (`quill_core::control`).
+pub fn read_fields(data: &[u8]) -> Result<Document, String> {
+    let read = quill_core::revision::strict(|| read_classified(data, true));
+    match read {
+        Ok(Ok((doc, _))) => Ok(doc),
+        Ok(Err(ReadError::Invalid(why))) => Err(why),
+        Ok(Err(ReadError::MissingDocumentPart)) | Err(_) => Err("not a document".into()),
+    }
+}
+
 /// Like `read`, with what could not be kept exactly.
 pub fn read_reported(data: &[u8]) -> Result<(Document, ImportReport), String> {
-    read_classified(data).map_err(|error| match error {
+    read_classified(data, false).map_err(|error| match error {
         ReadError::MissingDocumentPart => "the file has no document part".into(),
         ReadError::Invalid(message) => message,
     })
@@ -80,7 +94,115 @@ impl From<String> for ReadError {
     }
 }
 
-pub(crate) fn read_classified(data: &[u8]) -> Result<(Document, ImportReport), ReadError> {
+/// The text that an element of a paragraph stands for there: the element's
+/// first byte, and where the text begins and ends in the paragraph.
+pub(super) type Shown = (u32, Range<usize>);
+
+/// Where a paragraph directly in the body or in a cell came from.
+pub(super) struct Origin {
+    /// Its place in the main text, or in the header or footer it is in.
+    pub para: usize,
+    /// Its element's first byte, after any byte order mark.
+    pub at: u32,
+    /// What is under its style in the cell, in `Origins::unders`.
+    pub under: Option<usize>,
+    /// What all there is in it but text stands for.
+    pub shown: Vec<Shown>,
+}
+
+impl Origin {
+    /// What the paragraph begins with was changed, and it is `is` bytes long
+    /// and not `was`. What was in that stands for nothing now.
+    fn move_shown(&mut self, was: usize, is: usize) {
+        self.shown.retain_mut(|(_, text)| {
+            let ends = [text.start, text.end].map(|at| (at + is).checked_sub(was));
+            let [Some(start), Some(end)] = ends else {
+                return false;
+            };
+            *text = start..end;
+            true
+        });
+    }
+}
+
+/// Where those paragraphs began in the file.
+pub(super) struct Origins {
+    /// The main document part's path.
+    pub part: String,
+    /// Those of the main text, in the order of the file.
+    pub paragraphs: Vec<Origin>,
+    pub headers: HeaderOrigins,
+    pub unders: Unders,
+    pub names: Names,
+}
+
+/// Where the headers and footers came from.
+#[derive(Default)]
+pub(super) struct HeaderOrigins {
+    /// The path of the part each is in, by its section and which it is. That
+    /// of one the file names but does not have is empty.
+    pub parts: Vec<((usize, StoryId), String)>,
+    /// The paragraphs of each part, by its path.
+    pub paragraphs: HashMap<String, Vec<Origin>>,
+    /// Which of these parts each note is in, by its number in the document.
+    pub notes: HashMap<u32, (usize, StoryId)>,
+}
+
+/// What the file calls the styles of the document, by their numbers. One it
+/// does not have is not there.
+#[derive(Debug, Default)]
+pub(super) struct Names {
+    pub styles: HashMap<StyleId, String>,
+    pub characters: HashMap<u16, String>,
+    /// The lists, numbered from one as paragraphs have them.
+    pub lists: HashMap<u32, String>,
+    /// The definitions of lists, in order.
+    pub definitions: Vec<String>,
+}
+
+impl Names {
+    fn of(reader: &Reader) -> Names {
+        // The first of several, in the order of their letters.
+        fn turned<N: Copy + Eq + std::hash::Hash>(ids: &HashMap<String, N>) -> HashMap<N, String> {
+            let mut all: Vec<_> = ids.iter().collect();
+            all.sort_unstable_by(|a, b| b.0.cmp(a.0));
+            all.into_iter()
+                .map(|(name, n)| (*n, name.clone()))
+                .collect()
+        }
+        Names {
+            styles: turned(&reader.styles),
+            characters: turned(&reader.character_ids),
+            lists: turned(&reader.list_ids),
+            definitions: reader.definition_ids.clone(),
+        }
+    }
+}
+
+/// Like `read`, with where each body paragraph came from, and with the fields of
+/// forms if `reads_fields`.
+pub(super) fn read_with_origins(
+    data: &[u8],
+    reads_fields: bool,
+) -> Result<(Document, Origins), String> {
+    match read_package(data, reads_fields) {
+        Ok((doc, _, origins)) => Ok((doc, origins)),
+        Err(ReadError::MissingDocumentPart) => Err("the file has no document part".into()),
+        Err(ReadError::Invalid(message)) => Err(message),
+    }
+}
+
+pub(crate) fn read_classified(
+    data: &[u8],
+    reads_fields: bool,
+) -> Result<(Document, ImportReport), ReadError> {
+    read_package(data, reads_fields).map(|(doc, report, _)| (doc, report))
+}
+
+fn read_package(
+    data: &[u8],
+    reads_fields: bool,
+) -> Result<(Document, ImportReport, Origins), ReadError> {
     let zip = Archive::open(data).map_err(|e| e.to_string())?;
     let mut parts = XmlParts::new(&zip);
     let main_path = main_part_path(&mut parts)?;
@@ -92,6 +214,11 @@ pub(crate) fn read_classified(data: &[u8]) -> Result<(Document, ImportReport), R
         .get(&main_path)?
         .ok_or(ReadError::MissingDocumentPart)?;
     let mut r = Reader::new(&zip);
+    r.reads_fields = reads_fields;
+    if reads_fields {
+        let main = zip.read(&main_path).map_err(|e| e.to_string())?;
+        r.known_controls = main.and_then(|xml| super::controls::known(&xml));
+    }
     let file = main_path.rsplit('/').next().unwrap_or("document.xml");
     let main_rels = parts.get(&format!("{dir}_rels/{file}.rels"))?;
     let main_rels = main_rels.as_ref();
@@ -101,13 +228,26 @@ pub(crate) fn read_classified(data: &[u8]) -> Result<(Document, ImportReport), R
     let body = document
         .child("body")
         .ok_or_else(|| ReadError::Invalid("the document has no body".into()))?;
+    r.keeper.part = main_path.clone();
     r.images = load_images(main_rels, &dir);
     r.links = load_links(main_rels);
     r.read_body(body)?;
+    let main_text = r.take_origins();
     r.read_headers_and_footers(&mut parts, main_rels, &dir)?;
     r.read_notes(&mut parts, main_rels, &dir)?;
     r.read_comments(&mut parts, main_rels, &dir)?;
-    r.finish().map_err(ReadError::Invalid)
+    let origins = Origins {
+        part: main_path,
+        paragraphs: main_text,
+        headers: std::mem::take(&mut r.header_origins),
+        unders: Unders {
+            all: std::mem::take(&mut r.unders),
+            fonts: r.doc.fonts.clone(),
+        },
+        names: Names::of(&r),
+    };
+    let (doc, report) = r.finish().map_err(ReadError::Invalid)?;
+    Ok((doc, report, origins))
 }
 
 /// The main document part's path, from the package relationships.
@@ -145,6 +285,13 @@ struct StyleNumbering {
 struct Reader<'a, 'data> {
     zip: &'a Archive<'data>,
     doc: Document,
+    /// Fields of forms are kept as such, and not only their text.
+    reads_fields: bool,
+    /// What the main part says of its content controls, by where each begins, if those
+    /// are kept. None if that cannot be told.
+    known_controls: Option<HashMap<u32, Known>>,
+    /// The paragraph that is read is directly in the body.
+    in_body: bool,
     /// The authors and dates of tracked changes seen, to keep a hostile
     /// file from filling the revision table (see `stamp`).
     stamps: HashSet<quill_core::revision::Stamp>,
@@ -163,6 +310,8 @@ struct Reader<'a, 'data> {
     theme: Theme,
     /// The lists, by the file's numId.
     list_ids: HashMap<String, u32>,
+    /// The abstractNumId of each list definition, in order.
+    definition_ids: Vec<String>,
     /// The list numbering each paragraph style gives its paragraphs, by
     /// the file's style id: the numId, and the level when it says.
     style_nums: HashMap<String, StyleNumbering>,
@@ -175,12 +324,14 @@ struct Reader<'a, 'data> {
     table_styles: HashMap<String, Arc<[Arc<Element>]>>,
     /// The table style tables without one of their own use.
     default_table_style: Option<String>,
+    /// The fonts the file lists, in its order.
+    declared_fonts: Vec<String>,
     /// The document's default paragraph and character format.
     defaults: (ParaProps, CharProps),
-    /// While a table cell is read: the parts of its table style that apply
-    /// to it, in order (the whole table, then banding, first and last rows
-    /// and columns). Each may hold a pPr, an rPr and a tcPr.
-    cell_layers: Vec<StyleLayer>,
+    /// While a table cell is read: what its table style puts under the styles
+    /// of its paragraphs, in `unders`.
+    cell_under: Option<usize>,
+    unders: Vec<Under>,
     /// A table of contents, index or sequence number made elsewhere is open:
     /// its start is marked and its end is not yet.
     foreign_depth: usize,
@@ -194,6 +345,8 @@ struct Reader<'a, 'data> {
     saw_bibliography: bool,
     /// The pictures the part being read refers to, by relationship id.
     images: HashMap<String, String>,
+    /// Cuts out the objects Quill keeps but cannot show.
+    keeper: super::kept::Keeper,
     /// Converted pictures by their package path, shared by every placement.
     picture_cache: HashMap<String, Option<quill_core::Picture>>,
     /// The hyperlink targets the part being read refers to, by
@@ -236,8 +389,16 @@ struct Reader<'a, 'data> {
     budget: crate::ReadBudget,
     /// Reading the text of a text box, whose own drawings stay in it.
     in_box: u32,
+    /// See `Origins::paragraphs`.
+    origins: Vec<Origin>,
+    header_origins: HeaderOrigins,
+    /// See `Origin::shown`, for the paragraph being read or just read.
+    shown: Vec<Shown>,
     /// The paragraph being read is in a table.
     in_table: bool,
+    /// The cells of the table being read, if it is directly in the body, that can
+    /// have fields of a form in them.
+    plain_cells: HashSet<*const Element>,
     /// How many tables deep the cell being read is: 0 outside any table.
     table_depth: u8,
 }
@@ -255,10 +416,12 @@ impl<'a, 'data> Reader<'a, 'data> {
             rpr_depth: 0,
             theme: Theme::default(),
             list_ids: HashMap::new(),
+            definition_ids: Vec::new(),
             style_nums: HashMap::new(),
             numbered_styles: Vec::new(),
             list_styles: HashMap::new(),
             images: HashMap::new(),
+            keeper: Default::default(),
             picture_cache: HashMap::new(),
             links: HashMap::new(),
             note_ids: HashMap::new(),
@@ -276,16 +439,25 @@ impl<'a, 'data> Reader<'a, 'data> {
             pending: Vec::new(),
             floating: Vec::new(),
             in_box: 0,
+            origins: Vec::new(),
+            header_origins: HeaderOrigins::default(),
+            shown: Vec::new(),
             in_table: false,
+            plain_cells: HashSet::new(),
             table_depth: 0,
             table_styles: HashMap::new(),
             default_table_style: None,
+            declared_fonts: Vec::new(),
             defaults: (ParaProps::default(), CharProps::default()),
-            cell_layers: Vec::new(),
+            cell_under: None,
+            unders: Vec::new(),
             foreign_depth: 0,
             zotero_open: 0,
             citing: false,
             saw_bibliography: false,
+            reads_fields: false,
+            known_controls: None,
+            in_body: false,
             budget: crate::ReadBudget::default(),
         }
     }
@@ -392,37 +564,106 @@ enum Part {
     Comment,
 }
 
-/// Put the text of each note `p` refers to in place of its mark, since
-/// Quill keeps notes only in the main text. True when there were any.
-fn inline_notes(p: &mut Paragraph, notes: &HashMap<u32, Vec<Paragraph>>) -> bool {
-    let marks: Vec<usize> = p
-        .text
-        .char_indices()
-        .filter(|&(_, c)| c == chars::FOOTNOTE)
-        .map(|(at, _)| at)
-        .collect();
-    for &at in marks.iter().rev() {
-        let id = p.chp_of_char(at).object;
-        let chp = CharProps {
-            object: 0,
-            ..p.chp_at(at)
+/// The words of the notes, to put in place of the marks that refer to them
+/// where Quill keeps no notes: in headers, footers and other notes.
+struct AsideNotes {
+    words: HashMap<u32, String>,
+    /// The notes with a mark of their own in place of a number, and it.
+    own_marks: HashMap<u32, String>,
+    /// How much more text may be put in. A small file can refer to one long
+    /// note any number of times.
+    room: usize,
+    /// Whether there were any such marks.
+    any: bool,
+}
+
+impl AsideNotes {
+    /// `labels` is what each citation shows.
+    fn of(
+        notes: &HashMap<u32, Vec<Paragraph>>,
+        own_marks: HashMap<u32, String>,
+        labels: &HashMap<u32, String>,
+    ) -> AsideNotes {
+        // A mark or picture among the words would have nothing to say what
+        // it is where they go.
+        let shown = |p: &Paragraph| {
+            let mut out = String::with_capacity(p.text.len());
+            for (at, c) in p.text.char_indices() {
+                match c {
+                    chars::FOOTNOTE | chars::ANNOTATION | chars::OBJECT => {}
+                    chars::CITATION => {
+                        let label = labels.get(&p.chp_of_char(at).object);
+                        out.push_str(label.map_or("", String::as_str));
+                    }
+                    c => out.push(c),
+                }
+            }
+            out
         };
-        let text: Vec<String> = notes
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .map(|n| {
-                n.text
-                    .trim_start_matches(chars::FOOTNOTE)
-                    .trim()
-                    .to_string()
-            })
-            .filter(|t| !t.is_empty())
-            .collect();
-        p.remove(at, at + chars::FOOTNOTE.len_utf8());
-        p.insert(at, &text.join(" "), chp);
+        let words = |paras: &Vec<Paragraph>| {
+            let texts = paras.iter().map(shown);
+            let texts: Vec<String> = texts
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            texts.join(" ")
+        };
+        AsideNotes {
+            words: notes.iter().map(|(&id, n)| (id, words(n))).collect(),
+            own_marks,
+            room: 4_000_000,
+            any: false,
+        }
     }
-    !marks.is_empty()
+
+    /// Put the words of each note `p` refers to in place of its mark. `own`
+    /// is the note `p` is in, if any, and whether `p` is its first: the
+    /// note's number stays wherever its text has it, but for the start of a
+    /// later paragraph, and a mark of its own is text anywhere but at the
+    /// start of the note.
+    fn put_in(&mut self, p: &mut Paragraph, own: Option<(u32, bool)>) {
+        let starts = own.and_then(|(id, first)| first.then_some(id));
+        let marks: Vec<usize> = p
+            .text
+            .char_indices()
+            .filter(|&(_, c)| c == chars::FOOTNOTE)
+            .map(|(at, _)| at)
+            .filter(|&at| at != 0 || Some(p.chp_of_char(at).object) != starts)
+            .collect();
+        for &at in marks.iter().rev() {
+            let id = p.chp_of_char(at).object;
+            let chp = CharProps {
+                object: 0,
+                ..p.chp_at(at)
+            };
+            let end = at + chars::FOOTNOTE.len_utf8();
+            if own.is_some_and(|(note, _)| note == id) {
+                if let Some(mark) = self.own_marks.get(&id) {
+                    p.remove(at, end);
+                    p.insert(at, mark, chp);
+                }
+                continue;
+            }
+            p.remove(at, end);
+            self.any = true;
+            if let Some(words) = self.words.get(&id).filter(|w| w.len() <= self.room) {
+                self.room -= words.len();
+                p.insert(at, words, chp);
+            }
+        }
+        // First in a later paragraph, a mark would start a note and cut this
+        // one short, however many there are. A field's mark before it may yet
+        // be dropped.
+        while own.is_some_and(|(_, first)| !first)
+            && let Some((at, c)) = p
+                .text
+                .char_indices()
+                .find(|&(at, _)| !p.chp_of_char(at).field_marker)
+            && c == chars::FOOTNOTE
+        {
+            p.remove(at, at + c.len_utf8());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -509,6 +750,7 @@ mod tests {
                     name: "tcPr".into(),
                     ..Default::default()
                 })],
+                ..Default::default()
             })],
             ..Default::default()
         });
@@ -785,7 +1027,7 @@ mod tests {
         r#"<w:fldSimple w:instr="SEQ Table"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
 
     #[test]
-    fn deleting_one_imported_boundary_leaves_the_other_literal() {
+    fn deleting_one_imported_boundary_leaves_the_other_out_of_the_file() {
         for remove_start in [true, false] {
             let mut doc = read_body(&format!("<w:p>{CAPTION}</w:p>")).0;
             let pair = quill_core::contents::field_pairs(&doc.main.paras)
@@ -794,10 +1036,9 @@ mod tests {
             let span = if remove_start { pair.start } else { pair.end };
             let p = &mut doc.main.paras[0];
             p.remove(span.start, span.end);
-            let expected = p.text.clone();
             twice_through_docx(doc, |xml, back| {
                 assert!(!xml.contains("<w:fldChar"));
-                assert_eq!(back.main.paras[0].text, expected);
+                assert_eq!(back.main.paras[0].text, "1");
             });
         }
     }
@@ -1380,7 +1621,7 @@ mod tests {
         let (_, report) = read_reported(&docx(concat!(
             r#"<w:tbl><w:tr><w:trPr><w:cnfStyle w:val="100000000000"/></w:trPr>"#,
             r#"<w:tc><w:tcPr>"#,
-            r#"<w:fitText/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
+            r#"<w:tcFitText/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
             r#"<w:sectPr><w:pgBorders><w:top w:val="apples"/></w:pgBorders>"#,
             r#"<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#
         )))

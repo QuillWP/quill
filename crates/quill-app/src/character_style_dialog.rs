@@ -14,24 +14,25 @@ const SWITCHES: [&str; 6] = ["bold", "italic", "strike", "smallcaps", "allcaps",
 
 macro_rules! fields {
     ($apply:ident) => {
-        $apply!(font, 0);
-        $apply!(size, 1);
-        $apply!(underline, 4);
-        $apply!(color, 11);
-        $apply!(position, 12);
-        $apply!(spacing, 13);
-        $apply!(script, 14);
+        $apply!(font, FONT);
+        $apply!(size, SIZE);
+        $apply!(underline, UNDERLINE);
+        $apply!(color, COLOR);
+        $apply!(position, POSITION);
+        $apply!(spacing, SPACING);
+        $apply!(script, SCRIPT);
+        $apply!(highlight, HIGHLIGHT);
     };
 }
 
 macro_rules! switches {
     ($apply:ident) => {
-        $apply!(bold, 2);
-        $apply!(italic, 3);
-        $apply!(strike, 5);
-        $apply!(small_caps, 8);
-        $apply!(all_caps, 9);
-        $apply!(hidden, 10);
+        $apply!(bold, BOLD);
+        $apply!(italic, ITALIC);
+        $apply!(strike, STRIKE);
+        $apply!(small_caps, SMALL_CAPS);
+        $apply!(all_caps, ALL_CAPS);
+        $apply!(hidden, HIDDEN);
     };
 }
 
@@ -39,8 +40,8 @@ macro_rules! switches {
 pub fn spec_of(f: CharacterFormat) -> CharSpec {
     let mut s = CharSpec::default();
     macro_rules! get {
-        ($field:ident, $bit:expr) => {
-            if f.mask & (1 << $bit) != 0 {
+        ($field:ident, $bit:ident) => {
+            if f.mask & CharacterFormat::$bit != 0 {
                 s.$field = Some(f.props.$field);
             }
         };
@@ -57,21 +58,21 @@ fn format_of(s: &CharSpec, normal: bool) -> CharacterFormat {
     let mut props = CharProps::default();
     let mut mask = 0;
     macro_rules! put {
-        ($field:ident, $bit:expr) => {
+        ($field:ident, $bit:ident) => {
             if let Some(v) = s.$field {
                 props.$field = v;
-                mask |= 1 << $bit;
+                mask |= CharacterFormat::$bit;
             }
         };
     }
     fields!(put);
     macro_rules! on {
-        ($field:ident, $bit:expr) => {
+        ($field:ident, $bit:ident) => {
             if let Some(value) = s.$field
                 && (normal || value)
             {
                 props.$field = value;
-                mask |= 1 << $bit;
+                mask |= CharacterFormat::$bit;
             }
         };
     }
@@ -143,11 +144,13 @@ pub fn finish_editor(
     {
         return Err("Choose a name of 1 to 255 characters that no other style has.");
     }
-    let Some(spec) = crate::find_dialog::read_character_spec(editor, view) else {
+    let old = id.and_then(|id| view.doc.styles.character(id));
+    let old = old.map(|s| s.format.props).unwrap_or_default();
+    let Some(spec) = crate::find_dialog::read_character_spec(editor, old.highlight, view) else {
         return Err("Type a size, position or spacing as a number of points.");
     };
     let normal = id.is_some_and(|id| id == view.doc.styles.normal_character());
-    let format = format_of(&spec, normal);
+    let format = format_of(&spec, normal).with_word(old.word);
     view.doc.begin("Character Style", view.sel);
     let saved = match id {
         None => view.doc.add_character_style(&name, format),
@@ -226,6 +229,7 @@ pub fn update(view: &mut DocView, id: u16) -> Option<u16> {
         format
     };
     view.doc.begin("Character Style", view.sel);
+    let format = format.with_word(old.format.props.word);
     let changed = view.doc.redefine_character_style(id, format);
     view.doc.commit(view.sel);
     if changed {
@@ -379,5 +383,32 @@ mod tests {
         );
         view.set_character_style(0);
         assert_eq!(view.doc.main.paras[0].chp_of_char(0).character_style, 0);
+    }
+
+    #[test]
+    fn a_style_sets_a_highlight_takes_one_off_or_leaves_it_alone() {
+        use quill_core::Rgb;
+        let mut view = DocView::new(Document::new(), "t".into());
+        for (n, now, shown) in [
+            (0, None, ""),
+            (1, Some(None), "None"),
+            (2, Some(Some(Rgb(0xFFFF00))), "Yellow"),
+            (3, Some(Some(Rgb(0xFFE8A0))), "Other"),
+        ] {
+            let spec = CharSpec {
+                highlight: now,
+                bold: Some(true),
+                ..Default::default()
+            };
+            let format = format_of(&spec, false);
+            let id = view
+                .doc
+                .add_character_style(&format!("S{n}"), format)
+                .unwrap();
+            let d = editor(&view, &[], Some(id));
+            assert_eq!(d.selected_text("highlight"), shown);
+            assert_eq!(finish_editor(&d, &mut view, Some(id)), Ok(id));
+            assert_eq!(view.doc.styles.character(id).unwrap().format, format);
+        }
     }
 }

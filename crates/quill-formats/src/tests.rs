@@ -1540,7 +1540,12 @@ fn imported_drop_caps_ignore_horizontal_frame_position_only() {
                             ..f
                         }
                     );
-                    assert_eq!(back.main.paras[0].chp_of_char(0), cap.chp_of_char(0));
+                    // RTF has no place for Word's other settings.
+                    let look = |doc: &quill_core::Document| quill_core::props::CharProps {
+                        word: 0,
+                        ..doc.main.paras[0].chp_of_char(0)
+                    };
+                    assert_eq!(look(&back), look(doc));
                 }
             }
         }
@@ -2233,7 +2238,7 @@ fn a_picture_inside_linked_text_keeps_the_link_on_the_picture() {
 }
 
 #[test]
-fn table_padding_and_spacing_survive_qwp_and_docx() {
+fn table_padding_survives_docx_and_outer_spacing_needs_quill_or_rtf() {
     use quill_core::table::{row_at, row_props};
     let mut doc = text::from_plain_text("Intro\nEnd");
     doc.insert_table(StoryId::Main, Position::new(1, 0), 2, 2, 3000);
@@ -2254,6 +2259,10 @@ fn table_padding_and_spacing_survive_qwp_and_docx() {
         }
         doc.set_row(StoryId::Main, row.end, p);
     }
+    assert!(
+        super::save_warning::docx_word_rewrite_losses(&doc)
+            .contains(&"• Extra space above or below tables")
+    );
     let check = |back: &Document, name: &str| {
         let paras = &back.main.paras;
         let first = row_at(paras, 1).unwrap();
@@ -2265,8 +2274,9 @@ fn table_padding_and_spacing_survive_qwp_and_docx() {
             (40, 60),
             "{name}"
         );
-        assert_eq!((a.spacing.before, a.spacing.after), (240, 0), "{name}");
-        assert_eq!((b.spacing.before, b.spacing.after), (0, 360), "{name}");
+        let (before, after) = if name == "docx" { (0, 0) } else { (240, 360) };
+        assert_eq!((a.spacing.before, a.spacing.after), (before, 0), "{name}");
+        assert_eq!((b.spacing.before, b.spacing.after), (0, after), "{name}");
         assert_eq!(a.cells[0].pad, quill_core::CellPad::default(), "{name}");
         assert_eq!(a.cells[1].pad.left, Some(300), "{name}");
         assert_eq!(a.cells[1].pad.top, Some(0), "{name}");

@@ -45,7 +45,7 @@ pub fn clip_picture_text(text: &mut String) {
 }
 
 /// `name` cut to `MAX_NAME` characters.
-fn clip_name(name: &mut String) {
+pub fn clip_name(name: &mut String) {
     if let Some((at, _)) = name.char_indices().nth(MAX_NAME) {
         name.truncate(at);
     }
@@ -96,6 +96,11 @@ pub const MAX_CITATION_ENTRIES: usize = 50;
 pub const MAX_SOURCE_FIELD: usize = 4_096;
 pub const MAX_SOURCE_NAMES: usize = 100;
 
+/// The most bytes of settings from Word (`crate::word_settings`) a document's
+/// text and tables may have. A set is held once however much text has it,
+/// but a .docx writes it out each time.
+pub const MAX_WORD_SETTINGS_BYTES: usize = 128 << 20;
+
 /// The most header and footer stories a document may have: six for the
 /// first section, and six for each later section with its own. A .docx
 /// file writes each as a part, and each part that may show a picture
@@ -121,6 +126,9 @@ pub struct Size {
     /// Header and footer stories: those of the first section and of each
     /// section with its own.
     pub headers: usize,
+    /// Bytes of the settings from Word that text and tables have and their
+    /// styles do not, counted each time.
+    pub word_settings: usize,
 }
 
 impl Size {
@@ -142,6 +150,13 @@ impl Size {
                 )
             })
             .or_else(|| over(self.headers, MAX_HEADERS, "headers and footers"))
+            .or_else(|| {
+                over(
+                    self.word_settings,
+                    MAX_WORD_SETTINGS_BYTES,
+                    "bytes of settings from Word",
+                )
+            })
     }
 
     /// The size of plain text, counted without building any paragraphs.
@@ -163,6 +178,7 @@ impl Size {
             pictures: 0,
             picture_bytes: 0,
             headers: 0,
+            word_settings: 0,
         }
     }
 }
@@ -214,6 +230,9 @@ impl DocumentProps {
             self.page_height - MIN_TEXT,
         );
         self.default_tab = self.default_tab.clamp(36, MAX_LENGTH);
+        self.word_mode = self
+            .word_mode
+            .clamp(Self::OLDEST_WORD_MODE, Self::NEWEST_WORD_MODE);
         if self.zotero_data.len() > crate::zotero::MAX_DATA_BYTES {
             self.zotero_data.clear();
         }
@@ -431,6 +450,65 @@ impl Story {
     }
 }
 
+/// What a .docx holds again for each further use of a kept object, since only
+/// its pictures can be shared.
+#[derive(Default)]
+struct KeptCopies {
+    used: std::collections::HashSet<u32>,
+    files: usize,
+    bytes: usize,
+}
+
+impl KeptCopies {
+    /// Count `uses` more of object `id`.
+    fn add(&mut self, id: u32, kept: &crate::Kept, uses: usize) {
+        let again = uses.saturating_sub(usize::from(self.used.insert(id)));
+        let own = kept.files.iter().filter(|f| !f.is_shared());
+        let bytes = own.clone().map(|f| f.data.len()).sum::<usize>() + kept.xml.len();
+        self.files = self
+            .files
+            .saturating_add((own.count() + 1).saturating_mul(again));
+        self.bytes = self.bytes.saturating_add(bytes.saturating_mul(again));
+    }
+}
+
+/// Adds up the settings from Word a .docx writes for text and tables.
+#[derive(Default)]
+struct WordSettingsSize {
+    /// The bytes of each set over each other one, once worked out.
+    known: std::collections::HashMap<(u32, u32), usize>,
+    bytes: usize,
+}
+
+impl WordSettingsSize {
+    /// Count what the set `word` has and `base` does not.
+    fn add(&mut self, word: u32, base: u32) {
+        if word == 0 || word == base {
+            return;
+        }
+        let bytes = *self.known.entry((word, base)).or_insert_with(|| {
+            let base = crate::word_settings::get(base);
+            let own = crate::word_settings::get(word);
+            let differ = own.iter().filter(|(name, v)| base.get(*name) != Some(v));
+            differ.map(|(name, v)| name.len() + v.len()).sum()
+        });
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn paragraph(&mut self, p: &crate::Paragraph, style: &crate::Style) {
+        self.add(p.pap.word, style.pap.word);
+        self.add(p.mark_chp.word, style.chp.word);
+        for r in &p.runs {
+            self.add(r.chp.word, style.chp.word);
+        }
+        if let Some(row) = &p.row {
+            self.add(row.word, 0);
+            self.add(row.table_word, 0);
+            row.cells.iter().for_each(|c| self.add(c.word, 0));
+        }
+    }
+}
+
 impl Document {
     pub fn size(&self) -> Size {
         let section_headers = self
@@ -449,25 +527,31 @@ impl Document {
             .chain(&self.headers)
             .chain(section_headers);
         let mut files = std::collections::HashSet::new();
+        let mut copies = KeptCopies::default();
+        let mut settings = WordSettingsSize::default();
         for p in stories.flat_map(|s| &s.paras) {
             size.paragraphs += 1;
+            settings.paragraph(p, self.styles.get(p.pap.style));
             size.characters += p.text.chars().count();
             size.runs += p.runs.len();
             size.cells += p.row.as_ref().map_or(0, |r| r.cells.len());
             for r in p.runs.iter().filter(|r| r.chp.object != 0) {
                 if let Some(pic) = self.picture(r.chp.object) {
-                    if files.insert(pic.data.as_ptr() as usize) {
-                        size.picture_bytes = size.picture_bytes.saturating_add(pic.data.len());
+                    for bytes in pic.stored_bytes() {
+                        if files.insert(bytes.as_ptr() as usize) {
+                            size.picture_bytes = size.picture_bytes.saturating_add(bytes.len());
+                        }
                     }
-                    if let Some(preview) = &pic.preview
-                        && files.insert(preview.as_ptr() as usize)
-                    {
-                        size.picture_bytes = size.picture_bytes.saturating_add(preview.len());
+                    if let Some(kept) = &pic.kept {
+                        let uses = r.len / crate::para::chars::OBJECT.len_utf8();
+                        copies.add(r.chp.object, kept, uses);
                     }
                 }
             }
         }
-        size.pictures = files.len();
+        size.pictures = files.len().saturating_add(copies.files);
+        size.picture_bytes = size.picture_bytes.saturating_add(copies.bytes);
+        size.word_settings = settings.bytes;
         size
     }
 
@@ -508,7 +592,7 @@ impl Document {
         self.fonts.iter_mut().for_each(clip_name);
         for s in &mut self.styles.characters {
             clip_name(&mut s.name);
-            s.format = crate::character_styles::CharacterFormat::new(s.format.props, s.format.mask);
+            s.format = s.format.tidied();
         }
         self.styles.ensure_normal_character();
         let characters = self.styles.characters.len();
@@ -612,6 +696,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_word_count_where_the_style_does_not_have_them() {
+        use crate::word_settings::{Settings, intern};
+        let word = intern(Settings::from([("kern".into(), "x".repeat(96))]));
+        let mut doc = Document::new();
+        doc.main.paras[0] = crate::Paragraph::with_text(
+            "text",
+            CharProps {
+                word,
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        assert_eq!(doc.size().word_settings, 200);
+        doc.styles.styles[0].chp.word = word;
+        assert_eq!(doc.size().word_settings, 0);
+        let much = Size {
+            word_settings: MAX_WORD_SETTINGS_BYTES + 1,
+            ..Size::default()
+        };
+        assert!(much.too_large().unwrap().contains("settings from Word"));
+    }
+
+    #[test]
     fn font_and_style_names_are_cut_to_a_sensible_length() {
         let mut doc = Document::new();
         doc.fonts[0] = "é".repeat(10_000);
@@ -647,6 +754,7 @@ mod tests {
             caption: String::new(),
             link: String::new(),
             decorative: false,
+            kept: None,
         }));
 
         doc.keep_in_bounds();
@@ -743,6 +851,7 @@ mod tests {
         );
         doc.props.page_width = i32::MAX;
         doc.props.default_tab = 0;
+        doc.props.word_mode = 0;
         doc.section.columns = 0;
         doc.section.line_count_by = 0;
         doc.keep_in_bounds();
@@ -754,6 +863,7 @@ mod tests {
         assert_eq!((chp.size, chp.position), (MAX_SIZE, MAX_LENGTH));
         assert_eq!(doc.props.page_width, MAX_LENGTH);
         assert_eq!(doc.props.default_tab, 36);
+        assert_eq!(doc.props.word_mode, 11);
         assert_eq!((doc.section.columns, doc.section.line_count_by), (1, 1));
     }
 

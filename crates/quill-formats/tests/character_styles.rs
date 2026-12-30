@@ -295,6 +295,7 @@ fn every_property() -> Document {
                     color: Rgb(0x1F5FAA),
                     position: 60,
                     spacing: 40,
+                    highlight: Some(Rgb(0xFFFF00)),
                     ..Default::default()
                 },
                 CharacterFormat::ALL,

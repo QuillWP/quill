@@ -177,6 +177,23 @@ def scratch_env(home):
     return env
 
 
+def choose_save_format(env):
+    """Give the test copy a default save format. Without one Quill stops at a
+    question before it opens a window."""
+    home, profile = env["HOME"], env["QUILL_PROFILE"]
+    if sys.platform == "darwin":
+        path = os.path.join(home, "Library", "Preferences", f"{profile} Settings")
+    elif os.name == "nt":
+        path = os.path.join(env["APPDATA"], profile, "Quill Settings.txt")
+    else:
+        config = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        path = os.path.join(config, profile.lower().replace(" ", "-"), "settings")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("save_format = qwp\n")
+
+
 def crash_logs(home):
     """Crash logs anywhere under the scratch HOME, by the name each system
     gives them ("<profile> Crash Log" on the Mac, "Quill Crash Log.txt" on
@@ -361,6 +378,7 @@ class Desktop:
 def check_window(r, name, command, env):
     """Open the real window, see that it stays up and, on Linux, that it
     answers the desktop while nothing is touching it."""
+    choose_save_format(env)
     proc = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         if sys.platform == "linux":

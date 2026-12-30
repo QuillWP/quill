@@ -411,7 +411,9 @@ fn merge_using(
     let mut errors = Vec::new();
     let mut room = MAX_ITEMS;
     let mut doc = main.clone();
-    let source = items(main);
+    // Each record would have the same fields of a form again.
+    doc.forget_controls();
+    let source = items(&doc);
     let items = if source.len() > room {
         errors.push(too_large("the main document"));
         Vec::new()

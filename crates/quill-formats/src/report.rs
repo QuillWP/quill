@@ -1,7 +1,9 @@
 //! What a reader could not keep exactly, worded for the warning Quill shows
 //! after opening a file. Each note is one line of that warning.
 
+use crate::docx::source::LeftOut;
 use quill_core::app_text;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportReport {
     notes: Vec<&'static str>,
@@ -11,6 +13,12 @@ pub struct ImportReport {
     /// The format the file's contents were read as, which is not always
     /// the one its name says.
     pub source: Option<crate::Format>,
+    /// The file itself when it is a .docx, so a save can keep what Quill
+    /// did not read from it.
+    pub docx: Option<std::sync::Arc<crate::docx::source::DocxSource>>,
+    /// What of the bookmarks of a .docx the document does not have. A save in the
+    /// file keeps those, but a copy that Quill writes cannot.
+    pub bookmarks: LeftOut,
     /// Pictures a Markdown file names outside its own folder (and its
     /// subfolders), as the files they resolve to. They are left out unless
     /// the person chose to load them (`load_reported_trusting`).
@@ -28,6 +36,18 @@ impl ImportReport {
     /// Take back a note that turned out not to apply.
     pub fn forget(&mut self, what: &'static str) {
         self.notes.retain(|n| *n != what);
+    }
+
+    /// Note what became of the bookmarks of a .docx, of which the document has some
+    /// if `has_some`.
+    pub(crate) fn say_of_bookmarks(&mut self, has_some: bool) {
+        if !has_some || !self.notes.contains(&BOOKMARKS) {
+            return;
+        }
+        self.forget(BOOKMARKS);
+        if self.bookmarks >= LeftOut::Named {
+            self.note(SOME_BOOKMARKS);
+        }
     }
 
     pub fn notes(&self) -> &[&'static str] {
@@ -66,6 +86,10 @@ pub const NUMBERING: &str =
 pub const TEXT_BOXES: &str =
     "Text boxes became frames, or where that was not possible their text follows its paragraph.";
 pub const TEXT_BOXES_LOST: &str = "Text boxes were left out, along with their text.";
+pub const KEPT: &str = app_text!(
+    "Charts, SmartArt, and some shapes and pictures show as labeled boxes. ",
+    " cannot edit them, but keeps them in documents saved as DOCX or QWP."
+);
 pub const DRAWINGS: &str = "Drawings and shapes were left out.";
 pub const PICTURES: &str = app_text!(
     "Some pictures are in a format ",
@@ -86,6 +110,7 @@ pub const LINKS_DROPPED: &str = app_text!(
     " had no room for more links."
 );
 pub const BOOKMARKS: &str = "Bookmarks were left out.";
+pub const SOME_BOOKMARKS: &str = "Some bookmarks were left out.";
 pub const INDEX_ENTRIES: &str = "Index and table of contents entries were left out.";
 pub const GENERATED_INDEXES: &str =
     "Tables of contents and indexes were kept as text and will not update.";
@@ -94,19 +119,30 @@ pub const CONTENTS_FOR_WORD: &str = concat!(
     "keep their saved entries here. To update these, save as DOCX and update them in Word."
 );
 pub const CONTROLS: &str = "Content controls and form fields were kept as plain text.";
+pub const DAMAGED_FIELDS: &str = "Some form fields in the file are damaged. Their text was kept as ordinary text, without the field and its lock. To keep the damaged file as it is, save this document under another name.";
+pub const DAMAGED_BOOKMARKS: &str = "The bookmarks in the file are damaged and were left out. All of its text was kept. To keep the damaged file as it is, save this document under another name.";
+pub const FIELD_SETTINGS: &str = "The placeholders and colors of form fields were left out.";
 pub const PAGE_SIZES: &str =
     "Sections use different paper sizes; one paper size is used throughout.";
 pub const PAGE_STYLES: &str =
     "Parts of the document use other page sizes or margins; one set is used throughout.";
 pub const TABLE_CONDITIONS: &str =
     "Some table formatting may differ where the file explicitly marks parts of a table style.";
-pub const CELL_FIT_TEXT: &str = "Text in some table cells may no longer shrink to fit.";
+pub const CELL_FIT_TEXT: &str =
+    "Text that should shrink to fit its table cell shows at its full size.";
 pub const PAGE_BORDERS: &str = "Page borders were left out.";
-pub const PAGE_GRID: &str = "The page grid for aligning text was left out.";
+pub const PAGE_GRID: &str = "Text is not lined up with the page grid the file sets.";
+pub const WORD_SETTINGS_DROPPED: &str = app_text!(
+    "Some formatting only Word shows was left out, because ",
+    " had no room to keep it."
+);
 pub const LINK_LOCATIONS: &str =
     "Some links still open the target file, but may no longer go to a specific place in it.";
 pub const SUPPRESSED_NOTE_MARKS: &str = "Some notes may show a reference mark hidden by the file.";
+/// In a document with both. An OpenDocument file's all go under the page.
 pub const ENDNOTES: &str = "Endnotes were kept as footnotes.";
+/// A Word file's all go to the end.
+pub const FOOTNOTES: &str = "Footnotes were kept as endnotes, as the document has both.";
 pub const RUBY: &str =
     "Ruby text (small reading guides above characters) was put in brackets after its characters.";
 pub const ASIDE_NOTES: &str =

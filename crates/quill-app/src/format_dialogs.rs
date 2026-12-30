@@ -12,7 +12,7 @@ use quill_base::commands::Cmd;
 use quill_base::units;
 use quill_core::props::{
     Align, CharProps, LineSpacing, ParaProps, Rgb, Script, TabAlign, TabLeader, TabStop, Twips,
-    Underline,
+    Underline, highlight_choices,
 };
 use quill_view::docview::DocView;
 use quill_widgets::dialog::{Dialog, Heading};
@@ -148,6 +148,9 @@ pub enum Alert {
     /// Picture Metadata's OK would take a description away (Decorative):
     /// OK puts the picture at this position as it was edited.
     DropDescription(quill_core::Position, Box<quill_core::Picture>),
+    /// The Hyperlink dialog, which is under the alert, has a new address that
+    /// is not secure: OK makes the link.
+    NotSecure,
     /// A command needs Zotero, which is closed: OK opens it.
     #[cfg(not(target_os = "wasi"))]
     OpenZotero(crate::zotero_launch::Installed),
@@ -163,16 +166,19 @@ pub fn use_as_default(which: &mut Which, d: &mut Dialog, view: &mut DocView) -> 
                 return false;
             };
             // What belongs to this file (its view, window and template
-            // flag) is not a default for new documents.
+            // flag, and what Word keeps in it) is not a default for new
+            // documents.
             p.view = None;
             p.window = None;
             p.template = false;
+            p.word = 0;
             quill_base::settings::update(|s| s.document = p);
         }
         Which::Section => {
-            let Some(p) = page_dialogs::section_defaults(d, view) else {
+            let Some(mut p) = page_dialogs::section_defaults(d, view) else {
                 return false;
             };
+            p.word = 0;
             quill_base::settings::update(|s| s.section = p);
         }
         _ => return false,
@@ -589,11 +595,14 @@ pub fn add_character_controls(
         underline_index(c.underline),
         12.0,
         74.0,
-        120.0,
+        100.0,
     );
-    d.text("Color:", 146.0, 56.0);
-    d.swatch_button("color", 146.0, 74.0, 44.0, 22.0, c.color.0);
-    d.text_as("color_hex", &quill_base::units::hex(c.color), 198.0, 78.0);
+    d.text("Color:", 124.0, 56.0);
+    d.swatch_button("color", 124.0, 74.0, 44.0, 22.0, c.color.0);
+    d.text_as("color_hex", &quill_base::units::hex(c.color), 174.0, 78.0);
+    d.text("Highlight:", 276.0, 56.0);
+    let (names, at) = highlight_options(c.highlight);
+    d.popup("highlight", &names, at, 276.0, 74.0, 96.0);
 
     d.group("Style", 12.0, 104.0, 128.0, 152.0);
     let styles = [
@@ -658,6 +667,29 @@ pub fn add_character_controls(
         item.rect.x += ox;
         item.rect.y += oy;
     }
+}
+
+/// The highlight popup's choices, and which one `now` is. A color that is not
+/// one of Word's is listed last, as Other.
+pub fn highlight_options(now: Option<Rgb>) -> (Vec<&'static str>, usize) {
+    let choices = highlight_choices();
+    let mut names = vec!["None"];
+    names.extend(choices.iter().map(|(_, name, _)| *name));
+    let Some(now) = now else {
+        return (names, 0);
+    };
+    if let Some(i) = choices.iter().position(|(_, _, c)| *c == now) {
+        return (names, i + 1);
+    }
+    names.push("Other");
+    let last = names.len() - 1;
+    (names, last)
+}
+
+/// The highlight at place `at` of `highlight_options`, whose Other is `old`.
+pub fn highlight_chosen(at: usize, old: Option<Rgb>) -> Option<Rgb> {
+    let choice = highlight_choices().get(at.checked_sub(1)?);
+    choice.map_or(old, |(_, _, c)| Some(*c))
 }
 
 fn build_character(
@@ -725,6 +757,7 @@ pub fn read_character(d: &Dialog, base: &CharProps, view: &mut DocView) -> Optio
     c.underline = UNDERLINE_KINDS[d.selected("underline").min(4)];
     // The color button says what it shows.
     c.color = d.swatch_rgb("color").map_or(base.color, Rgb);
+    c.highlight = highlight_chosen(d.selected("highlight"), base.highlight);
     c.bold = d.is_on("bold");
     c.italic = d.is_on("italic");
     c.strike = d.is_on("strike");
@@ -930,7 +963,7 @@ fn apply_character(d: &Dialog, base: &mut CharProps, view: &mut DocView) -> bool
         }
         changed!(
             font, size, bold, italic, underline, strike, small_caps, all_caps, hidden, color,
-            position, spacing, script
+            position, spacing, script, highlight
         );
     });
     true
@@ -1296,6 +1329,36 @@ mod tests {
     fn paragraph_offers_drop_cap_with_the_related_dialogs() {
         let d = paragraph_properties(&ParaProps::default());
         assert_eq!(d.item_label("dropcap"), "Drop Cap…");
+    }
+
+    #[test]
+    fn the_character_dialog_sets_a_highlight_and_keeps_one_it_cannot_name() {
+        use quill_core::{Position, Selection};
+        let mut v = view("Some text");
+        v.sel = Selection::new(Position::new(0, 0), Position::new(0, 4));
+        let seen = |v: &DocView| v.doc.main.paras[0].chp_of_char(0).highlight;
+        // None, one from the list, and one from another program.
+        for (now, shown) in [
+            (None, "None"),
+            (Some(Rgb(0xFFFF00)), "Yellow"),
+            (Some(Rgb(0xFFE8A0)), "Other"),
+        ] {
+            v.set_highlight(now);
+            let (mut d, mut which) = character(&v, &[]);
+            assert_eq!(d.selected_text("highlight"), shown);
+            assert!(apply(&mut which, &mut d, &mut v));
+            assert_eq!(seen(&v), now, "OK changes nothing");
+        }
+        let (mut d, mut which) = character(&v, &[]);
+        let names = d.options("highlight");
+        let at = |name| names.iter().position(|n| n == name).unwrap();
+        d.set_selected("highlight", at("Bright Green"));
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert_eq!(seen(&v), Some(Rgb(0x00FF00)));
+        let (mut d, mut which) = character(&v, &[]);
+        d.set_selected("highlight", 0);
+        assert!(apply(&mut which, &mut d, &mut v));
+        assert_eq!(seen(&v), None);
     }
 
     #[test]

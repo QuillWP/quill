@@ -101,7 +101,8 @@ fn format(doc: &mut Document, a: u8, b: u8) -> CharacterFormat {
     }
     if a & 4 != 0 {
         props.color = Rgb(0x10_2030 * (u32::from(b) % 8));
-        mask |= 1 << 11;
+        props.highlight = (b & 8 != 0).then_some(Rgb(0x20_1008 * (u32::from(b) % 8)));
+        mask |= (1 << 11) | (1 << 15);
     }
     if a & 8 != 0 {
         props.size = 16 + u16::from(b) % 32;

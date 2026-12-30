@@ -437,7 +437,7 @@ impl<'a> Reader<'a> {
             if let Some(t) = lvl.child("text-properties") {
                 let mut chp = CharProps::default();
                 self.apply_text(t, &mut chp);
-                l.chp = CharacterFormat::new(chp, stated(t) & 1);
+                l.chp = CharacterFormat::new(chp, stated(t) & CharacterFormat::FONT);
             }
             match lvl.name.as_str() {
                 "list-level-style-number" | "outline-level-style" => {

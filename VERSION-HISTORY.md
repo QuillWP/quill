@@ -6,6 +6,200 @@ I add a new release version, just to keep things readable.
 Versions 0.1.0 to 0.14.0 all share the same commit date, 2026-11-05, because
 that is when the public repository was created.
 
+## 0.43.0 - 2026-12-30
+
+This prerelease moves Quill's working format from .qwp to Word's DOCX. New
+documents are DOCX, and Quill can now save many edits into a Word file while
+leaving the rest of it as it was. It also adds highlighting. .qwp files still
+open and save. They are now format 1.19: Quill 0.36.0 to 0.42.0 open them with a
+"newer version of Quill" warning and show no highlights, and Quill 0.35.0 does
+the same without any warning, so update before opening them there. Some small
+bugs are known to remain. The Windows and Linux builds have had far less use
+than the Mac app, and Intel Mac builds are made but have not been run on an
+Intel Mac.
+
+### Downloads
+
+- The builds are not signed yet, so macOS and Windows warn the first time you
+  open one. On a Mac, see Apple's
+  [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
+  On Windows, choose More info, then Run anyway; Microsoft explains
+  [why the warning appears](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+### Word as the working format
+
+- New documents default to Word (.docx) unless you chose another format.
+  Save offers a DOCX copy for old QWP files.
+  New DOCX files omit Quill's private XML. Keep the original when converting.
+  See [Moving from QWP to DOCX](docs/docx-migration.md) for known differences.
+- .qwp files are now format 1.19. It keeps highlights, and what Quill now keeps
+  from Word files: the Word version a file is laid out for, charts and other
+  objects, and formatting Quill does not show. It can also hold
+  bookmarks and the fields of a form, which Quill only reads from a .docx when it
+  is started with a switch for tests (see [Being tried](docs/docx-migration.md#being-tried)).
+
+### Saving Word documents
+
+- Save no longer replaces a DOCX with one that lacks something, such as its
+  bookmarks, content controls or data from another program. It saves your change
+  in the file, as below, or offers a converted copy and leaves the original as it
+  was. Save As on a DOCX you have not changed copies it exactly.
+- Before first saving edits over a DOCX from another app or an unknown
+  source, Quill offers Save a Copy. Saving edits records Quill in the
+  application properties when possible.
+- Changes to the text and formatting of simple paragraphs of a DOCX from Word
+  or another program are saved into the file while preserving other content.
+  That covers styles, lists, table cells, headers, footers, the
+  text of footnotes and endnotes, and changes made with Track Changes on. Paragraphs can be added, split, joined
+  and deleted, and can hold tabs, links, bookmarks, notes, fields and
+  pictures. A bookmark stays with its own text when the same words are next to
+  it. Other changes still go into a converted copy. Save leaves a file
+  alone when something else has changed it since it was opened. See
+  [Moving from QWP to DOCX](docs/docx-migration.md) for what is covered.
+- A converted copy still turns cross-references (REF and PAGEREF fields) into the
+  text they showed, and leaves out bookmarks and the fields of a form. If a
+  document has footnotes and endnotes, all become endnotes. Quill said the
+  opposite of the notes when it opened such a file.
+- Text beside a comment in a file from Word can be changed and saved in that
+  file. The words the comment is on, and text right beside them, still need a
+  converted copy.
+- Giving a link in the main text of a file from Word another web address is
+  saved in that file, if that is all that changed but for typing in one other
+  paragraph. Other links with the same address keep it. After Undo of the
+  link past that save, typing in the main text no longer stops the next one, and
+  the new address does not stay in the file.
+- Text typed between the first and last letter of a plain text field of a form
+  (a content control) in a file from Word is saved in that field. Text typed
+  right before or after the field's text is saved beside the field, not in it.
+  Fields that are locked, tied to other data or show a placeholder still need
+  a converted copy.
+- Typing over all the text of a form's field no longer takes the field out of
+  the file. Quill offers a converted copy instead, which has the text but not
+  the fields, and the original stays as it is. Deleting a field's text without
+  typing anything there still takes the field out, unless it is locked.
+- Saving in place no longer takes out a content control that is locked against
+  deletion, or changes the look of one whose contents are locked. Quill offers
+  a converted copy instead.
+- Deleting a citation from a file from Word, in the text or in a note, is saved
+  in that file. Only its own field goes. A locked citation, and one in a document
+  with tracked changes, still needs a converted copy. After Undo brings one back
+  in a footnote, typing in the main text no longer stops the next save.
+- Save writes text changed in a DOCX footnote or endnote that has a mark of its
+  own, such as an asterisk, back to the file. The mark stays as it is. Where it
+  is not clear which words are the mark, Quill still offers a converted copy.
+- Text typed at the start of a bookmark in a .docx is now in the bookmark, as
+  in Word. Text typed right after a bookmark is still outside it.
+- Text typed where the text of a bookmark was deleted is not in the bookmark
+  of the saved .docx, even if it is the same text. It was, unless the document
+  had been saved in between. Undo still puts the text back in the bookmark, and
+  text typed over a bookmark's text is still in it.
+- Save no longer asks for a converted copy when Undo brought text back in a
+  paragraph with a bookmark after a save, and you then edited that paragraph.
+
+### What Word documents keep
+
+- Word (.docx) files keep more on their way through Quill. Fixed:
+  - Tables that touch stay separate when their outlines differ, a merged
+    cell with nothing under it keeps its merge, and thick borders and the
+    outlines of tables with spaced cells keep their lines.
+  - A link in the first line of a table of contents, index or bibliography,
+    round an index entry or inside a Zotero citation is no longer lost.
+  - A tracked change of formatting on an index entry is kept, and part of an
+    index entry that is not hidden is no longer dropped.
+  - A footnote's own mark is kept when it is a symbol, and a footnote in the
+    header of a section shows its words there.
+  - Cells merged across the older way (w:hMerge) are one cell. They came
+    apart, the first too narrow to read.
+  - Endnotes are numbered 1, 2, 3 in Word too, not i, ii, iii.
+  - A section's own header or footer stays its own while it says the same as
+    the section before's. It came back as Same as Previous.
+  - A footnote whose later paragraph starts with its number twice no longer
+    ends there.
+  - A comment whose last paragraph mark was deleted no longer joins the next
+    comment, and spaces at the start of a comment stay.
+  - A bibliography Word laid out as a table keeps its heading when Quill
+    updates it.
+  - The date a source was accessed is saved, quotation marks in a citation
+    become single ones instead of going, and the bibliography styles stay
+    Quill's own.
+  - A character from Unicode's private range, which Quill uses for its own
+    fields and notes, is no longer read as a page number or a note.
+  - Text in a character style that uses a symbol font keeps its letters.
+  - A file made by or for an older Word keeps that Word's layout, so Word
+    breaks its lines and pages where it did before. Every file was marked for
+    the newest Word, which could move text and add a page.
+  - Charts, SmartArt, shapes without text and pictures Quill cannot show (EMF,
+    WMF) are kept when the file is saved as .docx again. They used to be left
+    out. Each shows as a labeled box of its size, a horizontal line as a line,
+    and one that floats over the text as a small mark that does not print. They
+    can be moved, copied and deleted, but not edited.
+  - Formatting Quill has nothing for is kept when the file is saved as .docx
+    again: the language of text, fonts and sizes for Hebrew, Arabic and Asian
+    text, right to left paragraphs, wavy and colored underlines, double
+    strikethrough, patterned shading, outline, emboss and other text effects,
+    kerning and ligatures, columns of unequal width, vertical centering on the
+    page, automatic hyphenation, editing restrictions and more. Quill does not
+    show most of it. Formatting changed in Quill takes the place of what it
+    stood for. Colors and fonts from the file's theme are still saved as plain
+    ones.
+- Citations in the footnotes and endnotes of a .docx stay citations when it is
+  opened. They were plain text, so a second save lost them.
+- A paragraph style followed by itself stays so in DOCX. Headings, Title and
+  Caption came back followed by Normal.
+- Shapes and charts kept from Word no longer change a little in the file
+  each time it is opened and saved.
+
+### Highlighting
+
+- Text can be highlighted: with the Highlight pop-up beside the font color in the
+  ribbon, Format > Highlight, or Highlight in the Character dialog and in
+  paragraph and character styles. Highlights print, and are kept in every format
+  but Markdown and plain text. Those in Word, RTF, OpenDocument and web files,
+  which used to be dropped, are read.
+
+### Notes, undo and recovery
+
+- Undo could crash, or leave part of a note in the one before it, after a note,
+  comment, header or footer was edited in its pane. Now each visit to a pane is
+  one step, such as Undo Footnotes, once the pane is closed or the text has the
+  keyboard. Undo of a header's edit also lets the section show the header of
+  the one before again, if it did. Undo in the pane is as it was.
+- Delete and Backspace in the footnote pane no longer take out a note's own mark
+  or join two notes. After Select All each note is left empty, with its number.
+  Text cut or copied there is pasted without the marks. Before, such a note lost
+  its text, and its number stayed in the document. The same went for text typed
+  or pasted in front of the mark, which now goes after it.
+- A citation pasted in a footnote brings its source to the document. It had
+  neither once the footnote pane was closed, and showed a question mark. In a
+  header, footer or comment it is pasted as the text it showed.
+- After a crash, Quill reopens only its own recovery files. One that was cut to
+  nothing, or holds something else, used to open as a document of its own. It is
+  now reported and kept, and a later one with the same name does not replace it.
+- A document that comes back after a crash says so if some bookmarks of its .docx
+  may be missing from it. The .docx itself is unchanged.
+
+### Links, styles and layout
+
+- The Hyperlink dialog asks before it gives a link an http:// address, which is
+  not secure.
+- Changing only the address of a link keeps the look of its text. It was given
+  the Hyperlink style and an underline.
+- A link in a .docx whose address already goes to a place in the page, and that
+  also names another place, opens the one in the address, as in Word. Quill
+  put both in the address, which then led nowhere.
+- Text typed or pasted without formatting over a selection looks like the
+  text it replaces, as the toolbar shows. It took the format of the text
+  before it, so a bold word typed over was no longer bold.
+- Changing a style's contextual spacing, automatic space before or after, or
+  frame now also changes the paragraphs in that style and the styles based on
+  it. They kept the old setting before. What a paragraph sets differently
+  stays.
+- A New Column section break before a section with other columns starts a
+  page. The new section was drawn over the one before it.
+- The rows of a table make way for a floating table on their page: a row that
+  would be under it goes below it, with the heading row when that repeats
+  there. Quill drew the floating table over them.
+
 ## 0.42.0 - 2026-12-27
 
 This beta cites from Zotero, updates tables of contents made in Word, and

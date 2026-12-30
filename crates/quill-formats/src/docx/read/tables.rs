@@ -2,12 +2,13 @@
 
 use super::formatting::{read_border, read_borders, read_shading};
 use super::{Reader, twips_or, wrapped};
+use crate::docx::cells::Under;
+use crate::docx::word_settings::{self, Place};
 use crate::report as notes;
 use crate::xml::Element;
 use quill_core::para::{Mark, Paragraph};
-use quill_core::props::{
-    Align, BorderLine, Borders, CellProps, CharProps, ParaProps, RowHeight, RowProps,
-};
+use quill_core::props::{Align, BorderLine, Borders, CellProps, CharProps, RowHeight, RowProps};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The most cells a row keeps, as the ODT and HTML readers do. Word itself
@@ -245,48 +246,87 @@ fn cell_borders(e: &Element, was: &Borders, at: CellAt) -> Borders {
     b
 }
 
+/// The height w:trHeight in a row's properties gives it.
+fn row_height(trpr: Option<&Element>) -> RowHeight {
+    let Some(h) = trpr.and_then(|p| p.child("trHeight")) else {
+        return RowHeight::Auto;
+    };
+    let v = twips_or(h, "val", 0);
+    match h.attr("hRule") {
+        Some("exact") => RowHeight::Exactly(v),
+        Some("auto") => RowHeight::Auto,
+        _ if v > 0 => RowHeight::AtLeast(v),
+        _ => RowHeight::Auto,
+    }
+}
+
+/// Whether the row itself was put in or taken out with changes tracked.
+fn is_tracked_row(tr: &Element) -> bool {
+    let mut props = tr.children_named("trPr").flat_map(Element::elements);
+    props.any(|e| matches!(e.name.as_str(), "ins" | "del"))
+}
+
+/// Whether the cell `tc` is one of the grid, with paragraphs alone in it: merged
+/// with no other, not tracked, and with no table in it.
+fn is_ordinary(tc: &Element) -> bool {
+    let mut props = tc.children_named("tcPr").flat_map(Element::elements);
+    let is_merged = props.any(|e| match e.name.as_str() {
+        "gridSpan" => e.int("val") != Some(1),
+        "vMerge" | "hMerge" | "cellIns" | "cellDel" | "cellMerge" => true,
+        _ => false,
+    });
+    !is_merged && wrapped(tc, "tbl").is_empty()
+}
+
+/// The cells of `tbl` with paragraphs that are as any in the text: ordinary ones,
+/// with nothing around them or their rows.
+fn plain_cells(tbl: &Element) -> HashSet<*const Element> {
+    let rows = tbl.children_named("tr").filter(|tr| !is_tracked_row(tr));
+    // The cells past the most that Quill keeps are joined to the last.
+    let rows = rows.filter(|tr| wrapped(tr, "tc").len() <= MAX_ROW_CELLS);
+    let cells = rows.flat_map(|tr| tr.children_named("tc"));
+    cells
+        .filter(|tc| is_ordinary(tc))
+        .map(std::ptr::from_ref)
+        .collect()
+}
+
+/// The rows of `tbl` that hold any cells. The others are not read, so they
+/// count neither as its first row nor as its last.
+fn rows_with_cells(tbl: &Element) -> Vec<&Element> {
+    let mut rows = wrapped(tbl, "tr");
+    rows.retain(|tr| !wrapped(tr, "tc").is_empty());
+    rows
+}
+
 impl Reader<'_, '_> {
-    /// A table style's paragraph and character formats sit between the
-    /// document's defaults and the paragraph's style: they show wherever
-    /// the paragraph style leaves a setting at its default.
-    pub(super) fn table_style_under(&mut self, pap: &mut ParaProps, chp: &mut CharProps) {
-        let (dp, dc) = self.defaults.clone();
-        let (mut tp, mut tc) = (dp.clone(), dc);
-        for layer in self.cell_layers.clone() {
+    /// What the parts `layers` of a table style put under the styles of the
+    /// paragraphs in a cell, by its number in `unders`.
+    fn table_style_under(&mut self, layers: Vec<StyleLayer>) -> Option<usize> {
+        if layers.is_empty() {
+            return None;
+        }
+        let defaults = self.defaults.clone();
+        let mut table = defaults.clone();
+        for layer in layers {
             let layer = layer.element();
             if let Some(p) = layer.child("pPr") {
-                self.apply_ppr(p, &mut tp);
+                self.apply_ppr(p, &mut table.0);
             }
             if let Some(r) = layer.child("rPr") {
-                self.apply_rpr(r, &mut tc);
+                self.apply_rpr(r, &mut table.1);
             }
         }
-        macro_rules! under {
-            ($to:ident, $from:ident, $default:ident, $($f:ident),*) => {
-                $( if $to.$f == $default.$f { $to.$f = $from.$f.clone(); } )*
-            };
-        }
-        under!(
-            pap,
-            tp,
-            dp,
-            align,
-            left,
-            right,
-            first,
-            before,
-            after,
-            line,
-            keep_with_next,
-            keep_together,
-            widow_control
-        );
-        under!(
-            chp, tc, dc, font, size, bold, italic, underline, strike, small_caps, all_caps, color
-        );
+        let under = Under { defaults, table };
+        let known = self.unders.iter().rposition(|known| *known == under);
+        Some(known.unwrap_or_else(|| {
+            self.unders.push(under);
+            self.unders.len() - 1
+        }))
     }
 
-    pub(super) fn read_table(&mut self, tbl: &Element, out: &mut Vec<Paragraph>) {
+    /// Reads the table `tbl`, which `is_direct` says is in the body itself.
+    pub(super) fn read_table(&mut self, tbl: &Element, is_direct: bool, out: &mut Vec<Paragraph>) {
         if self.table_depth >= quill_core::limits::MAX_TABLE_LEVEL {
             self.report.note(notes::NESTED_TABLES);
             // Past the depth Quill keeps, the inner table's text stays as
@@ -298,13 +338,19 @@ impl Reader<'_, '_> {
             }
             return;
         }
+        if is_direct && self.reads_fields {
+            self.plain_cells = plain_cells(tbl);
+        }
         self.table_depth += 1;
         let table = self.table_settings(tbl);
-        for (r, tr) in wrapped(tbl, "tr").into_iter().enumerate() {
+        for (r, tr) in rows_with_cells(tbl).into_iter().enumerate() {
             if self.budget.full() {
                 break;
             }
             self.read_row(&table, r, tr, out);
+        }
+        if is_direct {
+            self.plain_cells.clear();
         }
         self.table_depth -= 1;
     }
@@ -341,7 +387,7 @@ impl Reader<'_, '_> {
                 edges.overlay(b);
             }
         }
-        let n_rows = wrapped(tbl, "tr").len();
+        let n_rows = rows_with_cells(tbl).len();
         let grid: Vec<i32> = tbl
             .child("tblGrid")
             .map(|g| {
@@ -394,6 +440,7 @@ impl Reader<'_, '_> {
             alt: table_alt(tblpr),
             float: table_float(tblpr),
             cell_spacing,
+            word: tblpr.map_or(0, |p| word_settings::read(Place::Table, p, 0)),
         }
     }
 
@@ -406,9 +453,6 @@ impl Reader<'_, '_> {
         if tcs.is_empty() {
             return;
         }
-        let n_cells = tcs.len().min(MAX_ROW_CELLS);
-        let mut row_chp = self.doc.styles.get(0).chp;
-        let mut cells = Vec::new();
         let trpr = tr.child("trPr");
         let repeat_header = trpr
             .and_then(|p| p.child("tblHeader"))
@@ -433,7 +477,6 @@ impl Reader<'_, '_> {
             .unwrap_or(0)
             .max(0) as usize;
         let skipped: i64 = t.grid.iter().take(before).map(|&n| i64::from(n)).sum();
-        let mut col = before;
         let align = match trpr.and_then(|p| p.child("jc")).and_then(|j| j.attr("val")) {
             Some("center") => Align::Center,
             Some("right") | Some("end") => Align::Right,
@@ -452,49 +495,19 @@ impl Reader<'_, '_> {
             _ => i64::from(t.ind) + i64::from(gap / 2),
         }
         .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        for (c, tc) in tcs.into_iter().enumerate() {
-            // Each cell adds a paragraph even when empty, so a full budget
-            // stops the row as it stops the table.
-            if self.budget.full() {
-                break;
-            }
-            let at = CellAt {
-                row: r,
-                rows: t.n_rows,
-                col: c.min(MAX_ROW_CELLS - 1),
-                cols: n_cells,
-                spaced: cell_spacing > 0,
-            };
-            let end_of_last = out.len().checked_sub(1);
-            let (cell, mark_chp) = self.read_cell(t, at, tc, &mut col, out);
-            row_chp = mark_chp;
-            if c < MAX_ROW_CELLS {
-                cells.push(cell);
-            } else if let Some(i) = end_of_last {
-                // The last cell kept goes on through this one's text.
-                self.report.note(notes::WIDE_ROWS);
-                out[i].mark = Mark::Paragraph;
-            }
-        }
+        let (mut cells, row_chp) = self.read_cells(t, r, tcs, before, cell_spacing > 0, out);
         if cells.is_empty() {
             // The budget was full before the first cell: nothing to end.
             return;
         }
-        let height = tr
-            .child("trPr")
-            .and_then(|p| p.child("trHeight"))
-            .map(|h| {
-                let v = twips_or(h, "val", 0);
-                match h.attr("hRule") {
-                    Some("exact") => RowHeight::Exactly(v),
-                    Some("auto") => RowHeight::Auto,
-                    _ if v > 0 => RowHeight::AtLeast(v),
-                    _ => RowHeight::Auto,
-                }
-            })
-            .unwrap_or(RowHeight::Auto);
-        // Cells with no width share the text column.
-        let text_width = self.doc.props.text_width();
+        let height = row_height(trpr);
+        // Cells with no width share the text column. Margins too wide for
+        // the page leave none; they are held in bounds only after reading.
+        let text_width = self
+            .doc
+            .props
+            .text_width()
+            .max(quill_core::limits::MIN_TEXT);
         let n = cells.len().max(1) as i32;
         for c in &mut cells {
             if c.width <= 0 {
@@ -535,8 +548,66 @@ impl Reader<'_, '_> {
             } else {
                 Borders::default()
             },
+            word: trpr.map_or(0, |p| word_settings::read(Place::Row, p, 0)),
+            table_word: t.word,
         }));
         out.push(row_end);
+    }
+
+    /// Reads the cells of row `r`, the first in grid column `col`: what each
+    /// is like, and the formatting of the row's end.
+    fn read_cells(
+        &mut self,
+        t: &TableSettings,
+        r: usize,
+        tcs: Vec<&Element>,
+        mut col: usize,
+        spaced: bool,
+        out: &mut Vec<Paragraph>,
+    ) -> (Vec<CellProps>, CharProps) {
+        let n_cells = tcs.len().min(MAX_ROW_CELLS);
+        let mut row_chp = self.doc.styles.get(0).chp;
+        let mut cells = Vec::new();
+        let mut merging = false;
+        for (c, tc) in tcs.into_iter().enumerate() {
+            // Each cell adds a paragraph even when empty, so a full budget
+            // stops the row as it stops the table.
+            if self.budget.full() {
+                break;
+            }
+            let at = CellAt {
+                row: r,
+                rows: t.n_rows,
+                col: c.min(MAX_ROW_CELLS - 1),
+                cols: n_cells,
+                spaced,
+            };
+            let end_of_last = out.len().checked_sub(1);
+            let (cell, mark_chp) = self.read_cell(t, at, tc, &mut col, out);
+            let merge = tc.child("tcPr").and_then(|p| p.child("hMerge"));
+            let goes_on = merge.is_some_and(|m| m.attr("val") != Some("restart"));
+            merging = merge.is_some() && (merging || !goes_on);
+            if let (true, true, Some(i), Some(last)) =
+                (merging, goes_on, end_of_last, cells.last_mut())
+            {
+                if join_cell(last, &cell, i + 1, out) {
+                    row_chp = mark_chp;
+                }
+                let paras = out.len();
+                self.origins.retain(|origin| origin.para < paras);
+                continue;
+            }
+            // The row's end looks like the end of its last cell.
+            row_chp = mark_chp;
+            if c < MAX_ROW_CELLS {
+                cells.push(cell);
+            } else if let Some(i) = end_of_last {
+                // The last cell kept goes on through this one's text.
+                self.report.note(notes::WIDE_ROWS);
+                out[i].mark = Mark::Paragraph;
+            }
+        }
+        (cells, row_chp)
     }
 
     /// Reads the cell `tc` at `at`, adding its paragraphs to `out`. `col` is
@@ -553,9 +624,10 @@ impl Reader<'_, '_> {
     ) -> (CellProps, CharProps) {
         let start = out.len();
         let layers = style_layers(&t.chain, &t.look.conditions(at, t.band_rows, t.band_cols));
-        let held = std::mem::replace(&mut self.cell_layers, layers);
+        let under = self.table_style_under(layers.clone());
+        let held = std::mem::replace(&mut self.cell_under, under);
         self.read_block(tc, out, true);
-        let layers = std::mem::replace(&mut self.cell_layers, held);
+        self.cell_under = held;
         // A cell ends in a paragraph of its own, even after a table
         // in it.
         if out.len() == start || out.last().is_some_and(|p| p.pap.level() > self.table_depth) {
@@ -601,11 +673,15 @@ impl Reader<'_, '_> {
         let mut shading_color = None;
         let mut valign = quill_core::props::VAlign::Top;
         let mut hide_mark = false;
+        let mut word = 0;
         // Word's vertical merge: "restart" starts one, and a
         // vMerge with no value (or "continue") carries it on.
         let vmerge = match tcpr.and_then(|p| p.child("vMerge")).map(|v| v.attr("val")) {
             None => quill_core::props::VMerge::None,
             Some(Some("restart")) => quill_core::props::VMerge::Restart,
+            // A table's first row has none above it to carry on, even when
+            // another table touches it there.
+            Some(_) if at.row == 0 => quill_core::props::VMerge::None,
             Some(_) => quill_core::props::VMerge::Continue,
         };
         for pr in layers
@@ -623,7 +699,8 @@ impl Reader<'_, '_> {
             if let Some(h) = pr.child("hideMark") {
                 hide_mark = h.on();
             }
-            if pr.child("fitText").is_some_and(Element::on) {
+            word = word_settings::read(Place::Cell, pr, word);
+            if pr.child("tcFitText").is_some_and(Element::on) {
                 self.report.note(notes::CELL_FIT_TEXT);
             }
             if let Some(b) = pr.child("tcBorders") {
@@ -651,7 +728,7 @@ impl Reader<'_, '_> {
             pad.top = side(["top", "top"]);
             pad.bottom = side(["bottom", "bottom"]);
         }
-        let cell = CellProps {
+        let mut cell = CellProps {
             pad,
             width,
             borders,
@@ -661,9 +738,33 @@ impl Reader<'_, '_> {
             valign,
             vmerge,
             hide_mark,
+            word,
         };
+        cell.word = word_settings::settled_cell(&cell);
         (cell, mark_chp)
     }
+}
+
+/// Cells merged across the older way, `w:hMerge`: each is there, and all but
+/// the first say they carry it on. `last` takes in `cell`, whose paragraphs
+/// are those of `out` from `start`. Empty ones go; text in them is kept,
+/// and the answer is whether there was any.
+fn join_cell(
+    last: &mut CellProps,
+    cell: &CellProps,
+    start: usize,
+    out: &mut Vec<Paragraph>,
+) -> bool {
+    last.width = last.width.saturating_add(cell.width);
+    last.borders.right = cell.borders.right;
+    let blank = |p: &Paragraph| p.text.is_empty() && p.mark != Mark::RowEnd;
+    let empty = out[start..].iter().all(blank);
+    if empty {
+        out.truncate(start);
+    } else {
+        out[start - 1].mark = Mark::Paragraph;
+    }
+    !empty
 }
 
 /// What a table's rows share: its style, borders, grid and margins.
@@ -686,6 +787,8 @@ struct TableSettings {
     float: Option<quill_core::props::TableFloat>,
     /// w:tblCellSpacing, from the table's style and its own settings.
     cell_spacing: i32,
+    /// Word's settings for the table that Quill has nothing for.
+    word: u32,
 }
 
 /// A w:tblCellSpacing in `pr`, in twips: Word writes it in twips only.

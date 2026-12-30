@@ -3,12 +3,14 @@
 
 use super::Reader;
 use super::drawings::read_frame;
+use crate::docx::word_settings::{self, Place};
 use crate::report as notes;
 use crate::report::ImportReport;
 use crate::xml::Element;
+use quill_core::character_styles::CharacterFormat;
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, Rgb, TabAlign,
-    TabLeader, TabStop, Underline,
+    Align, BorderLine, BorderStyle, Borders, CharProps, HIGHLIGHTS, LineSpacing, ParaProps, Rgb,
+    TabAlign, TabLeader, TabStop, Underline,
 };
 
 pub(super) fn parse_color(v: &str) -> Option<Rgb> {
@@ -88,28 +90,52 @@ pub(super) fn character_mask(e: &Element) -> u16 {
                     .iter()
                     .any(|a| p.attr(a).is_some()) =>
             {
-                1
+                CharacterFormat::FONT
             }
-            "sz" => 1 << 1,
-            "b" => 1 << 2,
-            "i" => 1 << 3,
-            "u" => 1 << 4,
-            "strike" | "dstrike" => 1 << 5,
-            "smallCaps" => 1 << 8,
-            "caps" => 1 << 9,
-            "vanish" => 1 << 10,
-            "color" => 1 << 11,
-            "position" => 1 << 12,
-            "spacing" => 1 << 13,
-            "vertAlign" => 1 << 14,
+            "sz" => CharacterFormat::SIZE,
+            "b" => CharacterFormat::BOLD,
+            "i" => CharacterFormat::ITALIC,
+            "u" => CharacterFormat::UNDERLINE,
+            "strike" | "dstrike" => CharacterFormat::STRIKE,
+            "smallCaps" => CharacterFormat::SMALL_CAPS,
+            "caps" => CharacterFormat::ALL_CAPS,
+            "vanish" => CharacterFormat::HIDDEN,
+            "color" => CharacterFormat::COLOR,
+            "position" => CharacterFormat::POSITION,
+            "spacing" => CharacterFormat::SPACING,
+            "vertAlign" => CharacterFormat::SCRIPT,
+            "highlight" | "shd" => CharacterFormat::HIGHLIGHT,
             _ => 0,
         }
     })
 }
 
+/// How Quill underlines text for the value of a w:u.
+pub(crate) fn underline(val: Option<&str>) -> Underline {
+    match val.unwrap_or("single") {
+        "none" => Underline::None,
+        "words" => Underline::Word,
+        "double" | "wavyDouble" => Underline::Double,
+        "dotted" | "dottedHeavy" | "dash" | "dashedHeavy" | "dashLong" | "dashLongHeavy"
+        | "dotDash" | "dashDotHeavy" | "dotDotDash" | "dashDotDotHeavy" => Underline::Dotted,
+        _ => Underline::Single,
+    }
+}
+
+/// How Quill aligns a paragraph for the value of a w:jc.
+pub(crate) fn alignment(val: Option<&str>) -> Align {
+    match val.unwrap_or("left") {
+        "center" => Align::Center,
+        "right" | "end" => Align::Right,
+        "both" | "distribute" | "thaiDistribute" | "lowKashida" | "mediumKashida"
+        | "highKashida" => Align::Justify,
+        _ => Align::Left,
+    }
+}
+
 /// Solid backgrounds stay RGB. A pattern becomes the flat color it looks
 /// like: black dots over the fill, or a gray of the fill's brightness.
-pub(super) fn read_shading(e: &Element, report: &mut ImportReport) -> Option<Rgb> {
+pub(crate) fn read_shading(e: &Element, report: &mut ImportReport) -> Option<Rgb> {
     use quill_core::props::shading_fill;
     let val = e.attr("val").unwrap_or("clear");
     if val == "nil" {
@@ -172,7 +198,7 @@ pub(super) fn read_shading(e: &Element, report: &mut ImportReport) -> Option<Rgb
 }
 
 impl Reader<'_, '_> {
-    fn font(&mut self, rfonts: &Element) -> Option<u16> {
+    pub(super) fn font(&mut self, rfonts: &Element) -> Option<u16> {
         let theme = |v: &str| -> Option<String> {
             if v.starts_with("major") {
                 self.theme.major.clone()
@@ -297,7 +323,9 @@ impl Reader<'_, '_> {
         if c.character_style != 0 {
             c.direct_format |= character_mask(e);
         }
+        let before = *c;
         let mut superscript = None;
+        let highlighted = self.read_highlight(e, c);
         for p in e.elements() {
             match p.name.as_str() {
                 "rFonts" => {
@@ -309,7 +337,12 @@ impl Reader<'_, '_> {
                 "i" => c.italic = p.on(),
                 "caps" => c.all_caps = p.on(),
                 "smallCaps" => c.small_caps = p.on(),
-                "strike" | "dstrike" => c.strike = p.on(),
+                // Either line through the text shows as one.
+                "strike" | "dstrike" => {
+                    c.strike = ["strike", "dstrike"]
+                        .iter()
+                        .any(|name| e.child(name).is_some_and(Element::on));
+                }
                 "vanish" => c.hidden = p.on(),
                 "color" => {
                     if let Some(v) = p.attr("val") {
@@ -323,16 +356,7 @@ impl Reader<'_, '_> {
                         c.size = v.clamp(2, 3200) as u16;
                     }
                 }
-                "u" => {
-                    c.underline = match p.attr("val").unwrap_or("single") {
-                        "none" => Underline::None,
-                        "words" => Underline::Word,
-                        "double" | "wavyDouble" => Underline::Double,
-                        "dotted" | "dottedHeavy" | "dash" | "dashedHeavy" | "dotDash"
-                        | "dotDotDash" => Underline::Dotted,
-                        _ => Underline::Single,
-                    }
-                }
+                "u" => c.underline = underline(p.attr("val")),
                 "vertAlign" => superscript = p.attr("val").map(str::to_string),
                 _ => {}
             }
@@ -343,7 +367,29 @@ impl Reader<'_, '_> {
             Some("baseline") => c.script = quill_core::Script::None,
             _ => {}
         }
+        c.word = word_settings::read_run(&self.doc, e, &before, c, highlighted);
         self.rpr_depth -= 1;
+        // Not in a layer of a character style, which is yet to be joined with
+        // the look under it.
+        if self.rpr_depth == 0 {
+            c.word = word_settings::settled(&self.doc, c);
+        }
+    }
+
+    /// The color behind the text: Word's highlighter, or else its shading,
+    /// which can be any color and which the highlighter covers. Whether it is
+    /// the highlighter's.
+    fn read_highlight(&mut self, rpr: &Element, c: &mut CharProps) -> bool {
+        let marker = rpr.child("highlight").and_then(|h| h.attr("val"));
+        let marked = HIGHLIGHTS.iter().find(|(name, ..)| marker == Some(name));
+        if let Some((_, _, color)) = marked {
+            c.highlight = Some(*color);
+        } else if let Some(shd) = rpr.child("shd") {
+            c.highlight = read_shading(shd, &mut self.report);
+        } else if marker.is_some() {
+            c.highlight = None;
+        }
+        marked.is_some()
     }
 
     /// Apply a pPr element on top of `p` (pStyle is handled by the caller).
@@ -351,16 +397,7 @@ impl Reader<'_, '_> {
         for x in e.elements() {
             match x.name.as_str() {
                 "framePr" => p.frame = Some(read_frame(x)),
-                "jc" => {
-                    p.align = match x.attr("val").unwrap_or("left") {
-                        "center" => Align::Center,
-                        "right" | "end" => Align::Right,
-                        "both" | "distribute" | "lowKashida" | "mediumKashida" | "highKashida" => {
-                            Align::Justify
-                        }
-                        _ => Align::Left,
-                    }
-                }
+                "jc" => p.align = alignment(x.attr("val")),
                 "ind" => {
                     if let Some(v) = x.int("left").or_else(|| x.int("start")) {
                         p.left = v;
@@ -448,5 +485,6 @@ impl Reader<'_, '_> {
                 _ => {}
             }
         }
+        p.word = word_settings::read(Place::Paragraph, e, p.word);
     }
 }

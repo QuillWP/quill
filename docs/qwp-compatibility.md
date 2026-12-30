@@ -5,6 +5,9 @@ later Quill. This page is the promise and the rules that keep it. The
 format itself is specified in `qwp-format-spec.md`, beside this page, and
 outlined at the top of `crates/quill-formats/src/native.rs`.
 
+For conversion to Word and settings that change, see
+[Moving from QWP to DOCX](docx-migration.md).
+
 ## The baseline
 
 Format 1.14, which Quill 0.35.0 writes, is the first supported format.
@@ -25,6 +28,7 @@ Quill wrote it.
 | 1.16 | 0.38.0 | A tab stop's own fill character, repeated as its leader (leader 4, TabStop tag 5), and the character a Decimal tab lines up on (TabStop tag 4) |
 | 1.17 | 0.40.0 | CharProps tag 22 identifies imported DOCX field boundaries |
 | 1.18 | 0.42.0 | Zotero's citations and bibliographies: a table of their codes (Document tag 19), the text each shows (CharProps tag 23) and Zotero's settings for the document (DocumentProps tag 26). An earlier Quill keeps the text and drops the link to Zotero |
+| 1.19 | 0.43.0 | The version of Word whose layout Word uses for a document that came from a .docx (DocumentProps tag 27), charts, SmartArt, shapes and pictures from a .docx that Quill cannot show, kept as Word wrote them (Picture tag 20), highlighted text (CharProps tag 24), and formatting settings of Word's that Quill has nothing for (Document tag 20 and the tags that name one of its sets), the fields of a form (Document tag 21 and Paragraph tag 9), and the bookmarks of a .docx (Document tag 22 and Paragraph tag 10). An earlier Quill shows the document the same, but without the highlights and with a plain gray picture for each kept object, and a .docx it saves asks Word for its newest layout, holds the gray pictures and has none of the settings. The fields of a form are ordinary text there, and a locked one can be changed. Bookmarks, which nothing shows, are skipped and not saved again |
 
 A Quill template (`.qwt`) is a `.qwp` file in every byte, marked with the
 template flag. Quill reads either by its contents, so a template opens
@@ -93,9 +97,11 @@ Quill, with no real documents in them:
 | `tab-stops.qwp` | 1.16 | The 0.38.0 release build, on 2026-12-18, saving a copy of a test document of tab stops with their own fill characters, decimal tabs on a comma and a colon, and optional hyphens |
 | `field-markers.qwp` | 1.17 | The release build of the code that became 0.40.0, on 2026-12-21 (the `convert` example of `quill-formats`, built in release, which uses the same writer as Save), converting a small .docx with a locked caption number, an unlocked one, ordinary hidden text and hidden text that only looks like a field end. Its `meta.txt` says Quill 0.40.0 |
 | `zotero.qwp`, `zotero-notes.qwp` | 1.18 | The release build of the code that became 0.42.0, on 2026-12-26 (the `convert` example again), converting two small .docx files with made-up works: citations in the text with a bibliography, and citations in footnotes. Their `meta.txt` says Quill 0.42.0 |
- Beside each is a `.txt` file describing what
-it must read as. `tests/qwp_baseline.rs` opens each file, compares it
-with its description, saves it and checks that it reopens the same.
+| `word-features.qwp` | 1.19 | The release build of the code that became 0.43.0, on 2026-12-30 (the `convert` example again, started with `QUILL_BOOKMARKS=1` and `QUILL_FORM_FIELDS=1`), converting `tests/qwp-pending/word-features.docx`, a small made-up file: bookmarks over two paragraphs, crossing, empty and in a footnote, a form field with each kind of lock, highlights, a kept shape and settings kept for Word. Its `meta.txt` says Quill 0.43.0 |
+
+Beside each is a `.txt` file describing what it must read as.
+`tests/qwp_baseline.rs` opens each file, compares it with its
+description, saves it and checks that it reopens the same.
 
 - The `.qwp` files are never regenerated or edited. A change that makes
   one fail is a broken promise, not a test to update.

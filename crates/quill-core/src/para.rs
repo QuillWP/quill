@@ -1,7 +1,11 @@
 //! Paragraphs and the runs of character formatting inside them.
 
+use crate::bookmark::Edges;
+use crate::control::{Anchors, ControlId};
 use crate::document::SectionProps;
+use crate::identity::Identity;
 use crate::props::{CharProps, ParaProps, RowProps};
+use crate::word_settings::{self, TEXT_FILL, UNDERLINE};
 
 /// Special characters that live inside paragraph text.
 pub mod chars {
@@ -83,6 +87,12 @@ pub struct Paragraph {
     /// On a section break: the settings of the section it ends. The last
     /// section's settings are the document's (`Document::section`).
     pub section: Option<Box<SectionProps>>,
+    /// Which letters these are, for a document that is saved into its file.
+    pub identity: Identity,
+    /// Where the content controls in the text begin and end.
+    pub controls: Anchors,
+    /// Where bookmarks of the file begin and end, if those are followed.
+    pub bookmarks: Edges,
 }
 
 impl Paragraph {
@@ -96,6 +106,9 @@ impl Paragraph {
             row: None,
             section: None,
             mark_chp,
+            identity: Identity::default(),
+            controls: Anchors::default(),
+            bookmarks: Edges::default(),
         }
     }
 
@@ -147,6 +160,8 @@ impl Paragraph {
                 chp.direct_format = 0;
                 chp.color = self.mark_chp.color;
                 chp.underline = self.mark_chp.underline;
+                chp.word = word_settings::take(chp.word, self.mark_chp.word, UNDERLINE);
+                chp.word = word_settings::take(chp.word, self.mark_chp.word, TEXT_FILL);
             }
         }
         chp
@@ -190,12 +205,27 @@ impl Paragraph {
         self.mark_chp
     }
 
-    /// Insert `text` at byte `offset` with format `chp`.
+    /// Insert `text` at byte `offset` with format `chp`. At the edge of a content
+    /// control it is not in that.
     pub fn insert(&mut self, offset: usize, text: &str, chp: CharProps) {
+        self.insert_in(None, offset, text, chp);
+    }
+
+    /// The same with the text in `control`, if `offset` is in it or at an edge.
+    pub fn insert_in(
+        &mut self,
+        control: Option<ControlId>,
+        offset: usize,
+        text: &str,
+        chp: CharProps,
+    ) {
         if text.is_empty() {
             return;
         }
         assert!(self.text.is_char_boundary(offset), "offset not on a char");
+        self.controls.insert(offset, text.len(), control);
+        self.bookmarks.insert(offset, text.len());
+        self.identity.insert(offset, text.len(), self.text.len());
         self.text.insert_str(offset, text);
         let i = self.split_run_at(offset);
         self.runs.insert(
@@ -214,6 +244,9 @@ impl Paragraph {
         if text.is_empty() {
             return;
         }
+        let end = self.text.len();
+        self.identity.insert(end, text.len(), end);
+        self.bookmarks.insert(end, text.len());
         self.text.push_str(text);
         match self.runs.last_mut() {
             Some(last) if last.chp == chp => last.len += text.len(),
@@ -224,12 +257,16 @@ impl Paragraph {
         }
     }
 
-    /// Remove bytes `start..end`. Returns the removed text.
+    /// Remove bytes `start..end`. Returns the removed text. A content control
+    /// stays without it.
     pub fn remove(&mut self, start: usize, end: usize) -> String {
         if start >= end {
             return String::new();
         }
         let removed: String = self.text.drain(start..end).collect();
+        self.identity.remove(start, end);
+        self.controls.remove(start, end);
+        self.bookmarks.remove(start, end);
         // The runs still describe the old text, so the old offsets apply.
         let a = self.split_run_at(start);
         let b = self.split_run_at(end);
@@ -239,13 +276,18 @@ impl Paragraph {
     }
 
     /// The paragraph's text and runs from `start..end` as a new paragraph
-    /// with the same paragraph format.
+    /// with the same paragraph format. Of the content controls it has those that
+    /// are whole there, and it is in no bookmark: those stay where they are.
     pub fn slice(&self, start: usize, end: usize) -> Paragraph {
         let mut out = Paragraph::new(self.pap.clone(), self.mark_chp);
         out.mark = self.mark;
         out.row = self.row.clone();
         out.section = self.section.clone();
         out.text = self.text[start..end].to_string();
+        out.identity = self.identity.clone();
+        out.identity.remove(end, self.text.len());
+        out.identity.remove(0, start);
+        out.controls = self.controls.slice(start, end);
         let mut pos = 0;
         for run in &self.runs {
             let (rs, re) = (pos, pos + run.len);
@@ -264,7 +306,10 @@ impl Paragraph {
 
     /// Append another paragraph's text and runs to the end of this one.
     pub fn append(&mut self, other: &Paragraph) {
+        self.controls.append(&other.controls, self.text.len());
+        self.bookmarks.append(&other.bookmarks, self.text.len());
         self.text.push_str(&other.text);
+        self.identity.append(&other.identity);
         self.runs.extend_from_slice(&other.runs);
         self.normalize();
     }
@@ -274,11 +319,16 @@ impl Paragraph {
     /// mark format, as Return does in the original. The mark kind moves to the
     /// second half (the first half ends in an ordinary ¶).
     pub fn split_off(&mut self, offset: usize) -> Paragraph {
+        let controls = self.controls.split_off(offset);
+        let bookmarks = self.bookmarks.split_off(offset, self.len());
         let mut tail = self.slice(offset, self.len());
+        tail.controls = controls;
+        tail.bookmarks = bookmarks;
         if offset == 0 {
             tail.bibliography_entry = std::mem::take(&mut self.bibliography_entry);
         }
         self.remove(offset, self.len());
+        self.identity.renew_mark();
         self.mark = Mark::Paragraph;
         self.row = None;
         self.section = None;

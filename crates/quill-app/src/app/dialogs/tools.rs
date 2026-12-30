@@ -4,6 +4,7 @@
 use crate::app::WinState;
 use crate::format_dialogs;
 use crate::format_dialogs::Which;
+use quill_core::character_styles::CharacterFormat;
 use quill_widgets::dialog::Outcome;
 
 impl WinState {
@@ -80,7 +81,7 @@ impl WinState {
                 let (mut def, from) = crate::list_dialog::read_customize(d, st);
                 let list = st.list;
                 for level in &mut def.levels {
-                    if level.chp.mask & 1 != 0
+                    if level.chp.mask & CharacterFormat::FONT != 0
                         && let Some(name) = st.fonts.get(level.chp.props.font as usize)
                     {
                         level.chp.props.font = self.view.doc.font_id(name);
@@ -134,7 +135,8 @@ impl WinState {
                     let changed = CharacterFormat::difference(base, props);
                     let mut own = format.props;
                     CharacterFormat::copy_fields(&mut own, props, changed);
-                    *format = CharacterFormat::new(own, format.mask | changed);
+                    *format = CharacterFormat::new(own, format.mask | changed)
+                        .with_word(format.props.word);
                     st.fonts = pending.doc.fonts;
                     crate::list_dialog::refresh_customize_preview(dialog, st);
                 }

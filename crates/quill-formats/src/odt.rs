@@ -3,6 +3,7 @@
 use crate::export::{Block, blocks_at, border_shape, escape, escape_attr, points};
 use crate::zip;
 use quill_core::Document;
+use quill_core::character_styles::CharacterFormat;
 use quill_core::para::{Paragraph, Run, chars};
 use quill_core::props::{
     Align, BorderLine, CellProps, CharProps, LineSpacing, ParaProps, RowHeight, RowProps, TabAlign,
@@ -49,7 +50,7 @@ fn text_position(c: &CharProps) -> String {
 
 fn text_props(c: &CharProps, base: Option<&CharProps>) -> String {
     let full = format!(
-        r##"<style:text-properties style:font-name="f{}" fo:font-size="{}pt" fo:font-weight="{}" fo:font-style="{}" fo:color="#{:06x}" fo:font-variant="{}" fo:text-transform="{}" fo:letter-spacing="{}pt" text:display="{}" style:text-position="{}" style:text-underline-style="{}" style:text-underline-type="{}" style:text-underline-mode="{}" style:text-line-through-style="{}"/>"##,
+        r##"<style:text-properties style:font-name="f{}" fo:font-size="{}pt" fo:font-weight="{}" fo:font-style="{}" fo:color="#{:06x}" fo:font-variant="{}" fo:text-transform="{}" fo:letter-spacing="{}pt" text:display="{}" style:text-position="{}" style:text-underline-style="{}" style:text-underline-type="{}" style:text-underline-mode="{}" style:text-line-through-style="{}" fo:background-color="{}"/>"##,
         c.font,
         points(c.size as i32 * 10),
         if c.bold { "bold" } else { "normal" },
@@ -77,7 +78,11 @@ fn text_props(c: &CharProps, base: Option<&CharProps>) -> String {
         } else {
             "continuous"
         },
-        if c.strike { "solid" } else { "none" }
+        if c.strike { "solid" } else { "none" },
+        c.highlight.map_or_else(
+            || "transparent".into(),
+            |c| format!("#{:06x}", c.0 & 0xffffff)
+        )
     );
     let Some(base) = base else {
         return full;
@@ -112,21 +117,24 @@ fn text_props_mask(c: &CharProps, mask: u16) -> String {
     let mut out = String::from("<style:text-properties");
     for (name, value) in all.attrs {
         let bit = match name.as_str() {
-            "font-name" => 0,
-            "font-size" => 1,
-            "font-weight" => 2,
-            "font-style" => 3,
-            "text-underline-style" | "text-underline-type" | "text-underline-mode" => 4,
-            "text-line-through-style" => 5,
-            "font-variant" => 8,
-            "text-transform" => 9,
-            "display" => 10,
-            "color" => 11,
-            "text-position" => 12,
-            "letter-spacing" => 13,
+            "font-name" => CharacterFormat::FONT,
+            "font-size" => CharacterFormat::SIZE,
+            "font-weight" => CharacterFormat::BOLD,
+            "font-style" => CharacterFormat::ITALIC,
+            "text-underline-style" | "text-underline-type" | "text-underline-mode" => {
+                CharacterFormat::UNDERLINE
+            }
+            "text-line-through-style" => CharacterFormat::STRIKE,
+            "font-variant" => CharacterFormat::SMALL_CAPS,
+            "text-transform" => CharacterFormat::ALL_CAPS,
+            "display" => CharacterFormat::HIDDEN,
+            "color" => CharacterFormat::COLOR,
+            "text-position" => CharacterFormat::POSITION,
+            "letter-spacing" => CharacterFormat::SPACING,
+            "background-color" => CharacterFormat::HIGHLIGHT,
             _ => continue,
         };
-        if mask & (1 << bit) == 0 {
+        if mask & bit == 0 {
             continue;
         }
         let prefix = match name.as_str() {
@@ -652,16 +660,12 @@ impl Writer<'_> {
         let t = self.id("t");
         let mut base = self.doc.styles.get(p.pap.style).chp;
         if let Some(style) = self.doc.styles.character(run.chp.character_style) {
-            quill_core::character_styles::CharacterFormat::copy_fields(
-                &mut base,
-                style.format.props,
-                style.format.mask,
-            );
-            if style.format.mask & (1 << 12) != 0 {
+            CharacterFormat::copy_fields(&mut base, style.format.props, style.format.mask);
+            if style.format.mask & CharacterFormat::POSITION != 0 {
                 base.position = run.chp.position.wrapping_add(1);
             }
             // A different position, so the run says its own.
-            if style.format.mask & (1 << 14) != 0 {
+            if style.format.mask & CharacterFormat::SCRIPT != 0 {
                 base.position = run.chp.position.wrapping_add(1);
             }
         }
@@ -716,7 +720,7 @@ impl Writer<'_> {
     /// A picture in the text, as an inline drawing frame (wrapped in its
     /// own link unless its run is already in one).
     fn object_run(&mut self, id: u32, a_open: &str, out: &mut String) {
-        let Some(pic) = self.doc.picture(id) else {
+        let Some(pic) = self.doc.exported_picture(id) else {
             return;
         };
         self.pictures.insert(id);
@@ -1135,7 +1139,7 @@ fn list_style(
             points(-l.hanging),
             points(l.left)
         );
-        let font = if l.chp.mask & 1 != 0 {
+        let font = if l.chp.mask & CharacterFormat::FONT != 0 {
             format!(
                 r#"<style:text-properties fo:font-family="{}"/>"#,
                 escape(doc.font_name(l.chp.props.font))

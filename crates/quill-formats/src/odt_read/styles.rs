@@ -115,26 +115,30 @@ pub(super) fn stated(e: &Element) -> u16 {
     let has = |names: &[&str]| names.iter().any(|n| e.attr(n).is_some());
     let mut mask = 0;
     for (bit, names) in [
-        (0, &["font-name", "font-family"][..]),
-        (1, &["font-size"][..]),
-        (2, &["font-weight"][..]),
-        (3, &["font-style"][..]),
-        (4, &["text-underline-style"][..]),
-        (5, &["text-line-through-style"][..]),
-        (8, &["font-variant"][..]),
-        (9, &["text-transform"][..]),
-        (10, &["display"][..]),
-        (11, &["color", "use-window-font-color"][..]),
-        (13, &["letter-spacing"][..]),
+        (CharacterFormat::FONT, &["font-name", "font-family"][..]),
+        (CharacterFormat::SIZE, &["font-size"][..]),
+        (CharacterFormat::BOLD, &["font-weight"][..]),
+        (CharacterFormat::ITALIC, &["font-style"][..]),
+        (CharacterFormat::UNDERLINE, &["text-underline-style"][..]),
+        (CharacterFormat::STRIKE, &["text-line-through-style"][..]),
+        (CharacterFormat::SMALL_CAPS, &["font-variant"][..]),
+        (CharacterFormat::ALL_CAPS, &["text-transform"][..]),
+        (CharacterFormat::HIDDEN, &["display"][..]),
+        (
+            CharacterFormat::COLOR,
+            &["color", "use-window-font-color"][..],
+        ),
+        (CharacterFormat::SPACING, &["letter-spacing"][..]),
+        (CharacterFormat::HIGHLIGHT, &["background-color"][..]),
     ] {
         if has(names) {
-            mask |= 1 << bit;
+            mask |= bit;
         }
     }
     if let Some(v) = e.attr("text-position") {
         mask |= match script_of(v) {
-            (_, quill_core::Script::None) => 1 << 12,
-            _ => 1 << 14,
+            (_, quill_core::Script::None) => CharacterFormat::POSITION,
+            _ => CharacterFormat::SCRIPT,
         };
     }
     mask
@@ -431,7 +435,7 @@ impl<'a> Reader<'a> {
                         self.report.note(notes::CHARACTER_STYLES);
                         continue;
                     }
-                    if format.mask & 1 != 0 {
+                    if format.mask & CharacterFormat::FONT != 0 {
                         if self.doc.fonts.len() >= u16::MAX as usize {
                             self.report.note(notes::CHARACTER_STYLES);
                             continue;
@@ -485,15 +489,15 @@ impl<'a> Reader<'a> {
             }
         }
         for (bit, on) in [
-            (2, c.bold),
-            (3, c.italic),
-            (5, c.strike),
-            (8, c.small_caps),
-            (9, c.all_caps),
-            (10, c.hidden),
+            (CharacterFormat::BOLD, c.bold),
+            (CharacterFormat::ITALIC, c.italic),
+            (CharacterFormat::STRIKE, c.strike),
+            (CharacterFormat::SMALL_CAPS, c.small_caps),
+            (CharacterFormat::ALL_CAPS, c.all_caps),
+            (CharacterFormat::HIDDEN, c.hidden),
         ] {
             if !on {
-                mask &= !(1 << bit);
+                mask &= !bit;
             }
         }
         CharacterFormat::new(c, mask)

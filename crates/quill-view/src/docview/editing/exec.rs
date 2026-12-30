@@ -5,6 +5,7 @@
 use crate::docview::clipboard::{Clip, Clipboard, Form};
 use crate::docview::{DialogId, DocView, Effect, MAIN, Repeatable, table_edit};
 use quill_base::commands::Cmd;
+use quill_core::control::Refusal;
 use quill_core::document::{Fragment, StoryId};
 use quill_core::para::{Paragraph, chars};
 use quill_core::{Position, Selection};
@@ -93,10 +94,10 @@ impl DocView {
             SplitWindow => Effect::Split,
             InsertFootnote => Effect::Dialog(DialogId::Footnote),
             Hyperlink => Effect::Dialog(DialogId::Hyperlink),
-            PictureProperties if self.selected_picture().is_some() => {
+            PictureProperties if self.selected_editable_picture().is_some() => {
                 Effect::Dialog(DialogId::Picture)
             }
-            PictureMetadata if self.selected_picture().is_some() => {
+            PictureMetadata if self.selected_editable_picture().is_some() => {
                 Effect::Dialog(DialogId::PictureMetadata)
             }
             PictureProperties | PictureMetadata => Effect::None,
@@ -350,17 +351,41 @@ impl DocView {
     fn delete_command(&mut self, cmd: Cmd, _: bool, _: &mut Clipboard) -> Option<Effect> {
         use Cmd::*;
         match cmd {
-            Backspace | DeleteForward if self.on_list_mark(cmd == Backspace) => {
+            Backspace | DeleteForward
+                if self.sel.inside.is_none() && self.on_list_mark(cmd == Backspace) =>
+            {
                 self.end_list_here();
             }
             Backspace | DeleteForward | DeletePrevWord | DeleteNextWord => {
                 let (mut s, mut e) = self.sel.range();
+                let own = self.sel.is_empty();
+                let own = own.then(|| self.doc.range_inside(self.sel)).flatten();
                 let tracking = self.doc.props.track_changes;
                 if s == e {
                     let Some(range) = self.key_deletes(cmd, s) else {
                         return Some(Effect::None);
                     };
                     (s, e) = range;
+                }
+                // A key takes no more than what is in the field it is in.
+                if let Some((start, end)) = own {
+                    (s, e) = (s.max(start), e.min(end));
+                    if s >= e {
+                        return Some(Effect::None);
+                    }
+                }
+                if self.sel.is_empty() {
+                    // One key does not go over the mark of a note.
+                    let back = matches!(cmd, Backspace | DeletePrevWord);
+                    let pieces = self.doc.deletable(MAIN, s, e);
+                    let near = pieces.into_iter().find(|piece| match back {
+                        true => piece.1 == e,
+                        false => piece.0 == s,
+                    });
+                    let Some(near) = near else {
+                        return Some(Effect::None);
+                    };
+                    (s, e) = near;
                 }
                 // One key over a cell or table edge does nothing.
                 if s == e || (self.sel.is_empty() && self.crosses_table(s, e)) {
@@ -388,6 +413,10 @@ impl DocView {
     /// mark, keeping an Outline heading's style, and auto-linking the word
     /// before.
     fn new_paragraph_break(&mut self) {
+        if self.sel.is_empty() && self.doc.range_inside(self.sel).is_some() {
+            self.status = Some(Refusal::PlainText.text().into());
+            return;
+        }
         if self.sel.is_empty() {
             self.autocorrect(self.sel.focus);
         }
@@ -413,8 +442,9 @@ impl DocView {
             Some((mark, chp)) => self.doc.insert_text(MAIN, at, &mark, chp),
             None => at,
         };
-        self.finish_edit(Selection::caret(at));
-        self.auto_link(word_end);
+        if self.finish_edit(Selection::caret(at)) {
+            self.auto_link(word_end);
+        }
     }
 
     /// Keys that type something other than text: Return, breaks, Tab and
@@ -534,7 +564,9 @@ impl DocView {
             // Word starts a list from "1." or "*" with Tab as well as with
             // a space. Option-Tab (TabChar) types a plain tab.
             Tab => {
-                let at = self.type_text_raw(&chars::TAB.to_string());
+                let Some(at) = self.type_text_raw(&chars::TAB.to_string()) else {
+                    return Some(Effect::None);
+                };
                 self.auto_link(at);
                 self.auto_list(at);
             }
@@ -591,6 +623,13 @@ impl DocView {
                     return Some(Effect::None);
                 }
                 let (s, e) = self.sel.range();
+                // Before anything is on the Clipboard.
+                if cmd == Cut
+                    && let Some(why) = self.doc.why_not_deleted(MAIN, s, e)
+                {
+                    self.status = Some(why.text().into());
+                    return Some(Effect::None);
+                }
                 let block = self.copy_selection(clip);
                 if cmd == Cut {
                     self.doc.begin(Cmd::Cut.title(), self.sel);
@@ -692,18 +731,14 @@ impl DocView {
                 Effect::None
             };
         }
-        let at = self.delete_selection();
         let end = match content {
             Clip::Rich(rich) => {
+                let at = self.delete_selection();
                 let fragment = rich.prepare(&mut self.doc);
                 self.doc.insert_fragment(MAIN, at, &fragment)
             }
-            Clip::Plain(text) => {
-                // Plain text takes the format of the insertion point.
-                let chp = self.doc.main.paras[at.para].chp_at(at.offset);
-                self.doc.insert_plain(MAIN, at, &text, chp)
-            }
-            Clip::Picture(_) => at,
+            Clip::Plain(text) => self.paste_plain(&text),
+            Clip::Picture(_) => self.delete_selection(),
         };
         self.finish_edit(Selection::caret(end));
         self.undo_if_too_large("paste");

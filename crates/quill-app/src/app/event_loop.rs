@@ -206,6 +206,14 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let window = &mut self.windows[i].1;
                 window.recovery_opening = Some(r.opening);
+                window.st.main_view_mut().recovered = true;
+                if let Some(warning) = r.warning {
+                    let message = format!(
+                        "{APP_NAME} could not recover all of \u{201c}{}\u{201d}.",
+                        r.title
+                    );
+                    crate::app::alert(&message, &warning);
+                }
             }
         }
         let mut files = std::mem::take(&mut self.pending);
@@ -327,7 +335,13 @@ impl ApplicationHandler<UserEvent> for App {
                     {
                         serial = serial.wrapping_add(1);
                         let view = w.st.main_view();
-                        match crate::recovery::slot(w.recovery.as_deref(), &view.title, serial) {
+                        let slot = crate::recovery::slot(
+                            w.recovery.as_deref(),
+                            &view.title,
+                            serial,
+                            super::docx_guard::lacks_bookmarks(view),
+                        );
+                        match slot {
                             Ok(path) => {
                                 jobs.push(crate::recovery::Job {
                                     path: path.clone(),

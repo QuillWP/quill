@@ -190,6 +190,9 @@ impl<'a> Reader<'a> {
         } else if let Some(color) = e.attr("color").and_then(parse_color) {
             c.color = color;
         }
+        if let Some(v) = e.attr("background-color") {
+            c.highlight = parse_color(v);
+        }
         if let Some(v) = e.attr("font-variant") {
             c.small_caps = v == "small-caps";
         }

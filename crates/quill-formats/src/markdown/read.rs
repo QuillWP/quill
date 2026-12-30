@@ -1972,6 +1972,8 @@ impl Reader {
                 float: None,
                 cell_spacing: 0,
                 outline: Default::default(),
+                word: 0,
+                table_word: 0,
             }));
             out.push(end);
         }

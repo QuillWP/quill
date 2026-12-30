@@ -356,6 +356,7 @@ impl Document {
             let last = out.last_mut().unwrap();
             last.append(&tail);
             last.mark = tail.mark;
+            last.identity.take_mark(&tail.identity);
             last.section = tail.section;
         }
         out

@@ -4,9 +4,12 @@
 use super::style_sheet::restyle_chp;
 use super::text::keep_content;
 use super::{Document, StoryId};
+use crate::character_styles::CharacterFormat;
+use crate::control::Refusal;
 use crate::para::Paragraph;
 use crate::props::{CharProps, FontId, ParaProps};
 use crate::story::Position;
+use crate::word_settings::{self, TEXT_FILL, UNDERLINE};
 
 pub(super) fn intern(fonts: &mut Vec<String>, name: &str) -> FontId {
     if let Some(i) = fonts.iter().position(|f| f.eq_ignore_ascii_case(name)) {
@@ -24,6 +27,95 @@ impl Document {
     /// Font id for `name`, adding it to the font table if new.
     pub fn font_id(&mut self, name: &str) -> FontId {
         intern(&mut self.fonts, name)
+    }
+
+    /// Make the font list the `declared` ones, as a file lists them, and
+    /// then the others in use. A document being read starts with this
+    /// system's default font, which would otherwise join the list of each
+    /// file opened here and change the file when it is saved. For a reader
+    /// that has the styles and lists but no text yet. Gives the new id of
+    /// each old one, for what the reader keeps itself.
+    pub fn settle_imported_fonts(&mut self, declared: &[String]) -> Vec<FontId> {
+        let mut used = vec![false; self.fonts.len()];
+        self.each_imported_font(&mut |font| {
+            if let Some(used) = used.get_mut(usize::from(*font)) {
+                *used = true;
+            }
+        });
+        let old = std::mem::take(&mut self.fonts);
+        for name in declared {
+            intern(&mut self.fonts, name);
+        }
+        let ids = old.iter().zip(used).map(|(name, used)| {
+            let known = self.fonts.iter().any(|f| f.eq_ignore_ascii_case(name));
+            if used || known {
+                intern(&mut self.fonts, name)
+            } else {
+                0
+            }
+        });
+        let ids: Vec<FontId> = ids.collect();
+        self.each_imported_font(&mut |font| {
+            *font = ids.get(usize::from(*font)).copied().unwrap_or(0);
+        });
+        ids
+    }
+
+    /// Number the fonts as in `names`, with any others after those. Two
+    /// readings of a file can list the fonts its text uses in another order.
+    pub fn number_fonts_as(&mut self, names: &[String]) {
+        if names.starts_with(&self.fonts) || self.fonts.starts_with(names) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.fonts, names.to_vec());
+        let ids: Vec<FontId> = old.iter().map(|name| self.font_id(name)).collect();
+        self.each_imported_font(&mut |font| {
+            *font = ids.get(usize::from(*font)).copied().unwrap_or(0);
+        });
+        // What text looked like before a tracked change has a font too.
+        self.each_paragraph_mut(&mut |p| {
+            let looks = p.runs.iter_mut().map(|run| &mut run.chp);
+            for look in looks.chain([&mut p.mark_chp]) {
+                let rev = crate::revision::get(look.rev);
+                if rev.is_some_and(|rev| rev.formatted.is_some()) {
+                    look.rev = crate::revision::update(look.rev, |rev| {
+                        if let Some((_, old)) = &mut rev.formatted {
+                            old.font = ids.get(usize::from(old.font)).copied().unwrap_or(0);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /// The font of each style, list level and blank paragraph. A format that
+    /// sets no font keeps 0 there, which stands for none.
+    fn each_imported_font(&mut self, f: &mut impl FnMut(&mut FontId)) {
+        for style in &mut self.styles.styles {
+            f(&mut style.chp.font);
+            // Without a linked character style, `own_chp` is not in use.
+            if style.character == 0 {
+                style.own_chp = style.chp;
+            } else {
+                f(&mut style.own_chp.font);
+            }
+        }
+        let characters = self.styles.characters.iter_mut().map(|s| &mut s.format);
+        let numbering = &mut self.styles.numbering;
+        let defined = numbering.definitions.iter_mut();
+        let defined = defined.flat_map(|definition| &mut definition.levels);
+        let overrides = numbering.lists.iter_mut();
+        let overrides = overrides.flat_map(|list| &mut list.overrides);
+        let levels = defined.chain(overrides.filter_map(|o| o.definition.as_mut()));
+        for format in characters.chain(levels.map(|level| &mut level.chp)) {
+            if format.mask & CharacterFormat::FONT != 0 {
+                f(&mut format.props.font);
+            }
+        }
+        self.each_paragraph_mut(&mut |p| {
+            p.runs.iter_mut().for_each(|run| f(&mut run.chp.font));
+            f(&mut p.mark_chp.font);
+        });
     }
 
     /// Font id for code whose file says only that it is code, as Markdown
@@ -103,10 +195,15 @@ impl Document {
         if start == end {
             return;
         }
+        if let Some(why) = self.why_not_formatted(story, start, end) {
+            self.refuse(why);
+            return;
+        }
         let by = self.tracking(story);
         let mut f = |c: &mut CharProps| {
             let before = *c;
             f(c);
+            c.settle_fill(&before);
             if direct && c.character_style != 0 && before.character_style == c.character_style {
                 c.direct_format |= crate::character_styles::CharacterFormat::difference(before, *c);
             }
@@ -149,6 +246,10 @@ impl Document {
         if start == end {
             return;
         }
+        if link != 0 && self.has_control_in(story, start, end) {
+            self.refuse(Refusal::PlainText);
+            return;
+        }
         let hyperlink = if link != 0 {
             self.styles.find_character("Hyperlink").or_else(|| {
                 let props = CharProps {
@@ -158,7 +259,10 @@ impl Document {
                 };
                 self.add_character_style(
                     "Hyperlink",
-                    crate::character_styles::CharacterFormat::new(props, (1 << 4) | (1 << 11)),
+                    CharacterFormat::new(
+                        props,
+                        CharacterFormat::UNDERLINE | CharacterFormat::COLOR,
+                    ),
                 )
             })
         } else {
@@ -172,6 +276,7 @@ impl Document {
             let e = if i == end.para { end.offset } else { p.len() };
             let mark = p.mark_chp;
             p.format_range(s, e, &mut |c| {
+                let before = *c;
                 if link == 0 {
                     // Only linked text loses the link's look: a run that
                     // was never linked keeps its own color and underline.
@@ -184,6 +289,8 @@ impl Document {
                     }
                     c.color = mark.color;
                     c.underline = mark.underline;
+                    c.word = word_settings::take(c.word, mark.word, UNDERLINE);
+                    c.word = word_settings::take(c.word, mark.word, TEXT_FILL);
                 } else if let Some(id) = hyperlink {
                     // Keep the previous layer's visible formatting as direct
                     // formatting when the link takes over its named slot.
@@ -194,11 +301,14 @@ impl Document {
                     *c = self.styles.with_character_style(*c, mark, id);
                     if c.color != color {
                         c.color = color;
-                        c.direct_format |= 1 << 11;
+                        c.direct_format |= CharacterFormat::COLOR;
                     }
                 } else {
                     c.color = color;
                     c.underline = crate::props::Underline::Single;
+                }
+                if link != 0 {
+                    c.settle_fill(&before);
                 }
                 c.link = link;
             });
@@ -266,6 +376,8 @@ impl Document {
                 let old_style = self.styles.get(p.pap.style);
                 let mut styled = p.clone();
                 styled.pap = new_style.pap.clone();
+                // Its place in a table stays.
+                styled.pap.set_level(p.pap.level());
                 // A paragraph's own list takes precedence over numbering
                 // supplied by its new style.
                 if styled.pap.list.is_some()
@@ -327,7 +439,7 @@ impl Document {
     /// Call it with a step open. Undo restores the text and styles of the
     /// body, notes, annotations and every section's headers and footers.
     pub fn replace_font(&mut self, from: &[u16], to: u16) {
-        self.change_everywhere(0, |c| {
+        self.change_everywhere(CharacterFormat::FONT, |c| {
             if from.contains(&c.font) {
                 c.font = to;
             }
@@ -337,7 +449,7 @@ impl Document {
     /// Every style and all the text take font `to` and size `size`. Call it
     /// with a step open.
     pub fn set_font_everywhere(&mut self, to: u16, size: u16) {
-        self.change_everywhere(0, |c| {
+        self.change_everywhere(CharacterFormat::FONT, |c| {
             c.font = to;
             c.size = size;
         });
@@ -354,7 +466,7 @@ impl Document {
         den: u32,
     ) {
         let change: Vec<bool> = self.fonts.iter().map(|name| !keep(name)).collect();
-        self.change_everywhere(0, |c| {
+        self.change_everywhere(CharacterFormat::FONT, |c| {
             if change.get(usize::from(c.font)).copied().unwrap_or(false) {
                 c.font = to;
                 c.size = (u32::from(c.size) * num / den.max(1)).clamp(2, 3276) as u16;
@@ -365,17 +477,22 @@ impl Document {
     /// Text and styles in color `from` take color `to`, as Replace Fonts
     /// does for fonts: call it with a step open.
     pub fn replace_color(&mut self, from: crate::props::Rgb, to: crate::props::Rgb) {
-        self.change_everywhere(11, |c| {
+        self.change_everywhere(CharacterFormat::COLOR, |c| {
             if c.color == from {
                 c.color = to;
             }
         });
     }
 
-    /// Run `fix` over every style, the character styles that set field
-    /// `bit`, and all the text, for Replace Fonts and Delete Color.
-    fn change_everywhere(&mut self, bit: u16, fix: impl Fn(&mut CharProps)) {
+    /// Run `fix` over every style, the character styles that set `field`
+    /// (its bit in a mask), and all the text, for Replace Fonts and Delete Color.
+    fn change_everywhere(&mut self, field: u16, fix: impl Fn(&mut CharProps)) {
         self.record_sheet();
+        let fix = |c: &mut CharProps| {
+            let before = *c;
+            fix(c);
+            c.settle_fill(&before);
+        };
         for s in &mut self.styles.styles {
             fix(&mut s.chp);
             // A linked style's own formatting comes back when it is
@@ -383,7 +500,7 @@ impl Document {
             fix(&mut s.own_chp);
         }
         for s in &mut self.styles.characters {
-            if s.format.mask & (1 << bit) != 0 {
+            if s.format.mask & field != 0 {
                 fix(&mut s.format.props);
             }
         }

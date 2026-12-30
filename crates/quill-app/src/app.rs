@@ -29,6 +29,7 @@ pub(crate) use quill_widgets::alerts::{alert, ask, message_box, warn};
 mod commands;
 mod dialogs;
 mod doc_windows;
+mod docx_guard;
 mod effects;
 mod event_loop;
 mod files;
@@ -57,6 +58,7 @@ mod printing;
 mod redraw;
 mod revisions;
 mod ribbon_ui;
+mod save_format;
 mod scrolling;
 mod sessions;
 mod snapshot;
@@ -72,6 +74,7 @@ mod updates;
 mod window_ui;
 #[cfg(not(target_os = "wasi"))]
 mod zotero;
+pub use files::{reads_bookmarks, reads_fields};
 pub use fonts::start_font_load;
 use fonts::{FontFolders, FontLoad};
 use menu_track::MenuTrack;
@@ -467,6 +470,7 @@ impl WinState {
                 });
             }
             Action::Size(hp) => self.view.set_size(hp),
+            Action::Highlight(color) => self.view.set_highlight(color),
             Action::CellAlign(i) => {
                 if let Some(&(_, v, h)) = quill_view::docview::CELL_ALIGNMENTS.get(i) {
                     self.view.align_cells(v, h);
@@ -855,5 +859,7 @@ fn open_page(url: &str) {
 
 #[cfg(test)]
 mod dialog_tests;
+#[cfg(test)]
+mod pane_tests;
 #[cfg(test)]
 mod tests;

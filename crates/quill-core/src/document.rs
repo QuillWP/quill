@@ -4,15 +4,21 @@
 //! a story. That one primitive gives undo, redo and the change log the
 //! layout cache uses, so no edit can forget either.
 
+use crate::bookmark::Bookmarks;
+use crate::control::{Control, ControlId, Refusal};
 use crate::para::{Mark, Paragraph};
 use crate::picture::Object;
 use crate::props::{Rgb, Twips};
-use crate::story::Story;
+use crate::story::{Selection, Story};
 use crate::styles::StyleSheet;
 
+mod controls;
 mod formatting;
 mod history;
 mod objects;
+mod pane;
+mod replaced;
+mod saved;
 mod sections;
 mod stories;
 mod style_sheet;
@@ -289,6 +295,9 @@ pub struct SectionProps {
     /// with its own. The first section's are `Document::headers`, so this
     /// is None there.
     pub headers: Option<std::sync::Arc<Vec<Story>>>,
+    /// Word's settings for the section that Quill has nothing for: their number
+    /// in `crate::word_settings`, or zero.
+    pub word: u32,
 }
 
 impl SectionProps {
@@ -326,6 +335,7 @@ impl Default for SectionProps {
             line_count_by: 1,
             line_from_text: None,
             headers: None,
+            word: 0,
         }
     }
 }
@@ -366,6 +376,11 @@ pub struct DocumentProps {
     /// Zotero's own settings for the document (its citation style and
     /// preferences), kept for it as it gave them. Empty when there are none.
     pub zotero_data: String,
+    /// The version of Word whose layout rules Word follows for the document
+    /// (`compatibilityMode` in a .docx): 11 for Word 2003, 12, 14 or 15.
+    /// Kept so that Word lays the document out as it did before. Quill's own
+    /// layout does not use it.
+    pub word_mode: u8,
     /// The view the document was saved in, to open it in again. None for
     /// a new document, or a file that does not say.
     pub view: Option<SavedView>,
@@ -376,6 +391,9 @@ pub struct DocumentProps {
     /// for a new document, or a file that does not say: only .qwp and .qwt
     /// keep it.
     pub window: Option<SavedWindow>,
+    /// Word's settings for the document that Quill has nothing for: their number
+    /// in `crate::word_settings`, or zero.
+    pub word: u32,
 }
 
 /// Where a document's window was and how it was zoomed when it was saved.
@@ -397,6 +415,13 @@ pub enum SavedView {
 }
 
 impl DocumentProps {
+    /// Word 2003's layout, the oldest `word_mode`.
+    pub const OLDEST_WORD_MODE: u8 = 11;
+    /// The layout of Word 2007, which Word gives a .docx that names none.
+    pub const UNNAMED_WORD_MODE: u8 = 12;
+    /// The layout of Word 2013 and every later Word: what a new document has.
+    pub const NEWEST_WORD_MODE: u8 = 15;
+
     pub fn margins(&self) -> SectionMargins {
         SectionMargins {
             left: self.margin_left,
@@ -456,9 +481,11 @@ impl Default for DocumentProps {
             citation_style: Default::default(),
             bibliography: None,
             zotero_data: String::new(),
+            word_mode: Self::NEWEST_WORD_MODE,
             view: None,
             template: false,
             window: None,
+            word: 0,
         }
     }
 }
@@ -593,6 +620,9 @@ pub struct Document {
     /// The section whose headers and footers `StoryId::Header` and the
     /// rest stand for: the one the header pane shows. Not saved.
     pub header_section: usize,
+    /// The story the main text is: itself, or in a pane's copy the one that
+    /// is edited there (`copy_story_for_edit`). Not saved.
+    pub(crate) main_is: StoryId,
     pub summary: SummaryInfo,
     /// Pictures; `CharProps::object` is an index into this plus one.
     /// Entries are only ever added.
@@ -613,6 +643,11 @@ pub struct Document {
     /// is pasted back.
     pub(crate) note_bank: std::collections::HashMap<u32, Vec<Paragraph>>,
     pub(crate) next_note: u32,
+    /// What the content controls in the main text are, also those that only Undo
+    /// has. Where they are is in its paragraphs.
+    pub(crate) controls: std::collections::HashMap<ControlId, std::sync::Arc<Control>>,
+    /// The same for the bookmarks that the paragraphs of any story have edges of.
+    pub(crate) bookmarks: Bookmarks,
     /// Who is editing, for tracked changes. Empty means the app's choice
     /// (`revision::set_author_source`: Preferences' Your Name). Not saved.
     pub author: String,
@@ -626,6 +661,8 @@ pub struct Document {
     /// Removing replies whose annotation went, so the removal's own edits
     /// do not start another round.
     pruning: bool,
+    /// Why the last step was not made, and the selection from before it.
+    refusal: Option<(Refusal, Selection)>,
 }
 
 impl Default for Document {
@@ -712,6 +749,7 @@ impl Document {
             section: SectionProps::default(),
             headers,
             header_section: 0,
+            main_is: StoryId::Main,
             summary: SummaryInfo::default(),
             objects: Vec::new(),
             notes,
@@ -722,6 +760,8 @@ impl Document {
             citations: Default::default(),
             note_bank: Default::default(),
             next_note: 1,
+            controls: Default::default(),
+            bookmarks: Default::default(),
             author: String::new(),
             palette_hidden: Vec::new(),
             history: History::default(),
@@ -729,6 +769,7 @@ impl Document {
             main_story_revision: history::next_main_story_revision(),
             saved_state: 0,
             pruning: false,
+            refusal: None,
         }
     }
 

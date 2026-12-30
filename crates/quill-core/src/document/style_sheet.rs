@@ -5,12 +5,29 @@ use super::{Document, StoryId};
 use crate::para::Paragraph;
 use crate::props::{CharProps, ParaProps, StyleId};
 use crate::styles::StyleSheet;
+use crate::word_settings;
 
 /// Move a paragraph format from one style to another, keeping anything
 /// that differs from the old style.
 fn restyle_pap(p: &ParaProps, old: &ParaProps, new: &ParaProps) -> ParaProps {
     macro_rules! carry {
         ($out:ident, $($field:ident),*) => {
+            // Names every field, so that a new one has to be put in one of
+            // the two lists. These are not carried one by one: some are
+            // below, and the rest are where the paragraph is and which style
+            // it has, which do not come from that style.
+            let ParaProps {
+                $($field: _,)*
+                before: _,
+                before_is_auto: _,
+                after: _,
+                after_is_auto: _,
+                word: _,
+                style: _,
+                in_table: _,
+                nest: _,
+                list_back: _,
+            } = p;
             $( if p.$field == old.$field { $out.$field = new.$field.clone(); } )*
         };
     }
@@ -21,8 +38,7 @@ fn restyle_pap(p: &ParaProps, old: &ParaProps, new: &ParaProps) -> ParaProps {
         left,
         right,
         first,
-        before,
-        after,
+        contextual_spacing,
         line,
         tabs,
         page_break_before,
@@ -31,17 +47,25 @@ fn restyle_pap(p: &ParaProps, old: &ParaProps, new: &ParaProps) -> ParaProps {
         widow_control,
         suppress_line_numbers,
         borders,
+        shading_color,
+        frame,
         list
     );
+    // A length and whether it is Word's automatic one are one setting: the
+    // same length set by hand is another.
+    if (p.before, p.auto_before()) == (old.before, old.auto_before()) {
+        (out.before, out.before_is_auto) = (new.before, new.before_is_auto);
+    }
+    if (p.after, p.auto_after()) == (old.after, old.auto_after()) {
+        (out.after, out.after_is_auto) = (new.after, new.after_is_auto);
+    }
     // Indents on an explicit list (or a paragraph removed from the
     // style's list) belong to that override when the style changes lists.
     if p.list != old.list && old.list != new.list {
         out.left = p.left;
         out.first = p.first;
     }
-    if p.shading_color == old.shading_color {
-        out.shading_color = new.shading_color;
-    }
+    out.word = word_settings::carry(p.word, old.word, new.word);
     out
 }
 
@@ -56,8 +80,9 @@ pub(super) fn restyle_chp(c: CharProps, old: &CharProps, new: &CharProps) -> Cha
     let mut out = c;
     carry!(
         out, font, size, bold, italic, underline, strike, small_caps, all_caps, hidden, color,
-        position, spacing, script
+        position, spacing, script, highlight
     );
+    out.word = word_settings::carry(c.word, old.word, new.word);
     out
 }
 
@@ -166,8 +191,9 @@ impl Document {
         }
     }
 
-    fn redefine(&mut self, id: StyleId, pap: ParaProps, own: CharProps, depth: Option<u8>) {
+    fn redefine(&mut self, id: StyleId, pap: ParaProps, mut own: CharProps, depth: Option<u8>) {
         let old = self.styles.get(id).clone();
+        own.settle_fill(&old.own());
         let mut pap = pap;
         pap.style = id;
         let chp = self.styles.linked_chp(own, old.character);

@@ -255,7 +255,7 @@ pub fn convert_lines(view: &mut DocView, plan: &ConvertPlan, with_neighbors: boo
     border_new_table(view, at);
     view.set_selection(Selection::caret(at));
     let sel = view.sel;
-    view.doc.commit(sel);
+    view.commit_edit(sel);
 }
 
 /// Convert to Table in the right-click menu: when lines beside the
@@ -321,7 +321,7 @@ fn delete_cells_tracked(
         }
     }
     let sel = view.sel;
-    view.doc.commit(sel);
+    view.commit_edit(sel);
 }
 
 /// Split the selected cells. A cell merged down is split back into its
@@ -500,7 +500,7 @@ pub fn change_cells(view: &mut DocView, id: &str, what: &str) {
     let p = first_para.min(paras.len() - 1);
     view.set_selection(Selection::caret(Position::new(p, 0)));
     let sel = view.sel;
-    view.doc.commit(sel);
+    view.commit_edit(sel);
 }
 
 /// Insert Row Above or Below: as many empty rows as are selected, above
@@ -535,7 +535,7 @@ pub fn insert_rows(view: &mut DocView, below: bool) {
     let p = new.map_or(at, |r| r.cells[ts.from.min(r.cells.len() - 1)].0);
     view.set_selection(Selection::caret(Position::new(p, 0)));
     let sel = view.sel;
-    view.doc.commit(sel);
+    view.commit_edit(sel);
 }
 
 /// Insert Column Left or Right: as many empty columns as are selected,
@@ -605,7 +605,7 @@ pub fn insert_columns(view: &mut DocView, right: bool) {
     let p = row.cells[at.min(row.cells.len() - 1)].0;
     view.set_selection(Selection::caret(Position::new(p, 0)));
     let sel = view.sel;
-    view.doc.commit(sel);
+    view.commit_edit(sel);
 }
 
 #[cfg(test)]

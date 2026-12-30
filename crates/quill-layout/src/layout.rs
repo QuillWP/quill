@@ -188,6 +188,9 @@ pub struct Line {
     pub height: f32,
     /// The part of `height` a line multiple added.
     pub spare: f32,
+    /// Top and bottom, from the top of the line, of what single spacing
+    /// would give it: the part a highlight fills.
+    pub text: (f32, f32),
     /// Baseline, from the top of the line.
     pub baseline: f32,
     /// Where the caret goes at the end of the line.
@@ -449,19 +452,22 @@ impl LineLayout<'_, '_> {
     }
 
     /// The room a line multiple adds, which may hang past the foot of a
-    /// page.
-    fn spare(&self, line_start: usize, end: usize, height: f32) -> f32 {
+    /// page, and where the line is with single spacing.
+    fn spare(
+        &self,
+        items: std::ops::Range<usize>,
+        (height, baseline): (f32, f32),
+    ) -> (f32, (f32, f32)) {
+        if self.pap.line == LineSpacing::Auto {
+            return (0.0, (0.0, height));
+        }
+        let items = &self.items[items];
+        let (single, above) = line_height(items, &self.out.styles, self.mark_vm, LineSpacing::Auto);
+        let top = baseline - above;
+        let text = (top.max(0.0), (top + single).min(height));
         match self.pap.line {
-            LineSpacing::Multiple(m) if m > 240 => {
-                let single = line_height(
-                    &self.items[line_start..end],
-                    &self.out.styles,
-                    self.mark_vm,
-                    LineSpacing::Auto,
-                );
-                height - single.0
-            }
-            _ => 0.0,
+            LineSpacing::Multiple(m) if m > 240 => (height - single, text),
+            _ => (0.0, text),
         }
     }
 
@@ -520,7 +526,7 @@ impl LineLayout<'_, '_> {
                 self.mark_vm,
                 self.pap.line,
             );
-            let spare = self.spare(line_start, end, height);
+            let (spare, text) = self.spare(line_start..end, (height, baseline));
             // Where the line's text starts and ends in the paragraph.
             let start_off = self.item_offset(line_start);
             let end_off = self.item_offset(end);
@@ -534,6 +540,7 @@ impl LineLayout<'_, '_> {
                 top: y,
                 height,
                 spare,
+                text,
                 baseline,
                 end_x,
                 left: line_left,
@@ -1322,6 +1329,8 @@ fn finish_tab(
 /// paragraph has fewer looks than runs, and far fewer runs than a `u32`
 /// counts (`quill_core::limits::MAX_RUNS`).
 fn style_for(styles: &mut Vec<GlyphStyle>, chp: CharProps) -> u32 {
+    // Settings only Word uses change nothing here.
+    let chp = CharProps { word: 0, ..chp };
     if let Some(i) = styles.iter().position(|s| s.chp == chp) {
         return i as u32;
     }

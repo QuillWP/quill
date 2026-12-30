@@ -292,7 +292,7 @@ pub fn character_spec(
         .retain(|item| !matches!(item.id, "color" | "color_hex"));
     d.swatch_button(
         "color",
-        146.0,
+        124.0,
         74.0,
         44.0,
         22.0,
@@ -301,10 +301,14 @@ pub fn character_spec(
     d.text_as(
         "color_hex",
         &spec.color.map_or(String::new(), quill_base::units::hex),
-        198.0,
+        174.0,
         78.0,
     );
-    d.button("color_clear", "None", 252.0, 74.0, 44.0, false);
+    d.button("color_clear", "None", 230.0, 74.0, 40.0, false);
+    let (names, at) = crate::format_dialogs::highlight_options(spec.highlight.flatten());
+    let mut choices = vec![String::new()];
+    choices.extend(names.into_iter().map(String::from));
+    d.set_options("highlight", choices, spec.highlight.map_or(0, |_| at + 1));
     for (id, v) in [
         ("bold", spec.bold),
         ("italic", spec.italic),
@@ -351,7 +355,13 @@ pub fn spec_color(d: &Dialog) -> Option<quill_core::Rgb> {
     d.swatch_rgb("color").map(quill_core::Rgb)
 }
 
-pub fn read_character_spec(d: &Dialog, view: &mut DocView) -> Option<CharSpec> {
+/// The settings the character style editor shows. `highlight` is what the style
+/// had, for a color the pop-up does not name.
+pub fn read_character_spec(
+    d: &Dialog,
+    highlight: Option<quill_core::Rgb>,
+    view: &mut DocView,
+) -> Option<CharSpec> {
     let mut s = CharSpec::default();
     let font = d.selected_text("font");
     if !font.is_empty() {
@@ -368,6 +378,10 @@ pub fn read_character_spec(d: &Dialog, view: &mut DocView) -> Option<CharSpec> {
         .checked_sub(1)
         .and_then(|i| crate::format_dialogs::UNDERLINE_KINDS.get(i).copied());
     s.color = spec_color(d);
+    s.highlight = d
+        .selected("highlight")
+        .checked_sub(1)
+        .map(|i| crate::format_dialogs::highlight_chosen(i, highlight));
     s.bold = d.check3_state("bold");
     s.italic = d.check3_state("italic");
     s.strike = d.check3_state("strike");

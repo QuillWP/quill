@@ -120,6 +120,14 @@ fn character(doc: &Document, c: &CharProps, base: Option<&CharProps>) -> String 
     out
 }
 
+/// The color behind highlighted text. A paragraph's own background is its
+/// shading, so each run says this and a paragraph style never does.
+fn highlight_css(c: &CharProps) -> String {
+    c.highlight.map_or_else(String::new, |c| {
+        format!("background-color:#{:06x};", c.0 & 0xffffff)
+    })
+}
+
 fn paragraph_css(p: &ParaProps) -> String {
     let mut out = format!(
         "text-align:{};margin:{}pt {}pt {}pt {}pt;text-indent:{}pt;",
@@ -404,7 +412,8 @@ impl Writer<'_> {
                 }
                 open_link = wanted;
             }
-            let css = character(self.doc, &chp, (!self.inline).then_some(&style.chp));
+            let css = character(self.doc, &chp, (!self.inline).then_some(&style.chp))
+                + &highlight_css(&chp);
             let _ = write!(out, "<span class=\"run\" style=\"{}\">", escape(&css));
             if let Some(style) = self.doc.styles.character(run.chp.character_style) {
                 // No extra visible element: attributes retain the named layer
@@ -426,7 +435,7 @@ impl Writer<'_> {
                     chars::PAGE_BREAK => out.push_str("<br class=\"page-break\">"),
                     chars::COLUMN_BREAK => out.push_str("<br class=\"column-break\">"),
                     chars::OBJECT => {
-                        if let Some(pic) = self.doc.picture(run.chp.object) {
+                        if let Some(pic) = self.doc.exported_picture(run.chp.object) {
                             // The picture's own link, unless its run is
                             // already inside one. It passes the same check
                             // as a text link, so a document cannot put a

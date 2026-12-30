@@ -11,11 +11,15 @@ pub mod bibstyle;
 mod bibstyle_chicago;
 mod bibstyle_ieee;
 mod bibstyle_mla;
+pub mod bookmark;
 pub mod character_styles;
 pub mod contents;
+pub mod control;
 pub mod document;
 pub mod find;
 pub mod hyphen;
+pub mod identity;
+pub mod kept;
 pub mod limits;
 pub mod link;
 pub mod merge;
@@ -40,6 +44,7 @@ pub mod text;
 pub mod thesaurus;
 pub mod tools;
 pub mod tracking;
+pub mod word_settings;
 pub mod word_toc;
 pub mod zotero;
 
@@ -47,6 +52,7 @@ pub use document::{
     Change, Document, DocumentProps, Fragment, LineNumbering, PageNumberFormat, SectionMargins,
     SectionProps, SectionStart, StoryId, SummaryInfo, default_font,
 };
+pub use kept::{Kept, KeptFile, KeptKind, KeptLink, KeptTarget};
 pub use link::Link;
 pub use para::{Mark, Paragraph, Run};
 pub use picture::{Crop, ImageFormat, Object, Picture};

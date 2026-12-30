@@ -378,6 +378,7 @@ impl WinState {
             format_dialogs::Alert::Info => &[("ok", "OK")],
             #[cfg(not(target_os = "wasi"))]
             format_dialogs::Alert::OpenZotero(_) => &[("ok", "Open Zotero"), ("cancel", "Cancel")],
+            format_dialogs::Alert::NotSecure => &[("ok", "Use It"), ("cancel", "Cancel")],
             _ => &[("ok", "OK"), ("cancel", "Cancel")],
         };
         let d = Dialog::alert(message, buttons);
@@ -581,6 +582,7 @@ impl WinState {
                     }
                     #[cfg(not(target_os = "wasi"))]
                     format_dialogs::Alert::OpenZotero(app) => self.open_zotero(&app),
+                    format_dialogs::Alert::NotSecure => self.apply_hyperlink(),
                     format_dialogs::Alert::Info => {}
                 }
             }

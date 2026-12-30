@@ -23,9 +23,8 @@ impl DocView {
         if self.select_picture_at(wx, wy) {
             return;
         }
-        let (pos, _) = self.hit(wx, wy);
-        let (start, end) = self.doc.main.word_at(pos);
-        self.sel = Selection::new(start, end);
+        let (pos, upstream) = self.hit(wx, wy);
+        self.sel = self.word_clicked(pos, upstream, (wx, wy));
         self.upstream = false;
         self.drag = Some((DragUnit::Word, self.sel));
         self.reset_blink();

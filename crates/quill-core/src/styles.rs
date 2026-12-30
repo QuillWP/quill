@@ -22,6 +22,10 @@ pub struct Style {
     /// The style's own character formatting, kept while a character style
     /// is linked so that unlinking brings it back.
     pub own_chp: CharProps,
+    /// Word's settings for the style that Quill has nothing for, such as
+    /// whether its gallery shows it: their number in `crate::word_settings`,
+    /// or zero.
+    pub word: u32,
 }
 
 impl Style {
@@ -217,20 +221,29 @@ impl StyleSheet {
 
     /// Outline level of a heading style (1-9), if it is one.
     pub fn heading_level(&self, id: StyleId) -> Option<u8> {
-        self.numbered_level(id, "heading")
+        heading_level_of(&self.get(id).name)
+    }
+
+    /// Whether style `id` is a heading or is based on one.
+    pub fn in_outline(&self, id: StyleId) -> bool {
+        let mut at = Some(id);
+        // Styles are never based on each other in a ring for long: a reader
+        // breaks one, but may ask this before it has.
+        for _ in 0..self.styles.len() {
+            let Some(id) = at else {
+                return false;
+            };
+            if self.heading_level(id).is_some() {
+                return true;
+            }
+            at = self.get(id).based_on;
+        }
+        false
     }
 
     /// Level of a table-of-contents style (1-9), if it is one.
     pub fn toc_level(&self, id: StyleId) -> Option<u8> {
-        self.numbered_level(id, "toc")
-    }
-
-    fn numbered_level(&self, id: StyleId, kind: &str) -> Option<u8> {
-        let (prefix, number) = self.get(id).name.rsplit_once(' ')?;
-        if !prefix.eq_ignore_ascii_case(kind) {
-            return None;
-        }
-        number.parse().ok().filter(|n| (1..=9).contains(n))
+        numbered_level(&self.get(id).name, "toc")
     }
 
     /// Add a new user style and return its id.
@@ -254,6 +267,7 @@ impl StyleSheet {
             builtin: false,
             character,
             own_chp: chp,
+            word: 0,
         });
         id
     }
@@ -287,6 +301,7 @@ fn add_builtin(
         builtin: true,
         character: 0,
         own_chp: chp,
+        word: 0,
     });
     id
 }
@@ -428,6 +443,20 @@ fn add_toc_styles(sheet: &mut StyleSheet, normal_chp: CharProps) {
             },
         );
     }
+}
+
+/// The outline level (1-9) a style named `name` stands for, if it is a
+/// heading style.
+pub fn heading_level_of(name: &str) -> Option<u8> {
+    numbered_level(name, "heading")
+}
+
+fn numbered_level(name: &str, kind: &str) -> Option<u8> {
+    let (prefix, number) = name.rsplit_once(' ')?;
+    if !prefix.eq_ignore_ascii_case(kind) {
+        return None;
+    }
+    number.parse().ok().filter(|n| (1..=9).contains(n))
 }
 
 #[cfg(test)]

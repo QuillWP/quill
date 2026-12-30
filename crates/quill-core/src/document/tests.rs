@@ -3,7 +3,7 @@ use super::*;
 use crate::document::history::Record;
 use crate::para::chars;
 use crate::picture::Picture;
-use crate::props::{Align, CharProps, ParaProps};
+use crate::props::{AUTO_SPACING, Align, CharProps, Frame, ParaProps, StyleId};
 use crate::story::{Position, Selection};
 
 const MAIN: StoryId = StoryId::Main;
@@ -180,15 +180,14 @@ fn undo_memory_budget_never_discards_the_newest_twenty_five_actions() {
     };
     d.history.undo = (1..=30)
         .map(|id| Step {
-            label: "Large edit",
             records: vec![Record {
                 old: vec![paragraph()],
                 new_len: 1,
                 ..Record::about(MAIN)
             }],
-            before: Selection::default(),
-            after: Selection::default(),
             id,
+            since: Default::default(),
+            ..Step::new("Large edit", Selection::default())
         })
         .collect();
 
@@ -208,15 +207,14 @@ fn one_action_larger_than_the_budget_is_still_undoable() {
         ParaProps::default(),
     );
     d.history.undo.push(Step {
-        label: "Large edit",
         records: vec![Record {
             old: vec![old],
             new_len: 1,
             ..Record::about(MAIN)
         }],
-        before: Selection::default(),
-        after: Selection::default(),
         id: 1,
+        since: Default::default(),
+        ..Step::new("Large edit", Selection::default())
     });
 
     d.trim_history(25, 100, 0, false);
@@ -248,6 +246,7 @@ fn pruning_history_releases_its_unplaced_picture_data() {
         caption: String::new(),
         link: String::new(),
         decorative: false,
+        kept: None,
     };
     drop(data);
     drop(preview);
@@ -1280,6 +1279,7 @@ fn a_picture_in_a_pasted_footnote_keeps_its_own_picture() {
         caption: String::new(),
         link: String::new(),
         decorative: false,
+        kept: None,
     };
     // The source: a footnote whose text is a picture.
     let mut from = crate::text::from_plain_text("Text");
@@ -1380,4 +1380,146 @@ fn paste_many_picture_runs_reuses_slots_and_equal_pictures() {
     }
     doc.undo().unwrap();
     assert_eq!(doc.main.paras[0].text, "éx");
+}
+
+/// Gives a paragraph's setting one of three values, by number.
+type Set = fn(&mut ParaProps, u8);
+
+/// The last is as long as Word's automatic space, but set by hand.
+fn set_before(p: &mut ParaProps, k: u8) {
+    p.set_auto_before(k == 1);
+    p.before = [120, AUTO_SPACING, AUTO_SPACING][usize::from(k)];
+}
+
+fn set_after(p: &mut ParaProps, k: u8) {
+    p.set_auto_after(k == 1);
+    p.after = [120, AUTO_SPACING, AUTO_SPACING][usize::from(k)];
+}
+
+fn set_frame(p: &mut ParaProps, k: u8) {
+    let framed = |from_text| Frame {
+        from_text,
+        ..Frame::default()
+    };
+    p.frame = [None, Some(framed(100)), Some(framed(200))][usize::from(k)];
+}
+
+#[test]
+fn contextual_spacing_goes_with_a_redefined_style() {
+    // On and off are all there is.
+    let set: Set = |p, k| p.contextual_spacing = k == 1;
+    for (was, is) in [(0, 1), (1, 0)] {
+        follows_its_style(set, was, is);
+        // A paragraph that sets it differently is as the style becomes.
+        stays_as_set(set, [was, is, is]);
+        stays_as_set(set, [was, is, was]);
+    }
+}
+
+#[test]
+fn automatic_space_before_goes_with_a_redefined_style() {
+    each_way(set_before);
+}
+
+#[test]
+fn automatic_space_after_goes_with_a_redefined_style() {
+    each_way(set_after);
+}
+
+#[test]
+fn a_frame_goes_with_a_redefined_style() {
+    each_way(set_frame);
+}
+
+fn each_way(set: Set) {
+    for (was, own, is) in [
+        (0, 1, 2),
+        (1, 0, 2),
+        (1, 2, 0),
+        (2, 1, 0),
+        (0, 2, 1),
+        (2, 0, 1),
+    ] {
+        follows_its_style(set, was, is);
+        stays_as_set(set, [was, own, is]);
+    }
+}
+
+/// A document whose style "Base" has value `was` of `set`, with a style based
+/// on it, a paragraph in each and one in a header.
+fn with_styled(set: Set, was: u8) -> (Document, StyleId, StyleId) {
+    let mut d = doc_with(&["In it", "By hand", "In one based on it"]);
+    let (mut pap, chp) = (d.styles.get(0).pap.clone(), d.styles.get(0).chp);
+    set(&mut pap, was);
+    d.begin("Setup", Selection::default());
+    let base = d.add_style("Base", 0, None, pap.clone(), chp);
+    let derived = d.add_style("Derived", base, None, pap, chp);
+    d.apply_style(MAIN, 0, 1, base);
+    d.apply_style(MAIN, 2, 2, derived);
+    d.apply_style(StoryId::Header, 0, 0, base);
+    d.commit(Selection::default());
+    (d, base, derived)
+}
+
+fn has(p: &ParaProps, set: Set, value: u8) -> bool {
+    let mut want = p.clone();
+    set(&mut want, value);
+    want == *p
+}
+
+/// What paragraphs and styles have from a style that has value `was` follows it
+/// to `is`, and Undo takes that back.
+fn follows_its_style(set: Set, was: u8, is: u8) {
+    let (mut d, base, derived) = with_styled(set, was);
+    let before = d.clone();
+    let mut pap = d.styles.get(base).pap.clone();
+    set(&mut pap, is);
+    d.begin("Define Style", Selection::default());
+    d.redefine_style(base, pap, d.styles.get(base).chp);
+    d.commit(Selection::default());
+    for (what, pap) in [
+        ("the style", &d.styles.get(base).pap),
+        ("a style based on it", &d.styles.get(derived).pap),
+        ("a paragraph", &d.main.paras[0].pap),
+        ("one in the other style", &d.main.paras[2].pap),
+        ("one in a header", &d.story(StoryId::Header).paras[0].pap),
+    ] {
+        assert!(has(pap, set, is), "{was} to {is}: {what} {pap:?}");
+    }
+    d.undo().unwrap();
+    assert_eq!((&d.main, &d.styles), (&before.main, &before.styles));
+}
+
+/// A paragraph and a style that set `own` over a style with `was` keep that when
+/// it goes to `is`.
+fn stays_as_set(set: Set, [was, own, is]: [u8; 3]) {
+    let (mut d, base, derived) = with_styled(set, was);
+    d.format_paras(MAIN, 1, 1, |p| set(p, own));
+    let mut pap = d.styles.get(base).pap.clone();
+    set(&mut pap, own);
+    d.redefine_style(derived, pap.clone(), d.styles.get(derived).chp);
+    set(&mut pap, is);
+    d.redefine_style(base, pap, d.styles.get(base).chp);
+    for (what, pap) in [
+        ("a paragraph", &d.main.paras[1].pap),
+        ("a style based on it", &d.styles.get(derived).pap),
+        ("one in the other style", &d.main.paras[2].pap),
+    ] {
+        assert!(has(pap, set, own), "{was}, {own}, {is}: {what} {pap:?}");
+    }
+    assert!(has(&d.main.paras[0].pap, set, is));
+}
+
+/// Word's automatic space only counts while the length is still its own, so one
+/// that was typed over is a set length like any other.
+#[test]
+fn a_length_typed_over_automatic_space_is_set_by_hand() {
+    let (mut d, base, _) = with_styled(set_before, 1);
+    d.format_paras(MAIN, 1, 1, |p| p.before = 60);
+    let mut pap = d.styles.get(base).pap.clone();
+    pap.set_auto_before(false);
+    pap.before = 200;
+    d.redefine_style(base, pap, d.styles.get(base).chp);
+    assert_eq!(d.main.paras[0].pap.before, 200);
+    assert_eq!(d.main.paras[1].pap.before, 60);
 }

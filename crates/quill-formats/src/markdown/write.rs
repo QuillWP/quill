@@ -1289,7 +1289,7 @@ impl Writer<'_> {
                     }
                     chars::OBJECT => {
                         flush(&mut out, &mut word, word_look);
-                        if let Some(pic) = self.doc.picture(chp.object) {
+                        if let Some(pic) = self.doc.exported_picture(chp.object) {
                             // Pictures with the same bytes are one file, as
                             // they are one picture when the file is opened.
                             let same = |id: &u32| {

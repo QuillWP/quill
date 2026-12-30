@@ -30,6 +30,7 @@ pub use draft::Draft;
 pub use drawing::Painter;
 mod editing;
 mod floating_tables;
+mod forms;
 mod frames;
 mod language;
 mod layout_engine;
@@ -53,7 +54,7 @@ mod sources;
 pub mod table_edit;
 mod table_move;
 mod tools;
-#[cfg(target_os = "wasi")]
+#[cfg(any(test, target_os = "wasi"))]
 mod touch;
 mod word_toc;
 #[cfg(not(target_os = "wasi"))]
@@ -239,6 +240,8 @@ struct Block {
     top: f32,
     height: f32,
     row: Option<RowGeom>,
+    /// The room above a row that floating tables have pushed down.
+    gap: paginate::Gap,
 }
 
 /// Where a table row's cells sit, in points from the left margin.
@@ -383,6 +386,33 @@ pub fn is_comment_mark(run: &str) -> bool {
             .all(|c| c == quill_core::para::chars::ANNOTATION)
 }
 
+/// The .docx a document was opened from.
+#[derive(Clone, Debug)]
+pub struct DocxOrigin {
+    pub source: std::sync::Arc<quill_formats::docx::source::DocxSource>,
+    /// The files known to hold exactly `source`: the one opened or last
+    /// saved in place, and any copied from it.
+    pub paths: Vec<std::path::PathBuf>,
+    /// Files that hold `source` as it was before an edit was saved
+    /// somewhere else. They stay as they are.
+    pub earlier: Vec<std::path::PathBuf>,
+    /// What the reader said it could not keep.
+    pub notes: Vec<&'static str>,
+    /// `source` has bookmarks that the document does not, or may have. A save in
+    /// the file keeps them, but a recovery copy cannot.
+    pub leaves_bookmarks: bool,
+    /// The document has been saved with its changes since, in another
+    /// format or as a converted copy, so `source` is no longer what an
+    /// unmodified window shows.
+    pub superseded: bool,
+    /// One of those saves was a converted copy: the person was told what
+    /// that means, and the document is Quill's own from then on.
+    pub converted: bool,
+    /// An edit has been saved in this session, even if the application
+    /// properties were opaque and could not be updated.
+    pub saved_here: bool,
+}
+
 pub struct DocView {
     pub doc: Document,
     /// How picture captions are drawn: the Caption style as of the last
@@ -411,6 +441,12 @@ pub struct DocView {
     /// The file's modified time and size when it was opened or last saved,
     /// so Save can tell when something else changed it since.
     pub disk_stamp: Option<(std::time::SystemTime, u64)>,
+    /// The .docx the document was opened from, which a save must not
+    /// replace with less than it held.
+    pub docx_origin: Option<DocxOrigin>,
+    /// The document came back from a recovery file, which does not say what
+    /// file it was opened from.
+    pub recovered: bool,
     pub sel: Selection,
     #[cfg(target_os = "macos")]
     pub grammar_mark: Option<(u64, Selection)>,
@@ -565,7 +601,7 @@ struct ParagraphCache {
 }
 
 /// Page and column placement, section settings and frame wrapping.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct PaginationState {
     /// Where each page starts, from the last repagination.
     pub pages: Vec<PageStart>,
@@ -588,6 +624,12 @@ struct PaginationState {
     /// The room each paragraph with a page break needs after it, to keep
     /// its page's floating objects there.
     want_break_pad: Vec<(usize, f32)>,
+    /// What the floating tables placed last keep clear, for the table rows
+    /// that come before them in the text.
+    table_clears: Vec<floating_tables::TableClear>,
+    /// The same for places a floating table keeps leaving and coming back
+    /// to, which the rows stay clear of all the same.
+    held_clears: Vec<floating_tables::TableClear>,
     /// Whether frames were placed (rather than left in the text) when the
     /// paragraphs were last placed.
     placed_frames_on: bool,
@@ -680,6 +722,8 @@ impl DocView {
             path_chosen: false,
             opened_as: None,
             disk_stamp: None,
+            docx_origin: None,
+            recovered: false,
             sel: Selection::default(),
             upstream: false,
             show_marks: false,
@@ -747,18 +791,7 @@ impl DocView {
                 section_pads: Vec::new(),
                 keep_all: false,
             },
-            pagination: PaginationState {
-                pages: Vec::new(),
-                bands: Vec::new(),
-                page_body_extra: Vec::new(),
-                secs: Vec::new(),
-                laid_out_page: (0, 0, 0),
-                frames: Vec::new(),
-                wraps: Vec::new(),
-                want_wrap: Vec::new(),
-                want_break_pad: Vec::new(),
-                placed_frames_on: false,
-            },
+            pagination: PaginationState::default(),
             story_layout: StoryLayout {
                 note_layouts: Vec::new(),
                 note_widths: Vec::new(),
@@ -938,7 +971,8 @@ impl DocView {
     /// Keep the selection inside the text after it was replaced underneath.
     pub fn clamp_selection(&mut self) {
         let story = &self.doc.main;
-        self.sel = Selection::new(story.clamp(self.sel.anchor), story.clamp(self.sel.focus));
+        let sel = Selection::new(story.clamp(self.sel.anchor), story.clamp(self.sel.focus));
+        self.sel = sel.within(self.sel.inside);
     }
 
     /// Re-lay out everything, for example after Show ¶ changes hidden text.
@@ -1432,7 +1466,7 @@ impl DocView {
             None => !self.sel.is_empty() && start <= pos && pos < end,
         };
         if !inside {
-            self.sel = Selection::caret(pos);
+            self.sel = self.doc.moved_to(pos, Selection::caret(pos));
             self.upstream = upstream;
             self.editing.typing_chp = None;
             self.editing.goal_x = None;
@@ -1546,7 +1580,10 @@ impl DocView {
             // paragraph at a time; the word or paragraph stays selected.
             match count {
                 1 => (DragUnit::Char, (pos, pos)),
-                2 => (DragUnit::Char, story.word_at(pos)),
+                2 => {
+                    let word = self.word_clicked(pos, upstream, (wx, wy));
+                    (DragUnit::Char, word.range())
+                }
                 _ => (DragUnit::Char, story.paragraph_range(pos.para)),
             }
         };
@@ -1558,6 +1595,10 @@ impl DocView {
         } else {
             self.sel = Selection::new(range.0, range.1);
             self.drag = Some((unit, self.sel));
+            if self.sel.is_empty() {
+                self.sel = self.clicked_at(range.0, upstream, (wx, wy));
+                self.drag = Some((unit, Selection::caret(self.sel.focus)));
+            }
         }
         self.upstream = upstream && self.sel.is_empty();
         self.reset_blink();
@@ -1579,10 +1620,17 @@ impl DocView {
             return;
         };
         let (pos, upstream) = self.hit(wx, wy);
+        // Over the box of a field with nothing in it, that is the place.
+        let at = self.clicked_at(pos, upstream, (wx, wy));
+        let pos = if unit == DragUnit::Char {
+            at.focus
+        } else {
+            pos
+        };
         let story = &self.doc.main;
         let (s, e) = match unit {
             DragUnit::Char => (pos, pos),
-            DragUnit::Word => story.word_at(pos),
+            DragUnit::Word => self.word_clicked(pos, upstream, (wx, wy)).range(),
             DragUnit::Para => story.paragraph_range(pos.para),
             DragUnit::Line => self.line_range(pos, upstream),
         };
@@ -1592,6 +1640,10 @@ impl DocView {
         } else {
             Selection::new(os, e.max(oe))
         };
+        // A press that moved a little is still a click.
+        if self.sel.is_empty() {
+            self.sel = self.sel.within(at.inside);
+        }
         self.upstream = upstream && self.sel.is_empty();
         self.reset_blink();
     }

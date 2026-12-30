@@ -251,9 +251,51 @@ pub(super) fn read_frame(x: &Element) -> quill_core::Frame {
             0
         },
         in_margin: drop == Some("margin"),
-        overlay: x.attr("overlay") == Some("1"),
+        // Older Quill documents used a private attribute beside wrap="around".
+        overlay: x.attr("wrap") == Some("none") || x.attr("overlay") == Some("1"),
         avoid_body: x.attr("avoidBody") == Some("1"),
     }
+}
+
+/// Elements that make a drawing more than the picture in it.
+const SHAPES: [&str; 3] = ["wsp", "wgp", "wpc"];
+
+/// The size of the mark for an object that floats over the text.
+const FLOATING_MARK: (i32, i32) = (160, 160);
+
+/// The room an object takes in the text, and whether it takes none because
+/// it floats in front of the text or behind it.
+fn kept_place(x: &Element) -> ((i32, i32), bool) {
+    let drawing = |name| {
+        (x.name == name)
+            .then_some(x)
+            .or_else(|| descendant(x, name))
+    };
+    if let Some(at) = drawing("anchor").or_else(|| drawing("inline")) {
+        let emu = |name| {
+            at.child("extent")
+                .and_then(|e| e.attr(name)?.trim().parse::<i64>().ok())
+                .map_or(1440, |v| (v / 635).clamp(20, i32::MAX as i64) as i32)
+        };
+        let over = at.name == "anchor"
+            && (at.child("wrapNone").is_some() || at.attr("behindDoc") == Some("1"));
+        return ((emu("cx"), emu("cy")), over);
+    }
+    let shape = vml_shape(x);
+    let style = shape.map(vml_style).unwrap_or_default();
+    let side = |name: &str| style.get(name).and_then(|v| vml_length(v));
+    let rule = shape.is_some_and(|s| s.attr("hr") == Some("t"));
+    let width = match side("width") {
+        // A horizontal line as wide as the text says 0.
+        Some(0) | None if rule => 8640,
+        width => width.unwrap_or(1440),
+    };
+    let height = side("height").unwrap_or(if rule { 30 } else { 1440 });
+    let over = style
+        .get("position")
+        .is_some_and(|v| v.eq_ignore_ascii_case("absolute"))
+        && !vml_wraps(x);
+    ((width.max(20), height.max(20)), over)
 }
 
 impl Reader<'_, '_> {
@@ -422,6 +464,56 @@ impl Reader<'_, '_> {
             notes::DRAWINGS
         };
         self.report.note(what);
+    }
+
+    /// A chart, SmartArt, shape or picture Quill cannot show, as an object
+    /// to write back as it is. None for one with text in it that would be
+    /// out of reach, an embedded object, and one that cannot be cut out.
+    pub(super) fn kept_object(&mut self, x: &Element) -> Option<quill_core::Picture> {
+        use quill_core::KeptKind;
+        let has = |name| descendant(x, name).is_some();
+        let text = has("txbxContent")
+            || has("linkedTxbx")
+            || descendant(x, "textbox").is_some_and(|t| t.elements().next().is_some());
+        if text || x.name == "object" || has("OLEObject") || has("control") {
+            return None;
+        }
+        let kind = if has("chart") {
+            KeptKind::Chart
+        } else if has("relIds") {
+            KeptKind::SmartArt
+        } else if (has("blip") || has("imagedata")) && !SHAPES.iter().any(|name| has(name)) {
+            KeptKind::Picture
+        } else {
+            KeptKind::Shape
+        };
+        let (size, floating) = kept_place(x);
+        let mut kept = self.keeper.cut(self.zip, &mut self.budget, x)?;
+        // What a program that does not know the object shows instead.
+        let likeness = match kind {
+            KeptKind::Shape => None,
+            _ => self.read_drawing(x),
+        };
+        kept.kind = kind;
+        kept.floating = floating;
+        kept.likeness = likeness.is_some() && !floating;
+        let mut pic = match likeness.filter(|_| kept.likeness) {
+            Some(pic) => pic,
+            None => quill_core::Picture::from_shared(crate::docx::kept::stand_in())?,
+        };
+        pic.size = if floating { FLOATING_MARK } else { size };
+        pic.crop = quill_core::Crop::default();
+        pic.link.clear();
+        pic.caption.clear();
+        pic.decorative = false;
+        let described = descendant(x, "docPr").and_then(|d| d.attr("descr"));
+        pic.description = described
+            .or_else(|| vml_shape(x).and_then(|s| s.attr("alt")))
+            .unwrap_or_default()
+            .to_string();
+        pic.kept = Some(Arc::new(kept));
+        pic.keep_in_bounds();
+        Some(pic)
     }
 
     /// A picture from a `w:drawing`: its file, the size it is shown at and

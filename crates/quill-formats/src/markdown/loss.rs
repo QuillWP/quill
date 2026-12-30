@@ -25,8 +25,11 @@ pub const HEADERS: &str = "Headers and footers";
 pub const FOOTNOTES: &str = "Footnotes and endnotes";
 pub const COMMENTS: &str = "Comments";
 pub const CHANGES: &str = "Tracked changes (the file gets the text with every change accepted)";
+pub const FORM_FIELDS: &str = "Form fields (their text is kept)";
+pub const BOOKMARKS: &str = "Bookmarks";
 pub const FIELDS: &str = "Page number, date and time fields";
 pub const PICTURES: &str = "Picture sizes and cropping";
+pub const KEPT: &str = "Charts, SmartArt, shapes and pictures that show as labeled boxes";
 pub const TABLE_LAYOUT: &str =
     "Table column widths, cell shading, vertical alignment and row heights";
 pub const NESTED: &str = "Tables inside tables";
@@ -97,6 +100,12 @@ fn document_losses(
     }
     if doc.has_changes() {
         note(found, CHANGES);
+    }
+    if !doc.controls_in_text().is_empty() {
+        note(found, FORM_FIELDS);
+    }
+    if crate::save_warning::has_bookmarks(doc) {
+        note(found, BOOKMARKS);
     }
     let paras = &doc.main.paras;
     if !quill_core::notes::note_ids(paras).is_empty() {
@@ -303,9 +312,12 @@ fn run_losses(
         }
         if text.contains(chars::OBJECT)
             && let Some(pic) = doc.picture(c.object)
-            && (pic.size != pic.natural || pic.crop != Default::default())
         {
-            note(found, PICTURES);
+            if pic.kept.is_some() {
+                note(found, KEPT);
+            } else if pic.size != pic.natural || pic.crop != Default::default() {
+                note(found, PICTURES);
+            }
         }
         if text.trim().is_empty() {
             continue;
@@ -314,7 +326,7 @@ fn run_losses(
         if (c.font != base.font && !mono) || (c.size != base.size && c.object == 0) {
             note(found, FONTS);
         }
-        if c.color != base.color && c.link == 0 {
+        if (c.color != base.color && c.link == 0) || c.highlight != base.highlight {
             note(found, COLORS);
         }
         if c.small_caps != base.small_caps

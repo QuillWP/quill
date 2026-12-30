@@ -2,7 +2,7 @@
 
 Quill is a word processor built in Rust for the Mac.
 The website is [quillwp.com](https://quillwp.com).
-Documents use `.qwp`.
+New documents default to Word (.docx).
 Beta builds do not import earlier versions' settings, dictionary or
 document recovery files.
 
@@ -23,9 +23,8 @@ footers, outlines, tables of contents and indexes in a 914 KB program that
 asked for 2 MB of memory. Quill aims for the same features in a footprint
 measured in single-digit megabytes.
 
-Documents are saved in Quill's own `.qwp` format by default, so nothing is
-lost. DOCX, RTF and text open and save for exchanging documents with other
-programs. Word templates and macro files (.dotx, .docm, .dotm, without their
+Open a .qwp file and choose Save As to make a .docx copy.
+Keep the original if you need Quill-specific settings. Word templates and macro files (.dotx, .docm, .dotm, without their
 macros), OpenDocument Text (.odt, .ott and flat .fodt, as LibreOffice writes
 them) and HTML pages also open.
 
@@ -84,17 +83,9 @@ editing keeps them, but they are gone the next time the file is opened, so
 save a .qwp copy to keep them. In a Markdown file, Return on an empty
 paragraph in a quote takes it out of the quote, one level each time.
 
-DOCX itself can carry all the document content that Quill implements. Two Quill preferences have no
-standard DOCX equivalent (margin page numbers and Print
-Hidden Text), so Quill stores them as
-ignorable private XML. Current Microsoft Word removes that private XML
-when it resaves a file. Quill warns when an affected document is exported;
-keep a `.qwp` copy when those settings matter.
-
-Word also normalizes two otherwise-unused pieces of state from that era: it
-changes frames positioned vertically from a margin to its own default
-anchor, and discards a stored indent while a table row is centered or
-right-aligned. Quill includes those cases in the same targeted warning.
+Quill writes standard Word documents. Margin page numbers, custom tab
+leaders and extra space around tables can change or disappear. For details
+see [Moving from QWP to DOCX](docx-migration.md).
 
 ## Grep, Regex Search and Sed
 
@@ -258,6 +249,7 @@ Copied text takes its citations with it. Pasted into another document, a
 citation brings its source, which is added to that document's list unless the
 same work is already there. If another source has its tag, it gets a new one.
 Pasted into a header, footer or comment, a citation becomes the text it showed.
+In a footnote it stays a citation, in .qwp and in .docx.
 
 Insert > Citation… (Command-Option-C) puts a citation at the insertion point.
 Type in Search to narrow the list. On a Mac, Up and Down select a match while
@@ -398,6 +390,21 @@ in Place or click elsewhere. Properties... (also Format > Picture...) sets the
 width, height and scale, with Keep Proportions, and how much to crop from each
 edge, and shows the final size as you type.
 
+Charts, SmartArt, shapes without text, and pictures in formats such as EMF
+that came in a Word document show as boxes with what they are written inside.
+Quill cannot edit, crop or resize them, but you can select, move, copy and
+delete one like a picture, and saving as Word or Quill keeps it as Word made
+it. One that floats over the text in Word shows as a small gray square where
+it is anchored, on screen only. In other formats they become gray boxes or are
+left out, and Quill says so first.
+
+A Word document can also have formatting that Quill has nothing for, such as the
+language of its text, right to left paragraphs, a wavy underline, text effects,
+columns of unequal width or editing restrictions. Quill shows the nearest it has,
+a plain underline for a wavy one, or nothing, and keeps the rest when you save as
+Word or Quill. When you change what stands for it, the underline say, yours takes
+its place. Other formats do not hold it.
+
 Right-click a picture and choose Edit Metadata... for its description (the alt
 text a screen reader reads), a caption, a link and a Decorative switch for a
 picture a screen reader should skip. Turning Decorative on removes the
@@ -436,14 +443,27 @@ program or the AppImage. To take Quill out again, delete
 `~/.local/share/applications/quill.desktop` and
 `~/.local/share/icons/hicolor/512x512/apps/quill.png`.
 
-Open and Save includes "Save Foreign Files in Quill Format by Default", enabled
-and recommended. On the first Save of an imported document it opens Save As
-for a `.qwp` copy. Turning it off permits normal Save back to the imported
-format; an explicit format chosen in Save As is respected on later saves.
+Under **Settings > Open and Save > Default Save Format**, choose Word
+(.docx), Quill (.qwp) or OpenDocument (.odt) for new documents. Quill uses
+Word until you choose another format. It respects an existing choice.
+Reset Warnings leaves this setting alone.
+
+Save writes an opened DOCX back to its file when nothing in it would be
+lost. For files from Word that covers most changes to text, formatting,
+styles, lists, table cells, headers, footers and notes, also with Track
+Changes on.
+For other changes it offers a converted copy and leaves the original alone:
+see [Moving from QWP to DOCX](docx-migration.md). Typing over all of what a
+form's field holds is one of them, as the field would be lost. For a QWP, the first Save
+suggests a DOCX copy. **Suggest a DOCX Copy for Other Imports** does the
+same for RTF, ODT, HTML, Markdown and text. Turn it off to save those
+files in place. A format explicitly chosen in Save As remains in effect
+for subsequent saves in that window.
 
 Always Make Backup, also in Open and Save, keeps the version a save replaces
 beside the document, with "-backup" after its extension: Report.qwp-backup,
 Report.docx-backup. Each save replaces the backup with the version before it.
+A save that would replace a backup you have open stops and says so.
 A backup opens in Quill like the document it copies; Save As offers its
 original name.
 
@@ -916,7 +936,8 @@ a distance) from the margin, page or column, and down (In line, Top, Center,
 Bottom or a distance) from the margin, page or the paragraph the table comes
 before, with the room to keep between the table and the text on each side. In
 Page Layout, dragging the table's move handle puts it elsewhere on its page.
-Text flows down one side of a table, even one in the middle of the column.
+Text flows down one side of a table, even one in the middle of the column. The rows of
+another table do not go beside it: those above it stay, and the rest carry on below it.
 
 A floating table does not break across pages: one too tall for a page, or one
 holding footnotes, stays in the text. A table near the end of the document, or
@@ -1075,7 +1096,9 @@ as the main text.
 The first link creates a **Hyperlink** style for its normal color and underline.
 Later links default to that style; choosing a different color in the link
 dialog makes an explicit override for that link. Hover and visited colors
-remain properties of each link.
+remain properties of each link. Changing only the address of a link leaves the
+look of its text as it is. A new address that begins with http:// is not secure,
+so Quill asks before it uses it; Cancel goes back to the dialog.
 
 Native files preserve the full named-style model in format 1.7. DOCX and RTF use
 named character styles; HTML and ODT exports also carry Quill metadata for
@@ -1201,13 +1224,24 @@ keeps the list. The button is dimmed when there are no such words.
 Advanced also has Reset Warnings, which brings back every message turned off
 with "Don't show this again" and the missing-font warning for documents whose
 fonts were kept, including the autosave failure warning, whose checkbox lasts
-only until Quill quits. Save or Save and Close applies it.
+only until Quill quits. It also clears Default Save Format, so Quill asks for
+one the next time it starts. Save or Save and Close applies it.
 
 Every color box opens the same palette. Click a color to use it, or click back
 into the dialog to keep the one chosen. The ribbon's Font Color palette works a
 little differently: clicking a color marks it and previews it on the selected
 text, and **OK** (or Return) keeps it. **Cancel**, Escape or a click outside
 closes it unchanged, and a double-click on a color applies it at once.
+
+**Highlight**, the lettered box beside Font Color, puts a color behind the
+selected text, or behind what is typed next. It offers Word's highlighter
+colors, and **None** takes the highlight off. The same list is **Format >
+Highlight**, and the Character dialog and the paragraph and character style
+editors have it too. A highlight is as tall as the line
+without any extra line spacing, and it prints. It is
+kept in .qwp, .docx, .odt, .rtf and HTML files, but not in Markdown or plain
+text. Text from another program can have a highlight of some other color: the
+Character dialog shows that as **Other** and leaves it alone.
 
 **New...** makes a color in the color panel, adds it to the saved colors so it is
 in every palette, and brings the palette back with it marked.

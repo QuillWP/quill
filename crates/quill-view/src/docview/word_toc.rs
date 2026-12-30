@@ -143,8 +143,9 @@ impl DocView {
             return true;
         }
         let sel = self.sel;
-        self.doc.commit(sel);
-        self.set_selection(sel);
+        if self.commit_edit(sel) {
+            self.set_selection(sel);
+        }
         false
     }
 }

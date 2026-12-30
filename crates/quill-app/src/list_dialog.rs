@@ -6,6 +6,7 @@
 
 use quill_base::canvas::{Canvas, Label, LabelFont, Rect, color};
 use quill_base::commands::Cmd;
+use quill_core::character_styles::CharacterFormat;
 use quill_core::numbering::{LEVELS, ListDefinition, ListKind, ListLevel};
 use quill_view::docview::{DocView, ListChoice};
 use quill_widgets::dialog::Dialog;
@@ -870,16 +871,16 @@ pub fn draw_customize(st: &CustomizeState, id: &str, r: Rect, c: &mut Canvas, la
         let mut ink = ink;
         if let Some(l) = &l {
             let mask = def.chp.mask;
-            if mask & 1 != 0 {
+            if mask & CharacterFormat::FONT != 0 {
                 label_font.family = st
                     .fonts
                     .get(l.chp.font as usize)
                     .map_or(font, String::as_str);
             }
-            if mask & (1 << 1) != 0 {
+            if mask & CharacterFormat::SIZE != 0 {
                 label_font.size = (f32::from(l.chp.size) / 2.0).clamp(6.0, 16.0);
             }
-            if mask & (1 << 11) != 0 {
+            if mask & CharacterFormat::COLOR != 0 {
                 ink = l.chp.color.0;
             }
             label_font.bold = l.chp.bold;

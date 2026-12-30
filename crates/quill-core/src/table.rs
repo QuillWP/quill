@@ -1220,6 +1220,22 @@ mod tests {
             .collect()
     }
 
+    /// A style is for how a paragraph looks, not where it is.
+    #[test]
+    fn a_paragraph_given_a_style_stays_in_its_cell() {
+        let mut doc = from_plain_text("Text");
+        let first = doc.insert_table(Main, Position::new(0, 0), 1, 2, 2000);
+        let inner = doc.insert_table(Main, first, 1, 1, 1000);
+        let levels =
+            |doc: &Document| -> Vec<u8> { doc.main.paras.iter().map(|p| p.pap.level()).collect() };
+        let before = levels(&doc);
+        for para in [first.para, inner.para] {
+            doc.apply_style(Main, para, para, 1);
+            assert_eq!(doc.main.paras[para].pap.style, 1);
+        }
+        assert_eq!(levels(&doc), before);
+    }
+
     #[test]
     fn conversion_checks_the_padded_table_before_editing() {
         let wide = vec!["item"; 501].join(",");

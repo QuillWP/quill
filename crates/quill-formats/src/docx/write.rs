@@ -5,18 +5,24 @@
 //! way Word itself writes files. Element order follows the schema, which
 //! Word checks.
 
+use super::kept;
 use super::names;
 use super::sources as docsrc;
+use super::word_settings::{self, Place};
 use super::zotero;
+use super::{write_bookmarks, write_fields};
 use crate::zip;
+use quill_core::character_styles::CharacterFormat;
+use quill_core::control::{Control, ControlId, Field};
 use quill_core::document::{
     FootnotePosition, PageBorderDisplay, PageBorders, SavedView, blank_header,
 };
+use quill_core::numbering::{ListDefinition, ListInstance, ListKind};
 use quill_core::para::Mark;
 use quill_core::para::{Paragraph, chars};
 use quill_core::props::{
-    Align, BorderLine, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, Rgb, StyleId,
-    TabAlign, TabLeader, TabStop, Underline,
+    Align, BorderLine, BorderStyle, Borders, CharProps, HIGHLIGHTS, LineSpacing, ParaProps, Rgb,
+    StyleId, TabAlign, TabLeader, TabStop, Underline,
 };
 use quill_core::{Document, PageNumberFormat, SectionProps, SectionStart, StoryId};
 use std::fmt::Write as _;
@@ -24,10 +30,11 @@ use std::fmt::Write as _;
 pub use crate::export::escape as esc;
 use crate::export::escape_attr;
 
-const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:quill="urn:quill:docx:1" mc:Ignorable="quill""#;
+const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14""#;
 
-/// The pictures the document uses: object id and file name in word/media.
-fn pictures(doc: &Document) -> Vec<(u32, String)> {
+/// The id of the picture at each place the document shows one, in order of
+/// id, those standing for a kept object included.
+fn picture_uses(doc: &Document) -> Vec<u32> {
     let own: Vec<&quill_core::Story> = (1..doc.sections().len())
         .filter(|&k| doc.has_own_headers(k))
         .flat_map(|k| doc.headers_of(k).iter())
@@ -48,11 +55,16 @@ fn pictures(doc: &Document) -> Vec<(u32, String)> {
         .filter(|&id| doc.picture(id).is_some())
         .collect();
     ids.sort();
-    ids.dedup();
+    ids
+}
+
+/// The pictures among `ids` that are files of their own: object id and file
+/// name in word/media.
+fn pictures(doc: &Document, ids: &[u32]) -> Vec<(u32, String)> {
     let mut files: Vec<(u32, String)> = Vec::new();
-    ids.into_iter()
-        .map(|id| {
-            let pic = doc.picture(id).expect("picture id was checked above");
+    ids.iter()
+        .filter_map(|&id| {
+            let pic = doc.picture(id).filter(|p| p.kept.is_none())?;
             let name = files
                 .iter()
                 .find_map(|(other, name)| {
@@ -60,7 +72,7 @@ fn pictures(doc: &Document) -> Vec<(u32, String)> {
                 })
                 .unwrap_or_else(|| format!("media/image{id}.{}", pic.format.extension()));
             files.push((id, name.clone()));
-            (id, name)
+            Some((id, name))
         })
         .collect()
 }
@@ -129,8 +141,8 @@ fn drawing(id: u32, pic: &quill_core::Picture, out: &mut String) {
     );
 }
 
-/// What the paragraphs being written need to know about citations: what each
-/// shows, and where the bibliography is. Worked out once per `write`.
+/// What the paragraphs being written need to know about citations and fields: what
+/// each shows, and where the bibliography is. Worked out once per `write`.
 #[derive(Default)]
 struct Citing {
     labels: std::collections::HashMap<u32, String>,
@@ -141,6 +153,10 @@ struct Citing {
     zotero_joins: std::collections::HashSet<usize>,
     /// The empty paragraphs that end a Zotero bibliography, with its code.
     zotero_tails: std::collections::HashMap<usize, u32>,
+    /// The numbers of the content controls that are fields of a form.
+    control_numbers: std::collections::HashMap<ControlId, i32>,
+    /// The bookmarks that the file has.
+    bookmarks: std::rc::Rc<write_bookmarks::Written>,
 }
 
 thread_local! {
@@ -171,6 +187,9 @@ fn set_citing(doc: &Document) -> CitingGuard {
         c.zotero_joins = doc.zotero_joins();
         c.zotero_tails = doc.zotero_tails();
     }
+    c.control_numbers = write_fields::numbers(doc);
+    c.bookmarks = write_bookmarks::written(doc).into();
+    CHANGE_ID.set(write_bookmarks::first_change(&c.bookmarks));
     CITING.with(|slot| *slot.borrow_mut() = c);
     CitingGuard
 }
@@ -209,7 +228,7 @@ impl Extras {
 }
 
 /// The .rels part for a story part that holds pictures.
-fn story_rels(pic_rels: &str) -> String {
+pub(super) fn story_rels(pic_rels: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{pic_rels}</Relationships>"#
     )
@@ -218,29 +237,47 @@ fn story_rels(pic_rels: &str) -> String {
 /// Write `doc` as a .docx file's bytes. `now` is Unix time for the zip
 /// entry dates and the document's modified date.
 pub fn write(doc: &Document, now: u64) -> Vec<u8> {
+    if !doc.has_bookmarks() {
+        return write_settled(doc, now);
+    }
+    let mut doc = doc.snapshot_for_save();
+    doc.settle_bookmarks();
+    write_settled(&doc, now)
+}
+
+/// The same for a document whose bookmarks a file can have.
+fn write_settled(doc: &Document, now: u64) -> Vec<u8> {
     let ids = names::style_ids(doc);
     let _citing = set_citing(doc);
-    CHANGE_ID.set(1);
     let mut z = zip::Writer::new(now);
     let parts = header_parts(doc);
-    let pics = pictures(doc);
-    let pic_rels = picture_rels(doc, &pics);
+    let mut ids_used = picture_uses(doc);
+    let kept = kept::Packed::of(doc, &ids_used);
+    ids_used.dedup();
+    let pics = pictures(doc, &ids_used);
+    let pic_rels = picture_rels(doc, &pics) + &kept.rels();
     let ex = Extras::of(doc);
-    let types = content_types(&parts, &pics, &ex);
+    let mut types = content_types(&parts, &pics, &ex);
+    let at = types.rfind("</Types>").unwrap_or(types.len());
+    types.insert_str(at, &kept.content_types());
     let rels = document_rels(&parts, &pic_rels, &ex);
     z.add("[Content_Types].xml", types.as_bytes());
     z.add("_rels/.rels", root_rels(&ex).as_bytes());
     z.add("word/_rels/document.xml.rels", rels.as_bytes());
     write_document(&mut z, doc, &ids, ex.end_notes);
-    write_optional_parts(&mut z, doc, &ids, &pics, &pic_rels, &ex);
-    write_header_parts(&mut z, doc, &ids, &parts, &pics, &pic_rels);
+    write_optional_parts(&mut z, doc, &ids, &pic_rels, &ex);
+    write_header_parts(&mut z, doc, &ids, &parts, &pic_rels);
     write_pictures(&mut z, doc, &pics);
+    kept.write(&mut z);
     write_sources(&mut z, doc, ex.sources);
     z.add("word/styles.xml", styles_xml(doc, &ids).as_bytes());
     z.add("word/settings.xml", settings_xml(doc).as_bytes());
     z.add("word/fontTable.xml", font_table_xml(doc).as_bytes());
     z.add("docProps/core.xml", core_xml(doc, now).as_bytes());
-    z.add("docProps/app.xml", APP_XML.as_bytes());
+    z.add(
+        "docProps/app.xml",
+        super::application::properties().as_bytes(),
+    );
     if ex.custom {
         let custom = zotero::custom_xml(&doc.props.zotero_data);
         z.add(zotero::CUSTOM_PART, custom.as_bytes());
@@ -393,7 +430,6 @@ fn write_optional_parts(
     z: &mut zip::Writer,
     doc: &Document,
     ids: &[String],
-    pics: &[(u32, String)],
     pic_rels: &str,
     ex: &Extras,
 ) {
@@ -406,7 +442,7 @@ fn write_optional_parts(
             "word/commentsExtended.xml",
             comments_extended_xml(doc).as_bytes(),
         );
-        if !pics.is_empty() {
+        if !pic_rels.is_empty() {
             z.add(
                 "word/_rels/comments.xml.rels",
                 story_rels(pic_rels).as_bytes(),
@@ -419,7 +455,7 @@ fn write_optional_parts(
             &format!("word/{kind}.xml"),
             notes_xml(doc, ids, ex.end_notes).as_bytes(),
         );
-        if !pics.is_empty() {
+        if !pic_rels.is_empty() {
             z.add(
                 &format!("word/_rels/{kind}.xml.rels"),
                 story_rels(pic_rels).as_bytes(),
@@ -435,7 +471,6 @@ fn write_header_parts(
     doc: &Document,
     ids: &[String],
     parts: &[(usize, StoryId, String, String)],
-    pics: &[(u32, String)],
     pic_rels: &str,
 ) {
     for (k, id, name, _) in parts {
@@ -443,7 +478,7 @@ fn write_header_parts(
             &format!("word/{name}"),
             header_xml(doc, ids, *k, *id).as_bytes(),
         );
-        if !pics.is_empty() {
+        if !pic_rels.is_empty() {
             z.add(
                 &format!("word/_rels/{name}.rels"),
                 story_rels(pic_rels).as_bytes(),
@@ -494,10 +529,10 @@ const ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
 const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#;
 
-const APP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+pub(super) const APP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Quill</Application></Properties>"#;
 
-fn on_off(out: &mut String, tag: &str, value: bool, base: bool) {
+pub(super) fn on_off(out: &mut String, tag: &str, value: bool, base: bool) {
     if value != base {
         if value {
             let _ = write!(out, "<w:{tag}/>");
@@ -518,9 +553,23 @@ const SYMBOL_FONTS: [&str; 6] = [
 ];
 
 /// Character properties that differ from `base`, as the inside of rPr.
-fn rpr(doc: &Document, c: &CharProps, base: &CharProps) -> String {
+pub(super) fn rpr(doc: &Document, c: &CharProps, base: &CharProps) -> String {
+    rpr_for(doc, c, base, Highlighter::Word)
+}
+
+/// How a highlight is written.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Highlighter {
+    /// As Word's highlighter, for a color it has.
+    Word,
+    /// As shading always. Word has no highlighter in a style, and one there
+    /// would cover shading on the text.
+    Shading,
+}
+
+fn rpr_for(doc: &Document, c: &CharProps, base: &CharProps, highlighter: Highlighter) -> String {
     let Some(style) = doc.styles.character(c.character_style) else {
-        return rpr_values(doc, c, base, 0);
+        return rpr_values(doc, c, base, 0, highlighter);
     };
     let effective = style.format.resolved(*base);
     // Paragraph IDs contain only letters and digits, so this prefix cannot collide.
@@ -528,13 +577,33 @@ fn rpr(doc: &Document, c: &CharProps, base: &CharProps) -> String {
         r#"<w:rStyle w:val="Quill_Character_{}"/>"#,
         c.character_style
     );
-    out.push_str(&rpr_values(doc, c, &effective, c.direct_format));
+    out.push_str(&rpr_values(
+        doc,
+        c,
+        &effective,
+        c.direct_format,
+        highlighter,
+    ));
     out
 }
 
-fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> String {
+fn rpr_values(
+    doc: &Document,
+    c: &CharProps,
+    base: &CharProps,
+    force: u16,
+    highlighter: Highlighter,
+) -> String {
+    let force = force | word_settings::forced_in_run(c, base);
+    let highlighter = if word_settings::is_shaded(c) {
+        Highlighter::Shading
+    } else {
+        highlighter
+    };
     let mut o = String::new();
-    if (c.font != base.font || force & (1 << 0) != 0) && !doc.font_name(c.font).is_empty() {
+    if (c.font != base.font || force & CharacterFormat::FONT != 0)
+        && !doc.font_name(c.font).is_empty()
+    {
         // XML cannot carry control characters, so a name made of nothing
         // else would be written empty, and an empty name reads back as no
         // font: the text would take its style's font, Symbol perhaps.
@@ -549,31 +618,21 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
         }
         let _ = write!(o, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
     }
-    on_off(
-        &mut o,
-        "b",
-        c.bold,
-        if force & (1 << 2) != 0 {
-            !c.bold
-        } else {
-            base.bold
-        },
-    );
-    on_off(
-        &mut o,
-        "i",
-        c.italic,
-        if force & (1 << 3) != 0 {
-            !c.italic
-        } else {
-            base.italic
-        },
-    );
+    // Bold and italic are written for every script, as the size is.
+    for (tags, on, under, bit) in [
+        (["b", "bCs"], c.bold, base.bold, CharacterFormat::BOLD),
+        (["i", "iCs"], c.italic, base.italic, CharacterFormat::ITALIC),
+    ] {
+        let under = if force & bit != 0 { !on } else { under };
+        for tag in tags {
+            on_off(&mut o, tag, on, under);
+        }
+    }
     on_off(
         &mut o,
         "caps",
         c.all_caps,
-        if force & (1 << 9) != 0 {
+        if force & CharacterFormat::ALL_CAPS != 0 {
             !c.all_caps
         } else {
             base.all_caps
@@ -583,7 +642,7 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
         &mut o,
         "smallCaps",
         c.small_caps,
-        if force & (1 << 8) != 0 {
+        if force & CharacterFormat::SMALL_CAPS != 0 {
             !c.small_caps
         } else {
             base.small_caps
@@ -593,7 +652,7 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
         &mut o,
         "strike",
         c.strike,
-        if force & (1 << 5) != 0 {
+        if force & CharacterFormat::STRIKE != 0 {
             !c.strike
         } else {
             base.strike
@@ -603,19 +662,19 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
         &mut o,
         "vanish",
         c.hidden,
-        if force & (1 << 10) != 0 {
+        if force & CharacterFormat::HIDDEN != 0 {
             !c.hidden
         } else {
             base.hidden
         },
     );
-    if c.color != base.color || force & (1 << 11) != 0 {
+    if c.color != base.color || force & CharacterFormat::COLOR != 0 {
         let _ = write!(o, r#"<w:color w:val="{:06X}"/>"#, c.color.0);
     }
-    if c.spacing != base.spacing || force & (1 << 13) != 0 {
+    if c.spacing != base.spacing || force & CharacterFormat::SPACING != 0 {
         let _ = write!(o, r#"<w:spacing w:val="{}"/>"#, c.spacing);
     }
-    if c.position != base.position || force & (1 << 12) != 0 {
+    if c.position != base.position || force & CharacterFormat::POSITION != 0 {
         // .docx measures the baseline shift in half-points.
         let _ = write!(
             o,
@@ -623,28 +682,46 @@ fn rpr_values(doc: &Document, c: &CharProps, base: &CharProps, force: u16) -> St
             crate::half_points(c.position)
         );
     }
-    if c.size != base.size || force & (1 << 1) != 0 {
+    if c.size != base.size || force & CharacterFormat::SIZE != 0 {
         let _ = write!(o, r#"<w:sz w:val="{0}"/><w:szCs w:val="{0}"/>"#, c.size);
     }
-    if c.underline != base.underline || force & (1 << 4) != 0 {
-        let u = match c.underline {
-            Underline::None => "none",
-            Underline::Single => "single",
-            Underline::Word => "words",
-            Underline::Double => "double",
-            Underline::Dotted => "dotted",
+    let (marker, shading) =
+        if c.highlight != base.highlight || force & CharacterFormat::HIGHLIGHT != 0 {
+            highlight_words(c.highlight, highlighter)
+        } else {
+            Default::default()
         };
+    o.push_str(&marker);
+    if c.underline != base.underline || force & CharacterFormat::UNDERLINE != 0 {
+        let u = underline_name(c.underline);
         let _ = write!(o, r#"<w:u w:val="{u}"/>"#);
     }
-    if c.script != base.script || force & (1 << 14) != 0 {
-        let v = match c.script {
-            quill_core::Script::None => "baseline",
-            quill_core::Script::Super => "superscript",
-            quill_core::Script::Sub => "subscript",
-        };
+    o.push_str(&shading);
+    if c.script != base.script || force & CharacterFormat::SCRIPT != 0 {
+        let v = script_name(c.script);
         let _ = write!(o, r#"<w:vertAlign w:val="{v}"/>"#);
     }
-    o
+    word_settings::run(doc, o, c, base)
+}
+
+/// The value of a w:vertAlign for `script`.
+pub(super) fn script_name(script: quill_core::Script) -> &'static str {
+    match script {
+        quill_core::Script::None => "baseline",
+        quill_core::Script::Super => "superscript",
+        quill_core::Script::Sub => "subscript",
+    }
+}
+
+/// The value of a w:u for `line`.
+pub(super) fn underline_name(line: Underline) -> &'static str {
+    match line {
+        Underline::None => "none",
+        Underline::Single => "single",
+        Underline::Word => "words",
+        Underline::Double => "double",
+        Underline::Dotted => "dotted",
+    }
 }
 
 fn border(out: &mut String, tag: &str, b: &BorderLine, shadow: bool) {
@@ -654,6 +731,8 @@ fn border(out: &mut String, tag: &str, b: &BorderLine, shadow: bool) {
             let _ = write!(out, r#"<w:{tag} w:val="nil"/>"#);
             return;
         }
+        // "single" at its usual width; at any other, only the name says so.
+        BorderStyle::Thick if b.eighths() != b.style.default_width() => "thick",
         _ => b.style.docx_name(),
     };
     let sz = b.eighths();
@@ -679,6 +758,25 @@ fn borders(out: &mut String, b: &Borders) {
     border(out, "right", &b.right, b.shadow);
     border(out, "between", &b.between, false);
     out.push_str("</w:pBdr>");
+}
+
+/// The w:highlight and the w:shd for text highlighted in `color`, or for no
+/// highlight, which takes both off. Word's highlighter has only the colors in
+/// `HIGHLIGHTS`; shading has every color.
+pub(super) fn highlight_words(color: Option<Rgb>, highlighter: Highlighter) -> (String, String) {
+    let name = match color {
+        None => Some("none"),
+        Some(c) => HIGHLIGHTS.iter().find(|h| h.2 == c).map(|h| h.0),
+    };
+    let name = name.filter(|_| highlighter == Highlighter::Word);
+    let marker = name.map(|n| format!(r#"<w:highlight w:val="{n}"/>"#));
+    let shading = if color.is_none() || name.is_none() {
+        let fill = fill_attr(color);
+        format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#)
+    } else {
+        String::new()
+    };
+    (marker.unwrap_or_default(), shading)
 }
 
 /// A shading's fill attribute: the background color, or auto.
@@ -749,12 +847,6 @@ fn float_pr(o: &mut String, f: &quill_core::props::TableFloat) {
 fn frame_pr(o: &mut String, f: &quill_core::Frame) {
     use quill_core::{FrameH, FrameV};
     o.push_str("<w:framePr");
-    if f.overlay {
-        o.push_str(r#" quill:overlay="1""#);
-        if f.avoid_body {
-            o.push_str(r#" quill:avoidBody="1""#);
-        }
-    }
     if f.drop_lines > 0 {
         let kind = if f.in_margin { "margin" } else { "drop" };
         let _ = write!(o, r#" w:dropCap="{kind}" w:lines="{}""#, f.drop_lines);
@@ -762,9 +854,10 @@ fn frame_pr(o: &mut String, f: &quill_core::Frame) {
     if let Some(w) = f.width {
         let _ = write!(o, r#" w:w="{w}""#);
     }
+    let wrap = if f.overlay { "none" } else { "around" };
     let _ = write!(
         o,
-        r#" w:hSpace="{0}" w:vSpace="{0}" w:wrap="around""#,
+        r#" w:hSpace="{0}" w:vSpace="{0}" w:wrap="{wrap}""#,
         f.from_text
     );
     let v_anchor = if f.v == FrameV::InLine {
@@ -822,7 +915,18 @@ fn tabs_xml(o: &mut String, tabs: &[TabStop], base: &[TabStop]) {
     o.push_str("</w:tabs>");
 }
 
-fn ppr(p: &ParaProps, base: &ParaProps) -> String {
+/// The values of `w:line` and `w:lineRule` for `line`.
+pub(super) fn line_words(line: LineSpacing) -> (i32, &'static str) {
+    match line {
+        LineSpacing::Auto => (240, "auto"),
+        LineSpacing::AtLeast(t) => (t, "atLeast"),
+        LineSpacing::Exactly(t) => (t, "exact"),
+        LineSpacing::Multiple(m) => (m as i32, "auto"),
+    }
+}
+
+pub(super) fn ppr(p: &ParaProps, base: &ParaProps, heading: bool) -> String {
+    let (align, shading) = word_settings::forced_in_paragraph(p, base);
     let mut o = String::new();
     on_off(&mut o, "keepNext", p.keep_with_next, base.keep_with_next);
     on_off(&mut o, "keepLines", p.keep_together, base.keep_together);
@@ -861,7 +965,7 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
     if p.borders != base.borders {
         borders(&mut o, &p.borders);
     }
-    if p.shading_color != base.shading_color {
+    if p.shading_color != base.shading_color || shading {
         let _ = write!(
             o,
             r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
@@ -878,12 +982,7 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
         || p.line != base.line
         || autos != base_autos
     {
-        let (line, rule) = match p.line {
-            LineSpacing::Auto => (240, "auto"),
-            LineSpacing::AtLeast(t) => (t, "atLeast"),
-            LineSpacing::Exactly(t) => (t, "exact"),
-            LineSpacing::Multiple(m) => (m as i32, "auto"),
-        };
+        let (line, rule) = line_words(p.line);
         // Automatic spacing is written on, or off where the style has it
         // and the paragraph no longer does, since Word would otherwise
         // take it from the style and ignore the value.
@@ -919,7 +1018,7 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
         p.contextual_spacing,
         base.contextual_spacing,
     );
-    if p.align != base.align {
+    if p.align != base.align || align {
         let jc = match p.align {
             Align::Left => "left",
             Align::Center => "center",
@@ -928,12 +1027,12 @@ fn ppr(p: &ParaProps, base: &ParaProps) -> String {
         };
         let _ = write!(o, r#"<w:jc w:val="{jc}"/>"#);
     }
-    o
+    word_settings::paragraph(o, p, base, heading)
 }
 
 thread_local! {
     /// The next tracked change's `w:id`, which must differ within a file.
-    /// Each file numbers its changes from 1, so saving the same document
+    /// Each file numbers its changes from 1, or after its bookmarks, so saving the same document
     /// twice writes the same ids.
     static CHANGE_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
@@ -1060,6 +1159,7 @@ fn paragraph(
         p,
         base: &style.chp,
         main,
+        whole: whole_marks(p, &marks),
         marks,
     }
     .runs(out);
@@ -1097,9 +1197,13 @@ fn paragraph_properties(doc: &Document, ids: &[String], p: &Paragraph, out: &mut
     let mut base = style.pap.clone();
     base.in_table = p.pap.in_table;
     // A list paragraph takes its level's indents unless it has its own.
+    // When the numbering comes from a style that names indents of its own,
+    // those win over the level's.
+    let from_style = p.pap.list == base.list && names_indents(doc, p.pap.style);
     if let Some(level) = p
         .pap
         .list
+        .filter(|_| !from_style)
         .and_then(|r| {
             Some(
                 doc.styles
@@ -1114,7 +1218,7 @@ fn paragraph_properties(doc: &Document, ids: &[String], p: &Paragraph, out: &mut
         base.left = level.left;
         base.first = -level.hanging;
     }
-    out.push_str(&ppr(&p.pap, &base));
+    out.push_str(&ppr(&p.pap, &base, false));
     // A tracked change to the mark itself comes first.
     let mut mark = String::new();
     if let Some(r) = quill_core::revision::get(p.mark_chp.rev) {
@@ -1144,6 +1248,49 @@ fn paragraph_properties(doc: &Document, ids: &[String], p: &Paragraph, out: &mut
     out.push_str("</w:pPr>");
 }
 
+/// Whether style `id`, or a style it is based on, is written with indents.
+fn names_indents(doc: &Document, id: StyleId) -> bool {
+    let indents = |p: &ParaProps| (p.left, p.right, p.first);
+    let mut id = Some(id);
+    // A style sheet's based-on chains end; the count only guards the loop.
+    for _ in 0..doc.styles.styles.len() {
+        let Some(style) = id.map(|id| doc.styles.get(id)) else {
+            return false;
+        };
+        let base = style.based_on.map(|b| &doc.styles.get(b).pap);
+        if indents(&style.pap) != base.map_or((0, 0, 0), indents) {
+            return true;
+        }
+        id = style.based_on;
+    }
+    false
+}
+
+/// Where the `marks` in `p` start that a field can stand for: their marker
+/// and closing ';' hidden, all of it inserted or deleted together, and
+/// nothing in it that an instruction cannot hold. Text that shows between
+/// the marker and the ';' stays in the text beside the field.
+fn whole_marks(
+    p: &Paragraph,
+    marks: &[quill_core::contents::EntrySpan],
+) -> std::collections::HashSet<usize> {
+    marks
+        .iter()
+        .filter(|m| whole_mark(p, m))
+        .map(|m| m.start)
+        .collect()
+}
+
+pub(crate) fn whole_mark(p: &Paragraph, m: &quill_core::contents::EntrySpan) -> bool {
+    let text = &p.text[m.start..m.end];
+    let (first, last) = (p.chp_of_char(m.start), p.chp_of_char(m.end - 1));
+    // The marks round a kept field are always Quill's own.
+    first.field_marker
+        || (text.ends_with(';')
+            && !text.contains(char::is_control)
+            && (first.hidden && last.hidden && first.rev == last.rev))
+}
+
 /// Writes a paragraph's runs. `base` is the paragraph style's character
 /// look, `main` the paragraph's index in the main text, and `marks` its
 /// index and table of contents entries.
@@ -1153,6 +1300,8 @@ struct RunWriter<'a> {
     base: &'a CharProps,
     main: Option<usize>,
     marks: Vec<quill_core::contents::EntrySpan>,
+    /// Where the marks start that a field can stand for (`whole_marks`).
+    whole: std::collections::HashSet<usize>,
 }
 
 /// A run being written: its properties, the text not yet put out, and the
@@ -1226,7 +1375,51 @@ impl RunWriter<'_> {
         let next = self.main.map(|i| i + 1);
         let runs_on = joined(next) || tail(next).is_some();
         let mut change = (String::new(), String::new());
-        for (i, (s, e, chp)) in self.p.run_bounds().enumerate() {
+        // Only the main text has fields of a form.
+        let fields = if self.main.is_some() {
+            write_fields::kept(self.p)
+        } else {
+            Vec::new()
+        };
+        let bookmarks = CITING.with(|c| c.borrow().bookmarks.clone());
+        let edges = write_bookmarks::edges(self.p, &bookmarks);
+        let cuts = write_bookmarks::cuts(&fields, &edges);
+        let mut edges = edges.iter().peekable();
+        let mut coming = fields.iter().peekable();
+        let mut inside = None;
+        let bounds = self.p.run_bounds().enumerate();
+        let bounds = bounds.flat_map(|(i, (s, e, chp))| {
+            let parts = write_fields::cut(&cuts, (s, e)).into_iter();
+            parts.map(move |(s, e)| (i, s, e, chp))
+        });
+        for (i, s, e, chp) in bounds {
+            // A bookmark is beside a field that begins or ends where it does.
+            if edges.peek().is_some_and(|edge| edge.at <= s) {
+                let is_cited = live(chp) == cited;
+                if !is_cited || chp.link != link || coming.peek().is_some_and(|f| f.start == s) {
+                    end_link(link, out);
+                    link = 0;
+                }
+                if !is_cited {
+                    zotero::end_field(cited, &change, out);
+                    cited = 0;
+                }
+                while let Some(edge) = edges.next_if(|edge| edge.at <= s) {
+                    write_bookmarks::mark(edge, &bookmarks, out);
+                }
+            }
+            // A field with nothing in it stands beside a link, a citation or the
+            // words of a comment, not in it.
+            while let Some(field) = coming.next_if(|f| f.is_empty() && f.start == s) {
+                end_link(link, out);
+                link = 0;
+                if live(chp) != cited {
+                    zotero::end_field(cited, &change, out);
+                    cited = 0;
+                }
+                self.begin_field(*field, out);
+                write_fields::end(out);
+            }
             comment_marks(out, self.main.map(|i| (i, s)), true);
             if live(chp) != cited {
                 end_link(link, out);
@@ -1234,6 +1427,12 @@ impl RunWriter<'_> {
                 zotero::end_field(cited, &change, out);
                 change = self.field_change(i, live, runs_on);
                 cited = zotero::start_field(live(chp), &change, out);
+            }
+            if let Some(field) = coming.next_if(|f| f.start == s) {
+                end_link(link, out);
+                link = 0;
+                self.begin_field(*field, out);
+                inside = Some(field);
             }
             if chp.link != link {
                 end_link(link, out);
@@ -1247,12 +1446,33 @@ impl RunWriter<'_> {
                 self.text_run(chp, (s, e), deleted, out);
                 out.push_str(&close);
             }
+            if inside.take_if(|field| field.end == e).is_some() {
+                end_link(link, out);
+                link = 0;
+                write_fields::end(out);
+            }
             comment_marks(out, self.main.map(|i| (i, e)), false);
         }
         end_link(link, out);
         if !runs_on {
             zotero::end_field(cited, &change, out);
         }
+        edges.for_each(|edge| write_bookmarks::mark(edge, &bookmarks, out));
+        for field in coming {
+            self.begin_field(*field, out);
+            write_fields::end(out);
+        }
+    }
+
+    /// The control of `field`, up to its text.
+    fn begin_field(&self, field: Field, out: &mut String) {
+        let Some(control) = self.doc.control(field.id) else {
+            // It is as one that nobody can tell anything of.
+            return write_fields::begin(&Control::default(), None, "", out);
+        };
+        let number = CITING.with(|c| c.borrow().control_numbers.get(&field.id).copied());
+        let look = rpr(self.doc, &control.look.0, self.base);
+        write_fields::begin(control, number, &look, out);
     }
 
     /// The tracked insertion to put around the marks of the Zotero field
@@ -1296,7 +1516,10 @@ impl RunWriter<'_> {
                 if !props.is_empty() {
                     let _ = write!(out, "<w:rPr>{props}</w:rPr>");
                 }
-                drawing(chp.object, pic, out);
+                match &pic.kept {
+                    Some(object) => kept::object_xml(chp.object, object, out),
+                    None => drawing(chp.object, pic, out),
+                }
                 out.push_str("</w:r>");
                 out.push_str(close);
             }
@@ -1325,16 +1548,18 @@ impl RunWriter<'_> {
                 .iter()
                 .find(|m| offset >= m.start && offset < m.end.max(m.start + 1))
             {
+                if mark.kind == LOOSE_MARK {
+                    continue;
+                }
                 // The marker, entry text and ';' of an index entry are one
                 // XE field. Visible text between them stays in the text.
-                // An entry with no closing ';' runs to the paragraph's end,
-                // which the field cannot say, so its own text is written
-                // too and the field marked as only Word's (see entry_field).
-                let closed = self.p.text[mark.start..mark.end].ends_with(';');
-                if offset + c.len_utf8() >= mark.end {
+                // Leave an incomplete marker in the text. Adding a
+                // second copy as a field would duplicate it on import.
+                let closed = self.whole.contains(&mark.start);
+                if closed && offset + c.len_utf8() >= mark.end {
                     run.flush(out);
                     out.push_str("</w:r>");
-                    self.entry(mark, chp, !closed, out);
+                    self.entry(mark, chp, out);
                     run.open(out);
                 }
                 if chp.hidden && closed {
@@ -1352,26 +1577,18 @@ impl RunWriter<'_> {
     }
 
     /// The XE or TC field for `mark`, its runs in the entry's look so that
-    /// it reads back as it was, but not hidden (see entry_field). `in_text`
-    /// when the entry's own text is written too.
-    fn entry(
-        &self,
-        mark: &quill_core::contents::EntrySpan,
-        chp: &CharProps,
-        in_text: bool,
-        out: &mut String,
-    ) {
+    /// it reads back as it was, but not hidden.
+    fn entry(&self, mark: &quill_core::contents::EntrySpan, chp: &CharProps, out: &mut String) {
         let shown = CharProps {
             hidden: false,
             ..*chp
         };
-        let props = rpr(self.doc, &shown, self.base);
+        let props = rpr_tracked(self.doc, &shown, self.base);
         if mark.kind == 'f' || mark.kind == 'e' {
             out.push_str(&kept_field_mark(mark, &props));
             return;
         }
-        let look = EntryLook { props, in_text };
-        if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text, &look) {
+        if let Some(xe) = entry_field(mark.kind, &mark.flags, &mark.text, &props) {
             out.push_str(&xe);
         }
     }
@@ -1484,16 +1701,24 @@ fn start_link(link: u32, out: &mut String) -> u32 {
     link
 }
 
+/// The instruction of the field that `c` stands for, and what the file has as
+/// its result until Word works it out.
+pub(super) fn field_of(c: char) -> Option<(&'static str, &'static str)> {
+    match c {
+        chars::FIELD_PAGE => Some((" PAGE ", "1")),
+        chars::FIELD_PAGES => Some((" NUMPAGES ", "1")),
+        chars::FIELD_DATE => Some((r#" DATE \@ "M/d/yy" "#, "")),
+        chars::FIELD_TIME => Some((r#" TIME \@ "h:mm AM/PM" "#, "")),
+        _ => None,
+    }
+}
+
 /// A page number, date or time character: written as Word's own field
 /// runs. Closes the run so far and starts it again after the field. False
 /// when `c` is not one.
 fn date_or_page_field(run: &mut RunText, c: char, out: &mut String) -> bool {
-    let (instr, shown) = match c {
-        chars::FIELD_PAGE => (" PAGE ", "1"),
-        chars::FIELD_PAGES => (" NUMPAGES ", "1"),
-        chars::FIELD_DATE => (r#" DATE \@ "M/d/yy" "#, ""),
-        chars::FIELD_TIME => (r#" TIME \@ "h:mm AM/PM" "#, ""),
-        _ => return false,
+    let Some((instr, shown)) = field_of(c) else {
+        return false;
     };
     run.flush(out);
     out.push_str("</w:r>");
@@ -1595,8 +1820,8 @@ pub(crate) fn marked_entry(instr: &str) -> Option<String> {
 /// An index or table of contents entry as Word's XE or TC field, in hidden
 /// text as Word makes it. Bold and italic page numbers are the \b and \i
 /// switches. A page range is kept as its first entry, since the range's end
-/// has no field. `look` says how the field's runs are written.
-fn entry_field(kind: char, flags: &str, text: &str, look: &EntryLook) -> Option<String> {
+/// has no field. `props` says how the field's runs are written.
+fn entry_field(kind: char, flags: &str, text: &str, props: &str) -> Option<String> {
     if flags.contains(')') || text.is_empty() {
         return None;
     }
@@ -1617,18 +1842,13 @@ fn entry_field(kind: char, flags: &str, text: &str, look: &EntryLook) -> Option<
     // Not hidden-text formatting: Word shows an XE or TC field's code only
     // with the formatting marks on, and an index or contents update skips
     // an entry whose runs are formatted as hidden text.
-    let r = if look.props.is_empty() {
+    let r = if props.is_empty() {
         "<w:r>".to_string()
     } else {
-        format!("<w:r><w:rPr>{}</w:rPr>", look.props)
-    };
-    let in_text = if look.in_text {
-        r#" quill:inText="1""#
-    } else {
-        ""
+        format!("<w:r><w:rPr>{props}</w:rPr>")
     };
     Some(format!(
-        r#"{r}<w:fldChar w:fldCharType="begin"{in_text}/></w:r>{r}<w:instrText xml:space="preserve">{}</w:instrText></w:r>{r}<w:fldChar w:fldCharType="end"/></w:r>"#,
+        r#"{r}<w:fldChar w:fldCharType="begin"/></w:r>{r}<w:instrText xml:space="preserve">{}</w:instrText></w:r>{r}<w:fldChar w:fldCharType="end"/></w:r>"#,
         esc(&instr)
     ))
 }
@@ -1665,18 +1885,6 @@ fn kept_field_mark(mark: &quill_core::contents::EntrySpan, props: &str) -> Strin
         r#"{r}<w:fldChar w:fldCharType="begin"{lock}/></w:r>{r}{code}</w:r>{r}<w:fldChar w:fldCharType="separate"/></w:r>"#,
         code = code.join("<w:tab/>")
     )
-}
-
-/// How an index or contents entry's field is written.
-struct EntryLook {
-    /// The run properties each of the field's runs gets: the entry's look,
-    /// which the reader gives the entry it reads back.
-    props: String,
-    /// The entry's own hidden text is written beside the field, because
-    /// the field cannot hold it exactly (an entry with no closing ';' runs
-    /// to the paragraph's end). Quill's reader then skips the field, which
-    /// is there for Word's index.
-    in_text: bool,
 }
 
 /// The TOC field instruction for a table of contents made with `o`:
@@ -1783,6 +1991,7 @@ fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut S
         SectionStart::OddPage => "oddPage",
     };
     out.push_str("<w:sectPr>");
+    let inside = out.len();
     for (_, id, _, rid) in header_parts(doc).into_iter().filter(|p| p.0 == section) {
         let tag = if id.is_footer() { "footer" } else { "header" };
         let kind = match id {
@@ -1869,15 +2078,16 @@ fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut S
         r#"<w:footnotePr><w:pos w:val="{note_position}"/><w:numStart w:val="{}"/>{restart}</w:footnotePr>"#,
         p.footnote_start.max(1)
     );
-    // Settings .docx has no place for, in Quill's own namespace, which the
-    // file marks as one Word may skip (see W_NS).
-    if sec.margin_page_numbers {
+    if ends_notes(doc) {
+        // Word numbers endnotes i, ii, iii unless told otherwise.
         let _ = write!(
             out,
-            r#"<quill:marginPageNumbers quill:top="{}" quill:right="{}"/>"#,
-            sec.page_number_from_top, sec.page_number_from_right
+            r#"<w:endnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="{}"/></w:endnotePr>"#,
+            p.footnote_start.max(1)
         );
     }
+    let own = out.split_off(inside);
+    out.push_str(&word_settings::section(own, sec));
     out.push_str("</w:sectPr>");
 }
 
@@ -1885,7 +2095,7 @@ fn section_props(doc: &Document, section: usize, sec: &SectionProps, out: &mut S
 /// table layout; for now columns share the text width equally.
 /// The parts holding headers and footers that have text: the story, the
 /// part's file name and its relationship id.
-fn header_parts(doc: &Document) -> Vec<(usize, StoryId, String, String)> {
+pub(super) fn header_parts(doc: &Document) -> Vec<(usize, StoryId, String, String)> {
     let mut out = Vec::new();
     let sections = doc.sections().len();
     for k in 0..sections {
@@ -1897,7 +2107,9 @@ fn header_parts(doc: &Document) -> Vec<(usize, StoryId, String, String)> {
             // reads a missing one. A later section with its own writes
             // them all: one it leaves out would show the section before's
             // in Word.
-            let empty = *doc.header_story(k, id) == blank_header(&doc.styles, id);
+            let story = doc.header_story(k, id);
+            let empty = *story == blank_header(&doc.styles, id)
+                && story.paras.iter().all(|p| p.bookmarks.is_empty());
             if k == 0 && empty {
                 continue;
             }
@@ -1923,59 +2135,82 @@ fn ends_notes(doc: &Document) -> bool {
 /// definition as a w:abstractNum numbered by its place, and each list as
 /// a w:num numbered from one, in the order the schema gives their parts.
 fn numbering_xml(doc: &Document, ids: &[String]) -> String {
-    use quill_core::numbering::ListKind;
     let numbering = &doc.styles.numbering;
     let mut out =
         format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W_NS}>"#);
     for (i, d) in numbering.definitions.iter().enumerate() {
-        let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{i}">"#);
-        if d.nsid != 0 {
-            let _ = write!(out, r#"<w:nsid w:val="{:08X}"/>"#, d.nsid);
-        }
-        let kind = match d.kind {
-            ListKind::SingleLevel => "singleLevel",
-            ListKind::HybridMultilevel => "hybridMultilevel",
-            ListKind::Multilevel => "multilevel",
-        };
-        let _ = write!(out, r#"<w:multiLevelType w:val="{kind}"/>"#);
-        if d.template != 0 {
-            let _ = write!(out, r#"<w:tmpl w:val="{:08X}"/>"#, d.template);
-        }
-        if !d.name.is_empty() {
-            let _ = write!(out, r#"<w:name w:val="{}"/>"#, esc(&d.name));
-        }
-        if let Some(s) = &d.style_link {
-            let _ = write!(out, r#"<w:styleLink w:val="{}"/>"#, esc(s));
-        }
-        if let Some(s) = &d.num_style_link {
-            let _ = write!(out, r#"<w:numStyleLink w:val="{}"/>"#, esc(s));
-        }
-        for (k, l) in d.levels.iter().enumerate() {
-            list_level_xml(doc, ids, &mut out, k, l);
-        }
-        out.push_str("</w:abstractNum>");
+        list_definition_xml(doc, ids, (&i.to_string(), d), &mut out);
     }
     for (i, l) in numbering.lists.iter().enumerate() {
-        let _ = write!(
-            out,
-            r#"<w:num w:numId="{}"><w:abstractNumId w:val="{}"/>"#,
-            i + 1,
-            l.definition
-        );
-        for o in &l.overrides {
-            let _ = write!(out, r#"<w:lvlOverride w:ilvl="{}">"#, o.level);
-            if let Some(start) = o.start {
-                let _ = write!(out, r#"<w:startOverride w:val="{start}"/>"#);
-            }
-            if let Some(level) = &o.definition {
-                list_level_xml(doc, ids, &mut out, o.level as usize, level);
-            }
-            out.push_str("</w:lvlOverride>");
-        }
-        out.push_str("</w:num>");
+        let names = (&*(i + 1).to_string(), &*l.definition.to_string());
+        list_xml(doc, ids, (names, l), &mut out);
     }
     out.push_str("</w:numbering>");
     out
+}
+
+/// A numbering part with no lists in it.
+pub(super) fn no_lists() -> String {
+    numbering_xml(&Document::default(), &[])
+}
+
+/// A list definition (w:abstractNum) that the file calls `i`.
+pub(super) fn list_definition_xml(
+    doc: &Document,
+    ids: &[String],
+    (i, d): (&str, &ListDefinition),
+    out: &mut String,
+) {
+    let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{i}">"#);
+    if d.nsid != 0 {
+        let _ = write!(out, r#"<w:nsid w:val="{:08X}"/>"#, d.nsid);
+    }
+    let kind = match d.kind {
+        ListKind::SingleLevel => "singleLevel",
+        ListKind::HybridMultilevel => "hybridMultilevel",
+        ListKind::Multilevel => "multilevel",
+    };
+    let _ = write!(out, r#"<w:multiLevelType w:val="{kind}"/>"#);
+    if d.template != 0 {
+        let _ = write!(out, r#"<w:tmpl w:val="{:08X}"/>"#, d.template);
+    }
+    if !d.name.is_empty() {
+        let _ = write!(out, r#"<w:name w:val="{}"/>"#, esc(&d.name));
+    }
+    if let Some(s) = &d.style_link {
+        let _ = write!(out, r#"<w:styleLink w:val="{}"/>"#, esc(s));
+    }
+    if let Some(s) = &d.num_style_link {
+        let _ = write!(out, r#"<w:numStyleLink w:val="{}"/>"#, esc(s));
+    }
+    for (k, l) in d.levels.iter().enumerate() {
+        list_level_xml(doc, ids, out, k, l);
+    }
+    out.push_str("</w:abstractNum>");
+}
+
+/// A list (w:num) that the file calls `id`, on the definition it calls `on`.
+pub(super) fn list_xml(
+    doc: &Document,
+    ids: &[String],
+    ((id, on), l): ((&str, &str), &ListInstance),
+    out: &mut String,
+) {
+    let _ = write!(
+        out,
+        r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{on}"/>"#
+    );
+    for o in &l.overrides {
+        let _ = write!(out, r#"<w:lvlOverride w:ilvl="{}">"#, o.level);
+        if let Some(start) = o.start {
+            let _ = write!(out, r#"<w:startOverride w:val="{start}"/>"#);
+        }
+        if let Some(level) = &o.definition {
+            list_level_xml(doc, ids, out, o.level as usize, level);
+        }
+        out.push_str("</w:lvlOverride>");
+    }
+    out.push_str("</w:num>");
 }
 
 /// One list level (w:lvl, 17.9.6), its parts in the schema's order. Its
@@ -2055,9 +2290,12 @@ fn list_level_xml(
     if !ppr.is_empty() {
         let _ = write!(out, "<w:pPr>{ppr}</w:pPr>");
     }
-    if l.chp.mask != 0 {
-        let mut c = CharProps::default();
-        quill_core::character_styles::CharacterFormat::copy_fields(&mut c, l.chp.props, l.chp.mask);
+    if l.chp.mask != 0 || l.chp.props.word != 0 {
+        let mut c = CharProps {
+            word: l.chp.props.word,
+            ..Default::default()
+        };
+        CharacterFormat::copy_fields(&mut c, l.chp.props, l.chp.mask);
         let r = rpr(doc, &c, &CharProps::default());
         if !r.is_empty() {
             let _ = write!(out, "<w:rPr>{r}</w:rPr>");
@@ -2067,12 +2305,8 @@ fn list_level_xml(
 }
 
 fn comments_xml(doc: &Document, ids: &[String]) -> String {
-    let ns = W_NS.replace(
-        r#"mc:Ignorable="quill""#,
-        r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="quill w14""#,
-    );
     let mut out =
-        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments {ns}>"#);
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments {W_NS}>"#);
     let ranges = doc.annotation_ranges();
     let mut seen = std::collections::HashSet::new();
     for id in quill_core::notes::annotation_ids(&doc.main.paras) {
@@ -2346,21 +2580,8 @@ fn align_attr(align: quill_core::Align) -> &'static str {
     }
 }
 
-/// The table's own quill:space attributes, its accessibility text and
-/// its floating position, as the start of w:tblPr.
-fn table_open_attrs(rows: &[TableRow]) -> (String, String, String) {
-    // Room above and below the table, in Quill's own attributes.
-    let (space_before, space_after) = (
-        rows.first().map_or(0, |r| r.1.spacing.before),
-        rows.last().map_or(0, |r| r.1.spacing.after),
-    );
-    let mut space = String::new();
-    if space_before > 0 {
-        let _ = write!(space, r#" quill:spaceBefore="{space_before}""#);
-    }
-    if space_after > 0 {
-        let _ = write!(space, r#" quill:spaceAfter="{space_after}""#);
-    }
+/// Accessibility text and floating position for w:tblPr.
+fn table_open_attrs(rows: &[TableRow]) -> (String, String) {
     let mut alt = String::new();
     if let Some(text) = rows.iter().find_map(|(_, p)| p.alt.as_ref()) {
         for (name, value) in [
@@ -2376,7 +2597,7 @@ fn table_open_attrs(rows: &[TableRow]) -> (String, String, String) {
     if let Some(f) = &rows[0].1.float {
         float_pr(&mut float, f);
     }
-    (space, alt, float)
+    (alt, float)
 }
 
 /// A row's own exceptions to the table's properties (cell spacing,
@@ -2424,6 +2645,7 @@ fn write_row_props(
         let _ = write!(out, "<w:tblPrEx>{own}</w:tblPrEx>");
     }
     out.push_str("<w:trPr>");
+    let inside = out.len();
     if props.keep_whole {
         out.push_str("<w:cantSplit/>");
     }
@@ -2450,6 +2672,8 @@ fn write_row_props(
     if props.repeat_header {
         out.push_str("<w:tblHeader/>");
     }
+    let own = out.split_off(inside);
+    out.push_str(&word_settings::plain(Place::Row, own, props.word));
     out.push_str("</w:trPr>");
 }
 
@@ -2461,21 +2685,24 @@ fn write_cell(
     cell: &quill_core::props::CellProps,
     span: usize,
     merged: quill_core::table::Merged,
+    outlined: bool,
 ) {
-    let _ = write!(
-        out,
-        r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,
-        cell.width
-    );
+    out.push_str("<w:tc><w:tcPr>");
+    let inside = out.len();
+    let _ = write!(out, r#"<w:tcW w:w="{}" w:type="dxa"/>"#, cell.width);
     if span > 1 {
         let _ = write!(out, r#"<w:gridSpan w:val="{span}"/>"#);
     }
     match merged {
+        // Word marks a merge's top cell even with nothing merged under it.
+        quill_core::table::Merged::No if cell.vmerge == quill_core::props::VMerge::Restart => {
+            out.push_str(r#"<w:vMerge w:val="restart"/>"#)
+        }
         quill_core::table::Merged::No => {}
         quill_core::table::Merged::Top(_) => out.push_str(r#"<w:vMerge w:val="restart"/>"#),
         quill_core::table::Merged::Under => out.push_str("<w:vMerge/>"),
     }
-    cell_borders(out, cell);
+    cell_borders(out, cell, outlined);
     if cell.shading_color.is_some() {
         let _ = write!(
             out,
@@ -2507,6 +2734,8 @@ fn write_cell(
     if cell.hide_mark {
         out.push_str("<w:hideMark/>");
     }
+    let own = out.split_off(inside);
+    out.push_str(&word_settings::cell(own, cell));
     out.push_str("</w:tcPr>");
 }
 
@@ -2539,26 +2768,86 @@ fn table(
         }
         return;
     }
-    let edges = table_edges(&rows, text_width);
+    let all: Vec<_> = rows.iter().map(|(_, p)| p.clone()).collect();
+    let merged = quill_core::table::merges(&all, text_width);
+    let mut start = 0;
+    for end in 1..=rows.len() {
+        if end == rows.len() || starts_table(&all[start..end], &all[end], &merged[end]) {
+            let part = TablePart {
+                paras,
+                offset,
+                rows: &rows[start..end],
+                merged: &merged[start..end],
+            };
+            table_part(doc, ids, &part, outer, fields, out);
+            start = end;
+        }
+    }
+}
+
+/// Whether `row` starts a table of its own under the rows `above`. Tables that touch
+/// have no paragraph between them, and each keeps its own place, description
+/// and room round it. Cells merged across them keep them one table.
+fn starts_table(
+    above: &[quill_core::RowProps],
+    row: &quill_core::RowProps,
+    merged: &[quill_core::table::Merged],
+) -> bool {
+    let Some(last) = above.last() else {
+        return false;
+    };
+    // Only rows with space between their cells have the outline, which is
+    // the whole table's (see `spacing_pr`).
+    let outlined = above.iter().find(|r| r.cell_spacing > 0);
+    let other_outline = row.cell_spacing > 0 && outlined.is_some_and(|r| r.outline != row.outline);
+    !merged.contains(&quill_core::table::Merged::Under)
+        && (row.float != last.float
+            || row.alt.is_some()
+            || row.spacing.before > 0
+            || last.spacing.after > 0
+            || other_outline)
+}
+
+/// Rows written as one `w:tbl`, and which of their cells are merged down.
+struct TablePart<'a> {
+    /// The paragraphs the rows count from, and how far into the story
+    /// those start.
+    paras: &'a [Paragraph],
+    offset: usize,
+    rows: &'a [TableRow],
+    merged: &'a [Vec<quill_core::table::Merged>],
+}
+
+/// One table of those `table` finds among `paras`.
+fn table_part(
+    doc: &Document,
+    ids: &[String],
+    part: &TablePart,
+    outer: u8,
+    fields: &mut FieldMarks,
+    out: &mut String,
+) {
+    let text_width = doc.props.text_width();
+    let (rows, merged) = (part.rows, part.merged);
+    let edges = table_edges(rows, text_width);
     let first = &rows[0].1;
     let jc = align_attr(first.align);
-    let (space, alt, float) = table_open_attrs(&rows);
-    let (spacing, outline) = spacing_pr(first);
-    let _ = write!(
-        out,
-        r#"<w:tbl><w:tblPr{space}>{float}<w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/>{spacing}<w:tblInd w:w="{}" w:type="dxa"/>{outline}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>{alt}</w:tblPr><w:tblGrid>"#,
+    let (alt, float) = table_open_attrs(rows);
+    let (spacing, outline) = spacing_pr(rows);
+    let own = format!(
+        r#"{float}<w:tblW w:w="0" w:type="auto"/><w:jc w:val="{jc}"/>{spacing}<w:tblInd w:w="{}" w:type="dxa"/>{outline}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/><w:right w:w="{}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>{alt}"#,
         edges[0],
         first.spacing.pad_top,
         first.gap / 2,
         first.spacing.pad_bottom,
         first.gap - first.gap / 2
     );
+    let own = word_settings::plain(Place::Table, own, first.table_word);
+    let _ = write!(out, "<w:tbl><w:tblPr>{own}</w:tblPr><w:tblGrid>");
     for w in edges.windows(2) {
         let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, w[1].saturating_sub(w[0]));
     }
     out.push_str("</w:tblGrid>");
-    let all: Vec<_> = rows.iter().map(|(_, p)| p.clone()).collect();
-    let merged = quill_core::table::merges(&all, text_width);
     for (ri, (row, props)) in rows.iter().enumerate() {
         let lefts = props.lefts(text_width);
         out.push_str("<w:tr>");
@@ -2568,8 +2857,19 @@ fn table(
             let l = lefts[k];
             let r = l.saturating_add(cell.width);
             let span = crate::odt::edges_between(&edges, l, r).max(1);
-            write_cell(out, cell, span, merged[ri][k]);
-            blocks_at(doc, ids, &paras[a..=b], outer + 1, fields, offset + a, out);
+            // The table's outline is also the outside line of the cells
+            // in a row without spacing, unless they say otherwise.
+            let outlined = !outline.is_empty() && props.cell_spacing == 0;
+            write_cell(out, cell, span, merged[ri][k], outlined);
+            blocks_at(
+                doc,
+                ids,
+                &part.paras[a..=b],
+                outer + 1,
+                fields,
+                part.offset + a,
+                out,
+            );
             out.push_str("</w:tc>");
         }
         out.push_str("</w:tr>");
@@ -2578,16 +2878,20 @@ fn table(
 }
 
 /// A table's w:tblCellSpacing and, round the cells it sets apart, its
-/// outline as w:tblBorders. Both empty without spacing.
-fn spacing_pr(first: &quill_core::RowProps) -> (String, String) {
+/// outline as w:tblBorders. The spacing is the first row's; the outline is
+/// that of the first row to have spacing. Both empty without any.
+fn spacing_pr(rows: &[TableRow]) -> (String, String) {
     let (mut spacing, mut outline) = (String::new(), String::new());
+    let first = &rows[0].1;
     if first.cell_spacing > 0 {
         let _ = write!(
             spacing,
             r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#,
             first.cell_spacing
         );
-        let o = &first.outline;
+    }
+    if let Some((_, spaced)) = rows.iter().find(|(_, p)| p.cell_spacing > 0) {
+        let o = &spaced.outline;
         if !o.is_none() {
             outline.push_str("<w:tblBorders>");
             border(&mut outline, "top", &o.top, false);
@@ -2600,10 +2904,12 @@ fn spacing_pr(first: &quill_core::RowProps) -> (String, String) {
     (spacing, outline)
 }
 
-fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps) {
+/// A cell's own lines. `outlined` when the table has lines it would take
+/// where it has none.
+fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps, outlined: bool) {
     let edges = &cell.borders;
     let diagonals = [("tl2br", &cell.diagonal_down), ("tr2bl", &cell.diagonal_up)];
-    if edges.is_none() && diagonals.iter().all(|(_, line)| line.is_none()) {
+    if !outlined && edges.is_none() && diagonals.iter().all(|(_, line)| line.is_none()) {
         return;
     }
     out.push_str("<w:tcBorders>");
@@ -2619,15 +2925,30 @@ fn cell_borders(out: &mut String, cell: &quill_core::props::CellProps) {
     out.push_str("</w:tcBorders>");
 }
 
-/// Paragraphs and tables.
+/// The hidden field marks of a story, by paragraph.
 type FieldMarks = std::collections::HashMap<usize, Vec<quill_core::contents::EntrySpan>>;
 
+/// The kind of a mark left out of the file.
+const LOOSE_MARK: char = 'x';
+
+/// Paragraphs and tables.
 fn blocks(doc: &Document, ids: &[String], paras: &[Paragraph], out: &mut String) {
     // Pair once per story, including paragraphs inside table cells.
     let mut fields = FieldMarks::new();
     for pair in quill_core::contents::field_pairs(paras) {
         fields.entry(pair.first).or_default().push(pair.start);
         fields.entry(pair.last).or_default().push(pair.end);
+    }
+    // One end of a field whose other end is gone is not written.
+    for (para, start, end) in quill_core::contents::loose_field_marks(paras) {
+        let loose = quill_core::contents::EntrySpan {
+            kind: LOOSE_MARK,
+            flags: String::new(),
+            text: String::new(),
+            start,
+            end,
+        };
+        fields.entry(para).or_default().push(loose);
     }
     blocks_at(doc, ids, paras, 0, &mut fields, 0, out);
 }
@@ -2683,6 +3004,80 @@ fn styles_to_write(doc: &Document) -> Vec<StyleId> {
     (0..doc.styles.styles.len() as StyleId).collect()
 }
 
+/// The definition of the character style in place `i`, called `name`.
+pub(super) fn character_style(doc: &Document, (i, name): (usize, &str), out: &mut String) {
+    let style = &doc.styles.characters[i];
+    let own = format!(r#"<w:name w:val="{}"/>"#, esc(&style.name));
+    let own = word_settings::plain(Place::Style, own, style.word);
+    let props = rpr_values(
+        doc,
+        &style.format.props,
+        &CharProps::default(),
+        style.format.mask,
+        Highlighter::Shading,
+    );
+    let _ = write!(
+        out,
+        r#"<w:style w:type="character" w:styleId="{name}">{own}<w:rPr>{props}</w:rPr></w:style>"#
+    );
+}
+
+/// The definition of paragraph style `id`. The styles have `ids` and `names`
+/// by their numbers.
+pub(super) fn paragraph_style(
+    doc: &Document,
+    (ids, style_names): (&[String], &[String]),
+    id: StyleId,
+    out: &mut String,
+) {
+    let normal = doc.styles.get(0);
+    let defaults = CharProps {
+        font: normal.chp.font,
+        size: normal.chp.size,
+        ..Default::default()
+    };
+    let s = doc.styles.get(id);
+    let (base_pap, base_chp) = match s.based_on {
+        Some(b) => (doc.styles.get(b).pap.clone(), doc.styles.get(b).chp),
+        None => (ParaProps::default(), defaults),
+    };
+    let _ = write!(
+        out,
+        r#"<w:style w:type="paragraph"{} w:styleId="{}">"#,
+        if id == 0 { r#" w:default="1""# } else { "" },
+        esc(&ids[id as usize]),
+    );
+    let level = doc.styles.heading_level(id);
+    let mut own = format!(r#"<w:name w:val="{}"/>"#, esc(&style_names[id as usize]));
+    if let Some(b) = s.based_on {
+        let _ = write!(own, r#"<w:basedOn w:val="{}"/>"#, esc(&ids[b as usize]));
+    }
+    if s.next != id {
+        let _ = write!(own, r#"<w:next w:val="{}"/>"#, esc(&ids[s.next as usize]));
+    }
+    // A heading made in Quill shows in Word's gallery of styles.
+    if level.is_some() && s.word == 0 {
+        own.push_str(r#"<w:uiPriority w:val="9"/><w:qFormat/>"#);
+    }
+    out.push_str(&word_settings::plain(Place::Style, own, s.word));
+    if let Some(level) = level {
+        out.push_str("<w:pPr>");
+        let mut p = ppr(&s.pap, &base_pap, true);
+        let _ = write!(p, r#"<w:outlineLvl w:val="{}"/>"#, level - 1);
+        let _ = write!(out, "{p}</w:pPr>");
+    } else {
+        let p = ppr(&s.pap, &base_pap, false);
+        if !p.is_empty() {
+            let _ = write!(out, "<w:pPr>{p}</w:pPr>");
+        }
+    }
+    let r = rpr_for(doc, &s.chp, &base_chp, Highlighter::Shading);
+    if !r.is_empty() {
+        let _ = write!(out, "<w:rPr>{r}</w:rPr>");
+    }
+    out.push_str("</w:style>");
+}
+
 fn styles_xml(doc: &Document, ids: &[String]) -> String {
     let normal = doc.styles.get(0);
     let defaults = CharProps {
@@ -2694,59 +3089,17 @@ fn styles_xml(doc: &Document, ids: &[String]) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/><w:sz w:val="{0}"/><w:szCs w:val="{0}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr></w:pPr></w:pPrDefault></w:docDefaults>"#,
-        defaults.size
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/><w:sz w:val="{0}"/><w:szCs w:val="{0}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr></w:pPr></w:pPrDefault></w:docDefaults>{1}"#,
+        defaults.size,
+        word_settings::latent_styles(doc.props.word)
     );
     let style_names = names::style_names(doc);
     for id in styles_to_write(doc) {
-        let s = doc.styles.get(id);
-        let (base_pap, base_chp) = match s.based_on {
-            Some(b) => (doc.styles.get(b).pap.clone(), doc.styles.get(b).chp),
-            None => (ParaProps::default(), defaults),
-        };
-        let _ = write!(
-            out,
-            r#"<w:style w:type="paragraph"{} w:styleId="{}"><w:name w:val="{}"/>"#,
-            if id == 0 { r#" w:default="1""# } else { "" },
-            esc(&ids[id as usize]),
-            esc(&style_names[id as usize])
-        );
-        if let Some(b) = s.based_on {
-            let _ = write!(out, r#"<w:basedOn w:val="{}"/>"#, esc(&ids[b as usize]));
-        }
-        if s.next != id {
-            let _ = write!(out, r#"<w:next w:val="{}"/>"#, esc(&ids[s.next as usize]));
-        }
-        if let Some(level) = doc.styles.heading_level(id) {
-            let _ = write!(out, r#"<w:uiPriority w:val="9"/><w:qFormat/><w:pPr>"#);
-            let mut p = ppr(&s.pap, &base_pap);
-            let _ = write!(p, r#"<w:outlineLvl w:val="{}"/>"#, level - 1);
-            let _ = write!(out, "{p}</w:pPr>");
-        } else {
-            let p = ppr(&s.pap, &base_pap);
-            if !p.is_empty() {
-                let _ = write!(out, "<w:pPr>{p}</w:pPr>");
-            }
-        }
-        let r = rpr(doc, &s.chp, &base_chp);
-        if !r.is_empty() {
-            let _ = write!(out, "<w:rPr>{r}</w:rPr>");
-        }
-        out.push_str("</w:style>");
+        paragraph_style(doc, (ids, &style_names), id, &mut out);
     }
-    for (i, style) in doc.styles.characters.iter().enumerate() {
-        let props = rpr_values(
-            doc,
-            &style.format.props,
-            &CharProps::default(),
-            style.format.mask,
-        );
-        let _ = write!(
-            out,
-            r#"<w:style w:type="character" w:styleId="Quill_Character_{}"><w:name w:val="{}"/><w:rPr>{props}</w:rPr></w:style>"#,
-            i + 1,
-            esc(&style.name)
-        );
+    for i in 0..doc.styles.characters.len() {
+        let name = names::character_id(i as u16 + 1);
+        character_style(doc, (i, &name), &mut out);
     }
     out.push_str("</w:styles>");
     out
@@ -2773,8 +3126,14 @@ fn settings_xml(doc: &Document) -> String {
     if p.even_odd_headers {
         extra.push_str("<w:evenAndOddHeaders/>");
     }
+    let _ = write!(
+        extra,
+        r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{}"/></w:compat>"#,
+        p.word_mode
+    );
+    let inside = word_settings::document(extra, p.word);
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}>{extra}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">{inside}</w:settings>"#
     )
 }
 

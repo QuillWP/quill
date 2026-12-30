@@ -190,7 +190,7 @@ impl DocView {
         let sel = self.sel;
         self.doc.begin("Format Section", sel);
         self.doc.format_sections(s.para, e.para, f);
-        self.doc.commit(sel);
+        self.commit_edit(sel);
     }
 
     /// Change the settings of the section the insertion point is in and
@@ -200,7 +200,7 @@ impl DocView {
         let sel = self.sel;
         self.doc.begin("Format Section", sel);
         self.doc.format_sections(sel.focus.para, last, f);
-        self.doc.commit(sel);
+        self.commit_edit(sel);
     }
 
     /// Change the settings of every section in the document, as one
@@ -210,7 +210,7 @@ impl DocView {
         let sel = self.sel;
         self.doc.begin("Format Section", sel);
         self.doc.format_sections(0, last, f);
-        self.doc.commit(sel);
+        self.commit_edit(sel);
     }
 
     /// The column band holding continuous y `y`.
@@ -243,6 +243,9 @@ impl DocView {
             .or_else(|| on.clone().next())
             .or_else(|| self.pagination.bands.iter().find(|b| b.page > k));
         match b {
+            // Beside a repeated header there is no y to give: the first line
+            // under it, rather than the end of the page before.
+            Some(b) if (b.column_top()..b.top).contains(&local) => b.y,
             Some(b) => b.y + local - b.top,
             None => local,
         }
@@ -284,8 +287,8 @@ impl DocView {
             .find(|b| x >= b.x - 6.0)
             .copied()
             .unwrap_or(row[0]);
-        let y = if let Some(header) = b.header.filter(|_| local < b.top) {
-            (header.from + local - b.column_top()).max(header.from)
+        let y = if let Some(header) = b.header.filter(|_| local < b.top + b.lead) {
+            (header.from + local - b.header_top()).max(header.from)
         } else {
             (b.y + local - b.top).clamp(b.y, (b.end - 0.01).max(b.y))
         };

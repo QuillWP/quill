@@ -79,6 +79,7 @@ pub enum Hit {
     FontPopup,
     SizePopup,
     ColorPopup,
+    HighlightPopup,
     Bold,
     Italic,
     Underline,
@@ -107,6 +108,7 @@ pub fn control(hit: Hit) -> (&'static str, Option<Cmd>) {
         Hit::FontPopup => return ("Font", None),
         Hit::SizePopup => return ("Font Size", None),
         Hit::ColorPopup => return ("Font Color", None),
+        Hit::HighlightPopup => return ("Highlight", None),
         Hit::StylePopup => return ("Style", None),
         Hit::PasteMenu => return ("Paste Options", None),
         Hit::Columns(1) => return ("One Column", None),
@@ -214,6 +216,17 @@ fn button(c: &mut Canvas, label: &mut Label, r: Rect, spec: &'static str, on: bo
     );
 }
 
+/// Black or white, whichever reads better on `behind`.
+fn ink_on(behind: u32) -> u32 {
+    let c = quill_core::props::Rgb(behind);
+    let light = 3 * u32::from(c.r()) + 6 * u32::from(c.g()) + u32::from(c.b());
+    if light < 1000 {
+        color::WHITE
+    } else {
+        icon::INK
+    }
+}
+
 /// What the ribbon's character controls show: the selection's formatting.
 pub struct FormattingToolbarState<'a> {
     pub font: &'a str,
@@ -256,6 +269,19 @@ pub fn draw_formatting_control(
             let swatch = Rect::new(r.x + 5.0, r.y + 4.0, r.w - 22.0, r.h - 8.0);
             c.fill(swatch, darker(line_color()));
             c.fill(swatch.inset(1.0), s.chp.color.0);
+            return true;
+        }
+        Hit::HighlightPopup => {
+            // Letters on the selection's highlight, as it looks in the text.
+            popup_field(c, label, r, "", hot, text_scale, None);
+            let swatch = Rect::new(r.x + 4.0, r.y + 4.0, r.w - 21.0, r.h - 8.0);
+            let behind = s.chp.highlight.map_or(color::WHITE, |c| c.0);
+            c.fill(swatch, behind);
+            let size = 12.0 * text_scale / zoom();
+            let x = swatch.x + (swatch.w - label.width(UI, size, false, "ab")) / 2.0;
+            let base = r.y + r.h / 2.0 + size * 0.36;
+            let font = LabelFont::new(UI, size, false);
+            label.draw(c, font, x, base, "ab", ink_on(behind));
             return true;
         }
         _ => {}

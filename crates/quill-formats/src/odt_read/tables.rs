@@ -389,6 +389,7 @@ impl<'a> Reader<'a> {
                 } else {
                     quill_core::props::VMerge::None
                 },
+                word: 0,
             });
             if rows_spanned > 1 && repeat == 1 {
                 if table.down.len() < at + 1 {
@@ -463,6 +464,8 @@ impl<'a> Reader<'a> {
             float: None,
             cell_spacing: 0,
             outline: Default::default(),
+            word: 0,
+            table_word: 0,
         }));
         self.budget.add_paragraph(&row_end);
         out.push(row_end);

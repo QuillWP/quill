@@ -5,8 +5,8 @@ use quill_base::units;
 use quill_core::Document;
 use quill_core::character_styles::CharacterFormat;
 use quill_core::props::{
-    Align, BorderStyle, CharProps, LineSpacing, ParaProps, StyleId, TabAlign, Underline,
-    WORD_COLORS,
+    Align, BorderStyle, CharProps, HIGHLIGHTS, LineSpacing, ParaProps, Rgb, StyleId, TabAlign,
+    Underline, WORD_COLORS,
 };
 
 /// What a style or the selection looks like: the base style's name, "+", then
@@ -114,6 +114,9 @@ fn character_parts(
         && let Some((name, _)) = WORD_COLORS.iter().find(|(_, c)| *c == chp.color)
     {
         parts.push(format!("Color: {name}"));
+    }
+    if chp.highlight != bc.highlight {
+        parts.push(highlight_words(chp.highlight));
     }
     if chp.script != bc.script {
         parts.push(
@@ -244,42 +247,45 @@ fn paragraph_parts(pap: &ParaProps, bp: &ParaProps, fresh: bool, parts: &mut Vec
 /// Bold and the other on/off properties switch the paragraph's own value,
 /// so they are named only when the style turns them over.
 pub fn character_style_summary(doc: &Document, f: CharacterFormat) -> String {
-    let has = |bit: u16| f.mask & (1 << bit) != 0;
+    let has = |bit: u16| f.mask & bit != 0;
     let p = f.props;
     let points = |twips: i32| {
         let s = format!("{:.1}", twips.unsigned_abs() as f32 / 20.0);
         s.trim_end_matches(".0").to_string()
     };
     let mut parts: Vec<String> = Vec::new();
-    if has(0) {
+    if has(CharacterFormat::FONT) {
         parts.push(doc.font_name(p.font).to_string());
     }
-    if has(1) {
+    if has(CharacterFormat::SIZE) {
         parts.push(format!("{} pt", points(p.size as i32 * 10)));
     }
     for (bit, on, name) in [
-        (2, p.bold, "Bold"),
-        (3, p.italic, "Italic"),
-        (5, p.strike, "Strikethrough"),
-        (8, p.small_caps, "Small Caps"),
-        (9, p.all_caps, "All Caps"),
-        (10, p.hidden, "Hidden"),
+        (CharacterFormat::BOLD, p.bold, "Bold"),
+        (CharacterFormat::ITALIC, p.italic, "Italic"),
+        (CharacterFormat::STRIKE, p.strike, "Strikethrough"),
+        (CharacterFormat::SMALL_CAPS, p.small_caps, "Small Caps"),
+        (CharacterFormat::ALL_CAPS, p.all_caps, "All Caps"),
+        (CharacterFormat::HIDDEN, p.hidden, "Hidden"),
     ] {
         if has(bit) && on {
             parts.push(name.into());
         }
     }
-    if has(4) {
+    if has(CharacterFormat::UNDERLINE) {
         parts.push(if p.underline == Underline::None {
             "No Underline".into()
         } else {
             "Underline".into()
         });
     }
-    if has(11) {
+    if has(CharacterFormat::COLOR) {
         parts.push(format!("Color {}", units::hex(p.color)));
     }
-    if has(14) && p.script != quill_core::Script::None {
+    if has(CharacterFormat::HIGHLIGHT) {
+        parts.push(highlight_words(p.highlight));
+    }
+    if has(CharacterFormat::SCRIPT) && p.script != quill_core::Script::None {
         parts.push(
             if p.script == quill_core::Script::Super {
                 "Superscript"
@@ -289,11 +295,11 @@ pub fn character_style_summary(doc: &Document, f: CharacterFormat) -> String {
             .to_string(),
         );
     }
-    if has(12) && p.position != 0 {
+    if has(CharacterFormat::POSITION) && p.position != 0 {
         let way = if p.position > 0 { "Raised" } else { "Lowered" };
         parts.push(format!("{way} {} pt", points(p.position)));
     }
-    if has(13) && p.spacing != 0 {
+    if has(CharacterFormat::SPACING) && p.spacing != 0 {
         let way = if p.spacing > 0 {
             "Expanded"
         } else {
@@ -306,6 +312,22 @@ pub fn character_style_summary(doc: &Document, f: CharacterFormat) -> String {
     } else {
         format!("Sets: {}", parts.join(", "))
     }
+}
+
+/// "Highlight: Yellow", or the color's code when it has no name.
+fn highlight_words(color: Option<Rgb>) -> String {
+    match color {
+        None => "No Highlight".into(),
+        Some(c) => format!("Highlight: {}", highlight_name(c)),
+    }
+}
+
+/// What a highlight color is called, or its code.
+pub fn highlight_name(color: Rgb) -> String {
+    HIGHLIGHTS
+        .iter()
+        .find(|(_, _, c)| *c == color)
+        .map_or_else(|| units::hex(color), |(_, name, _)| (*name).to_owned())
 }
 
 /// The parts of a character format that changed.
@@ -332,6 +354,9 @@ pub fn format_differences(old: &CharProps, new: &CharProps, doc: &Document) -> V
     }
     if new.color != old.color {
         out.push("Font Color".to_string());
+    }
+    if new.highlight != old.highlight {
+        out.push(highlight_words(new.highlight));
     }
     if new.position != old.position {
         out.push(if new.position > 0 {

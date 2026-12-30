@@ -1,6 +1,7 @@
 //! A story is a run of paragraphs: the main text, a header, a footnote.
 //! Positions and selections point into a story.
 
+use crate::control::ControlId;
 use crate::para::Paragraph;
 use unicode_segmentation::GraphemeCursor;
 
@@ -26,6 +27,9 @@ impl Position {
 pub struct Selection {
     pub anchor: Position,
     pub focus: Position,
+    /// The content control that an insertion point at an edge of it is in. None
+    /// for one outside, and where the text alone says it.
+    pub inside: Option<ControlId>,
 }
 
 impl Selection {
@@ -33,11 +37,24 @@ impl Selection {
         Selection {
             anchor: at,
             focus: at,
+            inside: None,
         }
     }
 
     pub const fn new(anchor: Position, focus: Position) -> Self {
-        Selection { anchor, focus }
+        Selection {
+            anchor,
+            focus,
+            inside: None,
+        }
+    }
+
+    /// The same insertion point in `control`, which it is at an edge of.
+    pub const fn within(self, control: Option<ControlId>) -> Self {
+        Selection {
+            inside: control,
+            ..self
+        }
     }
 
     pub fn is_empty(&self) -> bool {

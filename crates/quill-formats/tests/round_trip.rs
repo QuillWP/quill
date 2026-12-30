@@ -439,7 +439,7 @@ fn kitchen_sink() -> Document {
 fn docx_losses(doc: &Document) -> Vec<String> {
     let bytes = quill_formats::docx::write(doc, 1_760_000_000);
     let back = quill_formats::docx::read(&bytes).expect("Quill reads its own .docx");
-    common::differences(doc, &back)
+    common::differences(&common::expected_docx(doc), &back)
 }
 
 fn rtf_losses(doc: &Document) -> Vec<String> {
@@ -449,7 +449,7 @@ fn rtf_losses(doc: &Document) -> Vec<String> {
 }
 
 #[test]
-fn docx_keeps_everything() {
+fn docx_keeps_the_supported_kitchen_sink_features() {
     let doc = kitchen_sink();
     // QUILL_KITCHEN_SINK=/path/sink.docx (or sink.qwp) saves the document,
     // to open in Word or Quill or to look inside.
@@ -759,9 +759,7 @@ fn index_and_contents_entries_keep_their_look_through_docx() {
 }
 
 /// An entry with no closing ';' runs to the end of its paragraph, visible
-/// text included, which an XE field cannot say. Its own text is written
-/// beside the field, so it reads back as it was, with no ';' added, and
-/// Word still gets the field for its index.
+/// text included. Preserve the hidden text without a duplicate XE field.
 #[test]
 fn entries_with_no_closing_semicolon_read_back_as_they_were() {
     let mut doc = quill_core::text::from_plain_text("Fruit here\nMore fruit then more text");
@@ -775,6 +773,10 @@ fn entries_with_no_closing_semicolon_read_back_as_they_were() {
     doc.insert_text(StoryId::Main, Position::new(0, end), ".i.Fruit", hidden);
     // Before visible text, which becomes part of the entry.
     doc.insert_text(StoryId::Main, Position::new(1, 10), ".i.Fruit:more", hidden);
+    assert!(
+        quill_formats::save_warning::docx_word_rewrite_losses(&doc)
+            .contains(&"• Index or contents entries that Word cannot update")
+    );
     let before = doc.index_entries();
     assert_eq!(before.len(), 2);
     assert_eq!(before[1].sub.as_deref(), Some("more then more text"));
@@ -791,8 +793,8 @@ fn entries_with_no_closing_semicolon_read_back_as_they_were() {
     assert_eq!(back.index_entries().len(), 2);
     let package = quill_formats::zip::Archive::open(&bytes).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap().unwrap()).unwrap();
-    assert_eq!(xml.matches(r#"quill:inText="1""#).count(), 2, "{xml}");
-    assert!(xml.contains(" XE &quot;Fruit&quot; "), "{xml}");
+    assert!(!xml.contains("quill:"), "{xml}");
+    assert!(!xml.contains(" XE "), "{xml}");
 }
 
 /// A .docx with no notes or comments gives its empty notes and comments
@@ -1076,8 +1078,13 @@ fn combined_feature_edits_undo_redo_and_save_together() {
         let path = dir.join(name);
         quill_formats::save(&doc, &path, format).unwrap();
         let back = quill_formats::load(&path).unwrap();
+        let expected = if format == quill_formats::Format::Docx {
+            common::expected_docx(&doc)
+        } else {
+            doc.clone()
+        };
         assert!(
-            common::differences(&doc, &back).is_empty(),
+            common::differences(&expected, &back).is_empty(),
             "combined feature document changed after saving {name}"
         );
     }

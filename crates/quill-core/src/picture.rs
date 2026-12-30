@@ -67,6 +67,9 @@ pub struct Picture {
     /// Marked as decoration, which a screen reader skips. It has no
     /// description.
     pub decorative: bool,
+    /// What this stands for, when it is an object from Word that Quill
+    /// keeps but cannot show or edit.
+    pub kept: Option<Arc<crate::Kept>>,
 }
 
 impl PartialEq for Picture {
@@ -80,6 +83,7 @@ impl PartialEq for Picture {
             && self.caption == o.caption
             && self.link == o.link
             && self.decorative == o.decorative
+            && self.kept == o.kept
     }
 }
 
@@ -98,6 +102,7 @@ impl std::hash::Hash for Picture {
             &self.caption,
             &self.link,
             self.decorative,
+            &self.kept,
         )
             .hash(state);
     }
@@ -198,6 +203,27 @@ fn bounded_natural(width: f32, height: f32) -> (Twips, Twips) {
 }
 
 impl Picture {
+    /// Every run of bytes the picture holds on to, for counting its size.
+    pub fn stored_bytes(&self) -> impl Iterator<Item = &[u8]> {
+        let kept = self.kept.iter();
+        std::iter::once(&*self.data)
+            .chain(self.preview.as_deref())
+            .chain(kept.clone().map(|k| k.xml.as_bytes()))
+            .chain(kept.flat_map(|k| k.files.iter().map(|f| &*f.data)))
+    }
+
+    /// Whether this is only a mark for an object that floats over the text
+    /// in Word, which prints and exports as nothing.
+    pub fn is_floating_mark(&self) -> bool {
+        self.kept.as_ref().is_some_and(|k| k.floating)
+    }
+
+    /// Whether a box with a name is drawn for this, there being nothing
+    /// that shows what it looks like.
+    pub fn is_stand_in(&self) -> bool {
+        self.kept.as_ref().is_some_and(|k| !k.likeness)
+    }
+
     /// Bring file-supplied measurements into the range drawing and export use.
     pub fn keep_in_bounds(&mut self) {
         if let Some(from_data) = Picture::from_shared(self.data.clone()) {
@@ -257,6 +283,7 @@ impl Picture {
             caption: String::new(),
             link: String::new(),
             decorative: false,
+            kept: None,
         })
     }
 

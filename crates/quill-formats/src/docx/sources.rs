@@ -28,32 +28,6 @@ pub fn citation_control_id(citation: u32) -> i32 {
     CITATION_ID_BASE.saturating_add(citation.min(200_000_000) as i32)
 }
 
-fn kind_name(k: SourceKind) -> &'static str {
-    match k {
-        SourceKind::Book => "Book",
-        SourceKind::JournalArticle => "JournalArticle",
-        SourceKind::BookChapter => "BookSection",
-        SourceKind::Conference => "ConferenceProceedings",
-        SourceKind::Report => "Report",
-        SourceKind::Website => "InternetSite",
-        SourceKind::Misc => "Misc",
-    }
-}
-
-/// The kind Quill has for one of Word's source types. Types Quill has no
-/// kind for are "Other".
-fn kind_from(name: &str) -> SourceKind {
-    match name {
-        "Book" => SourceKind::Book,
-        "JournalArticle" | "ArticleInAPeriodical" => SourceKind::JournalArticle,
-        "BookSection" => SourceKind::BookChapter,
-        "ConferenceProceedings" => SourceKind::Conference,
-        "Report" => SourceKind::Report,
-        "InternetSite" | "DocumentFromInternetSite" => SourceKind::Website,
-        _ => SourceKind::Misc,
-    }
-}
-
 /// Word's name for the element that holds a source's container (the
 /// journal, the book, the proceedings or the web site).
 fn container_element(k: SourceKind) -> Option<&'static str> {
@@ -159,6 +133,21 @@ fn name_list(names: &[Name]) -> String {
     out
 }
 
+/// The day, month and year of the date a source was looked at, which Word
+/// keeps apart. Any but the plain "3 February 2021" is all given as the
+/// year, so that it reads back, and Word shows it, as it was typed.
+fn accessed_parts(date: &str) -> (&str, &str, &str) {
+    let number = |s: &str, len: std::ops::RangeInclusive<usize>| {
+        len.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    match date.split(' ').collect::<Vec<_>>()[..] {
+        [day, month, year] if number(day, 1..=2) && !month.is_empty() && number(year, 4..=4) => {
+            (day, month, year)
+        }
+        _ => ("", "", date),
+    }
+}
+
 /// The `b:Sources` part for `sources`.
 pub fn sources_xml(sources: &[Source], style: BibStyle) -> String {
     let mut out = format!(
@@ -174,7 +163,7 @@ pub fn sources_xml(sources: &[Source], style: BibStyle) -> String {
             }
         };
         put("Tag", &s.tag);
-        put("SourceType", kind_name(s.kind));
+        put("SourceType", s.kind.docx_name());
         put("Guid", &guid_for(&s.tag));
         put("Title", &s.title);
         put("Year", &s.year);
@@ -188,6 +177,10 @@ pub fn sources_xml(sources: &[Source], style: BibStyle) -> String {
         put("Edition", &s.edition);
         put("DOI", &s.doi);
         put("URL", &s.url);
+        let (day, month, year) = accessed_parts(&s.accessed);
+        put("YearAccessed", year);
+        put("MonthAccessed", month);
+        put("DayAccessed", day);
         if let Some(name) = container_element(s.kind) {
             put(name, &s.container);
         }
@@ -259,7 +252,7 @@ pub fn parse_sources(root: &Element) -> Option<ParsedSources> {
             break;
         }
         let kind_text = text_of(e, "SourceType");
-        let kind = kind_from(&kind_text);
+        let kind = SourceKind::from_docx_name(&kind_text);
         let mut s = Source::new(&text_of(e, "Tag"), kind);
         s.title = text_of(e, "Title");
         s.year = text_of(e, "Year");
@@ -273,6 +266,8 @@ pub fn parse_sources(root: &Element) -> Option<ParsedSources> {
         s.edition = text_of(e, "Edition");
         s.doi = text_of(e, "DOI");
         s.url = text_of(e, "URL");
+        let accessed = ["DayAccessed", "MonthAccessed", "YearAccessed"].map(|n| text_of(e, n));
+        s.accessed = accessed.join(" ").trim().to_string();
         s.container = [
             container_element(kind),
             Some("PeriodicalTitle"),
@@ -374,10 +369,12 @@ pub fn parse_citation(instr: &str) -> Option<Citation> {
 }
 
 fn quoted(s: &str) -> String {
+    // The field has no way to say a double quote.
+    let s = s.replace('"', "'");
     if s.contains(char::is_whitespace) || s.is_empty() {
-        format!("\"{}\"", s.replace('"', "'"))
+        format!("\"{s}\"")
     } else {
-        s.to_string()
+        s
     }
 }
 
@@ -456,7 +453,16 @@ mod tests {
         chapter.container = "Handbook".into();
         chapter.publisher = "Routledge".into();
         chapter.edition = "2".into();
-        let list = vec![sample(), chapter, Source::new("w", SourceKind::Website)];
+        let site = |tag: &str, accessed: &str| Source {
+            accessed: accessed.into(),
+            ..Source::new(tag, SourceKind::Website)
+        };
+        let list = vec![
+            sample(),
+            chapter,
+            site("w", "3 February 2021"),
+            site("x", "2026-12-03"),
+        ];
         let xml = sources_xml(&list, BibStyle::Apa);
         let root = crate::xml::parse(xml.as_bytes()).unwrap();
         let back = parse_sources(&root).unwrap();
@@ -468,6 +474,9 @@ mod tests {
         assert!(xml.contains("<b:Corporate>World Health Organization</b:Corporate>"));
         assert!(xml.contains("&lt;writing&gt; &amp; reading"));
         assert!(xml.contains("<b:RefOrder>3</b:RefOrder>"));
+        assert!(xml.contains(
+            "<b:YearAccessed>2021</b:YearAccessed><b:MonthAccessed>February</b:MonthAccessed><b:DayAccessed>3</b:DayAccessed>"
+        ));
     }
 
     #[test]

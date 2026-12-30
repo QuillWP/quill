@@ -60,6 +60,7 @@ const HOME: &[Group] = &[
                 (Hit::FontPopup, 116.0),
                 (Hit::SizePopup, 46.0),
                 (Hit::ColorPopup, 40.0),
+                (Hit::HighlightPopup, 40.0),
             ]),
             Cell::Icons(&[
                 bar("bold", Hit::Bold),

@@ -372,6 +372,7 @@ impl WinState {
         let (m, actions) = match hit {
             Hit::FontPopup => app_menus::font_popup(&cx),
             Hit::SizePopup => app_menus::size_popup(&cx),
+            Hit::HighlightPopup => app_menus::highlight_popup(&cx),
             _ => app_menus::style_popup(&cx),
         };
         self.show_popup(hit, (m, actions), label);

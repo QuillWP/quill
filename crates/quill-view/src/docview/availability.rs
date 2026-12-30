@@ -101,7 +101,7 @@ impl Availability<'_> {
                 .selected_cells()
                 .is_some_and(|block| block.from < block.to || block.rows.len() > 1),
             PictureProperties | PictureMetadata | CropInPlace | ResizeInPlace => {
-                v.selected_picture().is_some()
+                v.selected_editable_picture().is_some()
             }
             AcceptAllChanges | RejectAllChanges | NextChange | PreviousChange => self.has_changes(),
             // Accept and Reject Change act on the change at the insertion

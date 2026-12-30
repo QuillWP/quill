@@ -105,7 +105,13 @@ impl Document {
                     let other = self.styles.get(existing);
                     let mut other_pap = other.pap.clone();
                     other_pap.style = 0;
-                    if other_pap == pap && other.chp == chp {
+                    // Settings only Word uses do not make it another style.
+                    other_pap.word = pap.word;
+                    let other_chp = CharProps {
+                        word: chp.word,
+                        ..other.chp
+                    };
+                    if other_pap == pap && other_chp == chp {
                         break existing;
                     }
                     suffix += 1;

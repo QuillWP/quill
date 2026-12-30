@@ -74,6 +74,10 @@ mod table_properties;
 use quill_formats::png;
 mod app_menus;
 mod format_dialogs;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../quill-formats/tests/support/letters.rs"]
+mod letters;
 mod prefs_dialog;
 mod print_job;
 mod recent;
@@ -327,10 +331,17 @@ fn snapshot(args: &[String]) {
         std::process::exit(2);
     }
     let doc = opt("--open").map(|p| {
-        quill_formats::load(std::path::Path::new(p)).unwrap_or_else(|e| {
+        let opening = quill_formats::Opening {
+            reads_fields: app::reads_fields(),
+            reads_bookmarks: app::reads_bookmarks(),
+            ..quill_formats::Opening::default()
+        };
+        let read = quill_formats::load_as(std::path::Path::new(p), opening);
+        let (doc, _) = read.unwrap_or_else(|e| {
             eprintln!("quill: cannot open {p}: {e}");
             std::process::exit(1);
-        })
+        });
+        doc
     });
     if let Some(p) = opt("--settings") {
         let text = std::fs::read_to_string(p).unwrap_or_else(|e| {

@@ -76,10 +76,15 @@ impl WinState {
             Outcome::Ok => {
                 // Insert stays dimmed until both fields are filled, but
                 // Return still reaches here.
-                if let Some((text, link, color)) = crate::link_dialog::read(d, st) {
-                    let target = st.target.clone();
-                    self.close_color_dialog();
-                    self.view.apply_link(&target, &text, link, color);
+                let read = crate::link_dialog::read(d, st);
+                // Ask first; Cancel goes back to the dialog.
+                if read.is_some_and(|(_, link, _)| crate::link_dialog::asks_first(&link, st)) {
+                    self.alert(
+                        crate::link_dialog::NOT_SECURE,
+                        format_dialogs::Alert::NotSecure,
+                    );
+                } else {
+                    self.apply_hyperlink();
                 }
             }
             Outcome::Button("remove") => {
@@ -89,6 +94,18 @@ impl WinState {
             }
             Outcome::Cancel => self.close_color_dialog(),
             _ => {}
+        }
+    }
+
+    /// Make the link that the Hyperlink dialog in front describes, and close it.
+    pub(super) fn apply_hyperlink(&mut self) {
+        let Some((Which::Hyperlink(st), d)) = self.dialogs.last() else {
+            return;
+        };
+        if let Some((text, link, color)) = crate::link_dialog::read(d, st) {
+            let target = st.target.clone();
+            self.close_color_dialog();
+            self.view.apply_link(&target, &text, link, color);
         }
     }
 

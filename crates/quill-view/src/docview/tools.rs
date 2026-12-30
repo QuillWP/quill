@@ -157,6 +157,24 @@ impl DocView {
             if edits.is_empty() {
                 continue;
             }
+            let blocked = self.blocked_edits(&edits);
+            if blocked > 0 {
+                if began {
+                    self.doc.abandon();
+                    self.sel = saved;
+                    self.clamp_selection();
+                }
+                let message = match blocked {
+                    1 => "1 match is".to_string(),
+                    n => format!("{n} matches are"),
+                };
+                let message = format!(
+                    "{APP_NAME} didn't change anything: {message} in a locked form field \
+                     or over the edge of one."
+                );
+                self.status = Some(message.clone());
+                return Err(message);
+            }
             if !began {
                 self.doc.begin(label, saved);
                 began = true;
@@ -192,12 +210,25 @@ impl DocView {
         }
         self.clamp_selection();
         let sel = self.sel;
-        self.finish_edit(sel);
+        if !self.finish_edit(sel) {
+            return Err(self.status.clone().unwrap_or_default());
+        }
         self.status = Some(match count {
             1 => "1 Change".to_string(),
             n => format!("{n} Changes"),
         });
         Ok(count)
+    }
+
+    /// How many of `edits` a form field does not allow.
+    fn blocked_edits(&self, edits: &[crate::advanced::Edit]) -> usize {
+        let is_blocked = |edit: &&crate::advanced::Edit| {
+            let at = |offset| Position::new(edit.para, offset);
+            let range = (at(edit.start), at(edit.end));
+            let why = self.doc.why_not_replaced(MAIN, range, &edit.text);
+            why.is_some()
+        };
+        edits.iter().filter(is_blocked).count()
     }
 
     /// One Sed change: the new text takes the format of the text it
@@ -245,7 +276,9 @@ impl DocView {
             self.status = Some(message.clone());
             return Err(message);
         }
-        self.finish_edit(Selection::caret(at));
+        if !self.finish_edit(Selection::caret(at)) {
+            return Err(self.status.clone().unwrap_or_default());
+        }
         self.status = Some("1 Change".to_string());
         Ok(())
     }

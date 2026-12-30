@@ -143,4 +143,4 @@ variables were set.
 Add each user-visible change here as it lands, and move the list into
 VERSION-HISTORY.md at release.
 
-(None yet since 0.42.0.)
+(None yet since 0.43.0.)

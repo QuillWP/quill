@@ -82,7 +82,9 @@ impl DocView {
         }
         let start = self.doc.existing_toc().map_or(0, |r| r.start);
         let sel = Selection::caret(Position::new(start, 0));
-        self.doc.commit(sel);
+        if !self.commit_edit(sel) {
+            return false;
+        }
         self.set_selection(sel);
         // Show the contents, wherever they were put.
         self.scroll_y = self
@@ -108,7 +110,7 @@ impl DocView {
                 live_toc: None,
                 ..self.doc.props.clone()
             });
-            self.doc.commit(self.sel);
+            self.commit_edit(self.sel);
             return false;
         };
         let paras = self.toc_paragraphs(&o);
@@ -147,8 +149,7 @@ impl DocView {
         };
         let sel = Selection::new(shift(self.sel.anchor), shift(self.sel.focus));
         self.sel = sel;
-        self.doc.commit(sel);
-        true
+        self.commit_edit(sel)
     }
 
     /// Whether the selection is in a live table of contents.

@@ -130,6 +130,17 @@ impl ReadBudget {
         !self.full
     }
 
+    /// Charge a file, or text, kept for an object Quill cannot show, if there
+    /// is room. Unlike a picture, one with no room is only left out.
+    fn keep_file(&mut self, key: &str, bytes: usize) -> bool {
+        let mut after = self.size;
+        // One for this, and one for the picture that stands for the object.
+        after.pictures = after.pictures.saturating_add(2);
+        after.picture_bytes = after.picture_bytes.saturating_add(bytes);
+        self.pictures.contains_key(key)
+            || (after.too_large().is_none() && self.add_picture(key, bytes))
+    }
+
     /// Replace a package picture's source size with the encoded bytes Quill
     /// retained after conversion.
     fn set_picture_bytes(&mut self, key: &str, bytes: usize) -> bool {
@@ -174,12 +185,12 @@ const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// File formats Quill can save, in the order Save As offers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    /// Quill's own format, and the default: keeps everything exactly.
+    /// Quill's own format: keeps everything exactly.
     Quill,
     /// A Quill template (.qwt): a .qwp file marked as a template, which
     /// opens as a new Untitled copy of itself.
     Template,
-    /// Word's format today, for exchanging documents.
+    /// Word document, the default for new files.
     Docx,
     /// Interchange Format (RTF).
     Rtf,
@@ -196,9 +207,9 @@ pub enum Format {
 
 impl Format {
     pub const ALL: [Format; 8] = [
+        Format::Docx,
         Format::Quill,
         Format::Template,
-        Format::Docx,
         Format::Rtf,
         Format::Odt,
         Format::Html,
@@ -372,6 +383,45 @@ pub fn load_reported_trusting(
     interpret_rtf: bool,
     trust_outside_pictures: bool,
 ) -> Result<(Document, report::ImportReport), LoadError> {
+    let opening = Opening {
+        interpret_rtf,
+        trust_outside_pictures,
+        ..Opening::default()
+    };
+    load_as(path, opening)
+}
+
+/// How to open a file.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    /// As in `load_with`.
+    pub interpret_rtf: bool,
+    /// As in `load_reported_trusting`.
+    pub trust_outside_pictures: bool,
+    /// The fields of a form in a .docx stay fields (`quill_core::control`).
+    /// Not for everyone yet, so nothing sets it by itself.
+    pub reads_fields: bool,
+    /// The bookmarks of a .docx that are clear stay in the text
+    /// (`quill_core::bookmark`). Not for everyone yet either.
+    pub reads_bookmarks: bool,
+}
+
+impl Default for Opening {
+    fn default() -> Opening {
+        Opening {
+            interpret_rtf: true,
+            trust_outside_pictures: false,
+            reads_fields: false,
+            reads_bookmarks: false,
+        }
+    }
+}
+
+/// Open a file in the way that `opening` says.
+pub fn load_as(
+    path: &Path,
+    opening: Opening,
+) -> Result<(Document, report::ImportReport), LoadError> {
     // Whatever the file says, its measurements end up within Word's range,
     // and it's no bigger than Quill can save and open again.
     // A file with more tracked changes than the table can keep is refused
@@ -381,18 +431,20 @@ pub fn load_reported_trusting(
     let links = quill_core::link::mark();
     let revisions = quill_core::revision::mark();
     let codes = quill_core::zotero::mark();
+    let settings = quill_core::word_settings::mark();
     let dropped = quill_core::link::dropped();
-    let read =
-        quill_core::revision::strict(|| read_caught(path, interpret_rtf, trust_outside_pictures))
-            .map_err(LoadError::RevisionLimit)
-            .and_then(|read| read)
-            .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
+    let settings_dropped = quill_core::word_settings::dropped();
+    let read = quill_core::revision::strict(|| read_caught(path, opening))
+        .map_err(LoadError::RevisionLimit)
+        .and_then(|read| read)
+        .and_then(|(doc, report)| too_large(path, doc.size()).map(|()| (doc, report)));
     let (mut doc, mut report) = match read {
         Ok(read) => read,
         Err(e) => {
             quill_core::link::rollback(links);
             quill_core::revision::rollback(revisions);
             quill_core::zotero::rollback(codes);
+            quill_core::word_settings::rollback(settings);
             return Err(e);
         }
     };
@@ -401,6 +453,9 @@ pub fn load_reported_trusting(
     // that permanent.
     if quill_core::link::dropped() != dropped {
         report.note(report::LINKS_DROPPED);
+    }
+    if quill_core::word_settings::dropped() != settings_dropped {
+        report.note(report::WORD_SETTINGS_DROPPED);
     }
     doc.keep_in_bounds();
     Ok((doc, report))
@@ -414,12 +469,9 @@ pub fn load_reported_trusting(
 /// for any refused file.
 fn read_caught(
     path: &Path,
-    interpret_rtf: bool,
-    trust_outside_pictures: bool,
+    opening: Opening,
 ) -> Result<(Document, report::ImportReport), LoadError> {
-    caught(path, || {
-        read_any(path, interpret_rtf, trust_outside_pictures)
-    })
+    caught(path, || read_any(path, opening))
 }
 
 /// Run `read` for the file at `path`; a panic becomes `ReaderFault`.
@@ -604,11 +656,33 @@ fn plain_text(path: &Path, bytes: Vec<u8>) -> Result<Document, LoadError> {
     Ok(quill_core::text::from_plain_text(&text))
 }
 
-fn read_any(
-    path: &Path,
-    interpret_rtf: bool,
-    trust_outside_pictures: bool,
-) -> Result<(Document, report::ImportReport), LoadError> {
+/// Make `doc`, which was just read from `source`, known to it, with the bookmarks that
+/// are clear if `reads_bookmarks`.
+fn remember_source(
+    source: docx::source::DocxSource,
+    reads_bookmarks: bool,
+    doc: &mut Document,
+    report: &mut report::ImportReport,
+) {
+    // The source knows the document by its look too, so that has to be final.
+    doc.keep_in_bounds();
+    if reads_bookmarks {
+        source.identify_with_bookmarks(doc);
+    } else {
+        source.identify(doc);
+    }
+    report.bookmarks = source.bookmarks_left_out(doc);
+    report.say_of_bookmarks(doc.has_bookmarks());
+    report.docx = Some(std::sync::Arc::new(source));
+}
+
+fn read_any(path: &Path, opening: Opening) -> Result<(Document, report::ImportReport), LoadError> {
+    let Opening {
+        interpret_rtf,
+        trust_outside_pictures,
+        reads_fields,
+        reads_bookmarks,
+    } = opening;
     let plain = |doc: Document| (doc, report::ImportReport::default());
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
     let name = || {
@@ -662,8 +736,13 @@ fn read_any(
                 .map(|r| read_as(r, Format::Odt))
                 .map_err(|e| document_error(path, "ODT", e));
         }
-        return docx::read::read_classified(&bytes)
-            .map(|r| read_as(r, Format::Docx))
+        return docx::read::read_classified(&bytes, reads_fields)
+            .map(|r| {
+                let (mut doc, mut report) = read_as(r, Format::Docx);
+                let source = docx::source::DocxSource::new(bytes).reading_fields(reads_fields);
+                remember_source(source, reads_bookmarks, &mut doc, &mut report);
+                (doc, report)
+            })
             .map_err(|error| match error {
                 docx::read::ReadError::MissingDocumentPart => LoadError::Unsupported(format!(
                     "\u{201c}{}\u{201d} is a zip archive, not a document {APP_NAME} can open.",
@@ -886,6 +965,60 @@ pub fn save_checked(doc: &Document, path: &Path, format: Format) -> Result<(), S
     save_reading_back(doc, path, format, false).map(drop)
 }
 
+/// Save a whole .docx package: the one a document was opened from, or that
+/// with the document's edits in it (`docx::patch`). `replaces` is what the
+/// file at `path` should hold now. If it holds anything else, something else
+/// wrote to it since, and it is left alone.
+pub fn save_docx_package(
+    package: &docx::source::DocxSource,
+    path: &Path,
+    replaces: Option<&docx::source::DocxSource>,
+) -> Result<(), SaveFailure> {
+    replace_if_expected(path, package.bytes(), replaces).map_err(SaveFailure::Other)
+}
+
+/// `save_checked` as .docx, with `replaces` as in `save_docx_package`.
+/// Returns what the file now holds.
+pub fn save_docx(
+    doc: &Document,
+    path: &Path,
+    replaces: Option<&docx::source::DocxSource>,
+) -> Result<docx::source::DocxSource, SaveFailure> {
+    let written = checked_bytes(doc, path, Format::Docx, false)?;
+    replace_if_expected(path, &written.bytes, replaces)?;
+    let reads_fields = !doc.controls_in_text().is_empty();
+    Ok(docx::source::DocxSource::new(written.bytes).reading_fields(reads_fields))
+}
+
+/// Replace `path` with `bytes`, unless it holds something else than
+/// `replaces` at the last moment.
+fn replace_if_expected(
+    path: &Path,
+    bytes: &[u8],
+    replaces: Option<&docx::source::DocxSource>,
+) -> Result<(), String> {
+    atomic::write_atomic_with(path, bytes, |staged, to| {
+        if std::fs::read(staged)? != bytes {
+            return Err(std::io::Error::other(
+                "the disk did not keep what was written",
+            ));
+        }
+        // The last moment before the old file goes.
+        if let Some(expected) = replaces {
+            match std::fs::read(to) {
+                Ok(now) if now != expected.bytes() => {
+                    return Err(std::io::Error::other(
+                        "something else has changed the file since it was opened or saved",
+                    ));
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                Ok(_) | Err(_) => {}
+            }
+        }
+        atomic::replace_path(staged, to)
+    })
+}
+
 /// Save as .qwp even though the file does not read back exactly as the
 /// document is (see `native_check`). The file must still open. Returns
 /// the document as it reads back, which is what the file now holds.
@@ -917,6 +1050,13 @@ fn prepared_for_save(doc: &Document, format: Format) -> std::borrow::Cow<'_, Doc
     } else {
         format
     };
+    // Only a .qwp and a .docx have the fields of a form. The other formats get their
+    // text, and Quill says so.
+    if !matches!(format, Format::Quill | Format::Docx) && !doc.controls_in_text().is_empty() {
+        let mut d = owned.take().unwrap_or_else(|| doc.clone());
+        d.forget_controls();
+        owned = Some(d);
+    }
     // Every format saves what a .qwp keeps (whose writer compacts for
     // itself): no unused pictures or lists. Thousands of lists left over
     // from editing would otherwise make a .docx too large to open again.
@@ -1028,14 +1168,23 @@ fn read_back_check(
     }
 }
 
-/// `save`, and for .qwp the document as it reads back. With `accept_loss`
-/// a .qwp is saved even when that differs from `doc`.
-fn save_reading_back(
+/// A document as a file holds it, before it is one.
+struct Written {
+    bytes: Vec<u8>,
+    /// Markdown keeps its pictures as files in a folder beside it.
+    pictures: Vec<markdown::PictureFile>,
+    /// For .qwp, the document as it reads back.
+    read_back: Option<Document>,
+}
+
+/// `doc` as `format`, once it is known to open again. With `accept_loss`
+/// a .qwp is taken even when it then differs from `doc`.
+fn checked_bytes(
     doc: &Document,
     path: &Path,
     format: Format,
     accept_loss: bool,
-) -> Result<Option<Document>, SaveFailure> {
+) -> Result<Written, SaveFailure> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1055,7 +1204,6 @@ fn save_reading_back(
     } else {
         format
     };
-    // Markdown keeps its pictures as files in a folder beside it.
     let mut pictures: Vec<markdown::PictureFile> = Vec::new();
     let bytes = match format {
         // A template was turned into a marked .qwp above.
@@ -1090,6 +1238,26 @@ fn save_reading_back(
             )));
         }
     };
+    Ok(Written {
+        bytes,
+        pictures,
+        read_back,
+    })
+}
+
+/// `save`, and for .qwp the document as it reads back. With `accept_loss`
+/// a .qwp is saved even when that differs from `doc`.
+fn save_reading_back(
+    doc: &Document,
+    path: &Path,
+    format: Format,
+    accept_loss: bool,
+) -> Result<Option<Document>, SaveFailure> {
+    let Written {
+        bytes,
+        pictures,
+        read_back,
+    } = checked_bytes(doc, path, format, accept_loss)?;
     if !pictures.is_empty() {
         // The pictures go in first, so the Markdown never names a file that
         // is not there.
@@ -1206,6 +1374,7 @@ fn native_loss(doc: &Document, back: &Document) -> Option<NativeLoss> {
         ("citations", back.citations == doc.citations),
         ("section settings", back.section == doc.section),
         ("pictures", back.objects == doc.objects),
+        ("bookmarks", back.has_same_bookmarks(doc)),
         (
             "fonts",
             back.fonts == doc.fonts && back.font_alternates == doc.font_alternates,

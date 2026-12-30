@@ -185,7 +185,17 @@ impl Document {
         fonts: &[String],
         objects: &[Object],
     ) {
-        let mut story = story.clone();
+        let story = self.own_story(story.clone(), fonts, objects);
+        self.set_story(id, story);
+    }
+
+    /// `story` with this document's numbers for its fonts and pictures.
+    pub(crate) fn own_story(
+        &mut self,
+        mut story: Story,
+        fonts: &[String],
+        objects: &[Object],
+    ) -> Story {
         for p in &mut story.paras {
             let mut map = |c: &mut CharProps| {
                 if let Some(name) = fonts.get(c.font as usize) {
@@ -214,7 +224,7 @@ impl Document {
                 });
             }
         }
-        self.set_story(id, story);
+        story
     }
 
     /// Whether a header or footer has nothing in it.
@@ -223,10 +233,23 @@ impl Document {
         s.paras.len() == 1 && s.paras[0].text.is_empty()
     }
 
-    /// Replace a header or footer wholesale, as the header pane does after
-    /// editing its own copy. Not undoable here; the pane keeps its own undo.
+    /// Replace a story wholesale, outside the history. Steps made for the
+    /// story as it was are forgotten: see `replaced`. For a pane's text there
+    /// is `take_pane_story`, which Undo takes back.
     pub fn set_story(&mut self, id: StoryId, story: Story) {
-        if *self.story(id) == story || story.paras.is_empty() {
+        if self.story(id).is_the_very(&story) || story.paras.is_empty() {
+            return;
+        }
+        self.end_visit();
+        self.put_story(id, story);
+        self.forget_outdated_steps(id);
+        self.touch();
+    }
+
+    /// Put `story` in place of story `id` and have it laid out again. The
+    /// caller sees to the history.
+    pub(super) fn put_story(&mut self, id: StoryId, story: Story) {
+        if self.story(id).is_the_very(&story) || story.paras.is_empty() {
             return;
         }
         let removed = self.story(id).paras.len();
@@ -238,7 +261,61 @@ impl Document {
             removed,
             inserted,
         });
-        self.touch();
+    }
+
+    /// `set_story`, for a section that has headers and footers of its own
+    /// even while they say what the section before's do.
+    pub fn set_own_story(&mut self, id: StoryId, story: Story) {
+        self.story_mut(id);
+        self.set_story(id, story);
+    }
+
+    /// The headers and footers that section `k` has of its own, to change in
+    /// place outside undo, in `StoryId::HEADERS` order.
+    pub fn own_headers_mut(&mut self, k: usize) -> Option<&mut Vec<Story>> {
+        if k == 0 {
+            return Some(&mut self.headers);
+        }
+        if k >= self.sections().len() || !self.has_own_headers(k) {
+            return None;
+        }
+        let set = self.nth_section_mut(k).headers.as_mut()?;
+        Some(std::sync::Arc::make_mut(set))
+    }
+
+    /// Give each section the headers and footers it has in `other`. False,
+    /// with nothing changed, if that has not as many sections.
+    pub fn take_headers_of(&mut self, other: &Document) -> bool {
+        let sets = |doc: &Document| -> Vec<_> {
+            let sections = doc.sections();
+            let sections = (0..sections.len()).zip(&sections);
+            let last = sections.len() - 1;
+            let props = sections.map(|(k, at)| match k {
+                k if k == last => Some(doc.section.headers.clone()),
+                _ => {
+                    let section = doc.main.paras[*at.end()].section.as_deref();
+                    section.map(|section| section.headers.clone())
+                }
+            });
+            props.collect()
+        };
+        let (own, others) = (sets(self), sets(other));
+        let alike = |(a, b): (&Option<_>, &Option<_>)| a.is_some() == b.is_some();
+        if own.len() != others.len() || !own.iter().zip(&others).all(alike) {
+            return false;
+        }
+        for (at, set) in self.sections().iter().zip(others) {
+            let Some(set) = set else {
+                continue;
+            };
+            if *at.end() + 1 == self.main.paras.len() {
+                self.section.headers = set;
+            } else if let Some(section) = &mut self.main.paras[*at.end()].section {
+                section.headers = set;
+            }
+        }
+        self.headers.clone_from(&other.headers);
+        true
     }
 
     /// Every story there is, each once: the body, the notes, the

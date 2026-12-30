@@ -83,6 +83,13 @@ impl App {
                 winit::dpi::LogicalSize::new(area.w, area.h),
             );
         }
+        // The page's screen reader has only the name of what is typed in.
+        #[cfg(target_os = "wasi")]
+        if w.focused {
+            let is_text = w.st.text_target() == super::input::TextTarget::Document;
+            let label = w.st.view.field_label().filter(|_| is_text);
+            quill_web_host::typing_in(&label.unwrap_or_default());
+        }
         #[cfg(target_os = "macos")]
         sync_scrollbars(w);
         #[cfg(target_os = "macos")]

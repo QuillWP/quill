@@ -423,10 +423,16 @@ impl DocView {
         let fonts_table = crate::font_names::display_table(&self.doc, fonts);
         let name = |id: u16| fonts_table.get(id as usize).cloned().unwrap_or_default();
         self.fit_drop_cap_layouts(fonts, opts, &name);
-        for _ in 0..4 {
+        for round in 0..4 {
+            let clears = std::mem::take(&mut self.pagination.table_clears);
+            self.pagination.table_clears.clone_from(&clears);
             self.place(fonts);
             let n = self.layout_cache.layouts.len();
-            let mut again = false;
+            // Table rows before a floating table are placed by where it was.
+            let mut again = clears != self.pagination.table_clears;
+            if round > 1 {
+                self.hold_moving_tables(&clears);
+            }
             for i in 0..n {
                 let want = self
                     .pagination
@@ -618,15 +624,16 @@ impl DocView {
             }
             #[cfg(target_os = "macos")]
             self.draw_grammar_mark(paint.c, para, l, px, py);
+            let mut selected = super::drawing::Selected::default();
             if paint.c.screen()
                 && !self.sel.is_empty()
                 && self.selected_picture().is_none()
                 && para >= s.para
                 && para <= e.para
             {
-                self.draw_selection(paint.c, para, l, (px, py), (s, e), focused);
+                selected = self.draw_selection(paint.c, para, l, (px, py), (s, e), focused);
             }
-            self.draw_paragraph(paint, para, l, px, py);
+            self.draw_paragraph(paint, para, l, (px, py), selected);
         }
     }
 }

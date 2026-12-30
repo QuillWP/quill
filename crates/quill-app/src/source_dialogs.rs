@@ -25,7 +25,14 @@ const KIND_NAMES: [&str; 7] = [
     "Other",
 ];
 
-/// The text fields of a `Source`, in the order `Source::fields` has them,
+fn kind_index(kind: SourceKind) -> usize {
+    SourceKind::ALL
+        .iter()
+        .position(|k| *k == kind)
+        .unwrap_or_default()
+}
+
+/// The text fields of a `Source`, in the order `Source::fields_mut` has them,
 /// by dialog item id. Fields the dialog does not show keep their value.
 const FIELD_IDS: [&str; 14] = [
     "title",
@@ -283,14 +290,7 @@ pub fn source_editor(original: Option<&Source>) -> (Dialog, SourceEdit) {
         368.0,
     );
     d.text("Type:", 12.0, 15.0);
-    d.popup(
-        "kind",
-        &KIND_NAMES,
-        s.kind.code() as usize,
-        70.0,
-        12.0,
-        160.0,
-    );
+    d.popup("kind", &KIND_NAMES, kind_index(s.kind), 70.0, 12.0, 160.0);
     d.text("Tag:", 250.0, 15.0);
     d.field("tag", &s.tag, 284.0, 12.0, 204.0);
     let row = |d: &mut Dialog, y: f32, label: &str, id: &'static str, text: &str| {
@@ -857,14 +857,14 @@ mod tests {
         assert!(!d.is_enabled("volume") && !d.is_enabled("pages"));
         assert!(d.is_enabled("publisher") && d.is_enabled("edition") && d.is_enabled("city"));
         assert!(!d.is_enabled("accessed"));
-        d.set_selected("kind", SourceKind::JournalArticle.code() as usize);
+        d.set_selected("kind", kind_index(SourceKind::JournalArticle));
         kind_changed(&mut d);
         assert!(d.is_enabled("volume") && d.is_enabled("pages") && d.is_enabled("container"));
         assert!(!d.is_enabled("publisher"));
         assert_eq!(d.item_label("container_label"), "Journal:");
         assert_eq!(d.item_label("issue_label"), "Issue:");
         // A report's number goes where a journal's issue does.
-        d.set_selected("kind", SourceKind::Report.code() as usize);
+        d.set_selected("kind", kind_index(SourceKind::Report));
         kind_changed(&mut d);
         assert!(d.is_enabled("issue") && !d.is_enabled("volume"));
         assert_eq!(d.item_label("issue_label"), "Number:");

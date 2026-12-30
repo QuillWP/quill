@@ -126,6 +126,9 @@ pub fn annotation_paras(paras: &[Paragraph]) -> Vec<Paragraph> {
         let at = mark.len_utf8();
         if first.text.starts_with(mark)
             && first.text[at..].starts_with(' ')
+            // Text of its own that starts with a space keeps both, since
+            // one alone reads back as the space after the mark.
+            && !first.text[at + 1..].starts_with(' ')
             && first.chp_of_char(at) == crate::comments::space_format(first)
         {
             first.remove(at, at + 1);

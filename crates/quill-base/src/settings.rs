@@ -198,6 +198,42 @@ impl Reopen {
     }
 }
 
+/// The format Save suggests for a new document (Settings > Open and Save).
+/// The settings hold None until the person chooses one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveFormat {
+    Quill,
+    #[default]
+    Word,
+    OpenDocument,
+}
+
+impl SaveFormat {
+    pub const ALL: [SaveFormat; 3] = [
+        SaveFormat::Quill,
+        SaveFormat::Word,
+        SaveFormat::OpenDocument,
+    ];
+
+    /// The name Settings shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            SaveFormat::Quill => "Quill (.qwp)",
+            SaveFormat::Word => "Word (.docx)",
+            SaveFormat::OpenDocument => "OpenDocument (.odt)",
+        }
+    }
+
+    /// The name the settings file uses.
+    fn key(self) -> &'static str {
+        match self {
+            SaveFormat::Quill => "qwp",
+            SaveFormat::Word => "docx",
+            SaveFormat::OpenDocument => "odt",
+        }
+    }
+}
+
 /// How Quill tells the person that a recovery copy could not be saved
 /// (Preferences > Advanced).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -355,7 +391,9 @@ pub struct Settings {
     // Open and Save
     pub interpret_rtf: bool,
     pub make_backup: bool,
-    pub foreign_as_quill: bool,
+    pub save_imports_as_copies: bool,
+    /// None uses the default, Word (.docx).
+    pub save_format: Option<SaveFormat>,
     pub reopen: Reopen,
     /// The saved documents open now, or when Quill last quit. Kept up to
     /// date while Quill runs, so a crash leaves the list behind.
@@ -507,7 +545,8 @@ impl Default for Settings {
             autosave_failures: AutosaveAlert::default(),
             interpret_rtf: true,
             make_backup: false,
-            foreign_as_quill: true,
+            save_imports_as_copies: true,
+            save_format: None,
             reopen: Reopen::Prompt,
             last_session: Vec::new(),
             allowed_folders: Vec::new(),
@@ -764,7 +803,7 @@ pub fn suppress(warning: Warning) {
 }
 
 /// Bring back every message the person turned off with "Don't show this
-/// again", and the missing-font warning for documents whose fonts they kept.
+/// again" and the missing-font warning for documents whose fonts they kept.
 pub fn reset_warnings(s: &mut Settings) {
     s.suppressed.clear();
     s.accepted_fonts.clear();
@@ -856,7 +895,7 @@ mod tests {
             auto_capitalize: false,
             auto_correct: false,
             recent_count: 25,
-            foreign_as_quill: false,
+            save_imports_as_copies: false,
             custom_dictionary: Some(PathBuf::from("/Custom/100%\nwords.txt")),
             words_to_system: true,
             quit_cleanly: false,
@@ -1192,6 +1231,24 @@ mod tests {
         assert!(!Appearance::Auto.is_dark(false));
         assert!(!Appearance::Light.is_dark(true));
         assert!(Appearance::Dark.is_dark(false));
+    }
+
+    #[test]
+    fn save_format_is_blank_until_chosen_and_when_it_is_not_valid() {
+        let blank = Settings::default();
+        assert_eq!(blank.save_format, None);
+        let text = blank.to_text();
+        assert!(text.lines().any(|l| l.trim() == "save_format ="), "{text}");
+        for unknown in ["", "save_format =\n", "save_format = pages\n"] {
+            assert_eq!(Settings::from_text(unknown).save_format, None);
+        }
+        for format in SaveFormat::ALL {
+            let s = Settings {
+                save_format: Some(format),
+                ..Default::default()
+            };
+            assert_eq!(Settings::from_text(&s.to_text()).save_format, Some(format));
+        }
     }
 
     #[test]

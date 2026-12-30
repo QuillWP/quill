@@ -37,6 +37,11 @@ pub fn builtin_id(name: &str) -> Option<String> {
     None
 }
 
+/// The .docx style id that Quill gives character style `id`.
+pub fn character_id(id: u16) -> String {
+    format!("Quill_Character_{id}")
+}
+
 /// A .docx style id for every style in the document, indexed by style id.
 pub fn style_ids(doc: &Document) -> Vec<String> {
     let mut ids: Vec<String> = Vec::with_capacity(doc.styles.styles.len());

@@ -89,11 +89,8 @@ impl DocView {
                 if !self.room_for(quill_core::limits::Size::of_text(&text)) {
                     return Effect::None;
                 }
-                // Plain text takes the format of the insertion point.
                 self.doc.begin(Cmd::Paste.title(), self.sel);
-                let at = self.delete_selection();
-                let chp = self.doc.main.paras[at.para].chp_at(at.offset);
-                let end = self.doc.insert_plain(super::MAIN, at, &text, chp);
+                let end = self.paste_plain(&text);
                 self.finish_edit(quill_core::Selection::caret(end));
             }
             Form::Picture => {
@@ -161,6 +158,13 @@ impl DocView {
             .filter(|&s| self.picture_at(s).is_some())
     }
 
+    /// The selected picture, unless it stands for an object from Word, which
+    /// Quill gives back as it is and so cannot resize, crop or describe.
+    pub fn selected_editable_picture(&self) -> Option<Position> {
+        self.selected_picture()
+            .filter(|&at| self.picture_at(at).is_some_and(|p| p.kept.is_none()))
+    }
+
     /// The picture's frame in window points.
     pub(super) fn picture_rect(&self, at: Position) -> Option<Rect> {
         let pic = self.picture_at(at)?;
@@ -192,7 +196,7 @@ impl DocView {
         if let Some(d) = &self.pic_drag {
             return Some(d.handle);
         }
-        let r = self.picture_rect(self.selected_picture()?)?;
+        let r = self.picture_rect(self.selected_editable_picture()?)?;
         Self::handles(r)
             .into_iter()
             .find(|(_, h)| Self::grown(*h).contains(wx, wy))
@@ -205,7 +209,10 @@ impl DocView {
         if let Some(d) = &self.pic_drag {
             return d.crop;
         }
-        let Some(r) = self.selected_picture().and_then(|at| self.picture_rect(at)) else {
+        let Some(r) = self
+            .selected_editable_picture()
+            .and_then(|at| self.picture_rect(at))
+        else {
             return false;
         };
         let handle = self.picture_cursor(wx, wy).is_some();
@@ -219,7 +226,7 @@ impl DocView {
 
     /// Right-click, Crop in Place or Resize in Place.
     pub(super) fn crop_in_place(&mut self, on: bool) {
-        self.pic_crop = self.selected_picture().filter(|_| on);
+        self.pic_crop = self.selected_editable_picture().filter(|_| on);
     }
 
     /// Select the picture at a window point, if there is one there.
@@ -253,7 +260,7 @@ impl DocView {
     /// handles. Returns true if the click was the picture's.
     /// The handle of the selected picture under (`wx`, `wy`), if any.
     fn picture_handle_at(&self, wx: f32, wy: f32) -> Option<(Position, Rect, Handle)> {
-        let at = self.selected_picture()?;
+        let at = self.selected_editable_picture()?;
         let r = self.picture_rect(at)?;
         let (handle, _) = Self::handles(r)
             .into_iter()
@@ -404,7 +411,7 @@ impl DocView {
 
     /// The selected picture, for the Picture dialog.
     pub fn selected_picture_copy(&self) -> Option<(Position, Picture)> {
-        let at = self.selected_picture()?;
+        let at = self.selected_editable_picture()?;
         Some((at, self.picture_at(at)?.clone()))
     }
 
@@ -417,6 +424,9 @@ impl DocView {
             return;
         };
         c.frame(r, color::BLACK);
+        if self.selected_editable_picture().is_none() {
+            return;
+        }
         for (_, h) in Self::handles(r) {
             let (cx, cy) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
             c.circle(cx, cy, h.w / 2.0, color::BLACK);

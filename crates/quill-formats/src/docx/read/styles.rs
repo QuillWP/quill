@@ -3,9 +3,11 @@
 use super::Reader;
 use super::formatting::character_mask;
 use crate::docx::names;
+use crate::docx::word_settings::{self, Place};
 use crate::report as notes;
 use crate::xml::Element;
 use quill_core::props::{CharProps, ParaProps};
+use quill_core::styles::heading_level_of;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -44,6 +46,8 @@ struct RawStyle {
     next: Option<String>,
     ppr: Option<Element>,
     rpr: Option<Element>,
+    /// Word's settings for the style itself.
+    word: u32,
 }
 
 /// Word reserves several automatic names for character styles. When Quill's
@@ -59,8 +63,25 @@ pub(super) fn canonical_paragraph_style_name(id: &str, name: &str) -> String {
     }
 }
 
+/// Whether `style` is based on a heading, at any remove.
+fn based_on_heading(style: &RawStyle, raw: &HashMap<String, RawStyle>) -> bool {
+    let mut at = style;
+    for _ in 0..20 {
+        let Some(base) = at.based_on.as_ref().and_then(|id| raw.get(id)) else {
+            return false;
+        };
+        if heading_level_of(&base.name).is_some() {
+            return true;
+        }
+        at = base;
+    }
+    false
+}
+
 impl Reader<'_, '_> {
     pub(super) fn read_styles(&mut self, e: &Element) {
+        let latent = word_settings::read(Place::Document, e, 0);
+        self.doc.props.word = quill_core::word_settings::merge(self.doc.props.word, latent);
         let base = self.document_defaults(e);
         let raw = self.sort_styles(e);
         self.table_style_chains(&raw.table);
@@ -74,17 +95,40 @@ impl Reader<'_, '_> {
             st.pap = base.0.clone();
             st.chp = base.1;
         }
+        self.settle_own_styles();
         self.link_styles(&raw);
         self.doc.styles.break_based_on_loops();
     }
 
+    /// The styles the file does not have are Quill's. In what Quill knows
+    /// nothing of, such as the language, they are like Normal.
+    fn settle_own_styles(&mut self) {
+        let normal = &self.doc.styles.styles[0];
+        let (pap, chp) = (normal.pap.word, normal.chp.word);
+        for id in 1..self.doc.styles.styles.len() {
+            if self.styles.values().any(|&s| usize::from(s) == id) {
+                continue;
+            }
+            let st = &mut self.doc.styles.styles[id];
+            (st.pap.word, st.chp.word) = (pap, chp);
+            st.pap.word = word_settings::settled_paragraph(&st.pap);
+            if heading_level_of(&st.name).is_some() {
+                st.pap.word = word_settings::without_level(st.pap.word);
+            }
+            let chp = st.chp;
+            let word = word_settings::settled(&self.doc, &chp);
+            self.doc.styles.styles[id].chp.word = word;
+        }
+    }
+
     /// The document defaults, which Normal builds on.
     fn document_defaults(&mut self, e: &Element) -> (ParaProps, CharProps) {
-        let mut base_chp = CharProps {
+        let plain = CharProps {
             font: 0,
             size: 20,
             ..Default::default()
         };
+        let mut base_chp = plain;
         let mut base_pap = ParaProps::default();
         if let Some(d) = e.child("docDefaults") {
             if let Some(rpr) = d.child("rPrDefault").and_then(|r| r.child("rPr")) {
@@ -95,7 +139,10 @@ impl Reader<'_, '_> {
                 let rpr = rpr.clone();
                 self.apply_rpr(&rpr, &mut base_chp);
                 if base_chp.font == UNSET {
+                    // Again, now that its other fonts have one to be beside.
+                    base_chp = plain;
                     base_chp.font = self.doc.font_id("Times New Roman");
+                    self.apply_rpr(&rpr, &mut base_chp);
                 }
             }
             if let Some(ppr) = d.child("pPrDefault").and_then(|r| r.child("pPr")) {
@@ -128,6 +175,7 @@ impl Reader<'_, '_> {
                     .map(str::to_string),
                 ppr: s.child("pPr").cloned(),
                 rpr: s.child("rPr").cloned(),
+                word: word_settings::read(Place::Style, s, 0),
             };
             match s.attr("type").unwrap_or("paragraph") {
                 // CommentText formats Word's comment balloons, not body
@@ -217,11 +265,23 @@ impl Reader<'_, '_> {
             let mut mask = 0;
             for layer in &layers {
                 self.apply_rpr(layer, &mut props);
-                mask |= character_mask(layer);
+                let mut own = character_mask(layer);
+                if layer
+                    .child("rFonts")
+                    .is_some_and(|f| self.font(f).is_none())
+                {
+                    // A theme font the file has no theme for sets no font.
+                    own &= !1;
+                }
+                mask |= own;
             }
-            let format = quill_core::character_styles::CharacterFormat::new(props, mask);
+            let mut format = quill_core::character_styles::CharacterFormat::new(props, mask)
+                .with_word(props.word);
+            format.props.word =
+                word_settings::of_character_style(&self.doc, &format.props, format.mask, &layers);
             let name = &char_raw[&xml_id].name;
             if let Some(id) = taken.add(&mut self.doc.styles, name, format) {
+                self.doc.styles.characters[usize::from(id) - 1].word = char_raw[&xml_id].word;
                 self.character_ids.insert(xml_id, id);
             } else {
                 self.report.note(notes::CHARACTER_STYLES);
@@ -258,10 +318,19 @@ impl Reader<'_, '_> {
                 Some(existing) => existing,
                 None => self.doc.styles.add(&name, 0, pap.clone(), chp),
             };
+            let heading = self.doc.styles.heading_level(our).is_some();
             let st = &mut self.doc.styles.styles[our as usize];
             st.pap = pap;
             st.pap.style = our;
             st.chp = chp;
+            st.word = raw.paragraph[id].word;
+            if heading {
+                st.word = word_settings::of_heading(st.word);
+            }
+            // The styles Quill makes for a bibliography are its own, though
+            // a new document does not start with them. Other programs' have
+            // capitals.
+            st.builtin |= ["bibliography", "bibliography heading"].contains(&st.name.as_str());
             self.styles.insert(id.clone(), our);
         }
     }
@@ -282,18 +351,35 @@ impl Reader<'_, '_> {
         let Some(s) = raw.get(id) else {
             return base.clone();
         };
-        let parent = match &s.based_on {
-            Some(b) if depth < 20 && b != id => {
-                self.resolve_style(b, raw, resolved, base, depth + 1)
-            }
-            _ => base.clone(),
+        let under = s.based_on.as_ref();
+        let under = under.filter(|b| depth < 20 && *b != id && raw.contains_key(*b));
+        let parent = match under {
+            Some(b) => self.resolve_style(b, raw, resolved, base, depth + 1),
+            None => base.clone(),
         };
         let (mut pap, mut chp) = parent;
         if let Some(p) = &s.ppr {
             self.apply_ppr(p, &mut pap);
         }
+        if heading_level_of(&s.name).is_some() {
+            pap.word = word_settings::without_level(pap.word);
+        } else if let Some(p) = &s.ppr
+            && based_on_heading(s, raw)
+        {
+            pap.word = word_settings::with_body_level(pap.word, p);
+        }
         if let Some(c) = &s.rpr {
             self.apply_rpr(c, &mut chp);
+        }
+        if under.is_none() && !s.name.eq_ignore_ascii_case("normal") {
+            let normal = raw
+                .iter()
+                .find(|(_, s)| s.name.eq_ignore_ascii_case("normal"))
+                .filter(|_| depth <= 20)
+                .map(|(id, _)| self.resolve_style(id, raw, resolved, base, depth + 1))
+                .unwrap_or_else(|| base.clone());
+            pap.word = word_settings::over_normal(Place::Paragraph, pap.word, normal.0.word);
+            chp.word = word_settings::over_normal(Place::Run, chp.word, normal.1.word);
         }
         resolved.insert(id.to_string(), (pap.clone(), chp));
         (pap, chp)
@@ -354,9 +440,9 @@ impl Reader<'_, '_> {
             if our != 0 {
                 st.based_on = based.or(Some(0));
             }
-            if let Some(n) = next {
-                st.next = n;
-            }
+            // A style that names none is followed by itself, also one that
+            // Quill's own style sheet follows with Normal.
+            st.next = next.unwrap_or(our);
         }
     }
 }

@@ -2526,10 +2526,7 @@ fn showing_marks_rewraps_hidden_footnote_text() {
 fn commented() -> DocView {
     let doc = quill_core::text::from_plain_text("Keepers logged");
     let mut v = DocView::new(doc, "Comments".into());
-    v.set_selection(Selection {
-        anchor: Position::new(0, 0),
-        focus: Position::new(0, 7),
-    });
+    v.set_selection(Selection::new(Position::new(0, 0), Position::new(0, 7)));
     v.insert_annotation();
     v
 }
@@ -2643,4 +2640,37 @@ fn undo_calls_a_list_command_what_its_menu_does() {
     }
     assert_eq!(Cmd::Hyperlink.title(), "Hyperlink");
     assert_eq!(Cmd::Hyperlink.edit_title(), "Edit Hyperlink");
+}
+
+#[test]
+fn a_highlight_shows_and_the_selection_shows_through_it() {
+    let mut fonts = quill_layout::Fonts::new(quill_layout::Catalog::scan_system());
+    if fonts.family_names().is_empty() {
+        return;
+    }
+    const YELLOW: u32 = 0xFFFF00;
+    let doc = quill_core::text::from_plain_text("Highlighted words");
+    let mut view = DocView::new(doc, "Highlight".into());
+    view.area = Rect::new(0.0, 0.0, 400.0, 100.0);
+    view.sel = Selection::new(Position::new(0, 0), Position::new(0, 11));
+    view.set_highlight(Some(quill_core::Rgb(YELLOW)));
+    let half = |c: u32| (c >> 1) & 0x7F7F7F;
+    let mixed = half(YELLOW) + half(color::HIGHLIGHT);
+    let mut seen = |view: &mut DocView| {
+        view.update_layout(&mut fonts);
+        let mut px = vec![0u32; 400 * 100];
+        let cache = &mut GlyphCache::default();
+        let c = &mut Canvas::new(&mut px, 400, 100, 1.0);
+        view.draw(c, &fonts, cache, true);
+        [YELLOW, mixed].map(|c| px.iter().filter(|&&p| p == c).count())
+    };
+    let [plain, selected] = seen(&mut view);
+    assert!(plain == 0 && selected > 300, "{plain} {selected}");
+    // Half of it selected: both show.
+    view.sel = Selection::new(Position::new(0, 5), Position::new(0, 17));
+    let [plain, selected] = seen(&mut view);
+    assert!(plain > 100 && selected > 100, "{plain} {selected}");
+    view.sel = Selection::caret(Position::new(0, 17));
+    let [plain, selected] = seen(&mut view);
+    assert!(plain > 300 && selected == 0, "{plain} {selected}");
 }

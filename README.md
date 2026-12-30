@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://quillwp.com">quillwp.com</a></p>
 
-**Status: version 0.42.0.** Testers wanted.
+**Status: version 0.43.0.** Testers wanted.
 **[Download a build](https://github.com/QuillWP/quill/releases)** from the releases page.
 
 **Windows.** Quill has a 64-bit Windows build. The Windows build has had far less
@@ -27,6 +27,12 @@ testing with Ubuntu, except to see that it passes all tests.
 **In a browser.** You can try an experimental version at
 [quillwp.com/app](https://quillwp.com/app/), with nothing to install.
 [docs/web.md](docs/web.md) lists what it lacks.
+
+**Quill's document format is changing.** Quill is moving from its own `.qwp`
+format to Word's DOCX, and new documents are now DOCX. Your `.qwp` files still
+open and can still be saved. To move one, use Save As and keep the original,
+since a few Quill-only features do not carry over: see
+[Moving from QWP to DOCX](docs/docx-migration.md).
 
 **Word compatibility is a work in progress.** Quill opens and saves DOCX, and
 the goal is for documents to go to Word and back with nothing lost. It is not
@@ -51,18 +57,19 @@ Table formatting and index references
   <a href="assets/screenshots/quill-index.webp"><img src="assets/screenshots/quill-index.webp" alt="An index with alphabetical entries and page references" width="48%"></a>
 </p>
 
-## New in 0.42.0
+## New in 0.43.0
 
-- Cite from Zotero: add citations and a bibliography from your Zotero library,
-  and take the document to Word and back with them still live.
-- Update tables of contents and tables of figures made in Word or LibreOffice.
-- A tidier ribbon, with Zotero on a tab of its own when you use it.
-- Show Comments hides comments in the text, and Print and Save as PDF show
-  changes and comments as the window does.
-- Markdown files come back the same in far more cases.
-- Fourteen fixes from a security review.
-- Files are now .qwp format 1.18. Update every copy of Quill you use before
-  opening them there: earlier versions drop the link to Zotero.
+- New documents are DOCX, and Save offers a DOCX copy of an older `.qwp` file.
+- Edits to simple paragraphs of a Word file are saved into that file, and what
+  Quill does not show stays as it was. For other changes Quill offers a
+  converted copy and leaves the original alone.
+- Charts, SmartArt, shapes and much formatting that Quill cannot show are kept
+  in DOCX.
+- Highlight text, and see highlights from Word, RTF, OpenDocument and web files.
+- Undo after editing a note, comment, header or footer in its pane no longer
+  crashes or damages a note.
+- `.qwp` files are now format 1.19. Update every copy of Quill you use before
+  opening them there: earlier versions lose highlights and the objects kept from Word.
 
 The full list is in [VERSION-HISTORY.md](VERSION-HISTORY.md).
 

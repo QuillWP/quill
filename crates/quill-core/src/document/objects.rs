@@ -2,6 +2,7 @@
 
 use super::history::History;
 use super::{Document, StoryId};
+use crate::numbering::Numbering;
 use crate::para::{Paragraph, chars};
 use crate::picture::{Object, Picture};
 use crate::props::CharProps;
@@ -74,6 +75,87 @@ impl Document {
         ids
     }
 
+    /// Call `change` on the paragraphs of every story, the sections' own
+    /// headers and footers included: any of those counts as
+    /// `StoryId::Header`. For readers: nothing is recorded to undo.
+    pub fn for_each_story(
+        &mut self,
+        change: &mut dyn FnMut(&crate::StyleSheet, crate::StoryId, &mut [crate::Paragraph]),
+    ) {
+        use crate::StoryId;
+        let styles = &self.styles;
+        let stories = [
+            (StoryId::Main, &mut self.main),
+            (StoryId::Notes, &mut self.notes),
+            (StoryId::Annotations, &mut self.annotations),
+        ]
+        .into_iter()
+        .chain(self.headers.iter_mut().map(|h| (StoryId::Header, h)));
+        let mut own = Vec::new();
+        for (id, story) in stories {
+            change(styles, id, &mut story.paras);
+            let sections = story.paras.iter_mut().filter_map(|p| p.section.as_mut());
+            own.extend(sections.filter_map(|s| s.headers.as_mut()));
+        }
+        own.extend(self.section.headers.as_mut());
+        for story in own.into_iter().flat_map(std::sync::Arc::make_mut) {
+            change(styles, StoryId::Header, &mut story.paras);
+        }
+    }
+
+    /// Mark as direct formatting whatever about text in a character style
+    /// neither that style nor the paragraph's gives it. A file can set such
+    /// a thing in a place Quill has no layer for, a table style say, and
+    /// text must keep its look when its styles are worked out again.
+    /// Readers call this.
+    pub fn settle_direct_formats(&mut self) {
+        self.for_each_story(&mut |styles, _, paras| {
+            let settle = |paragraph: crate::CharProps, c: &mut crate::CharProps| {
+                if let Some(style) = styles.character(c.character_style) {
+                    c.direct_format |= crate::character_styles::CharacterFormat::difference(
+                        style.format.resolved(paragraph),
+                        *c,
+                    );
+                }
+            };
+            // And the look a tracked change of format has it going back to.
+            let settle_both = |paragraph, c: &mut crate::CharProps| {
+                settle(paragraph, c);
+                let styled = crate::revision::get(c.rev).and_then(|r| {
+                    r.formatted
+                        .as_ref()
+                        .map(|(_, old)| old.character_style != 0)
+                });
+                if styled == Some(true) {
+                    c.rev = crate::revision::update(c.rev, |r| {
+                        if let Some((_, old)) = &mut r.formatted {
+                            settle(paragraph, old);
+                        }
+                    });
+                }
+            };
+            let mut last_mark = crate::CharProps::default();
+            for p in paras {
+                let base = styles.get(p.pap.style).chp;
+                settle_both(base, &mut p.mark_chp);
+                // A row's end looks as its last cell's does, whatever style
+                // that cell's paragraph is in.
+                let as_cell = crate::CharProps {
+                    direct_format: last_mark.direct_format,
+                    ..p.mark_chp
+                };
+                if p.mark == crate::Mark::RowEnd && as_cell == last_mark {
+                    p.mark_chp = as_cell;
+                }
+                last_mark = p.mark_chp;
+                let styled = |c: &crate::CharProps| c.character_style != 0 || c.rev != 0;
+                if p.runs.iter().any(|r| styled(&r.chp)) {
+                    p.format_range(0, p.len(), &mut |c| settle_both(base, c));
+                }
+            }
+        });
+    }
+
     /// A picture that sits inside linked text keeps the link on the picture
     /// itself, so copying the picture takes the link with it. A picture
     /// that already has a link of its own keeps that one. Readers call this
@@ -104,6 +186,7 @@ impl Document {
                     if let Some(Object::Picture(pic)) =
                         objects.get((chp.object as usize).wrapping_sub(1))
                         && pic.link.is_empty()
+                        && pic.kept.is_none()
                     {
                         // Equal pictures share one object, and the others
                         // are not linked: this place gets its own.
@@ -142,6 +225,25 @@ impl Document {
         }
     }
 
+    /// Whether the text holds an object from Word that Quill keeps but cannot
+    /// show, which only .qwp and .docx can hold.
+    pub fn has_kept_objects(&self) -> bool {
+        let mut found = false;
+        self.each_paragraph(&mut |p| {
+            found = found
+                || object_runs(p)
+                    .filter_map(|(_, chp)| self.picture(chp.object))
+                    .any(|pic| pic.kept.is_some());
+        });
+        found
+    }
+
+    /// The picture `id` as other formats write it: none for the mark of an
+    /// object that floats over the text in Word, which only .docx can hold.
+    pub fn exported_picture(&self, id: u32) -> Option<&Picture> {
+        self.picture(id).filter(|p| !p.is_floating_mark())
+    }
+
     /// A small, history-free document for editing one story in a pane.
     /// Picture bytes remain shared through `Arc`; unrelated body, note and
     /// header text is not copied into the pane merely to supply its fonts and
@@ -149,6 +251,7 @@ impl Document {
     pub fn copy_story_for_edit(&self, id: StoryId) -> Document {
         let mut out = Document::new();
         out.main = self.story(id).clone();
+        out.main_is = id;
         out.fonts = self.fonts.clone();
         out.styles = self.styles.clone();
         out.props = self.props.clone();
@@ -166,6 +269,7 @@ impl Document {
         out.sources = self.sources.clone();
         out.citations = self.citations.clone();
         out.next_note = self.next_note;
+        out.bookmarks = self.bookmarks.clone();
         out.forget_history();
         out
     }
@@ -189,6 +293,7 @@ impl Document {
             section: self.section.clone(),
             headers: self.headers.clone(),
             header_section: 0,
+            main_is: self.main_is,
             summary: self.summary.clone(),
             objects: self.objects.clone(),
             notes: self.notes.clone(),
@@ -199,6 +304,8 @@ impl Document {
             citations: self.citations.clone(),
             note_bank: Default::default(),
             next_note: self.next_note,
+            controls: self.kept_controls(),
+            bookmarks: self.bookmarks.clone(),
             author: self.author.clone(),
             palette_hidden: self.palette_hidden.clone(),
             history: History::default(),
@@ -206,6 +313,7 @@ impl Document {
             main_story_revision: super::history::next_main_story_revision(),
             saved_state: 0,
             pruning: false,
+            refusal: None,
         }
     }
 
@@ -216,8 +324,22 @@ impl Document {
         self.snapshot_for_save().compact_owned_for_save()
     }
 
+    /// The same with its lists as a file that has those of `file` needs them:
+    /// see `place_lists`.
+    pub fn compact_in_file(&self, file: &Numbering, known: &[Option<u32>]) -> Document {
+        let mut out = self.snapshot_for_save();
+        out.place_lists(file, known);
+        out.compacted(true)
+    }
+
     /// Compact a document the caller owns without cloning its stories.
     pub fn compact_owned_for_save(self) -> Document {
+        let mut out = self.compacted(false);
+        out.settle_bookmarks();
+        out
+    }
+
+    fn compacted(self, keeps_lists: bool) -> Document {
         let mut ids = std::collections::BTreeSet::new();
         self.each_paragraph(&mut |p| {
             ids.extend(object_runs(p).map(|(_, chp)| chp.object));
@@ -240,9 +362,12 @@ impl Document {
         out.changes.clear();
         out.saved_state = 0;
         out.pruning = false;
+        out.refusal = None;
         out.forget_unused_citations();
         out.forget_unused_note_details();
-        out.prune_lists();
+        if !keeps_lists {
+            out.prune_lists();
+        }
         out.each_paragraph_mut(&mut |p| {
             let mut at: usize = 0;
             for r in &mut p.runs {
@@ -285,7 +410,7 @@ impl Document {
 
     /// `each_paragraph`, able to change them. Section headers shared with
     /// another copy of the document are copied first.
-    pub(crate) fn each_paragraph_mut(&mut self, f: &mut impl FnMut(&mut Paragraph)) {
+    pub fn each_paragraph_mut(&mut self, f: &mut impl FnMut(&mut Paragraph)) {
         fn story(s: &mut Story, f: &mut impl FnMut(&mut Paragraph)) {
             for p in &mut s.paras {
                 f(p);

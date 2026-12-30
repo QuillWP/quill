@@ -138,6 +138,9 @@ impl DocView {
         }
         let chp = p.chp_at(start + 1);
         let at = Position::new(boundary.para, start);
+        if self.doc.why_not_deleted(MAIN, at, boundary).is_some() {
+            return boundary;
+        }
         let caret = self.sel.focus;
         self.doc.begin(STEP, self.sel);
         self.doc.delete(MAIN, at, boundary);

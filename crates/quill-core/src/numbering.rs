@@ -1058,6 +1058,76 @@ impl crate::document::Document {
             .for_each(|s| map(&mut s.pap.list));
     }
 
+    /// Number the lists as a file that has those of `file` needs them: all of
+    /// those first, and then each list that a paragraph or style is in and
+    /// the file does not have. `known` says which list of the file each list
+    /// here was, by their places. One that has changed since is a new list,
+    /// as is one on a definition that has.
+    pub(crate) fn place_lists(&mut self, file: &Numbering, known: &[Option<u32>]) {
+        let own = std::mem::take(&mut self.styles.numbering);
+        let mut placed = file.clone();
+        let definition = |numbering: &Numbering, list: &ListInstance| {
+            let at = list.definition as usize;
+            numbering.definitions.get(at).cloned()
+        };
+        // Which definition of the file each one here is, by its lists.
+        let mut definitions: HashMap<u32, u32> = HashMap::new();
+        let mut was: HashMap<u32, u32> = HashMap::new();
+        for (i, (list, at)) in own.lists.iter().zip(known).enumerate() {
+            let Some((at, there)) = at.and_then(|at| Some((at, file.lists.get(at as usize)?)))
+            else {
+                continue;
+            };
+            let same = definition(&own, list);
+            if same.is_some() && same == definition(file, there) {
+                definitions.insert(list.definition, there.definition);
+                if list.overrides == there.overrides {
+                    was.insert(i as u32 + 1, at + 1);
+                }
+            }
+        }
+        let mut taken: HashSet<u32> = HashSet::new();
+        let mut places: HashMap<u32, Option<u32>> = HashMap::new();
+        let mut place = |r: &mut Option<ListRef>| {
+            let Some(at) = r.as_mut() else {
+                return;
+            };
+            let list = *places.entry(at.list).or_insert_with(|| {
+                // Two lists here never become one there.
+                if let Some(there) = was.get(&at.list).filter(|there| taken.insert(**there)) {
+                    return Some(*there);
+                }
+                let list = own.lists.get((at.list as usize).checked_sub(1)?)?;
+                let look = definition(&own, list)?;
+                let next = placed.definitions.len() as u32;
+                let on = *definitions.entry(list.definition).or_insert(next);
+                if on == next {
+                    placed.definitions.push(look);
+                }
+                placed.lists.push(ListInstance {
+                    definition: on,
+                    overrides: list.overrides.clone(),
+                });
+                Some(placed.lists.len() as u32)
+            });
+            // A list that is not there numbers nothing.
+            *r = list.map(|list| ListRef { list, ..*at });
+        };
+        self.styles
+            .styles
+            .iter_mut()
+            .for_each(|style| place(&mut style.pap.list));
+        self.each_paragraph_mut(&mut |p| place(&mut p.pap.list));
+        self.styles.numbering = placed;
+    }
+
+    /// Number the lists in the order the paragraphs and styles come to them,
+    /// without those that nothing uses, so that two documents that differ in
+    /// no more than that are the same.
+    pub fn number_lists_as_used(&mut self) {
+        self.place_lists(&Numbering::default(), &[]);
+    }
+
     /// A copy here of list `id` of `source` (another document's lists):
     /// its definition and the list, as a new list numbering on its own.
     /// Returns its id here, or None when `source` has no such list.

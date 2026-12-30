@@ -16,7 +16,8 @@ pub enum Action {
     FontVariant(String, bool, bool),
     /// Font size in half-points.
     Size(u16),
-    /// Text color, from the formatting toolbar's Color pop-up.
+    /// The color behind the text, or none.
+    Highlight(Option<quill_core::props::Rgb>),
     Style(u16),
     /// The style pop-up's No Style: back to Normal, with no character styles.
     NoStyle,

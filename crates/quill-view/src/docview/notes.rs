@@ -609,6 +609,7 @@ impl DocView {
                     column_break: false,
                     notes: 0.0,
                     before: 0.0,
+                    gap: Default::default(),
                 });
                 line += 1;
             };
